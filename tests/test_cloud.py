@@ -3629,18 +3629,27 @@ def test_resume_keeps_the_ug_version_choice(fake, monkeypatch):
     assert ug_line(result) == "Sandbox ug 0.2.1 (installed 0.2.1)"
 
 
-def test_every_command_warns_that_ug_cloud_is_experimental(fake, monkeypatch):
+def test_every_command_prints_the_preview_notice_once(fake, monkeypatch):
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
     result = invoke("--profile", "test", "list")
     assert result.exit_code == 0, result.output
-    # Rich boxes and wraps the warning to the terminal; compare the words, not the layout.
-    text = " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", result.output).split())
-    assert "EXPERIMENTAL" in text and "can change or break" in text
+    # Rich wraps and colors to the terminal; compare the words, not the layout.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert text.count(cloud.PREVIEW_NOTICE) == 1
+    # Help renders without running the callback, so it never carries the notice.
+    assert cloud.PREVIEW_NOTICE not in invoke("--help").output
 
 
-def test_experimental_warning_stays_off_stdout(capsys):
-    cloud._experimental_warning()
+def test_preview_notice_is_one_line_on_stderr(capsys):
+    cloud._preview_notice()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "EXPERIMENTAL" in captured.err
+    assert re.sub(r"\x1b\[[0-9;]*m", "", captured.err) == f"{cloud.PREVIEW_NOTICE}\n"
+
+
+def test_preview_notice_quiet_at_startup(capsys, monkeypatch):
+    # Quiet startup hides routine status, and this notice is routine.
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    cloud._preview_notice()
+    assert capsys.readouterr().err == ""
