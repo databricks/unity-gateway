@@ -166,11 +166,19 @@ def _search(desktop):
 
 
 def _app_logs(paths, session):
+    pattern = re.compile(
+        r"keyring|keychain|credential|secret|auth|sign|account|token|restart|plugin|tray|close"
+        r"|update|error",
+        re.IGNORECASE,
+    )
     out = {}
     for entry in paths:
         if isinstance(entry, list) and entry[0].endswith(".log"):
-            text = Path(entry[0]).read_text(errors="replace")
-            out[entry[0]] = session.redact(text[-12000:])
+            lines = Path(entry[0]).read_text(errors="replace").splitlines()
+            picked = [
+                line[:400] for line in lines if pattern.search(line) and "AppTask" not in line
+            ]
+            out[entry[0]] = session.redact("\n".join(picked[:300]))
     return out
 
 
