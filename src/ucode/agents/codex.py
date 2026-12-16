@@ -2365,12 +2365,19 @@ def configured_external_catalog(tool_args: list[str]) -> tuple[Path, list[str]] 
             ):
                 return None
         managed = codex_managed_config_path()
-        if managed and "model_catalog_json" in read_toml_safe(managed):
+        managed_doc = read_toml_safe(managed) if managed else {}
+        if "model_catalog_json" in managed_doc:
             return None
-        if "model_catalog_json" in read_toml_safe(CODEX_CONFIG_PATH):
+        profile_doc = read_toml_safe(CODEX_CONFIG_PATH)
+        if "model_catalog_json" in profile_doc:
             return None
         doc = read_toml_safe(config)
-        provider = cli_provider or doc.get("model_provider")
+        provider = (
+            managed_doc.get("model_provider")
+            or cli_provider
+            or profile_doc.get("model_provider")
+            or doc.get("model_provider")
+        )
         if provider and provider not in (
             CODEX_MODEL_PROVIDER_NAME,
             LEGACY_CODEX_MODEL_PROVIDER_NAME,

@@ -6320,7 +6320,10 @@ class TestAutoConfigureOnFirstRun:
         proxy.assert_not_called()
         run_codex.assert_not_called()
 
-    def test_first_codex_launch_requires_an_available_gateway_model(self, codex_first_run):
+    def test_first_codex_launch_requires_an_available_gateway_model(
+        self, codex_first_run, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty-codex-home"))
         policy, calls = codex_first_run
         calls["state"]["codex_models"] = []
         result = runner.invoke(app, ["codex", "--disable-smart-routing"])
@@ -14560,3 +14563,36 @@ class TestExternalCodexConfigCatalog:
         assert result.exit_code == 0, result.output
         assert gateway.probes()
         assert (len(gateway.requests) > len(gateway.probes())) is not saved_models
+
+    def test_codex_home_profile_is_not_the_ug_launch_profile(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        home = tmp_path / "private-home"
+        home.mkdir()
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        (home / "catalog.json").write_text(json.dumps({"models": [{"slug": "selected"}]}))
+        (home / "other.json").write_text(json.dumps({"models": [{"slug": "other"}]}))
+        (home / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        (home / "ucode.config.toml").write_text('model_catalog_json = "other.json"\n')
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+
+    def test_locked_custom_provider_does_not_reuse_user_catalog(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "catalog.json").write_text(json.dumps({"models": [{"slug": "model"}]}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+        managed = tmp_path / "managed.toml"
+        managed.write_text('model_provider = "Other"\n')
+        monkeypatch.setattr(cli_mod.codex_agent, "codex_managed_config_path", lambda: managed)
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
