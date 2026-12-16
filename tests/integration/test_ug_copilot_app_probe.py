@@ -141,6 +141,39 @@ def _log_lines(desktop, pattern=r"keyring|keychain|credential|account|token|sign
     return desktop.session.redact("\n".join(picked[-400:]))
 
 
+def _search(desktop):
+    """Every data.db and app log on the machine's user and work directories."""
+    roots = [Path(os.environ.get("RUNNER_TEMP", desktop.home.parent))]
+    roots += [Path("C:/Users")] if sys.platform == "win32" else [Path("/Users/runner")]
+    roots += [Path(os.environ["TEMP"])] if os.environ.get("TEMP") else []
+    found = []
+    deadline = time.monotonic() + 120
+    for root in roots:
+        for directory, names, files in os.walk(root):
+            if time.monotonic() > deadline:
+                found.append("<deadline>")
+                return found
+            names[:] = [
+                n for n in names if n not in ("EBWebView", "node_modules", ".git", "wheels")
+            ]
+            for name in files:
+                if name.startswith("data.db") or re.match(
+                    r"github-app.*\.log|.*copilot-app-log", name
+                ):
+                    path = Path(directory) / name
+                    found.append([str(path), path.stat().st_size])
+    return found
+
+
+def _app_logs(paths, session):
+    out = {}
+    for entry in paths:
+        if isinstance(entry, list) and entry[0].endswith(".log"):
+            text = Path(entry[0]).read_text(errors="replace")
+            out[entry[0]] = session.redact(text[-12000:])
+    return out
+
+
 def _copilot_logs(desktop):
     logs = desktop.home / ".copilot/logs"
     return (
@@ -270,6 +303,8 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "08-listing", lambda: _listing(desktop.home))
         _step(session, "08b-logs", lambda: _log_lines(desktop))
         _step(session, "08c-copilot-logs", lambda: _copilot_logs(desktop))
+        found = _step(session, "08d-search", lambda: _search(desktop)) or []
+        _step(session, "08e-app-logs", lambda: _app_logs(found, session))
         _step(session, "09-quit", desktop.quit)
 
         account = str(uuid.UUID(bytes=os.urandom(16), version=4))
@@ -386,6 +421,8 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "27-status", lambda: session.run("status", timeout=120, ok=False).stdout)
         _step(session, "28-logs", lambda: _log_lines(desktop, r"restart|plugin|extension|ucode"))
         _step(session, "28b-listing", lambda: _listing(desktop.home))
+        found = _step(session, "28d-search", lambda: _search(desktop)) or []
+        _step(session, "28e-app-logs", lambda: _app_logs(found, session))
         _step(session, "28c-version", installed_version)
         _step(session, "29-quit", desktop.quit)
 
