@@ -998,6 +998,65 @@ class TestInstallToolBinary:
 
         assert install_tool_binary("opencode", strict=False) is False
 
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_skip_installs_leaves_a_missing_agent_uninstalled(self, monkeypatch, strict, capsys):
+        commands = []
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda _: None)
+        monkeypatch.setattr(
+            agents_mod.subprocess_cross_os, "run", lambda *a, **k: commands.append(a)
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        assert install_tool_binary("opencode", strict=strict) is False
+
+        assert commands == []
+        assert "skip-installs skips installing OpenCode" in capsys.readouterr().out
+
+    def test_skip_installs_uses_an_installed_agent_without_updates(self, monkeypatch, capsys):
+        commands = []
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
+        monkeypatch.setattr(
+            "ucode.agents.subprocess.run",
+            lambda args, **kwargs: commands.append(args) or subprocess.CompletedProcess(args, 0),
+        )
+        monkeypatch.setattr(
+            "ucode.agents.prompt_yes_no",
+            lambda prompt: (_ for _ in ()).throw(AssertionError("should not prompt")),
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        assert install_tool_binary("claude") is True
+
+        assert commands == []
+        assert capsys.readouterr().out == ""
+
+    def test_skip_installs_still_writes_settings_for_a_missing_agent(self, monkeypatch, capsys):
+        # --skip-installs gates installation only: the settings file lands without the binary,
+        # and the web-search MCP registration warns instead of failing on the missing CLI.
+        from ucode.agents import claude
+        from ucode.managed_config import ManagedConfigResult
+
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        monkeypatch.setattr("ucode.agents.shutil.which", lambda _binary: None)
+        monkeypatch.setattr(
+            claude, "refresh_managed_config", lambda state, **_k: ManagedConfigResult(None, False)
+        )
+
+        def missing_cli(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(claude.subprocess_cross_os, "run", missing_cli)
+
+        assert install_tool_binary("claude", strict=True) is False
+
+        state = {"workspace": "https://w.com", "codex_models": ["databricks-gpt-5"]}
+        agents_mod.configure_tool("claude", state, "databricks-claude-sonnet-4")
+
+        settings = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        assert settings["env"]["ANTHROPIC_BASE_URL"]
+        assert settings["env"]["ENABLE_PROMPT_CACHING_1H"] == "1"
+        assert "`claude` was not found" in capsys.readouterr().out
+
     @pytest.mark.parametrize(
         "install_error",
         [

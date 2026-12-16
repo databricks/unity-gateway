@@ -326,6 +326,7 @@ class TestHelp:
         assert "--agents" in output
         assert "comma-separated list of agents" in flat
         assert "--workspace" in output
+        assert "--skip-installs" in output
         # The deprecated plural aliases are hidden from help.
         assert "--workspaces" not in output
         assert "--profiles" not in output
@@ -7820,6 +7821,39 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.parametrize("skip", [True, False], ids=["skip_installs", "default"])
+    def test_managed_config_skip_installs_configures_a_missing_agent(self, monkeypatch, skip):
+        # Under --skip-installs a missing binary warns and the settings are still written;
+        # without the flag a failed install skips the agent and fails the run.
+        import ucode.agents as agents_mod
+
+        state = {**MINIMAL_STATE, "available_tools": []}
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        managed = {"enabled_agents": {"claude": {}}}
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda s, t: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda managed, s, tool: s)
+        monkeypatch.setattr(cli_mod, "_print_managed_summary", lambda *a, **k: None)
+        configured: list[str] = []
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_selected_tools",
+            lambda s, tools, **kwargs: (
+                configured.extend(tools)
+                or {**s, "available_tools": tools, "last_configured_tools": tools}
+            ),
+        )
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: False)
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", skip)
+
+        if skip:
+            assert cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)]) == 0
+            assert configured == ["claude"]
+        else:
+            with pytest.raises(RuntimeError, match="None of the coding agents"):
+                cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)])
+            assert configured == []
+
     @pytest.mark.parametrize(
         ("agent_args", "expected", "unavailable", "failing_tool"),
         [
@@ -9315,6 +9349,36 @@ class TestConfigureScopeFlags:
             assert runner.invoke(app, self.ARGS).exit_code == 0
         assert seen == [True, False]
         assert managed_files.machine_wide_only() is False
+
+    @pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
+    def test_skip_installs_flag_scopes_to_the_run(self, scope):
+        seen: list[bool] = []
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch(
+                "ucode.cli.configure_workspace_command",
+                side_effect=lambda **_kw: seen.append(cli_mod.skip_agent_installs()),
+            ),
+        ):
+            assert runner.invoke(app, [*self.ARGS, *scope, "--skip-installs"]).exit_code == 0
+            assert runner.invoke(app, [*self.ARGS, *scope]).exit_code == 0
+        assert seen == [True, False]
+        assert cli_mod.skip_agent_installs() is False
+
+    def test_global_mdm_and_skip_installs_combine(self):
+        seen: list[bool] = []
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch(
+                "ucode.cli.configure_workspace_command",
+                side_effect=lambda **_kw: seen.append(cli_mod.skip_agent_installs()),
+            ),
+        ):
+            result = runner.invoke(app, [*self.ARGS, "--global", "--mdm", "--skip-installs"])
+        assert result.exit_code == 0, result.output
+        assert seen == [True]
+        assert managed_files.machine_wide_only() is False
+        assert cli_mod.skip_agent_installs() is False
 
     @pytest.mark.parametrize(
         ("extra", "expected"),

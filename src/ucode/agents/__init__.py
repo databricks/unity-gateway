@@ -275,6 +275,24 @@ def _maybe_downgrade_too_new_tool(tool: str) -> bool:
     return True
 
 
+_skip_agent_installs = False
+
+
+def request_skip_agent_installs(requested: bool = True) -> None:
+    """Whether this run never installs, updates, or downgrades an agent CLI
+    (``ug configure --skip-installs``).
+
+    Configuration still writes every settings file it can, so machine provisioning can land
+    the configs before the agents are installed; each agent that is missing warns.
+    """
+    global _skip_agent_installs
+    _skip_agent_installs = requested
+
+
+def skip_agent_installs() -> bool:
+    return _skip_agent_installs
+
+
 def install_tool_binary(
     tool: str,
     *,
@@ -283,6 +301,18 @@ def install_tool_binary(
     spec = TOOL_SPECS[tool]
     binary = spec["binary"]
     package = spec["package"]
+
+    if skip_agent_installs():
+        # --skip-installs: an installed agent is used as it is (no upgrade or downgrade either),
+        # and a missing one is left missing; configure continues with the settings files only.
+        if shutil.which(binary) or _installed_off_path(tool):
+            return True
+        print_warning(
+            f"`{binary}` was not found and --skip-installs skips installing {spec['display']}; "
+            f"writing its settings files only. Steps that need the {spec['display']} CLI (such as "
+            "plugin setup) are skipped until it is installed; run `ug configure` again afterwards."
+        )
+        return False
 
     if shutil.which(binary) or _installed_off_path(tool):
         # A too-new build is a correctness blocker (the tool runs but misbehaves

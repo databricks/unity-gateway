@@ -864,14 +864,14 @@ def test_invalid_bundled_catalog_blocks_without_validation(monkeypatch, stdout):
 
 @pytest.mark.parametrize("fail_validation", [False, True])
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        FileNotFoundError(),
-        subprocess.TimeoutExpired("codex", 30),
-        subprocess.CalledProcessError(1, "codex"),
+        (FileNotFoundError(), "Codex is not installed"),
+        (subprocess.TimeoutExpired("codex", 30), "Upgrade the active Codex"),
+        (subprocess.CalledProcessError(1, "codex"), "Upgrade the active Codex"),
     ],
 )
-def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error):
+def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error, reason):
     calls = []
 
     def run(argv, **kwargs):
@@ -881,7 +881,7 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Upgrade the active Codex"):
+    with pytest.raises(RuntimeError, match=reason):
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
     assert len(calls) == (2 if fail_validation else 1)
 

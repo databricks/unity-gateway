@@ -381,6 +381,11 @@ def prepare_codex_catalog(
                     model["priority"] = priority + offset
                 catalog["models"] = [*bundled, *catalog["models"]]
             _validate_codex_catalog_in_home(binary, catalog, home)
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "Codex is not installed (`codex` was not found), so its native model "
+            "metadata couldn't be read."
+        ) from exc
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
         raise RuntimeError(
             "Could not build the Codex model catalog locally. "
