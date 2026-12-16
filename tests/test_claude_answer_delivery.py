@@ -170,6 +170,46 @@ def test_requires_unique_child_and_complete_matching_background_notification():
     assert _deliver(_transcript(children))[2]
 
 
+def _hand_back_child(agent="a", report="hand-back report"):
+    """A background child that reports through SubagentHandback, as Claude Code 2.1.325 emits it."""
+    children = _child(agent, background=True)
+    children[2] = _message(
+        "assistant",
+        [
+            {
+                "type": "tool_use",
+                "id": "hb-1",
+                "name": "SubagentHandback",
+                "input": {"message": report},
+            }
+        ],
+        parent_tool_use_id=f"tool-{agent}",
+    )
+    children[3]["summary"] = (
+        f'This agent\'s report was delivered to you as a message from "{agent}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here.\n"
+    )
+    return children
+
+
+def test_delivers_a_background_childs_subagent_handback_report():
+    events, receipts, failed = _deliver(_transcript(_hand_back_child()))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "background_subagent_handback"
+    assert receipts[0]["answer_sha256"] == hashlib.sha256(b"hand-back report").hexdigest()
+
+
+def test_rejects_a_handback_pointer_without_its_own_report():
+    foreign = _hand_back_child()
+    foreign[3]["summary"] = foreign[3]["summary"].replace('"a"', '"b"')
+    assert _deliver(_transcript(foreign))[2]
+    unreported = _hand_back_child()
+    del unreported[2]
+    assert _deliver(_transcript(unreported))[2]
+    resumed = _hand_back_child() + _child(resume=True)[:3]
+    assert _deliver(_transcript(resumed))[2]
+
+
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False

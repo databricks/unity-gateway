@@ -169,7 +169,7 @@ def _resolve_child(
     tool_id = root_tool_id
     pending_resume = None
     resumed, started, failed = False, True, False
-    answer = child_text = None
+    answer = child_text = hand_back = None
     source = ""
 
     for event in events[start_index + 1 :]:
@@ -183,7 +183,7 @@ def _resolve_child(
                     and block["input"].get("to") == agent_id
                 ):
                     pending_resume = block["id"]
-                    answer = child_text = None
+                    answer = child_text = hand_back = None
                     resumed, started, background = True, False, True
         if event.get("type") == "system" and event.get("task_id") == agent_id:
             if event.get("subtype") == "task_started":
@@ -194,7 +194,7 @@ def _resolve_child(
                 ):
                     raise ValueError("selected child resume is not an owned root SendMessage")
                 tool_id, pending_resume = pending_resume, None
-                answer = child_text = None
+                answer = child_text = hand_back = None
                 started, failed = True, False
             elif (
                 event.get("subtype") == "task_notification"
@@ -205,16 +205,20 @@ def _resolve_child(
                     answer, failed = None, True
                 elif background and not failed:
                     summary = event.get("summary")
-                    if (
-                        not started
-                        or not isinstance(summary, str)
-                        or not summary
-                        or summary != child_text
-                    ):
+                    if not started or not isinstance(summary, str) or not summary:
                         raise ValueError(
                             "task_notification summary does not match the complete child final text"
                         )
-                    answer, source = summary, "background_task_notification"
+                    if summary == child_text:
+                        answer, source = summary, "background_task_notification"
+                    elif hand_back is not None and f'"{agent_id}"' in summary:
+                        # A child that reports through SubagentHandback gets a notice that
+                        # points at the hand-back message instead of repeating it.
+                        answer, source = hand_back, "background_subagent_handback"
+                    else:
+                        raise ValueError(
+                            "task_notification summary does not match the complete child final text"
+                        )
         if event.get("type") == "user":
             result = event.get("tool_use_result")
             if not isinstance(result, dict) or result.get("agentId") != agent_id:
@@ -266,6 +270,16 @@ def _resolve_child(
         ):
             if (text := _text(event)) is not None:
                 child_text, answer = text, None
+            for block in _content(event):
+                tool_input = block.get("input")
+                if (
+                    block.get("type") == "tool_use"
+                    and block.get("name") == "SubagentHandback"
+                    and isinstance(tool_input, dict)
+                    and isinstance(tool_input.get("message"), str)
+                    and tool_input["message"]
+                ):
+                    hand_back, answer = tool_input["message"], None
     if failed or not answer:
         raise ValueError("selected child has no successfully completed answer")
     return answer, {
