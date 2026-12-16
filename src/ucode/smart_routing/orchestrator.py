@@ -1870,6 +1870,28 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
+# The owner roles the delegate instructions name. A Codex spawn with no role, or the
+# native "default" role, is also the owner: the root often omits agent_type, and
+# re-routing that spawn would undo the prompt-time pick.
+_OWNER_ROLES = ("worker", "reviewer")
+_CODEX_UNNAMED_ROLES = ("default",)
+
+
+def _owner_spawn(payload: dict, agent: str) -> bool:
+    """Whether a root spawn owns the routed task and so reuses its prompt-time pick.
+
+    Every owner spawn of the routed task on the turn is pinned, so a second owner (a
+    reviewer after a worker, say) runs on the same pick instead of a fresh route.
+    Explorers keep their own cheap-model path and children never inherit the pin.
+    """
+    if payload.get("agent_id"):
+        return False
+    roles = spawn_roles(payload)
+    if agent == AGENT_CODEX:
+        return all(role in _OWNER_ROLES + _CODEX_UNNAMED_ROLES for role in roles)
+    return bool(roles) and all(role in _OWNER_ROLES for role in roles)
+
+
 def pinned_pick(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> RoutingDecision | None:
@@ -1880,9 +1902,7 @@ def pinned_pick(
     """
     from ucode.smart_routing import routing
 
-    roles = spawn_roles(payload)
-    if payload.get("agent_id") or not roles or any(role != "worker" for role in roles):
-        # Only an owner worker may reuse the delegated owner's decision.
+    if not _owner_spawn(payload, agent):
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
@@ -1960,8 +1980,7 @@ def record_owner_pick(
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
-        or payload.get("agent_id")
-        or tool_input.get("subagent_type") != "ug-smart-router:worker"
+        or not _owner_spawn(payload, agent)
         or (agent == AGENT_CLAUDE and not task_sha256)
         or not _delegating_turn(payload, agent)
     ):
