@@ -251,24 +251,11 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     requested = []
 
     def costs_for(name):
-        return [
-            {
-                "unit": "USD",
-                "token_costs": [
-                    {"token_type": token_type, "cost": cost}
-                    for token_type, cost in zip(
-                        (
-                            "TOKEN_TYPE_INPUT",
-                            "TOKEN_TYPE_OUTPUT",
-                            "TOKEN_TYPE_CACHE_READ",
-                            "TOKEN_TYPE_CACHE_CREATION",
-                        ),
-                        (10, 20, 5, 12.5) if name.endswith(gpt_target) else (1, 2, 0.5, 1.25),
-                        strict=True,
-                    )
-                ],
-            }
-        ]
+        # GPT-backed customs bill like their hosted GPT model; the other target is cheaper.
+        input_cost, output_cost, cache_read, cache_write = (
+            (10, 20, 5, 12.5) if name.endswith(gpt_target) else (1, 2, 0.5, 1.25)
+        )
+        return [_usd_costs(input_cost, output_cost, cache_read, cache_creation=cache_write)]
 
     def get_json(url, token, **_kwargs):
         assert token == "existing-token"
@@ -330,15 +317,15 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     assert any("/model-services/" in path for path in requested)
 
 
-def _usd_costs(input_cost, output_cost, cache_read):
-    return {
-        "unit": "USD",
-        "token_costs": [
-            {"token_type": "TOKEN_TYPE_INPUT", "cost": input_cost},
-            {"token_type": "TOKEN_TYPE_OUTPUT", "cost": output_cost},
-            {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": cache_read},
-        ],
-    }
+def _usd_costs(input_cost, output_cost, cache_read, cache_creation=None):
+    token_costs = [
+        {"token_type": "TOKEN_TYPE_INPUT", "cost": input_cost},
+        {"token_type": "TOKEN_TYPE_OUTPUT", "cost": output_cost},
+        {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": cache_read},
+    ]
+    if cache_creation is not None:
+        token_costs.append({"token_type": "TOKEN_TYPE_CACHE_CREATION", "cost": cache_creation})
+    return {"unit": "USD", "token_costs": token_costs}
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
@@ -406,7 +393,7 @@ def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch, mps):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch):
+def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, query_rates_flag_off):
     custom = "team.models.worker"
     hosted = "system.ai.databricks-gpt-6-luna"
 
@@ -433,11 +420,7 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch):
             "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]
         }, None
 
-    def post_json(_url, _token, _payload, **_kwargs):
-        return None, "HTTP 404 Not Found: ENDPOINT_NOT_FOUND"
-
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
-    monkeypatch.setattr(databricks, "_http_post_json", post_json)
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
     events.child_turn()
@@ -458,7 +441,7 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch):
     ],
 )
 def test_custom_service_lookup_failure_preserves_only_retryable_prices(
-    events, monkeypatch, metrics_recorder, failure, retryable, error_code
+    events, monkeypatch, metrics_recorder, query_rates_flag_off, failure, retryable, error_code
 ):
     custom = "team.models.worker"
     price = ModelPrice(
@@ -490,11 +473,6 @@ def test_custom_service_lookup_failure_preserves_only_retryable_prices(
     else:
         reason = "HTTP 503" if failure == "lookup" else failure
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, reason))
-    # The query endpoint answers 404 (its flag is off); with no hosted names the batchGet
-    # fallback is an empty answer, so the metadata failures stay the ones under test.
-    monkeypatch.setattr(
-        databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 404 Not Found")
-    )
 
     answered = []
     result = v2._refresh_savings_prices(
@@ -680,7 +658,9 @@ def test_missing_native_model_with_cache_writes_hides_previous_savings(events):
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
 @pytest.mark.parametrize("failure", ["lookup", "external", "split", "fallback", "budget"])
-def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypatch, failure):
+def test_custom_service_with_unresolved_billing_has_no_estimate(
+    events, monkeypatch, query_rates_flag_off, failure
+):
     custom = "ai_devtools_prod.default.gpt-6-luna"
     hosted = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-luna"}}
     other = {"pay_per_token_config": {"model": "models/system.ai.databricks-gpt-6-astra"}}
@@ -705,10 +685,6 @@ def test_custom_service_with_unresolved_billing_has_no_estimate(events, monkeypa
             return None, "not readable"
         return {"config": {"routing": routing}}, None
 
-    # The query endpoint answers 404 (its flag is off); the failing batchGet GET follows.
-    monkeypatch.setattr(
-        databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 404 Not Found")
-    )
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     write_price_cache(
         events.prices,
@@ -1915,16 +1891,12 @@ def test_orchestrated_app_server_retries_only_failed_price_fetches(
     # The query call carries the custom name alongside the hosted ones; an unresolved
     # custom travels alone until its metadata lookup succeeds on a later launch.
     hosted = f"system.ai.{MAIN}"
+    repeats = 2 if failure == "rates" else 1
     if model == "team.models.worker":
-        expected_requests = (
-            [{model, hosted}] * 2
-            if failure == "rates"
-            else [{model}, {model, hosted}]
-            if failure == "lookup"
-            else [{model, hosted}]
-        )
+        both = {model, hosted}
+        expected_requests = {"rates": [both] * 2, "lookup": [{model}, both]}.get(failure, [both])
     else:
-        expected_requests = [{hosted}] * (2 if failure == "rates" else 1)
+        expected_requests = [{hosted}] * repeats
     assert requests == expected_requests
     assert lookups == ([model] * (1 if definitive else 2) if model == "team.models.worker" else [])
 

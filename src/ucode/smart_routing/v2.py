@@ -65,6 +65,8 @@ from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
+    custom_model_parts,
+    custom_model_services,
     fetch_endpoint_rates,
     get_model_service,
     list_anthropic_model_catalog,
@@ -519,17 +521,6 @@ _MAIN_MODEL_ENV_KEYS = (
 )
 
 
-def _model_source_parts(name: str) -> list[str] | None:
-    """The UC parts of a savings model name, or None when it isn't a model source.
-
-    Three parts name a UC model service; four name a Model Provider Service source, whose model
-    part may itself contain dots (`catalog.schema.mps.us.anthropic.claude-opus-5-5`), so the
-    split stops after three components.
-    """
-    parts = name.split(".", 3)
-    return parts if len(parts) in (3, 4) and all(parts) else None
-
-
 def _savings_model_service(model: str) -> str | None:
     """Resolve native model aliases to endpoint-rate service names."""
     name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
@@ -539,7 +530,7 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + name.removeprefix("databricks-")
     if name.startswith("system.ai."):
         return name
-    return name if _model_source_parts(name) is not None else None
+    return name if custom_model_parts(name) else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
@@ -571,16 +562,11 @@ def _savings_billing_models(
     unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
-    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    # MPS sources have no model-service metadata; the rates query prices them directly.
+    custom = dict.fromkeys(custom_model_services(model_services))
     unavailable = set(custom)
     deadline = time.monotonic() + timeout
     for name in custom:
-        if (parts := _model_source_parts(name)) is not None and len(parts) == 4:
-            # A Model Provider Service source (its model part may contain dots) has no
-            # model-service metadata to resolve to a hosted billing model; the rates query
-            # prices it from its own rate.
-            unavailable.remove(name)
-            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             metrics.failure(
@@ -686,7 +672,7 @@ def _refresh_savings_prices(
         )
         # Every requested name travels in one query call: the endpoint prices custom
         # services and MPS sources from their own rates, not only hosted services.
-        sources = sorted(set(model_services) | set(aliases.values()))
+        sources = sorted(hosted | set(model_services))
         rates, reason = (
             fetch_endpoint_rates(workspace, token, sources, timeout=rates_timeout)
             if rates_timeout > 0

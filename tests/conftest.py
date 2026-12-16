@@ -241,6 +241,18 @@ def _isolate_override_resolve(monkeypatch):
     monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
 
 
+@pytest.fixture()
+def query_rates_flag_off(monkeypatch):
+    """Model the endpoint-rates query with its server-side flag off: it answers 404."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(
+        databricks_mod,
+        "_http_post_json",
+        lambda *_args, **_kwargs: (None, "HTTP 404 Not Found"),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""

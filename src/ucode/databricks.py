@@ -3366,56 +3366,69 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
     return models, None
 
 
-# Per-token rates from the gateway's pay-per-token endpoint-rates API, which the smart-routing
-# savings estimate prices usage with. `queryEndpointRates` carries the model names in a POST body
-# and prices custom UC model services and Model Provider Service models too, so it is preferred;
-# `batchGet` takes only `system.ai` names as repeated `databricks_hosted_model_services` query
-# parameters and stays as the fallback while the query endpoint's server flag is still off.
+# Per-token rates from the gateway's pay-per-token endpoint-rates API (see ``fetch_endpoint_rates``).
 _LEGACY_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
 _ENDPOINT_RATES_QUERY_API_PATH = "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
 # The query endpoint accepts at most this many `model_sources` per request.
 _ENDPOINT_RATES_QUERY_MAX_SOURCES = 200
 _SYSTEM_AI_MODEL_PREFIX = "system.ai."
+_ENDPOINT_RATES_SHAPE_REASON = "endpoint-rates returned an unexpected response shape"
+
+
+def _identified_rate_entries(payload: object, list_key: str, id_key: str) -> list[dict] | None:
+    """The validated entries of an endpoint-rates response, or None when the shape is wrong.
+
+    An unidentifiable entry cannot establish which cached prices should be removed.
+    """
+    if not isinstance(payload, dict):
+        return None
+    entries = payload.get(list_key, [])
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict)
+        or not isinstance(entry.get(id_key), str)
+        or not entry[id_key].strip()
+        for entry in entries
+    ):
+        return None
+    return entries
 
 
 def fetch_endpoint_rates(
     workspace: str, token: str, model_services: list[str], timeout: float = 30
 ) -> tuple[list[dict], str | None]:
-    """Batch-fetch per-token rates for model services, MPS models, and ``system.ai`` services.
+    """Batch-fetch per-token rates for model services, MPS sources, and ``system.ai`` services.
 
-    Tries ``queryEndpointRates`` first with every requested name; while its server-side flag is
-    off it answers 404/NOT_FOUND, and the read falls back to the ``batchGet`` GET, which accepts
-    only ``system.ai`` names (others are dropped there, as before). Returns ``(rates, reason)``
-    with each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
+    Tries the ``queryEndpointRates`` POST first with every requested name; while its server-side
+    flag is off it answers 404/NOT_FOUND, and the read falls back to the ``batchGet`` GET within
+    the same time budget. The GET accepts only ``system.ai`` names, and answers empty when none
+    remain, so flag-off callers keep their pre-query behavior. Returns ``(rates, reason)`` with
+    each entry carrying ``model_service`` — set from the queried ``model_source`` on the new
     endpoint — so callers key prices by one field regardless of which endpoint answered. Models
     the caller can't see are absent rather than errors. ``reason`` is non-None on failure so
     callers omit the estimate, not fail.
     """
     names = sorted({name for name in model_services if name.strip()})
     if not names:
-        return [], "no system.ai model services to price"
+        return [], "no model services to price"
     origin = workspace_origin(workspace)
+    url = f"{origin}{_ENDPOINT_RATES_QUERY_API_PATH}"
+    deadline = time.monotonic() + timeout
     rates: list[dict] = []
     for start in range(0, len(names), _ENDPOINT_RATES_QUERY_MAX_SOURCES):
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
-        url = f"{origin}{_ENDPOINT_RATES_QUERY_API_PATH}"
         payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=timeout)
         if reason is not None:
             # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
-            if "HTTP 404" in reason or "NOT_FOUND" in reason:
-                return _fetch_hosted_endpoint_rates(origin, token, names, timeout=timeout)
-            return [], reason
-        if not isinstance(payload, dict):
-            return [], "endpoint-rates returned an unexpected response shape"
-        entries = payload.get("endpoint_rates", [])
-        # An unidentifiable entry cannot establish which cached prices should be removed.
-        if not isinstance(entries, list) or any(
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("model_source"), str)
-            or not entry["model_source"].strip()
-            for entry in entries
-        ):
-            return [], "endpoint-rates returned an unexpected response shape"
+            if not _is_not_found_reason(reason):
+                return [], reason
+            # The fallback shares the one time budget; a slow flag-off answer leaves less for it.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return [], "endpoint rates lookup timed out"
+            return _fetch_hosted_endpoint_rates(origin, token, names, timeout=remaining)
+        entries = _identified_rate_entries(payload, "endpoint_rates", "model_source")
+        if entries is None:
+            return [], _ENDPOINT_RATES_SHAPE_REASON
         rates.extend({**entry, "model_service": entry["model_source"]} for entry in entries)
     return rates, None
 
@@ -3424,7 +3437,7 @@ def _fetch_hosted_endpoint_rates(
     origin: str, token: str, names: list[str], *, timeout: float
 ) -> tuple[list[dict], str | None]:
     """Fetch rates through the legacy ``batchGet`` GET, which accepts only ``system.ai`` names."""
-    hosted = sorted({name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)})
+    hosted = [name for name in names if name.startswith(_SYSTEM_AI_MODEL_PREFIX)]
     if not hosted:
         # The legacy GET cannot price the remaining names; that is an empty result, not a
         # failure, so callers keep treating a flag-off fallback as answered.
@@ -3434,16 +3447,9 @@ def _fetch_hosted_endpoint_rates(
     payload, reason = _http_get_json(url, token, timeout=timeout)
     if reason is not None:
         return [], reason
-    if not isinstance(payload, dict):
-        return [], "endpoint-rates returned an unexpected response shape"
-    rates = payload.get("model_service_rates", [])
-    if not isinstance(rates, list) or any(
-        not isinstance(rate, dict)
-        or not isinstance(rate.get("model_service"), str)
-        or not rate["model_service"].strip()
-        for rate in rates
-    ):
-        return [], "endpoint-rates returned an unexpected response shape"
+    rates = _identified_rate_entries(payload, "model_service_rates", "model_service")
+    if rates is None:
+        return [], _ENDPOINT_RATES_SHAPE_REASON
     return rates, None
 
 
@@ -4163,7 +4169,9 @@ _RELAY_BACKED_MODEL_SERVICES_CACHE: dict[tuple[str, str, str], bool] = {}
 _RELAY_LOOKUP_FAILED_AT: dict[tuple[str, str, str], float] = {}
 
 
-def _custom_model_parts(model: str) -> list[str]:
+def custom_model_parts(model: str) -> list[str]:
+    """The UC parts of a model source: three name a model service, four an MPS source whose
+    model part may itself contain dots (``catalog.schema.mps.us.anthropic.claude-opus-5-5``)."""
     if not isinstance(model, str):
         return []
     parts = model.removesuffix("[1m]").split(".", 3)
@@ -4175,12 +4183,12 @@ def _custom_model_parts(model: str) -> list[str]:
 def custom_model_services(models: list[str]) -> list[str]:
     """The entries of ``models`` that name a customer model service (``catalog.schema.name``,
     not ``system.*``). Preserve context suffixes used by the caller."""
-    return [model for model in models if len(_custom_model_parts(model)) == 3]
+    return [model for model in models if len(custom_model_parts(model)) == 3]
 
 
 def subscription_relay_candidates(models: list[str]) -> list[str]:
     """Custom model services and provider-qualified targets that may need Claude OAuth."""
-    return [model for model in models if _custom_model_parts(model)]
+    return [model for model in models if custom_model_parts(model)]
 
 
 def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayLookup:
@@ -4194,7 +4202,7 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     credential, so it doesn't count. Confirmed answers are cached for the process; after a failed
     lookup the answer stays UNKNOWN, without a refetch, for ``_RELAY_LOOKUP_RETRY_AFTER_S``.
     """
-    parts = _custom_model_parts(model)
+    parts = custom_model_parts(model)
     if not parts:
         return RelayLookup.NOT_RELAYED
     name = ".".join(parts)
@@ -4237,7 +4245,7 @@ def codex_model_service_relay_lookup(
     workspace: str, token: str, model: str, *, use_cache: bool
 ) -> RelayLookup:
     """Check primary and fallback destinations for a ChatGPT subscription relay."""
-    parts = _custom_model_parts(model)
+    parts = custom_model_parts(model)
     if not parts:
         return RelayLookup.NOT_RELAYED
     name = ".".join(parts)
@@ -4259,7 +4267,7 @@ def codex_model_service_relay_lookup(
 def _fetch_model_service_relay_lookup(
     name: str, workspace: str, token: str, provider_type: str, include_fallbacks: bool
 ) -> RelayLookup:
-    parts = _custom_model_parts(name)
+    parts = custom_model_parts(name)
     if len(parts) == 3:
         service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
         if service is None:

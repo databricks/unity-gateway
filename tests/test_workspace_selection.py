@@ -647,7 +647,7 @@ class TestEndpointRatesTransport:
             ) == [[], None]
             assert self.fetch(transport, tmp_path / "home", []) == [
                 [],
-                "no system.ai model services to price",
+                "no model services to price",
             ]
         assert transport.requests == []
         assert len(transport.post_requests) == 1
@@ -696,14 +696,9 @@ class TestEndpointRatesTransport:
             ],
         ],
     )
-    def test_response_shapes(self, monkeypatch, payload, expected):
+    def test_response_shapes(self, monkeypatch, query_rates_flag_off, payload, expected):
         # The TLS cases above cover transport; this matrix exercises the real response parser.
         # The query endpoint answers 404 so the batchGet parser is under test.
-        monkeypatch.setattr(
-            db_mod,
-            "_http_post_json",
-            lambda *_args, **_kwargs: (None, "HTTP 404 Not Found: ENDPOINT_NOT_FOUND"),
-        )
         monkeypatch.setattr(db_mod, "_http_get_json", lambda *_args, **_kwargs: (payload, None))
         assert (
             list(db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, ["system.ai.example"]))
@@ -725,23 +720,7 @@ class TestEndpointRatesTransport:
                 {"endpoint_rates": "invalid"},
                 [[], "endpoint-rates returned an unexpected response shape"],
             ),
-            (
-                {"endpoint_rates": [None, "invalid", [], {"model_source": "custom.example"}]},
-                [[], "endpoint-rates returned an unexpected response shape"],
-            ),
-            *[
-                (
-                    {"endpoint_rates": [entry]},
-                    [[], "endpoint-rates returned an unexpected response shape"],
-                )
-                for entry in [
-                    "x",
-                    {},
-                    {"model_source": None},
-                    {"model_source": ""},
-                    {"model_source": " "},
-                ]
-            ],
+            # The GET matrix covers the per-entry shapes; both paths share one validator.
             (
                 {"endpoint_rates": [{"model_source": "custom.example"}]},
                 [[{"model_source": "custom.example", "model_service": "custom.example"}], None],
