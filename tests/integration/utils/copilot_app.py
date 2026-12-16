@@ -250,10 +250,32 @@ class AppDesktop:
         for pid in home_processes(self.home):
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
+        self._unmount_runtime()
         if log := getattr(self, "log", None):
             log.close()
             text = self.session.redact(self.log_path.read_text(errors="replace"))
             self.session.record("copilot-app-log.json", {"log": text[-20000:]})
+
+    def _unmount_runtime(self) -> None:
+        # The app's document portal mounts a FUSE filesystem in the runtime directory. Its daemon
+        # is killed above, and the dead mount would break removing the case directory.
+        fusermount = shutil.which("fusermount3") or shutil.which("fusermount")
+        if not fusermount:
+            return
+        roots = {str(self.runtime), str(self.runtime.resolve())}
+        try:
+            mounts = Path("/proc/self/mounts").read_text().splitlines()
+        except OSError:
+            return
+        for line in mounts:
+            point = line.split()[1].encode().decode("unicode_escape")
+            if any(point == root or point.startswith(root + "/") for root in roots):
+                subprocess.run(
+                    [fusermount, "-u", "-z", point],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30,
+                )
 
     # The app
 
@@ -512,17 +534,27 @@ def row_label(row: dict) -> str:
     return head if comma and head.endswith(APP_LABEL_SUFFIX) else row["name"]
 
 
-def open_model_rows(desktop: AppDesktop, rows: str = r"\(Databricks\)(, [^,]+)?$") -> list[dict]:
-    """Open the composer's Model submenu and return its rows once one matches ``rows``.
+def open_model_rows(
+    desktop: AppDesktop, rows: str = r"\(Databricks\)(, [^,]+)?$", *, empty: bool = False
+) -> list[dict]:
+    """Open the composer's Model submenu and return its rows once one matches ``rows``, or no
+    rows when ``empty`` and the submenu says it has no models.
 
     A press right after a pick can land while the last menu is still closing, so the menu is
     opened again then."""
+
+    def listed():
+        found = desktop.find("radio menu item", rows)
+        if found or not empty:
+            return found
+        return desktop.find("menu item", r"^No models available$")
+
     for _ in range(4):
         desktop.press("combo box", r"model and reasoning$", showing=True)
         if not desktop.poll("menu item", r"^Model, ", 3):
             continue
         desktop.press("menu item", r"^Model, ")
-        if desktop.poll("radio menu item", rows, 5):
+        if _wait_until(listed, 5):
             return desktop.find("radio menu item", r".")
     desktop.fail("The model picker never listed its Model submenu")
     raise AssertionError  # unreachable
@@ -553,25 +585,30 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
         desktop.fail(f"The composer never showed {model!r} as its model")
 
 
-def send(desktop: AppDesktop, prompt: str, timeout: float = 180) -> str:
-    """Type ``prompt`` into the composer, send it with Return, and return the reply's heading."""
+def send(desktop: AppDesktop, prompt: str, expect: str, timeout: float = 180) -> str:
+    """Type ``prompt`` into the composer, send it with Return, and return the turn's reply headings
+    once one shows ``expect``, or the headings it showed by ``timeout``.
+
+    The model can say something before a tool call, such as renaming the chat, and answer after."""
     before = len(desktop.find("heading", r"^Copilot said: "))
     desktop.focus("entry", r"^Message$", showing=True)
     desktop.type_text(prompt)
     desktop.key("Return")
-    replies = _wait_until(
-        lambda: (
-            (found := desktop.find("heading", r"^Copilot said: ")) and len(found) > before and found
-        ),
-        timeout,
-    )
+    replies: list[str] = []
+
+    def answered():
+        replies[:] = [row["name"] for row in desktop.find("heading", r"^Copilot said: ")[before:]]
+        return any(expect in reply for reply in replies)
+
+    _wait_until(answered, timeout)
     if not replies:
         desktop.fail(f"The app showed no reply within {timeout}s")
-    return replies[-1]["name"]
+    return "\n".join(replies)
 
 
-def saved_turn(session, prompt: str, timeout: float = 60) -> dict:
-    """The app's saved session events for the turn that answered ``prompt``, once it finished."""
+def saved_turn(session, prompt: str, expect: str, timeout: float = 60) -> dict:
+    """The app's saved session events for the turn that answered ``prompt``, once it finished with
+    ``expect`` in its text."""
 
     def turn_in(records):
         turn = None
@@ -599,12 +636,12 @@ def saved_turn(session, prompt: str, timeout: float = 60) -> dict:
     def finished():
         for records in agent_sessions(session, "copilot").values():
             turn = turn_in(records)
-            if turn and turn["done"]:
+            if turn and turn["done"] and expect in turn["text"]:
                 return turn
         return None
 
     turn = _wait_until(finished, timeout)
-    assert turn, f"The app's session events never finished the turn for {prompt!r}"
+    assert turn, f"The app's session events never finished the turn for {prompt!r} with {expect!r}"
     session.record(f"copilot-app-turn-{len(prompt)}-{prompt[-8:]}.json", turn)
     return turn
 
