@@ -377,9 +377,12 @@ def test_external_custom_service_prices_from_its_own_discounted_rate(events, mon
     assert events.display()["savings"] == {"saved": True, "amount": "$7.94", "percent": "72%"}
 
 
+@pytest.mark.parametrize(
+    "mps",
+    ["catalog.models.provider.gpt-9", "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5"],
+)
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
-def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch):
-    mps = "catalog.models.provider.gpt-9"
+def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch, mps):
     lookups = []
 
     def get_json(url, _token, **_kwargs):
@@ -393,7 +396,8 @@ def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch):
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     monkeypatch.setattr(databricks, "_http_post_json", post_json)
     v2._refresh_savings_prices(WORKSPACE, "existing-token", [mps], events.prices)
-    # An MPS source has no model-service metadata to resolve; only the query prices it.
+    # An MPS source — the model part may contain dots — has no model-service metadata to
+    # resolve; only the query prices it.
     assert lookups == []
     events.spawn(model=mps)
     events.child_turn()

@@ -519,6 +519,17 @@ _MAIN_MODEL_ENV_KEYS = (
 )
 
 
+def _model_source_parts(name: str) -> list[str] | None:
+    """The UC parts of a savings model name, or None when it isn't a model source.
+
+    Three parts name a UC model service; four name a Model Provider Service source, whose model
+    part may itself contain dots (`catalog.schema.mps.us.anthropic.claude-opus-5-5`), so the
+    split stops after three components.
+    """
+    parts = name.split(".", 3)
+    return parts if len(parts) in (3, 4) and all(parts) else None
+
+
 def _savings_model_service(model: str) -> str | None:
     """Resolve native model aliases to endpoint-rate service names."""
     name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
@@ -528,8 +539,7 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + name.removeprefix("databricks-")
     if name.startswith("system.ai."):
         return name
-    # Three parts name a UC model service; four name a Model Provider Service source.
-    return name if len(name.split(".")) in (3, 4) else None
+    return name if _model_source_parts(name) is not None else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
@@ -565,9 +575,10 @@ def _savings_billing_models(
     unavailable = set(custom)
     deadline = time.monotonic() + timeout
     for name in custom:
-        if len(name.split(".")) == 4:
-            # A Model Provider Service source has no model-service metadata to resolve to
-            # a hosted billing model; the rates query prices it from its own rate.
+        if (parts := _model_source_parts(name)) is not None and len(parts) == 4:
+            # A Model Provider Service source (its model part may contain dots) has no
+            # model-service metadata to resolve to a hosted billing model; the rates query
+            # prices it from its own rate.
             unavailable.remove(name)
             continue
         remaining = deadline - time.monotonic()
