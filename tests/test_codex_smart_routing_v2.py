@@ -2053,9 +2053,10 @@ def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypa
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     source = tmp_path / "catalog.json"
-    original = json.dumps({"models": [{"slug": "configured-model"}]})
+    original = json.dumps(
+        {"models": [{"slug": "configured-model", "multi_agent_tools_in_code_mode": False}]}
+    )
     source.write_text(original)
-    (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(source))}\n")
     received = []
 
     def hand_off(argv):
