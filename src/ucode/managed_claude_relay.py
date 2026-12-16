@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
-from ucode import config_io
+from ucode import background_service, config_io
 from ucode.constants import CLAUDE_RELAY_FIXED_PORT, CLAUDE_RELAY_PATH
 from ucode.custom_oauth import state_cli_profile
 from ucode.os_compatibility import subprocess_cross_os
@@ -93,6 +93,8 @@ def session(
     state: dict, *, directory: Path | None = None, port: int | None = None
 ) -> Iterator[None]:
     port = CLAUDE_RELAY_FIXED_PORT if port is None else port
+    if port == CLAUDE_RELAY_FIXED_PORT:
+        background_service.check_legacy_claude_port_conflict()
     directory = directory if directory is not None else config_io.APP_DIR
     metadata = directory / "managed-claude-relay.json"
     lock = directory / "managed-claude-relay.lock"

@@ -579,13 +579,33 @@ def _configured_port() -> int | None:
         return None
     if not value.isdigit() or not 1024 <= int(value) <= 65535:
         raise RuntimeError(f"{PORT_ENV} must be a port from 1024 to 65535, not {value!r}.")
-    return int(value)
+    return _check_requested_port(int(value))
+
+
+def _check_requested_port(candidate: int) -> int:
+    if candidate == CLAUDE_RELAY_FIXED_PORT:
+        raise RuntimeError(
+            f"Port {candidate} is reserved for the managed Claude relay. Choose a different "
+            f"background-service port or unset {PORT_ENV} and {_RENAMED_PORT_ENV}."
+        )
+    return candidate
+
+
+def check_legacy_claude_port_conflict() -> None:
+    config = _load()
+    if config.get("port") == CLAUDE_RELAY_FIXED_PORT and config.get("listeners"):
+        raise RuntimeError(
+            f"Previously configured background-service clients still use port {CLAUDE_RELAY_FIXED_PORT}, "
+            "now reserved for the managed Claude relay. Close those clients and run `ug revert` "
+            "to remove their saved URLs, then rerun `ug configure` with a different "
+            f"background-service port or with {PORT_ENV} and {_RENAMED_PORT_ENV} unset."
+        )
 
 
 def _choose_port(saved: int | None) -> int:
     if (configured := _configured_port()) is not None:
         return configured
-    if saved is not None:
+    if saved is not None and saved != CLAUDE_RELAY_FIXED_PORT:
         return saved
     taken = _services_ports()
     taken.add(CLAUDE_RELAY_FIXED_PORT)  # MDM reserves this port even between Claude sessions.
@@ -633,6 +653,7 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     """Register ``entry`` (replacing a listener of the same name, and the listeners named in
     ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
     port. Raises RuntimeError when the service can't be set up."""
+    check_legacy_claude_port_conflict()
     migrate_renamed()
     config = _load()
     current = {
@@ -701,6 +722,7 @@ def _saved_env() -> dict[str, str] | None:
 
 def move_to(chosen: int) -> None:
     """Serve every listener on ``chosen`` from now on, e.g. back on the port a URL still names."""
+    _check_requested_port(chosen)
     migrate_renamed()
     config = _load()
     if not config.get("listeners") or config.get("port") == chosen:

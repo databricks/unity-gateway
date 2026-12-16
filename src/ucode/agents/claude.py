@@ -757,22 +757,22 @@ def _managed_relayed_conflicts(
 def _fixed_relay_conflicts(
     path: Path, existing: dict, conflicts: list[str], expected_headers: str | None
 ) -> list[str]:
-    env = existing.get("env")
-    if (
+    env = existing.get("env") or {}
+    trusted_endpoint = (
         isinstance(env, dict)
         and env.get("ANTHROPIC_BASE_URL") == CLAUDE_RELAY_BASE_URL
         and machine_managed_file_is_trusted(path)
-    ):
+    )
+    if trusted_endpoint:
         conflicts = [key for key in conflicts if key != "env.ANTHROPIC_BASE_URL"]
-        if "env.ANTHROPIC_CUSTOM_HEADERS" in conflicts:
-            headers = _required_custom_headers(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
-            if (
-                headers is None
-                or headers != _required_custom_headers(expected_headers)
-                or CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(headers)
-            ):
-                return conflicts
+    if "env.ANTHROPIC_CUSTOM_HEADERS" in conflicts:
+        headers = _required_custom_headers(env.get(ANTHROPIC_CUSTOM_HEADERS_ENV_KEY))
+        if headers is None or CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES.intersection(headers):
+            return conflicts
+        if trusted_endpoint and headers == _required_custom_headers(expected_headers):
             conflicts.remove("env.ANTHROPIC_CUSTOM_HEADERS")
+        elif not (machine_wide_only() or _explicit_configure):
+            return conflicts
     if not conflicts:
         return []
     last_applied = managed_file_snapshots("claude", _parse_managed_settings).last_applied_by_ug
@@ -835,6 +835,36 @@ def _web_search_mcp_entry(
     }
 
 
+def _claude_request_headers(
+    workspace: str,
+    *,
+    provider: str | None = None,
+    parent_schema: str | None = None,
+    managed_http_headers: dict[str, str] | None = None,
+) -> str:
+    # ANTHROPIC_CUSTOM_HEADERS is parsed as `key: value` pairs separated by
+    # newlines (Anthropic SDK convention). Setting User-Agent here overrides
+    # the SDK's default UA on outbound requests so the gateway can attribute
+    # traffic to ucode.
+    user_agent = ucode_user_agent(ug_version(), f"claude/{agent_version('claude')}")
+    header_lines = [
+        "x-databricks-use-coding-agent-mode: true",
+        f"User-Agent: {user_agent}",
+    ]
+    if provider:
+        header_lines.append(f"{MODEL_PROVIDER_SERVICE_HEADER}: {provider}")
+    elif parent_schema:
+        header_lines.append(f"{MODEL_SERVICE_PARENT_SCHEMA_HEADER}: {parent_schema}")
+    request_tags = request_tags_header_value()
+    if request_tags:
+        header_lines.append(f"{AI_GATEWAY_REQUEST_TAGS_HEADER}: {request_tags}")
+    return "\n".join(
+        _with_workspace_selector(
+            _apply_managed_header_lines(header_lines, managed_http_headers), workspace
+        )
+    )
+
+
 def render_overlay(
     workspace: str,
     model: str | None,
@@ -881,32 +911,14 @@ def render_overlay(
         base_url = relayed_base_url
     else:
         base_url = build_tool_base_url("claude", workspace)
-    # ANTHROPIC_CUSTOM_HEADERS is parsed as `key: value` pairs separated by
-    # newlines (Anthropic SDK convention). Setting User-Agent here overrides
-    # the SDK's default UA on outbound requests so the gateway can attribute
-    # traffic to ucode.
-    user_agent = ucode_user_agent(ug_version(), f"claude/{agent_version('claude')}")
-    header_lines = [
-        "x-databricks-use-coding-agent-mode: true",
-        f"User-Agent: {user_agent}",
-    ]
-    if provider:
-        header_lines.append(f"{MODEL_PROVIDER_SERVICE_HEADER}: {provider}")
-    elif parent_schema:
-        header_lines.append(f"{MODEL_SERVICE_PARENT_SCHEMA_HEADER}: {parent_schema}")
-    request_tags = request_tags_header_value()
-    if request_tags:
-        header_lines.append(f"{AI_GATEWAY_REQUEST_TAGS_HEADER}: {request_tags}")
-    # Relayed: the X-Databricks-AI-Gateway-Token swap header is added per request
-    # by the refresh proxy, not here — a static value would go stale mid-session.
-    custom_headers = "\n".join(
-        _with_workspace_selector(
-            _apply_managed_header_lines(header_lines, managed_http_headers), workspace
-        )
-    )
     env: dict[str, str] = {
         "ANTHROPIC_BASE_URL": base_url,
-        "ANTHROPIC_CUSTOM_HEADERS": custom_headers,
+        "ANTHROPIC_CUSTOM_HEADERS": _claude_request_headers(
+            workspace,
+            provider=provider,
+            parent_schema=parent_schema,
+            managed_http_headers=managed_http_headers,
+        ),
         "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "900000",
         # 1h prompt caching needs the extended-cache-ttl beta header, which
         # Claude Code only sends when experimental betas are enabled — so we must
@@ -1939,7 +1951,7 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
                 "Claude subscription. Other models use Databricks authentication."
             )
         return False
-    conflicts = _relay_blocking_managed_settings()
+    conflicts = _relay_blocking_managed_settings(state)
     if conflicts:
         if configuring:
             print_note(
@@ -1989,7 +2001,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
     return relay_backed
 
 
-def _relay_blocking_managed_settings() -> list[str]:
+def _relay_blocking_managed_settings(state: dict) -> list[str]:
     """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
     if managed_settings_skipped():
         return []
@@ -1997,7 +2009,12 @@ def _relay_blocking_managed_settings() -> list[str]:
     if path is None:
         return []
     try:
-        return _managed_relayed_conflicts(path)
+        if not _fixed_relay_required():
+            return _managed_relayed_conflicts(path)
+        expected = _claude_request_headers(
+            state["workspace"], managed_http_headers=state.get("claude_http_headers")
+        )
+        return _managed_relayed_conflicts(path, fixed_relay=True, expected_headers=expected)
     except RuntimeError:  # unreadable; the relayed write reports it with repair steps
         return []
 

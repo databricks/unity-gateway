@@ -11,6 +11,11 @@ component wrapper processes; upstream responses and Databricks credentials are
 synthetic. This does not establish live interactive Claude or native macOS/Windows
 validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
 
+Component tests in `test_agent_claude.py` cover changing a UG-written provider on
+`--global` reconfigure, preserving admin headers, rejecting credential headers and
+selecting subscription auth for static models under matching machine policy.
+`test_background_service.py` covers saved and explicit port conflicts, including
+reconfiguration when existing clients still use the reserved port.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also

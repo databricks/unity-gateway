@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import multiprocessing
 import os
@@ -837,7 +838,7 @@ class TestStaticModelsNeedSubscriptionRelay:
 
     @pytest.fixture(autouse=True)
     def _no_managed_settings(self, monkeypatch):
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: [])
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda _state: [])
 
     def _relay_backed(
         self, monkeypatch, *, signed_in: bool = True, unknown: frozenset[str] = frozenset()
@@ -903,7 +904,9 @@ class TestStaticModelsNeedSubscriptionRelay:
         # ug's own managed apiKeyHelper (or an enterprise one) would make the relayed write fail,
         # so the user stays on gateway auth with the way out named.
         self._relay_backed(monkeypatch)
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: ["apiKeyHelper"])
+        monkeypatch.setattr(
+            claude, "_relay_blocking_managed_settings", lambda _state: ["apiKeyHelper"]
+        )
         assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
         out = capsys.readouterr().out
         assert "apiKeyHelper" in out
@@ -999,19 +1002,47 @@ class TestStaticModelsNeedSubscriptionRelay:
 
 
 class TestRelayBlockingManagedSettings:
+    @pytest.mark.parametrize("provider", [None, "catalog.schema.foreign"])
+    def test_static_model_uses_the_matching_managed_relay(self, monkeypatch, tmp_path, provider):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda p: p == path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        state = {
+            "workspace": WS,
+            "claude_static_models": ["main.default.relayed"],
+            "claude_http_headers": {"X-Team": "engineering"},
+        }
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "fixture")
+        monkeypatch.setattr(
+            claude, "model_service_relay_lookup", lambda *_args: RelayLookup.RELAYED
+        )
+        settings, _ = claude.render_overlay(
+            WS,
+            None,
+            provider=provider,
+            relayed=True,
+            relayed_base_url=claude.CLAUDE_RELAY_BASE_URL,
+            managed_http_headers=state["claude_http_headers"],
+        )
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+        assert claude.static_models_need_subscription_relay(state) is (provider is None)
+
     def test_skipped_or_missing_managed_settings_dont_block(self, monkeypatch):
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
 
     def test_reports_auth_keys_that_override_the_relay(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug helper"}), encoding="utf-8")
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        assert claude._relay_blocking_managed_settings() == ["apiKeyHelper"]
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == ["apiKeyHelper"]
 
 
 class TestRenderOverlayOtelTracing:
@@ -1817,6 +1848,46 @@ class TestWriteToolConfigManagedSettings:
         assert written["env"]["ANTHROPIC_BASE_URL"] == (
             f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
         )
+
+    @pytest.mark.parametrize(
+        ("saved_extra", "admin_extra", "conflict"),
+        [
+            ("", "", False),
+            ("", "\nX-Admin: keep", True),
+            ("\nAuthorization: fixture", "", True),
+            ("\nmalformed", "", True),
+        ],
+    )
+    def test_global_reconfigure_replaces_only_ug_owned_relay_headers(
+        self, monkeypatch, saved_extra, admin_extra, conflict
+    ):
+        writes: list = []
+        existing = {str(FAKE_MANAGED_PATH): {}}
+        self._patch(monkeypatch, [], writes, existing)
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda p: p == FAKE_MANAGED_PATH
+        )
+        managed_files.set_machine_wide_only(True)
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, None, provider="catalog.schema.old", relayed=True)
+        previous = json.loads(writes.pop()[1])
+        previous["env"]["ANTHROPIC_CUSTOM_HEADERS"] += saved_extra
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_args: managed_files.ManagedFileSnapshots(None, previous),
+        )
+        current = copy.deepcopy(previous)
+        current["env"]["ANTHROPIC_CUSTOM_HEADERS"] += admin_extra
+        existing[str(FAKE_MANAGED_PATH)] = current
+        if conflict:
+            with pytest.raises(RuntimeError, match="env.ANTHROPIC_CUSTOM_HEADERS"):
+                claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+            assert not writes
+            return
+        claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+        headers = json.loads(writes.pop()[1])["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: catalog.schema.new" in headers.splitlines()
 
     def test_global_relay_preserves_foreign_auth_conflict(self, monkeypatch):
         private_writes: list = []

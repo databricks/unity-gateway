@@ -34,6 +34,11 @@ credentials and tags, and the helper refreshes the developer's Databricks token.
 helper ownership before joining and refuses unrelated port owners without sending credentials.
 Close existing sessions before switching workspace, profile or provider.
 
+Port `24863` is reserved for Claude. If an older UG background service has clients
+registered on that port, close those clients and run `ug revert` as the affected user.
+Unset `UG_BACKGROUND_SERVICE_PORT` and its older name `UG_LOGIN_SERVICE_PORT`, or choose
+a different port, then rerun `ug configure` to write the new client URLs.
+
 ## 2. Choose your platform
 
 | Platform | Provisioning script | Uninstall script | Deployment instructions |
