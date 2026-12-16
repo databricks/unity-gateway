@@ -4148,6 +4148,11 @@ def claude_router_hook_cmd(
         record_session_start(payload)
         return
     if event == "record-subagent":
+        from ucode.smart_routing import orchestrator
+
+        # The child's <agent-message> hand-back names this agent_id; recording it here lets
+        # the prompt hooks treat that hand-back as the current turn, not a new request.
+        orchestrator.note_subagent_start(payload, agent=AGENT_CLAUDE)
         record = record_subagent_start(payload)
         matched = record.get("matches_router_decision")
         if matched is True and smart_routing_config.subagent_model_visible(environment):

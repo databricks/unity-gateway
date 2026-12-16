@@ -50,6 +50,58 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     assert task.read_text() == untracked
 
 
+def test_subagent_hand_back_continues_the_turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "original request"}
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
+    hand_back = (
+        '<agent-message from="a16b921d8775a3651">\n[Subagent hand-back] The text below is the '
+        "final report of a subagent.\n  Implemented the glue.\n</agent-message>"
+    )
+    # Only a started subagent's agent_id makes its hand-back a continuation.
+    assert not orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "a16b921d8775a3651"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._remember_user_task({**payload, "prompt": hand_back}, agent=AGENT_CLAUDE)
+
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text() == "original request"
+    assert orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+    # An unclosed envelope or one naming another agent is the user's own text.
+    for typed in (hand_back.removesuffix("</agent-message>"), hand_back.replace("a16b9", "ffff9")):
+        assert not orchestrator.synthetic_prompt({**payload, "prompt": typed})
+    orchestrator._remember_user_task({**payload, "prompt": typed}, agent=AGENT_CLAUDE)
+    assert task.read_text() == typed
+
+
+def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):
+    from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
+
+    monkeypatch.delenv(FIRST_PROMPT_SOCKET_ENV, raising=False)
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+
+    def no_route(**_kwargs):
+        raise AssertionError("a subagent hand-back must not start a prompt route")
+
+    monkeypatch.setattr(orchestrator, "effective_environment", no_route)
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "agent-1"}, agent=AGENT_CLAUDE
+    )
+    hand_back = '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>'
+
+    assert (
+        orchestrator.routed_prompt_output(
+            {"session_id": "s1", "prompt": hand_back}, agent=AGENT_CLAUDE, launch={"host": "h"}
+        )
+        is None
+    )
+
+
 def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
