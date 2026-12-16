@@ -3371,7 +3371,7 @@ def fetch_external_model_prices(workspace: str, token: str) -> tuple[list[dict],
 # and prices custom UC model services and Model Provider Service models too, so it is preferred;
 # `batchGet` takes only `system.ai` names as repeated `databricks_hosted_model_services` query
 # parameters and stays as the fallback while the query endpoint's server flag is still off.
-_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
+_LEGACY_ENDPOINT_RATES_API_PATH = "/api/ai-gateway/v2/endpoint-rates:batchGet"
 _ENDPOINT_RATES_QUERY_API_PATH = "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
 # The query endpoint accepts at most this many `model_sources` per request.
 _ENDPOINT_RATES_QUERY_MAX_SOURCES = 200
@@ -3428,7 +3428,7 @@ def _fetch_hosted_endpoint_rates(
     if not hosted:
         return [], "no system.ai model services to price"
     query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
-    url = f"{origin}{_ENDPOINT_RATES_API_PATH}?{query}"
+    url = f"{origin}{_LEGACY_ENDPOINT_RATES_API_PATH}?{query}"
     payload, reason = _http_get_json(url, token, timeout=timeout)
     if reason is not None:
         return [], reason
