@@ -4193,7 +4193,7 @@ def _first_run_workspace(
         workspace,
         profile=profile,
         tools=[tool],
-        **({"skip_model_discovery": True} if skip_model_discovery else {}),
+        skip_model_discovery=skip_model_discovery,
         **configure_kwargs,
     )
 
@@ -5035,12 +5035,10 @@ def _launch_tool(
         config_catalog = (
             codex_agent.configured_external_catalog(ctx.args)
             if tool == AGENT_CODEX
-            and gate_managed is None
-            and not (
-                provider
-                or parent_schema
-                or get_provider_service(existing, tool)
-                or get_model_location(existing, tool)
+            and codex_agent.accepts_config_catalog(
+                gate_managed,
+                provider or get_provider_service(existing, tool),
+                parent_schema or get_model_location(existing, tool),
             )
             else None
         )
@@ -5049,7 +5047,7 @@ def _launch_tool(
         if first_codex_launch:
             # Resolve the launch source and its authentication before writing Codex settings.
             state = _first_run_workspace(
-                tool, custom_oauth, **({"skip_model_discovery": True} if config_catalog else {})
+                tool, custom_oauth, skip_model_discovery=bool(config_catalog)
             )
         else:
             if needs_auto_configure:
@@ -5137,7 +5135,7 @@ def _launch_tool(
         ):
             overriding_relay_service = selected_service
             provider = None
-        if managed is not None or provider or parent_schema:
+        if not codex_agent.accepts_config_catalog(managed, provider, parent_schema):
             config_catalog = None
             if deferred_first_codex_discovery and not state.get("codex_models"):
                 state = configure_shared_state(

@@ -2333,6 +2333,12 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
     return _is_ucode_catalog_reference(value) or _is_desktop_relay_catalog_reference(value)
 
 
+def accepts_config_catalog(
+    managed: dict | None, provider: str | None, parent_schema: str | None
+) -> bool:
+    return managed is None and not (provider or parent_schema)
+
+
 def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | None:
     try:
         args = iter(tool_args)
