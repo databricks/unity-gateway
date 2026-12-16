@@ -39,6 +39,21 @@ def _snapshot(started, process):
         return {"at": None, "elapsed_seconds": None, "process_alive": None, "exit_code": None}
 
 
+def _socket_ids(fds):
+    sockets = set()
+    partial = False
+    for fd in fds:
+        try:
+            target = os.readlink(fd)
+        except FileNotFoundError:
+            partial = True
+            continue
+        match = re.fullmatch(r"socket:\[([0-9]+)\]", target)
+        if match:
+            sockets.add(match.group(1))
+    return sockets, partial
+
+
 def _linux_timeout_state(pid):
     """Return aggregate process and TCP state, never addresses or process arguments."""
     if sys.platform != "linux":
@@ -46,24 +61,32 @@ def _linux_timeout_state(pid):
     try:
         processes = [pid]
         sockets = set()
+        partial = False
         for current in processes:
             root = Path("/proc") / str(current)
-            threads = list(islice((root / "task").iterdir(), 33))
-            fds = list(islice((root / "fd").iterdir(), 257))
+            try:
+                threads = list(islice((root / "task").iterdir(), 33))
+                fds = list(islice((root / "fd").iterdir(), 257))
+            except FileNotFoundError:
+                partial = True
+                continue
             if len(threads) > 32 or len(fds) > 256:
                 return None
             for thread in threads:
-                for child in (thread / "children").read_text().split():
+                try:
+                    children = (thread / "children").read_text().split()
+                except FileNotFoundError:
+                    partial = True
+                    continue
+                for child in children:
                     child_pid = int(child)
                     if child_pid not in processes:
                         processes.append(child_pid)
                         if len(processes) > 16:
                             return None
-            for fd in fds:
-                target = os.readlink(fd)
-                match = re.fullmatch(r"socket:\[([0-9]+)\]", target)
-                if match:
-                    sockets.add(match.group(1))
+            observed_sockets, missing_fd = _socket_ids(fds)
+            sockets.update(observed_sockets)
+            partial |= missing_fd
         tcp = {"established": 0, "connecting": 0, "other": 0}
         # /proc/<pid>/net covers the parent's network namespace, not necessarily every child.
         for name in ("tcp", "tcp6"):
@@ -83,7 +106,12 @@ def _linux_timeout_state(pid):
                             else "other"
                         )
                         tcp[category] += 1
-        return {"descendants": len(processes) - 1, "sockets": len(sockets), "tcp": tcp}
+        return {
+            "descendants": len(processes) - 1,
+            "sockets": len(sockets),
+            "tcp": tcp,
+            "partial": partial,
+        }
     except Exception:
         return None
 
