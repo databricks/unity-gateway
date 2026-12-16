@@ -8530,6 +8530,32 @@ class TestTokenRefreshLock:
         assert path("https://a", "p") != path("https://a", "q")
         assert path("https://a", "p").parent == tmp_path
 
+    def test_lock_wait_is_capped_by_the_caller_budget(self, monkeypatch, tmp_path):
+        import threading
+        import time as time_mod
+
+        monkeypatch.setattr(db_mod, "APP_DIR", tmp_path)
+        monkeypatch.setattr(db_mod, "_TOKEN_REFRESH_LOCK_TIMEOUT_S", 60)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with db_mod.token_refresh_lock(WS, "profile"):
+                entered.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        entered.wait(5)
+        try:
+            started = time_mod.monotonic()
+            with db_mod.token_refresh_lock(WS, "profile", budget=0.1):
+                waited = time_mod.monotonic() - started
+        finally:
+            release.set()
+            thread.join()
+        assert waited < 5
+
     def test_unusable_lock_file_proceeds_unlocked(self, monkeypatch, tmp_path):
         blocked = tmp_path / "not-a-dir"
         blocked.write_text("")

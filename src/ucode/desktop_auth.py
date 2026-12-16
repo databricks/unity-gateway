@@ -279,7 +279,7 @@ def _fetch_token(
         command.append("--force-refresh")
     started = time.monotonic()
     try:
-        with token_refresh_lock(host, profile):
+        with token_refresh_lock(host, profile, budget=timeout):
             result = subprocess_cross_os.run(
                 command,
                 check=False,

@@ -2134,13 +2134,20 @@ def _auth_login_supports_no_browser(cli: str) -> bool:
 
 
 def _token_refresh_lock_path(host: str, profile: str | None) -> Path:
-    digest = hashlib.sha256(f"{host}\n{profile or ''}".encode()).hexdigest()[:16]
+    digest = hashlib.sha256(f"{host.rstrip('/')}\n{profile or ''}".encode()).hexdigest()[:16]
     return APP_DIR / f"token-refresh-{digest}.lock"
 
 
 @contextmanager
-def token_refresh_lock(host: str, profile: str | None) -> Iterator[None]:
+def token_refresh_lock(
+    host: str, profile: str | None, budget: float | None = None
+) -> Iterator[None]:
     # Best effort: a lock file that can't be opened or locked must not fail the token call.
+    wait = (
+        _TOKEN_REFRESH_LOCK_TIMEOUT_S
+        if budget is None
+        else min(budget, _TOKEN_REFRESH_LOCK_TIMEOUT_S)
+    )
     try:
         path = _token_refresh_lock_path(host, profile)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2150,7 +2157,7 @@ def token_refresh_lock(host: str, profile: str | None) -> Iterator[None]:
         return
     with lock_file:
         try:
-            acquire_exclusive_file_lock(lock_file, timeout=_TOKEN_REFRESH_LOCK_TIMEOUT_S)
+            acquire_exclusive_file_lock(lock_file, timeout=wait)
         except OSError:
             yield
             return
