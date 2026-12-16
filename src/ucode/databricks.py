@@ -2139,9 +2139,7 @@ def _token_refresh_lock_path(host: str, profile: str | None) -> Path:
 
 
 @contextmanager
-def token_refresh_lock(
-    host: str, profile: str | None, timeout: float = _TOKEN_REFRESH_LOCK_TIMEOUT_S
-) -> Iterator[None]:
+def token_refresh_lock(host: str, profile: str | None) -> Iterator[None]:
     # Best effort: a lock file that can't be opened or locked must not fail the token call.
     try:
         path = _token_refresh_lock_path(host, profile)
@@ -2152,7 +2150,7 @@ def token_refresh_lock(
         return
     with lock_file:
         try:
-            acquire_exclusive_file_lock(lock_file, timeout=timeout)
+            acquire_exclusive_file_lock(lock_file, timeout=_TOKEN_REFRESH_LOCK_TIMEOUT_S)
         except OSError:
             yield
             return
