@@ -1012,23 +1012,66 @@ class TestInstallToolBinary:
         assert commands == []
         assert "skip-installs skips installing OpenCode" in capsys.readouterr().out
 
-    def test_skip_installs_uses_an_installed_agent_without_updates(self, monkeypatch, capsys):
+    @staticmethod
+    def _skip_installs_installed_agent(monkeypatch, *, too_new=None, minimum_error=None):
+        """An installed agent under --skip-installs, with the version checkers stubbed."""
         commands = []
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
+        monkeypatch.setattr("ucode.agents._too_new_downgrade", lambda _: too_new)
+        monkeypatch.setattr("ucode.agents._minimum_version_error", lambda _: minimum_error)
         monkeypatch.setattr(
             "ucode.agents.subprocess.run",
             lambda args, **kwargs: commands.append(args) or subprocess.CompletedProcess(args, 0),
         )
+        for prompt in ("prompt_yes_no", "prompt_yes_no_default"):
+
+            def refuse(prompt, **_kwargs):
+                raise AssertionError("should not prompt")
+
+            monkeypatch.setattr(f"ucode.agents.{prompt}", refuse)
         monkeypatch.setattr(
-            "ucode.agents.prompt_yes_no",
-            lambda prompt: (_ for _ in ()).throw(AssertionError("should not prompt")),
+            agents_mod,
+            "_update_installed_tool_binary",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not update")),
         )
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        return commands
+
+    def test_skip_installs_uses_an_installed_agent_without_updates(self, monkeypatch, capsys):
+        commands = self._skip_installs_installed_agent(monkeypatch)
 
         assert install_tool_binary("claude") is True
 
         assert commands == []
         assert capsys.readouterr().out == ""
+
+    def test_skip_installs_warns_for_a_too_old_agent_without_updating(self, monkeypatch, capsys):
+        self._skip_installs_installed_agent(
+            monkeypatch,
+            minimum_error="ug requires Claude Code 2.1.300 or newer. "
+            "Your current version is Claude Code 2.1.290.",
+        )
+
+        assert install_tool_binary("claude") is True
+
+        # Rich wraps long warnings across lines; compare on flattened whitespace.
+        out = " ".join(capsys.readouterr().out.split())
+        assert "ug requires Claude Code 2.1.300 or newer" in out
+        assert (
+            "--skip-installs leaves Claude Code unchanged; an administrator must update it" in out
+        )
+
+    def test_skip_installs_warns_for_a_too_new_agent_without_downgrading(self, monkeypatch, capsys):
+        self._skip_installs_installed_agent(monkeypatch, too_new=("2.1.400", "2.1.331"))
+
+        assert install_tool_binary("claude") is True
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            "Claude Code 2.1.400 is newer than the latest version known to work with the "
+            "Databricks Unity Gateway (2.1.331)" in out
+        )
+        assert "--skip-installs leaves it unchanged; an administrator must update it" in out
 
     def test_skip_installs_still_writes_settings_for_a_missing_agent(self, monkeypatch, capsys):
         # --skip-installs gates installation only: the settings file lands without the binary,

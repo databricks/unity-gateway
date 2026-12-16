@@ -306,6 +306,22 @@ def install_tool_binary(
         # --skip-installs: an installed agent is used as it is (no upgrade or downgrade either),
         # and a missing one is left missing; configure continues with the settings files only.
         if shutil.which(binary) or _installed_off_path(tool):
+            # The version gates stay read-only under the flag: the agent is never modified here,
+            # so an out-of-range version warns for an administrator to fix instead.
+            downgrade = _too_new_downgrade(tool)
+            if downgrade:
+                installed, target = downgrade
+                print_warning(
+                    f"{spec['display']} {installed} is newer than the latest version known to "
+                    f"work with the Databricks Unity Gateway ({target}). --skip-installs leaves "
+                    "it unchanged; an administrator must update it."
+                )
+            version_error = _minimum_version_error(tool)
+            if version_error:
+                print_warning(
+                    f"{version_error} --skip-installs leaves {spec['display']} unchanged; "
+                    "an administrator must update it."
+                )
             return True
         print_warning(
             f"`{binary}` was not found and --skip-installs skips installing {spec['display']}; "

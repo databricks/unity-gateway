@@ -294,8 +294,9 @@ settings file it can (including the machine-wide ones) and warns, per agent, abo
 couldn't set up because the agent's CLI isn't installed — for example Codex's static model list,
 which needs the installed CLI, or Claude's plugins. Use it when provisioning installs the agents
 itself, so the settings are in place before they arrive; the first `ug configure` run after an
-agent is installed finishes those steps. Nothing changes for an installed agent, and without the
-flag `ug configure` installs a missing agent as before.
+agent is installed finishes those steps. An installed agent is never modified, and configure
+warns when its version is outside the supported range; without the flag `ug configure` installs a
+missing agent as before.
 
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave
