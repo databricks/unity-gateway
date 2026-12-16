@@ -264,7 +264,7 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "copilot-app"
     )
     _step(session, "01-install", lambda: install_pinned_app(Path(cache)))
-    session.env["RUST_LOG"] = "info"
+    session.env["RUST_LOG"] = "info,keyring_core=debug,keyring=debug,github_app_storage=debug"
     if sys.platform == "darwin":
         _step(session, "01b-launchd", lambda: _launchd_probe(session))
     with AppDesktop(session) as desktop:
