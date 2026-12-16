@@ -2049,6 +2049,38 @@ def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, t
     assert "encrypted subagent assignments" in " ".join(capsys.readouterr().out.lower().split())
 
 
+def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    source = tmp_path / "catalog.json"
+    original = json.dumps(
+        {"models": [{"slug": "configured-model", "multi_agent_tools_in_code_mode": False}]}
+    )
+    source.write_text(original)
+    received = []
+
+    def hand_off(argv):
+        path, _ = agents.args.codex_config_arg(argv, "model_catalog_json")
+        assert path
+        received.append(json.loads(Path(path).read_text()))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS},
+            ["app-server"],
+            binary="codex",
+            start_model="configured-model",
+            render_overlay=codex.render_overlay,
+            available_models=["configured-model"],
+            configured_catalog_path=source,
+        )
+
+    assert received[0]["models"][0]["multi_agent_tools_in_code_mode"] is True
+    assert source.read_text() == original
+
+
 def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_path):
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_args, **_kwargs: False)

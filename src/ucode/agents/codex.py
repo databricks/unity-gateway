@@ -24,11 +24,14 @@ from tomlkit.exceptions import ParseError
 from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    DEFAULT_CODEX_CONFIG_PATH,
     ModelVisibility,
     catalog_slugs,
     codex_config_args,
+    codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
+    custom_catalog_path,
     first_config_value,
     is_codex_app_server_launch,
     report_default_model,
@@ -544,6 +547,7 @@ def write_tool_config(
     parent_schema: str | None = None,
     relayed: bool = False,
     preserve_catalog: bool = False,
+    preserve_catalog_reference: bool = False,
 ) -> dict:
     workspace = state["workspace"]
     # Leave model selection to Codex. The gateway still receives the configured
@@ -722,7 +726,7 @@ def write_tool_config(
         ):
             for key in ("model", "model_reasoning_effort"):
                 base.pop(key, None)
-        if include_catalog:
+        if include_catalog and not preserve_catalog_reference:
             if catalog_path:
                 base["model_catalog_json"] = catalog_path
             else:
@@ -2820,9 +2824,10 @@ def launch(
         _launch_smart_routing(
             state,
             tool_args,
-            available_models=options.codex_catalog_models,
+            available_models=options.codex_catalog_models or options.codex_config_catalog_models,
             catalog_arg=options.codex_catalog_arg,
             catalog_disables_code_mode=options.codex_catalog_disables_code_mode,
+            configured_catalog_path=options.codex_config_catalog_path,
         )
         return
     if workspace and (provider or parent_schema):
@@ -2986,6 +2991,7 @@ def _launch_smart_routing(
     available_models: list[str] | None = None,
     catalog_arg: list[str] | None = None,
     catalog_disables_code_mode: bool = False,
+    configured_catalog_path: Path | None = None,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -3015,7 +3021,12 @@ def _launch_smart_routing(
         render_overlay=_render_launch_overlay,
         **({"caller_catalog_arg": catalog_arg} if catalog_arg else {}),
         **({"caller_catalog_disables_code_mode": True} if catalog_disables_code_mode else {}),
-        **({"available_models": models} if catalog_arg or launch_config is not None else {}),
+        **({"configured_catalog_path": configured_catalog_path} if configured_catalog_path else {}),
+        **(
+            {"available_models": models}
+            if available_models is not None or launch_config is not None
+            else {}
+        ),
         **({"launch_config": launch_config} if launch_config is not None else {}),
     )
 
@@ -3029,6 +3040,57 @@ class CallerCatalog:
     disables_code_mode: bool = False
 
 
+def _caller_catalog_models(path: Path) -> tuple[list[str] | None, bool]:
+    try:
+        catalog = read_json_safe(path.expanduser())
+        rows = catalog.get("models")
+        if not (
+            isinstance(rows, list)
+            and rows
+            and all(
+                isinstance(row, dict) and isinstance(row.get("slug"), str) and row["slug"].strip()
+                for row in rows
+            )
+        ):
+            return None, False
+        models = catalog_slugs(catalog, required_visibility=ModelVisibility.LIST) or catalog_slugs(
+            catalog
+        )
+        return models, any(row.get("multi_agent_tools_in_code_mode") is False for row in rows)
+    except (OSError, ValueError, RuntimeError):
+        return None, False
+
+
+def configured_catalog() -> tuple[Path, list[str]] | None:
+    try:
+        user_config = user_mcp_config_path().resolve()
+        for directory in (Path.cwd(), *Path.cwd().parents):
+            project_config = directory / ".codex" / "config.toml"
+            if project_config.resolve() != user_config and "model_catalog_json" in read_toml_safe(
+                project_config
+            ):
+                return None
+        path = custom_catalog_path()
+        if path is None:
+            return None
+        if not path.is_absolute():
+            for config in codex_config_precedence_paths(
+                codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH
+            ):
+                value = read_toml_safe(config).get("model_catalog_json")
+                if isinstance(value, str) and value.strip():
+                    path = config.parent / path
+                    break
+        profile_catalog = read_toml_safe(CODEX_CONFIG_PATH).get("model_catalog_json")
+        if isinstance(profile_catalog, str) and profile_catalog:
+            if Path(profile_catalog).expanduser().resolve() != path.resolve():
+                return None
+        models, _ = _caller_catalog_models(path)
+        return (path, models) if models else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def caller_catalog_args(tool_args: list[str], *, use_catalog: bool) -> CallerCatalog:
     catalog_path, catalog_arg = codex_config_arg(tool_args, "model_catalog_json")
     managed_path = codex_managed_config_path() if catalog_arg else None
@@ -3036,27 +3098,7 @@ def caller_catalog_args(tool_args: list[str], *, use_catalog: bool) -> CallerCat
     models = None
     disables_code_mode = False
     if catalog_path and use_catalog and not machine_catalog:
-        try:
-            catalog = read_json_safe(Path(catalog_path).expanduser())
-            rows = catalog.get("models")
-            if (
-                isinstance(rows, list)
-                and rows
-                and all(
-                    isinstance(row, dict)
-                    and isinstance(row.get("slug"), str)
-                    and row["slug"].strip()
-                    for row in rows
-                )
-            ):
-                models = catalog_slugs(
-                    catalog, required_visibility=ModelVisibility.LIST
-                ) or catalog_slugs(catalog)
-                disables_code_mode = any(
-                    row.get("multi_agent_tools_in_code_mode") is False for row in rows
-                )
-        except ValueError:
-            models = None
+        models, disables_code_mode = _caller_catalog_models(Path(catalog_path))
     if catalog_arg and not models:
         reason = (
             "another model source takes precedence"
