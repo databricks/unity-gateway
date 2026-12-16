@@ -597,6 +597,28 @@ the generator inserts connector names and bounds each description.
 See `docs/claude-desktop.md` for native validation limits and revert behavior.
 
 <details>
+<summary>Genie Code CLI</summary>
+
+Fields live in `~/.genie/config.toml` or `$GENIE_HOME/config.toml`. Genie is a user-only
+integration. Explicit `ug configure --agents genie` registers workspace MCP servers through
+`ug mcp-proxy`, and makes downloaded home skills available
+in Genie's user skills directory. Project downloads use `.agents/skills`. `--global` skips Genie.
+Genie selects its own workspace and models and may require onboarding or OAuth sign-in. UG cannot
+set or verify Genie's model workspace. MCP servers use UG's saved workspace.
+Managed MCP delivery excludes `system.ai.genie_one_mcp` for Genie only, leaving it to
+Genie's native integration. Older Genie versions without native support do not receive
+Genie One through managed setup. Reconfigure removes unchanged UG-owned duplicates.
+
+| Field | Behavior | Notes |
+|-------|----------|-------|
+| Workspace and model settings | Ignore | Genie controls its own model workspace. |
+| `GENIE_LAUNCHER` | Launch-only | Set to `ug` in the Genie process for future native attribution support. |
+| `mcp_servers` | Merge | Add and remove only UG's entries, preserving other servers and settings. |
+| `skills` directory | Merge | Copy tracked home downloads when no same-named Genie skill exists. Their existing download records include the copy so skill removal cleans it up. User-authored skills are preserved. |
+
+</details>
+
+<details>
 <summary>Codex</summary>
 
 Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`. On Windows the managed file is `C:\ProgramData\OpenAI\Codex\requirements.toml`, which omits `model` and `mcp_servers` and adds `env_http_headers` for the launch-scoped headers.

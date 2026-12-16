@@ -106,6 +106,7 @@ $script:UserStatePaths = @('.ucode') + $script:UserSidecarFiles
 $script:UserPurgeFiles = @(
   '.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
   'AppData\Local\Claude-3p', '.codex\config.toml', '.codex\skills', '.copilot\mcp-config.json',
+  '.genie\config.toml',
   '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
 )
 
