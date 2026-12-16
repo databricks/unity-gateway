@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -31,29 +32,47 @@ def _is_stable(value: str) -> bool:
 def published_versions(package: str) -> list[str]:
     """Return every published version of an npm package, in npm's ascending
     order, or an empty list if the registry can't be reached."""
+    logger = logging.getLogger(__name__)
     if not shutil.which("npm"):
+        logger.warning("Cannot query published versions: npm not found")
         return []
-    try:
-        result = subprocess_cross_os.run(
-            ["npm", "view", package, "versions", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    for attempt in range(2):
+        try:
+            result = subprocess_cross_os.run(
+                ["npm", "view", package, "versions", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            break
+        except subprocess.TimeoutExpired:
+            logger.warning("npm version lookup timed out (attempt %d of 2)", attempt + 1)
+        except OSError as exc:
+            logger.warning("npm version lookup failed to start: %s", type(exc).__name__)
+            return []
+    else:
         return []
-    if result.returncode != 0 or not result.stdout.strip():
+    if result.returncode != 0:
+        logger.warning("npm version lookup exited with status %d", result.returncode)
+        return []
+    if not result.stdout.strip():
+        logger.warning("npm version lookup returned empty output")
         return []
     try:
         versions = json.loads(result.stdout)
     except json.JSONDecodeError:
+        logger.warning("npm version lookup returned invalid JSON")
         return []
     if isinstance(versions, str):
         versions = [versions]
     if not isinstance(versions, list):
+        logger.warning("npm version lookup returned an unexpected JSON type")
         return []
-    return [v for v in versions if isinstance(v, str)]
+    strings = [v for v in versions if isinstance(v, str)]
+    if not strings:
+        logger.warning("npm version lookup returned no version strings")
+    return strings
 
 
 def latest_version_below(package: str, ceiling: tuple[int, int, int]) -> str | None:
@@ -63,6 +82,8 @@ def latest_version_below(package: str, ceiling: tuple[int, int, int]) -> str | N
     candidates = [(v, _base_version(v)) for v in published_versions(package)]
     eligible = [(v, base) for v, base in candidates if base is not None and base < ceiling]
     if not eligible:
+        if candidates:
+            logging.getLogger(__name__).warning("No published versions fall below the ceiling")
         return None
     max_base = max(base for _, base in eligible)
     at_max = [v for v, base in eligible if base == max_base]
