@@ -135,22 +135,27 @@ def installed_version() -> str | None:
         return info.get("CFBundleShortVersionString")
     if not _windows_app().is_file():
         return None
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-Item -LiteralPath $env:UG_APP).VersionInfo.ProductVersion",
-        ],
-        env={**os.environ, "UG_APP": str(_windows_app())},
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    version = result.stdout.strip()
-    return re.sub(r"(\.0)+$", "", version) if version.count(".") > 2 else version or None
+    return _windows_file_version(_windows_app())
+
+
+def _windows_file_version(path: Path) -> str | None:
+    """The executable's fixed file version, as major.minor.patch."""
+    import ctypes
+    from ctypes import wintypes
+
+    version = ctypes.WinDLL("version")
+    size = version.GetFileVersionInfoSizeW(str(path), None)
+    if not size:
+        return None
+    data = ctypes.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(str(path), 0, size, data):
+        return None
+    pointer, length = ctypes.c_void_p(), wintypes.UINT()
+    if not version.VerQueryValueW(data, "\\", ctypes.byref(pointer), ctypes.byref(length)):
+        return None
+    fixed = ctypes.cast(pointer, ctypes.POINTER(wintypes.DWORD * 13)).contents
+    most, least = fixed[2], fixed[3]
+    return f"{most >> 16}.{most & 0xFFFF}.{least >> 16}"
 
 
 def install_pinned_app(cache: Path) -> dict:
@@ -427,7 +432,7 @@ class AppDesktop:
         keychains = self.session.home / "Library/Keychains"
         keychains.mkdir(parents=True, exist_ok=True)
         (self.session.home / "Library/Preferences").mkdir(parents=True, exist_ok=True)
-        self.keychain = keychains / "login.keychain-db"
+        self.keychain = keychains / "copilot-app.keychain-db"
         self.keychain_password = secrets.token_hex(16)
         # A fresh home has neither setting, and `security` reports that as an error.
         self.previous_keychains = {
