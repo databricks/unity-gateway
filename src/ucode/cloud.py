@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from rich.panel import Panel
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
@@ -491,7 +490,7 @@ def options(
         ),
     ),
 ) -> None:
-    _experimental_warning()
+    _preview_notice()
     # A bare `ug cloud` launches the default agent, so it takes the setting too.
     launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
@@ -514,15 +513,14 @@ def options(
         _launch_default_agent(ctx)
 
 
-EXPERIMENTAL_WARNING = (
-    "EXPERIMENTAL: ug cloud (Cloud Agents preview) is a work in progress. Commands, flags and "
-    "behaviour can change or break without notice."
-)
+PREVIEW_NOTICE = "Cloud Agents is in preview; commands and behaviour may change."
 
 
-def _experimental_warning() -> None:
-    # stderr: a headless run's stdout belongs to the agent's output alone.
-    ui.err_console.print(Panel(f"⚠  {EXPERIMENTAL_WARNING}", style="bold yellow", expand=False))
+def _preview_notice() -> None:
+    # One dim line on stderr: stdout belongs to machine-read output such as `list`. Quiet startup
+    # hides routine status, and this notice is routine — the docs carry the fuller caveat.
+    if not ui.is_quiet_startup():
+        ui.err_console.print(f"[dim]{PREVIEW_NOTICE}[/dim]")
 
 
 def _launch_default_agent(ctx: typer.Context) -> None:
