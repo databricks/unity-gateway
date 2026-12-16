@@ -1162,22 +1162,27 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     ]
     assert "continue-on-error: true" in app
     assert "DESKTOP_APP: 'true'" in app
-    pinned = re.search(
-        r'(?m)^PINNED_SHA256 = "([0-9a-f]{64})"$',
-        (WORKFLOW.parent.parent.parent / "tests/integration/utils/copilot_app.py").read_text(),
-    )
-    assert pinned is not None
-    assert f"key: copilot-app-deb-{pinned.group(1)}" in app
-    assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app-deb" in app
+    assert "os: [macos-latest, windows-latest]" in app
+    driver = (WORKFLOW.parent.parent.parent / "tests/integration/utils/copilot_app.py").read_text()
+    pins = {
+        name: re.search(rf'(?m)^{name}_SHA256 = "([0-9a-f]{{64}})"$', driver)
+        for name in ("MACOS", "WINDOWS")
+    }
+    assert all(pins.values()), pins
+    assert (
+        "key: copilot-app-${{ runner.os }}-${{ matrix.os == 'windows-latest' && "
+        f"'{pins['WINDOWS'].group(1)}' || '{pins['MACOS'].group(1)}' }}}}"
+    ) in app
+    assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app" in app
     assert LIVE_STEPS_USE in app
     live_steps = LIVE_STEPS.read_text()
     assert (
         'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
     )
-    assert "Install a desktop session for the GitHub Copilot app" in live_steps
     app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
     assert app_cases == {
-        "test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models"
+        "test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models",
+        "test_ug_copilot_app_probe.py::test_zz_probe_copilot_app_signed_out",
     }
     for name in ("copilot", "copilot-seat"):
         lane = _collect_integration_cases(_ci_marker_expression(jobs[name], "copilot"))

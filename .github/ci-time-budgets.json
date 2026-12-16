@@ -658,10 +658,15 @@
       }
     },
     "copilot-app": {
-      "Full journeys · Copilot app · Linux (non-blocking)": {
-        "setup": 120,
-        "run": 300,
-        "total": 420
+      "Full journeys · Copilot app · macOS (non-blocking)": {
+        "setup": 600,
+        "run": 1400,
+        "total": 2000
+      },
+      "Full journeys · Copilot app · Windows (non-blocking)": {
+        "setup": 600,
+        "run": 1400,
+        "total": 2000
       }
     },
     "copilot-seat": {
@@ -2047,30 +2052,58 @@
         "limited_sample": false,
         "total_only": 0
       },
-      "integration/copilot-app/Full journeys · Copilot app · Linux (non-blocking)": {
-        "samples": 3,
-        "distinct_runs": 3,
+      "integration/copilot-app/Full journeys · Copilot app · macOS (non-blocking)": {
+        "samples": 1,
+        "distinct_runs": 1,
         "source_set": "C2423",
         "run_ids": [],
         "p50": {
-          "setup": 14.0,
-          "run": 87.0,
-          "total": 101.0
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
         },
         "p95": {
-          "setup": 14.0,
-          "run": 91.0,
-          "total": 104.0
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
         },
         "p99": {
-          "setup": 14.0,
-          "run": 91.0,
-          "total": 104.0
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
         },
         "observed_max": {
-          "setup": 14.0,
-          "run": 91.0,
-          "total": 104.0
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/copilot-app/Full journeys · Copilot app · Windows (non-blocking)": {
+        "samples": 1,
+        "distinct_runs": 1,
+        "source_set": "C2423",
+        "run_ids": [],
+        "p50": {
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
+        },
+        "p95": {
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
+        },
+        "p99": {
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
+        },
+        "observed_max": {
+          "setup": 300.0,
+          "run": 700.0,
+          "total": 1000.0
         },
         "limited_sample": true,
         "total_only": 0

@@ -753,18 +753,22 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
-  # Non-blocking. Drives the pinned GitHub Copilot desktop app on a private display, signed in
-  # with the login secret of a dedicated test GitHub account.
+  # Non-blocking. Drives the pinned GitHub Copilot desktop app through the OS accessibility API,
+  # signed in with the login secret of a dedicated test GitHub account.
   copilot-app:
-    name: Full journeys · Copilot app · Linux (non-blocking)
+    name: Full journeys · Copilot app · ${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }} (non-blocking)
     if: ${{ !cancelled() && needs.workspace.result == 'success' }}
     needs: workspace
     continue-on-error: true
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Full journeys · Copilot app · Linux (non-blocking)
+      BUDGET_JOB_NAME: Full journeys · Copilot app · ${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }} (non-blocking)
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       COPILOT_APP_LOGIN: ${{ secrets.COPILOT_APP_LOGIN }}
@@ -772,7 +776,7 @@ jobs:
       AGENT: copilot
       DESKTOP_APP: 'true'
       TEST_MARKER: live and copilot_app
-      ARTIFACT_NAME: integration-copilot-app-ubuntu-24.04
+      ARTIFACT_NAME: integration-copilot-app-${{ matrix.os }}
     steps:
       - *budget-start
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -780,15 +784,16 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Cache the pinned GitHub Copilot app package
+      # The pinned build is a few hundred megabytes; cache it so only the hash check runs.
+      - name: Cache the pinned GitHub Copilot app
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/copilot-app-deb
-          key: copilot-app-deb-aabaabfda84c065174be5f8cfdfd6be89af8a676868cad4e5750989dd1c26beb
+          path: ${{ runner.temp }}/copilot-app
+          key: copilot-app-${{ runner.os }}-${{ matrix.os == 'windows-latest' && '324026566410fab605110ac72d7f8314f5be0f775b07dd977dc92100541c88a6' || 'b2a7fd3e9cc394f05132bd7026214cd09e3a8e58b3d0f2f609630f94f0d5fd8f' }}
       - *live-steps-checkout
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         env:
-          UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app-deb
+          UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app
         with:
           ref: ${{ inputs.ref }}
       - *budget-check
