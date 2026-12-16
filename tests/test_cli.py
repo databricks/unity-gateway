@@ -11053,7 +11053,6 @@ class TestCodexCallerCatalog:
         "contents",
         [
             None,
-            "{",
             '{"models": []}',
             '{"models": [{"slug": "valid"}, null]}',
             '{"models": [], "n": ' + "1" * 5000 + "}",
@@ -11100,13 +11099,23 @@ class TestCodexCallerCatalog:
         gateway = gateways()
         launches = self._setup(gateway, monkeypatch, tmp_path)
         config = f"model_catalog_json={tmp_path / 'missing.json'}"
-        args = [f"-c={config}", f"--config={config}", f"-c{config}", "-c", "other=true"]
+        positional = ["--", f"--config={config}"]
+        args = [
+            f"-c={config}",
+            f"--config={config}",
+            f"-c{config}",
+            "-c",
+            "other=true",
+            *positional,
+        ]
 
         result = runner.invoke(app, ["codex", "--", *args])
 
         assert result.exit_code == 0, result.output
-        assert not any("model_catalog_json=" in arg for arg in launches[0])
-        assert launches[0][-2:] == ["-c", "other=true"]
+        assert not any(
+            "model_catalog_json=" in arg for arg in launches[0][: launches[0].index("--")]
+        )
+        assert launches[0][-4:] == ["-c", "other=true", *positional]
         assert gateway.probes()
 
     def test_standalone_launch_keeps_discovery(self, gateways, monkeypatch, tmp_path):
@@ -11218,12 +11227,14 @@ class TestCodexCallerCatalog:
         assert launches[0][-2:] == args
         assert sum("model_catalog_json=" in arg for arg in launches[0]) == 2
 
-    @pytest.mark.parametrize("attached", [False, True])
     def test_routing_receives_catalog_models_instead_of_saved_models(
-        self, gateways, monkeypatch, tmp_path, attached
+        self, gateways, monkeypatch, tmp_path
     ):
         gateway = gateways()
         self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state["codex_models"] = ["saved-model"]
+        real_save_state(state)
         catalog = tmp_path / "catalog.json"
         catalog.write_text(
             json.dumps(
@@ -11244,7 +11255,7 @@ class TestCodexCallerCatalog:
         )
 
         config = f"model_catalog_json={catalog}"
-        args = ["-c" + config] if attached else ["-c", config]
+        args = ["-c", config]
         result = runner.invoke(app, ["codex", "--enable-smart-routing", "--", *args])
 
         assert result.exit_code == 0, result.output

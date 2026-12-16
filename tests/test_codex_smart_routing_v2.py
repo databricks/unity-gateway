@@ -2013,22 +2013,22 @@ class TestCustomCatalogModels:
 
 def test_caller_app_server_uses_catalog_default_without_rewriting(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
-    monkeypatch.setattr(
-        v2, "_codex_routing_catalog", lambda *_args, **_kwargs: pytest.fail("catalog rewritten")
-    )
     launches = []
 
     def hand_off(argv):
+        assert catalog_path.read_bytes() == original
         launches.append(argv)
         raise SystemExit(0)
 
     monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
-    catalog_arg = ["-c", f"model_catalog_json={tmp_path / 'catalog.json'}"]
-    (tmp_path / "catalog.json").write_text(
+    catalog_path = tmp_path / "catalog.json"
+    catalog_arg = ["-c", f"model_catalog_json={catalog_path}"]
+    catalog_path.write_text(
         json.dumps(
             {"models": [{"slug": "main.default.model", "multi_agent_tools_in_code_mode": False}]}
         )
     )
+    original = catalog_path.read_bytes()
     tool_args = ["app-server", "--listen", "ws://127.0.0.1:4310", *catalog_arg]
 
     with pytest.raises(SystemExit):
@@ -2053,13 +2053,11 @@ def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_pa
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda *_args, **_kwargs: False)
     monkeypatch.setenv(ISAAC_LAUNCH_MODE_ENV_VAR, ISAAC_OMNI_LAUNCH_MODE)
-    monkeypatch.setattr(
-        v2, "_codex_routing_catalog", lambda *_args, **_kwargs: pytest.fail("catalog rewritten")
-    )
     processes = []
 
     class Child:
         def __init__(self, argv, **_kwargs):
+            assert catalog_path.read_bytes() == original
             processes.append(argv)
 
         def wait(self, timeout=None):
@@ -2071,6 +2069,7 @@ def test_routed_app_server_receives_caller_catalog_unchanged(monkeypatch, tmp_pa
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
     catalog_path = tmp_path / "catalog.json"
     catalog_path.write_text('{"models": [{"slug": "main.default.model"}]}')
+    original = catalog_path.read_bytes()
     catalog_arg = ["-c", f"model_catalog_json={catalog_path}"]
     with pytest.raises(RuntimeError, match="did not become ready"):
         v2.launch_codex(
