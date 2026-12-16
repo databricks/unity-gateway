@@ -764,7 +764,7 @@ jobs:
     timeout-minutes: 45
     env:
       BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Full journeys · Copilot app · Linux
+      BUDGET_JOB_NAME: Full journeys · Copilot app · Linux (non-blocking)
       UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       COPILOT_APP_LOGIN: ${{ secrets.COPILOT_APP_LOGIN }}
