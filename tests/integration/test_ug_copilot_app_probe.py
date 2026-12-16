@@ -56,7 +56,7 @@ def _wait_tree(desktop, pattern, timeout):
 
 def _database(home: Path):
     path = home / ".copilot/data.db"
-    with sqlite3.connect(path, timeout=30) as connection:
+    with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=30) as connection:
         tables = [row[0] for row in connection.execute("select name from sqlite_master")]
         result = {
             "user_version": connection.execute("pragma user_version").fetchone()[0],
@@ -141,6 +141,19 @@ def _log_lines(desktop, pattern=r"keyring|keychain|credential|account|token|sign
     return desktop.session.redact("\n".join(picked[-400:]))
 
 
+def _copilot_logs(desktop):
+    logs = desktop.home / ".copilot/logs"
+    return (
+        {
+            path.name: desktop.session.redact(path.read_text(errors="replace")[-6000:])
+            for path in sorted(logs.glob("*"))
+            if path.is_file()
+        }
+        if logs.is_dir()
+        else None
+    )
+
+
 def _mac_env(pid: int):
     output = subprocess.run(
         ["/bin/ps", "-E", "-ww", "-o", "command=", "-p", str(pid)],
@@ -162,6 +175,51 @@ def _processes(desktop):
     return result
 
 
+def _launchd_probe(session):
+    """What a LaunchServices launch (ug's restart on macOS) gives the app, with and without HOME
+    set in the launchd user session."""
+
+    def launchctl(*argv):
+        return subprocess.run(
+            ["/bin/launchctl", *argv], capture_output=True, text=True, timeout=30
+        ).returncode
+
+    def app_pids():
+        listed = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=30
+        ).stdout
+        return [
+            int(line.split()[0])
+            for line in listed.splitlines()
+            if line.strip().endswith("GitHub Copilot.app/Contents/MacOS/github")
+        ]
+
+    results = {}
+    for label, home in (("plain", None), ("home", str(session.home))):
+        launchctl("setenv", "UG_PROBE_VAR", "1")
+        if home:
+            results[f"{label}-setenv-rc"] = launchctl("setenv", "HOME", home)
+        try:
+            subprocess.run(
+                ["/usr/bin/open", "-b", "com.github.githubapp"], capture_output=True, timeout=60
+            )
+            deadline = time.monotonic() + 60
+            while not app_pids() and time.monotonic() < deadline:
+                time.sleep(2)
+            time.sleep(5)
+            results[label] = {str(pid): _mac_env(pid) for pid in app_pids()}
+        finally:
+            launchctl("unsetenv", "UG_PROBE_VAR")
+            if home:
+                launchctl("unsetenv", "HOME")
+            for pid in app_pids():
+                os.kill(pid, 15)
+            deadline = time.monotonic() + 30
+            while app_pids() and time.monotonic() < deadline:
+                time.sleep(1)
+    return results
+
+
 def test_zz_probe_copilot_app_signed_out(live_session, workspace):
     """Scenario: a temporary probe of the app lane before a sign-in secret exists.
 
@@ -173,6 +231,9 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "copilot-app"
     )
     _step(session, "01-install", lambda: install_pinned_app(Path(cache)))
+    session.env["RUST_LOG"] = "info"
+    if sys.platform == "darwin":
+        _step(session, "01b-launchd", lambda: _launchd_probe(session))
     with AppDesktop(session) as desktop:
         if sys.platform == "darwin":
             _step(
@@ -208,6 +269,7 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "07-database", lambda: _database(desktop.home))
         _step(session, "08-listing", lambda: _listing(desktop.home))
         _step(session, "08b-logs", lambda: _log_lines(desktop))
+        _step(session, "08c-copilot-logs", lambda: _copilot_logs(desktop))
         _step(session, "09-quit", desktop.quit)
 
         account = str(uuid.UUID(bytes=os.urandom(16), version=4))
@@ -327,32 +389,4 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "28c-version", installed_version)
         _step(session, "29-quit", desktop.quit)
 
-        if sys.platform == "darwin":
-
-            def launchd(home_override: bool):
-                run = lambda *argv: subprocess.run(  # noqa: E731
-                    ["/bin/launchctl", *argv], capture_output=True, text=True, timeout=30
-                )
-                run("setenv", "UG_PROBE_VAR", "1")
-                if home_override:
-                    run("setenv", "HOME", str(session.home))
-                try:
-                    subprocess.run(
-                        ["/usr/bin/open", "-b", "com.github.githubapp"],
-                        capture_output=True,
-                        timeout=60,
-                    )
-                    deadline = time.monotonic() + 60
-                    while not desktop.app_pids() and time.monotonic() < deadline:
-                        time.sleep(2)
-                    time.sleep(10)
-                    return _processes(desktop)
-                finally:
-                    run("unsetenv", "UG_PROBE_VAR")
-                    if home_override:
-                        run("unsetenv", "HOME")
-                    desktop.quit()
-
-            _step(session, "30-open-b", lambda: launchd(False))
-            _step(session, "31-open-b-home", lambda: launchd(True))
     session.record("probe-done.json", json.dumps({"platform": sys.platform}))
