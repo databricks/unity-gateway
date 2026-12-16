@@ -425,8 +425,11 @@ class AppDesktop:
         missing one shows a dialog that would hang the job."""
         self.keychain = self.session.home.parent / "copilot-app.keychain-db"
         self.keychain_password = secrets.token_hex(16)
+        # A fresh home has neither setting, and `security` reports that as an error.
         self.previous_keychains = {
-            setting: re.findall(r'"([^"]+)"', self._security(setting, "-d", "user").stdout)
+            setting: re.findall(
+                r'"([^"]+)"', self._security(setting, "-d", "user", ok=False).stdout
+            )
             for setting in ("default-keychain", "list-keychains")
         }
         self._security("create-keychain", "-p", self.keychain_password, str(self.keychain))
@@ -706,12 +709,30 @@ class AppDesktop:
                 )
 
 
+def _has_accounts_table(database: Path) -> bool:
+    if not database.is_file():
+        return False
+    try:
+        with contextlib.closing(sqlite3.connect(database, timeout=5)) as connection:
+            return bool(
+                connection.execute(
+                    "select 1 from sqlite_master where type = 'table' and name = 'accounts'"
+                ).fetchone()
+            )
+    except sqlite3.Error:
+        return False
+
+
 def open_signed_out(desktop: AppDesktop) -> None:
-    """Launch the app signed out, wait for its sign-in wall, and quit it again."""
+    """Launch the app signed out, wait for its sign-in wall and its migrated database, and quit it
+    again."""
     desktop.launch()
     desktop.wait("button", SIGN_IN_WALL, 120)
     desktop.session.record("copilot-app-signed-out-tree.json", desktop.tree())
     desktop.screenshot("signed-out")
+    database = desktop.home / ".copilot/data.db"
+    if not _wait_until(lambda: _has_accounts_table(database), 120):
+        desktop.fail("The signed-out app never created its accounts table in ~/.copilot/data.db")
     desktop.quit()
 
 

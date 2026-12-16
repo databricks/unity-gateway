@@ -21,6 +21,7 @@ from utils.copilot_app import (
     SIGN_IN_WALL,
     AppDesktop,
     install_pinned_app,
+    installed_version,
     plugin_dir,
     restore_login,
 )
@@ -56,28 +57,88 @@ def _wait_tree(desktop, pattern, timeout):
 def _database(home: Path):
     path = home / ".copilot/data.db"
     with sqlite3.connect(path, timeout=30) as connection:
-        return {
+        tables = [row[0] for row in connection.execute("select name from sqlite_master")]
+        result = {
             "user_version": connection.execute("pragma user_version").fetchone()[0],
-            "tables": len(connection.execute("select name from sqlite_master").fetchall()),
-            "accounts_columns": [
-                row[1] for row in connection.execute("pragma table_info(accounts)").fetchall()
-            ],
-            "accounts": connection.execute("select count(*) from accounts").fetchone()[0],
+            "tables": len(tables),
         }
+        if "accounts" in tables:
+            result["accounts_columns"] = [
+                row[1] for row in connection.execute("pragma table_info(accounts)").fetchall()
+            ]
+            result["accounts"] = connection.execute("select count(*) from accounts").fetchone()[0]
+        if "app_state" in tables:
+            result["app_state_columns"] = [
+                row[1] for row in connection.execute("pragma table_info(app_state)").fetchall()
+            ]
+            result["app_state_keys"] = [
+                row[0] for row in connection.execute("select key from app_state").fetchall()
+            ]
+            result["update_rows"] = [
+                [str(value)[:300] for value in row]
+                for row in connection.execute(
+                    "select * from app_state where key like '%update%'"
+                ).fetchall()
+            ]
+        return result
+
+
+def _wait_db(home: Path, timeout: float):
+    started = time.monotonic()
+    while time.monotonic() - started < timeout:
+        try:
+            if "accounts" in str(_database(home)):
+                return round(time.monotonic() - started, 1)
+        except sqlite3.Error:
+            pass
+        time.sleep(2)
+    return None
+
+
+def _roots(home: Path):
+    roots = [home / ".copilot"]
+    if sys.platform == "win32":
+        for name in ("LOCALAPPDATA", "APPDATA"):
+            if os.environ.get(name):
+                roots += [Path(os.environ[name]) / "com.github.githubapp"]
+        roots += [home / "AppData"]
+    else:
+        roots += [
+            home / "Library/Application Support/com.github.githubapp",
+            home / "Library/Caches/com.github.githubapp",
+            Path.home() / "Library/Application Support/com.github.githubapp",
+        ]
+    return roots
 
 
 def _listing(home: Path):
-    root = home / ".copilot"
-    return sorted(path.relative_to(home).as_posix() for path in root.glob("*") if root.is_dir())
+    found = {}
+    for root in _roots(home):
+        if not root.is_dir():
+            found[str(root)] = None
+            continue
+        entries = []
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root)
+            if len(relative.parts) > 4 or "EBWebView" in relative.parts[:1]:
+                continue
+            size = path.stat().st_size if path.is_file() else None
+            entries.append([relative.as_posix(), size])
+        found[str(root)] = entries[:400]
+    return found
 
 
-def _log_lines(desktop, pattern=r"keyring|keychain|credential|account|token|sign|auth|update"):
+def _log_lines(desktop, pattern=r"keyring|keychain|credential|account|token|sign|update|stag"):
     lines = desktop.log_path.read_text(errors="replace").splitlines()
-    logs = desktop.home / ".copilot/logs"
-    for path in sorted(logs.rglob("*.log")) if logs.is_dir() else []:
-        lines += path.read_text(errors="replace").splitlines()
-    picked = [line[:400] for line in lines if re.search(pattern, line, re.IGNORECASE)]
-    return desktop.session.redact("\n".join(picked[-300:]))
+    for root in _roots(desktop.home):
+        for path in sorted(root.rglob("*")) if root.is_dir() else []:
+            if path.is_file() and re.search(r"log", path.name, re.IGNORECASE):
+                try:
+                    lines += path.read_text(errors="replace").splitlines()[-2000:]
+                except OSError:
+                    continue
+    picked = [line[:500] for line in lines if re.search(pattern, line, re.IGNORECASE)]
+    return desktop.session.redact("\n".join(picked[-400:]))
 
 
 def _mac_env(pid: int):
@@ -139,8 +200,14 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "04-wall", lambda: _wait_tree(desktop, SIGN_IN_WALL, 120))
         _step(session, "05-screenshot", lambda: desktop.screenshot("probe-wall"))
         _step(session, "06-processes", lambda: _processes(desktop))
+        _step(
+            session,
+            "07a-wait-database",
+            lambda: _wait_db(desktop.home, 120),
+        )
         _step(session, "07-database", lambda: _database(desktop.home))
         _step(session, "08-listing", lambda: _listing(desktop.home))
+        _step(session, "08b-logs", lambda: _log_lines(desktop))
         _step(session, "09-quit", desktop.quit)
 
         account = str(uuid.UUID(bytes=os.urandom(16), version=4))
@@ -173,6 +240,7 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
                     ).stdout
                 ),
             )
+        _step(session, "17b-listing", lambda: _listing(desktop.home))
         _step(session, "18-quit", desktop.quit)
 
         def forget():
@@ -214,6 +282,22 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
             return {"returncode": result.returncode, "stdout": result.stdout[-6000:]}
 
         _step(session, "22-configure", configure)
+
+        def graceful():
+            pids = desktop.app_pids()
+            if sys.platform == "win32":
+                for pid in pids:
+                    subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True, timeout=30)
+            else:
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", 'quit app id "com.github.githubapp"'],
+                    capture_output=True,
+                    timeout=30,
+                )
+            time.sleep(15)
+            return {"before": pids, "after": desktop.app_pids()}
+
+        _step(session, "22b-graceful-quit", graceful)
         _step(session, "23-quit", desktop.quit)
         reopened = _step(session, "24-reopen", desktop.launch)
 
@@ -239,6 +323,8 @@ def test_zz_probe_copilot_app_signed_out(live_session, workspace):
         _step(session, "26-tree-after-restart", lambda: _wait_tree(desktop, SIGN_IN_WALL, 60))
         _step(session, "27-status", lambda: session.run("status", timeout=120, ok=False).stdout)
         _step(session, "28-logs", lambda: _log_lines(desktop, r"restart|plugin|extension|ucode"))
+        _step(session, "28b-listing", lambda: _listing(desktop.home))
+        _step(session, "28c-version", installed_version)
         _step(session, "29-quit", desktop.quit)
 
         if sys.platform == "darwin":
