@@ -257,6 +257,21 @@ class TestHelperArgv:
         argv = db_mod.build_mcp_proxy_argv(f"{SHARED}/api/2.0/mcp/x", SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_genie_mcp_proxy_preserves_workspace(self, selected):
+        from ucode.mcp import _managed_mcp_entry
+
+        entry = _managed_mcp_entry(
+            "genie",
+            f"{SHARED}/api/2.0/mcp/x",
+            SHARED,
+            "p",
+            use_pat=False,
+            always_load=False,
+            http_client=None,
+        )
+        argv = [entry["command"], *entry["args"]]
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
     def test_otel_headers(self, selected):
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
