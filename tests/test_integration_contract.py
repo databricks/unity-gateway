@@ -1184,8 +1184,7 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     )
     app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
     assert app_cases == {
-        "test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models",
-        "test_ug_copilot_app_probe.py::test_zz_probe_copilot_app_signed_out",
+        "test_ug_copilot_app.py::test_ug_configure_copilot_app_adds_databricks_models"
     }
     for name in ("copilot", "copilot-seat"):
         lane = _collect_integration_cases(_ci_marker_expression(jobs[name], "copilot"))
