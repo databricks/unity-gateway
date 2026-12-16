@@ -272,6 +272,35 @@ def test_smart_routed_session_installs_skill(tmp_path, monkeypatch, agent):
     assert os.environ["UCODE_SMART_ROUTER_PYTHON"] == sys.executable
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The session launcher is a POSIX shell script")
+def test_session_python_imports_ucode_unpacked_beside_the_entry_point(tmp_path, monkeypatch):
+    # ug run as `<python> <dir>/ug`, with ucode unpacked into <dir>: only sys.path[0] holds
+    # it. The base interpreter stands in for a runtime whose site-packages lack ucode.
+    package_root = Path(session_env.__file__).resolve().parents[2]
+    elsewhere = [entry for entry in sys.path[1:] if Path(entry or ".").resolve() != package_root]
+    monkeypatch.setattr(sys, "path", [str(package_root), *elsewhere])
+    monkeypatch.setattr(sys, "executable", sys._base_executable)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "caller entry"))
+    probe = "import os, sys, ucode; print(ucode.__file__); print(os.environ['PYTHONPATH']); print(sys.argv[1:])"
+    bare = subprocess.run([sys.executable, "-P", "-c", probe], capture_output=True, text=True)
+    assert "No module named 'ucode'" in bare.stderr
+
+    env: dict[str, str] = {}
+    session_env.start_session(env, directory=tmp_path)
+    result = subprocess.run(
+        [env[session_env.SESSION_PYTHON_ENV_VAR], "-P", "-c", probe, "two words"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.splitlines() == [
+        str(package_root / "ucode" / "__init__.py"),
+        f"{package_root}:{tmp_path / 'caller entry'}",
+        "['two words']",
+    ]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Exercises the skill's POSIX shell commands")
 def test_claude_skill_toggles_with_launch_installation_despite_shadowed_path(tmp_path, monkeypatch):
     agent = "claude"

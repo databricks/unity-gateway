@@ -7,6 +7,7 @@ import errno
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import sys
@@ -68,8 +69,41 @@ def start_session(
     target[SESSION_ENV_VAR] = str(path)
     # Preserve the virtualenv executable: resolving its symlink can select system Python.
     # The skill uses this interpreter with -m ucode.cli, independent of the tool's PATH.
-    target[SESSION_PYTHON_ENV_VAR] = sys.executable
+    target[SESSION_PYTHON_ENV_VAR] = _session_python(path.parent)
     return path
+
+
+def _package_root_outside_interpreter_path() -> Path | None:
+    """The directory holding ``ucode`` when only the launch script's directory provides it."""
+    package_root = Path(__file__).resolve().parents[2]
+    # sys.path[0] is the launched script's directory, which `python -m` callers don't get.
+    inherited = sys.path if sys.flags.safe_path else sys.path[1:]
+    if any(Path(entry or os.curdir).resolve() == package_root for entry in inherited):
+        return None
+    return package_root
+
+
+def _session_python(directory: Path) -> str:
+    """An interpreter command that imports ``ucode`` for the session's ``-m`` callers.
+
+    An install that unpacks ug next to its entry point, outside the interpreter's own
+    site-packages, otherwise leaves every `"$UCODE_SMART_ROUTER_PYTHON" -m ucode...` caller
+    unable to import ucode. The launcher scopes the extra path to those calls instead of
+    exporting PYTHONPATH to the harness and everything it starts.
+    """
+    package_root = _package_root_outside_interpreter_path()
+    if package_root is None or os.name == "nt":
+        return sys.executable
+    launcher = directory / "python"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        f"PYTHONPATH={shlex.quote(str(package_root))}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+        "export PYTHONPATH\n"
+        f'exec {shlex.quote(sys.executable)} "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o700)
+    return str(launcher)
 
 
 _CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
