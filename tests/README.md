@@ -1803,13 +1803,14 @@ external discovery and the Claude CLI; they do not establish live search coverag
 including blank/non-string names, whitespace normalization, and an entirely invalid list.
 
 `TestCodexCallerCatalog` in `test_cli.py` checks cold and warm catalog launches against a
-loopback gateway, including the cold probe, discovery fallback, managed and location precedence,
+loopback gateway, including the cold probe, discovery fallback, machine-file, managed and location precedence,
 smart-routing models, and provider argument order. Authentication and process handoff are
 stubbed, along with managed-config fetch and configuration writes except in the
 caller-file preservation case. Routing inventory checks replace `smart_routing_v2.launch_codex`;
 the provider test also stubs native catalog validation. Competing saved models and catalog-like
-positional text after `--` are covered. Routing-launch component tests assert unchanged caller
-file bytes at handoff and child spawn, not native startup or inference.
+positional text after `--` are covered. Routing-launch component tests in
+`test_codex_smart_routing_v2.py` assert unchanged caller-file bytes at handoff and child spawn,
+not native startup or inference.
 
 `test_metrics.py` covers interactive prompt labels on nested configuration/dependency timings
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
