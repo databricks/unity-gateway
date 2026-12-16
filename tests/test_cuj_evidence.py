@@ -34,8 +34,22 @@ from tests.e2e_cuj.test_cuj4_smart_routing import (
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
+from tests.e2e_cuj.test_cuj7_model_discovery import _codex_delegation_prompt
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+def test_custom_main_prompt_assigns_only_the_plain_file_task_to_child():
+    file_task = (
+        "Read the local file input-abcdef.txt in the current directory using a tool. "
+        "Reply with only its contents."
+    )
+
+    prompt = _codex_delegation_prompt(file_task)
+    assignment = prompt.split("\nBEGIN\n", 1)[1].split("\nEND\n", 1)[0]
+
+    assert assignment == file_task
+    assert "Delegate" not in assignment
 
 
 @pytest.mark.parametrize("body", [b"<html>Service unavailable</html>", b"upstream error: \xff"])

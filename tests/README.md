@@ -22,6 +22,15 @@ cached-credential Claude provider previews and validation during provisioning.
 `test_gateway_proxy_integration.py` checks that the shared helper refreshes its
 Databricks token after a 401 while preserving Claude's subscription credentials on retry.
 
+`test_genie_launch.py` and `test_agent_genie.py` cover native argument forwarding,
+independent workspace selection, configuration scopes, MCP and skill preservation, and
+revert. `test_e2e.py::TestGenieConfigureLaunch` exercises the CLI configure and
+launch journey with isolated configuration and simulated external dependencies.
+Genie component coverage also checks that managed Genie One is omitted only for Genie,
+other MCP services and clients are retained, reconfigure removes an old UG-owned copy,
+and global configure leaves user entries untouched. Native Genie One support depends on
+the Genie version and is not exercised by these component checks.
+
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
 wait for a current-launch `web_search` connection before preparing or opening the test task.
@@ -1800,6 +1809,11 @@ verify the saved model enables a subsequent warm launch without workspace discov
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
 component checks and do not establish live launch-time savings.
+`TestExternalCodexConfigCatalog` checks external catalog eligibility, preserves rows whose
+visibility is omitted, rejects hidden-only catalogs, and verifies cold/stale saved model state is
+replaced through the CLI's loopback model-list request. It also checks late managed-policy
+fallback uses one final configuration pass and that the per-launch catalog reaches routing without
+rewriting its source. Agent handoff is captured; native Codex behavior is not exercised.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,
