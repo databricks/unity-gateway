@@ -1212,11 +1212,15 @@ class _SlowUpstream:
         """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request.
 
         ``later_drop`` closes later connections without a response, a transport error.
+        ``disconnects`` counts
+        requests whose client hung up while the upstream was still waiting to answer.
         """
+        import select
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         outer = self
         self.requests = 0
+        self.disconnects = 0
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_a):
@@ -1226,7 +1230,13 @@ class _SlowUpstream:
                 outer.requests += 1
                 later = outer.requests > 1 and later_delay_s is not None
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
-                time.sleep(later_delay_s if later else delay_s)
+                deadline = time.monotonic() + (later_delay_s if later else delay_s)
+                while (left := deadline - time.monotonic()) > 0:
+                    if select.select([self.connection], [], [], left)[0]:
+                        if not self.connection.recv(1, socket.MSG_PEEK):
+                            outer.disconnects += 1
+                            return
+                        break
                 if later and later_drop:
                     self.close_connection = True
                     return
@@ -1400,6 +1410,26 @@ class TestEarlyStreamHeaders:
         )
         assert b'"code": 503, "message": "gateway overloaded"' in raw
         assert upstream.requests == 2
+
+    def test_original_answering_first_aborts_the_in_flight_hedge(self):
+        upstream = _SlowUpstream(delay_s=0.6, later_delay_s=10.0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        try:
+            _, raw = _post(server)
+            deadline = time.monotonic() + 3
+            while upstream.disconnects == 0 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 2
+        assert upstream.disconnects == 1
 
     def test_upstream_answering_before_the_hedge_threshold_gets_one_request(self):
         upstream = _SlowUpstream(delay_s=0.6)
