@@ -123,7 +123,7 @@ def _native_config(home: Path) -> dict:
     return effective
 
 
-def _catalog_candidates(state: dict) -> list[str]:
+def _catalog_candidates(state: dict, policy: dict | None) -> list[str]:
     from ucode.agents.model_sources import is_model_source_wildcard
     from ucode.managed_resolve import (
         managed_enabled_tools,
@@ -134,7 +134,6 @@ def _catalog_candidates(state: dict) -> list[str]:
 
     selected = workspace.state_workspace_key(state)
     managed_config.managed_launch_workspace(selected)
-    policy = managed_config.load_managed_state(selected)
     if managed_config.MANAGED_CONFIG_PATH.exists() and not policy:
         raise RuntimeError("Cannot read the installed workspace policy; configure Codex first.")
     if policy:
@@ -216,7 +215,13 @@ def _spawn_tool_names(settings: dict) -> tuple[str, ...]:
     return legacy if namespace == "multi_agent_v1" else (*legacy, namespace + "spawn_agent")
 
 
-def _configuration(state: dict, *, managed: bool = False) -> dict:
+def _configuration(
+    state: dict,
+    *,
+    managed: bool = False,
+    policy: dict | None = None,
+    policy_loaded: bool = False,
+) -> dict:
     home = hooks_path().parent
     connected = bool(state.get("workspace") and (managed or state_cli_profile(state)))
     settings = _native_config(home) if connected else {}
@@ -258,7 +263,9 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
             ]
         }
     )
-    candidates = _catalog_candidates(state)
+    if not policy_loaded:
+        policy = managed_config.load_managed_state(workspace.state_workspace_key(state))
+    candidates = _catalog_candidates(state, policy)
     if managed and not candidates:
         candidates = [
             "system.ai." + model.replace(".", "-") for model in native if model.startswith("gpt-")
@@ -272,7 +279,6 @@ def _configuration(state: dict, *, managed: bool = False) -> dict:
         key: settings.get(key)
         for key in ("model_provider", "model_providers", "model_catalog_json", "features")
     }
-    policy = managed_config.load_managed_state(workspace.state_workspace_key(state))
     digest = hashlib.sha256(
         json.dumps([selected, policy, models], sort_keys=True).encode() + (data or b"")
     ).hexdigest()
@@ -535,8 +541,8 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
     key = workspace.state_workspace_key(state)
     if not key:
         return
-    policy = managed_config.load_managed_state(key) or {}
-    codex = (policy.get("enabled_agents") or {}).get("codex") or {}
+    policy = managed_config.load_managed_state(key)
+    codex = ((policy or {}).get("enabled_agents") or {}).get("codex") or {}
     policy_enabled = codex.get("smart_routing_enabled") is True
     with _locked():
         preferences = _read_preferences()
@@ -559,7 +565,10 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
             return
         preference = True if choice is True or (choice is None and previous) else "policy"
         installed_before = installed
-        _install_binding_locked(_binding_configuration(_configuration(state)), preference)
+        _install_binding_locked(
+            _binding_configuration(_configuration(state, policy=policy, policy_loaded=True)),
+            preference,
+        )
     from ucode.agents.desktop.codex_hook_approval import approve_hook
 
     if installed_before is not None and _installed_binding() == installed_before and not explicit:

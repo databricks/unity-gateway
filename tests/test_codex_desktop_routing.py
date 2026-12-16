@@ -488,6 +488,30 @@ def test_policy_configure_enables_user_hook_unless_global_only(
         assert len(native_approval) == 1
 
 
+def test_policy_refresh_uses_one_snapshot_for_enablement_and_binding(device, monkeypatch):
+    def policy(enabled, model):
+        return {
+            "enabled_agents": {
+                "codex": {"smart_routing_enabled": enabled, "model_config": {"sources": [model]}}
+            }
+        }
+
+    enabled_policy = policy(True, PARENT)
+    disabled_policy = policy(False, CHILD)
+    policies = iter((enabled_policy, disabled_policy))
+    monkeypatch.setattr(managed_config, "load_managed_state", lambda _: next(policies))
+    desktop.configure_from_policy(device.state)
+
+    binding = desktop._installed_binding()
+    assert binding is not None
+    configured = desktop._configuration(device.state, policy=enabled_policy, policy_loaded=True)
+    assert configured["models"] == [PARENT]
+    assert binding["digest"] == configured["digest"]
+    assert desktop.runtime_configuration(payload(device), device.state, binding) is None
+    with pytest.raises(StopIteration):
+        next(policies)
+
+
 def test_reconfigure_refreshes_explicit_opt_in_and_default_stays_off(
     device, monkeypatch, native_approval
 ):
@@ -915,7 +939,10 @@ def test_managed_candidates_are_authoritative(device, monkeypatch, models):
     result = command("on")
     if models == [CHILD]:
         assert result.exit_code == 0, result.output
-        assert desktop._catalog_candidates(device.state) == [CHILD]
+        assert desktop._catalog_candidates(
+            device.state,
+            managed_config.load_managed_state(desktop.workspace.state_workspace_key(device.state)),
+        ) == [CHILD]
     else:
         assert result.exit_code == 1 and not desktop.hooks_path().exists()
 
