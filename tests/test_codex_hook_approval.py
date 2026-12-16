@@ -245,3 +245,55 @@ def test_native_approval_uses_the_platform_handler(monkeypatch, platform, expect
     monkeypatch.setattr(routing, "os", SimpleNamespace(name=platform))
     group = {"hooks": [{"command": "posix-handler", "command_windows": "windows-handler"}]}
     assert routing.hook_command(group) == expected
+
+
+def test_manual_codex_configure_retries_failed_native_approval(device, native, monkeypatch):
+    import copy
+
+    from ucode.agents import codex
+
+    calls, overrides = native
+    overrides["source"] = "project"
+    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    assert not any(method == "config/value/write" for method, _ in calls)
+    overrides.clear()
+    monkeypatch.setattr(codex, "_explicit_configure", False)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert not any(method == "config/value/write" for method, _ in calls)
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert len([method for method, _ in calls if method == "config/value/write"]) == 1
+    assert calls[-1][0] == "hooks/list"
+
+
+@pytest.mark.parametrize("scope", [None, "--user", "--global"])
+def test_configure_command_retries_native_approval_in_user_scopes(
+    device, native, monkeypatch, scope
+):
+    import copy
+
+    from ucode.agents import codex
+
+    calls, overrides = native
+    overrides["source"] = "project"
+    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    overrides.clear()
+    monkeypatch.setattr(codex, "_explicit_configure", False)
+    monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)
+    monkeypatch.setattr(cli, "install_tool_binary", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "_configure_global_from_agent_config", lambda **kwargs: None)
+    monkeypatch.setattr(cli, "_check_machine_wide_only_request", lambda **kwargs: None)
+    monkeypatch.setattr(
+        cli,
+        "configure_workspace_command",
+        lambda *args, **kwargs: codex.write_tool_config(copy.deepcopy(device.state)),
+    )
+    args = ["configure", "--agent", "codex", "--workspace", device.state["workspace"]]
+    result = CliRunner().invoke(cli.app, args + ([scope] if scope else []))
+    if scope == "--global":
+        assert result.exit_code == 1
+        assert "machine-wide Codex settings" in result.output
+    else:
+        assert result.exit_code == 0, result.output
+    writes = [params for method, params in calls if method == "config/value/write"]
+    assert len(writes) == (0 if scope == "--global" else 1)

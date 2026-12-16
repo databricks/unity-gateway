@@ -587,9 +587,13 @@ def remove(state: dict | None = None) -> bool:
                 except (OSError, RuntimeError, ValueError) as exc:
                     preference_error = exc
             if preference_error is not None:
+                consequence = (
+                    "Routing may still be enabled; fix the preference file and retry."
+                    if enabled
+                    else "Routing stays off until the preference file is fixed."
+                )
                 raise RuntimeError(
-                    "Could not save the managed off preference: "
-                    f"{preference_error}. Routing stays off until the preference file is fixed."
+                    f"Could not save the managed off preference: {preference_error}. {consequence}"
                 ) from preference_error
             return enabled
         try:

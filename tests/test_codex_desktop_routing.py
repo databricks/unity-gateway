@@ -886,7 +886,7 @@ def test_revert_finishes_cleanup_when_preference_is_malformed(
     preference.parent.mkdir(parents=True, exist_ok=True)
     preference.write_text("{broken")
 
-    assert setup.revert_desktop(device.state) == ("unchanged" if managed else "removed")
+    assert setup.revert_desktop(device.state) == "failed"
     output = capsys.readouterr()
     assert "preference" in output.out + output.err
     assert desktop.status(device.state) == (False, False)
@@ -1292,3 +1292,149 @@ def test_configure_preserves_foreign_native_provider_without_a_catalog(device):
         "user_setting": "preserved",
     }
     assert command("on").exit_code == 1
+
+
+def test_codex_configure_retries_approval_but_launch_refresh_does_not(
+    device, monkeypatch, native_approval
+):
+    from ucode.agents.desktop import codex_hook_approval
+
+    assert command("on").exit_code == 0
+    attempts = []
+    monkeypatch.setattr(codex_hook_approval, "approve_hook", lambda: attempts.append(True) or False)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert attempts == [True]
+    monkeypatch.setattr(codex, "_explicit_configure", False)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert attempts == [True]
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    monkeypatch.setattr(codex_hook_approval, "approve_hook", lambda: attempts.append(True) or True)
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert attempts == [True, True]
+
+
+def test_revert_continues_other_cleanup_if_hook_is_unreadable(device, monkeypatch, capsys):
+    from ucode.agents.desktop import setup
+
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: device.root)
+    cleaned = []
+    monkeypatch.setattr(
+        setup,
+        "revert_claude_desktop",
+        lambda: cleaned.append(True) or type("Result", (), {"changed": True})(),
+    )
+    original = desktop._read_bytes
+
+    def unreadable(path):
+        if path == desktop.hooks_path():
+            raise PermissionError("unreadable hooks")
+        return original(path)
+
+    monkeypatch.setattr(desktop, "_read_bytes", unreadable)
+    assert setup.revert_desktop(device.state) == "failed"
+    assert cleaned == [True]
+    assert "Could not revert Codex Desktop routing" in capsys.readouterr().out
+
+
+def test_revert_reports_managed_hook_may_remain_on_after_write_failure(
+    managed_device, monkeypatch, capsys
+):
+    from ucode.agents.desktop import setup
+
+    device, install = managed_device
+    install()
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    monkeypatch.setattr(
+        config_io, "atomic_write_json", lambda *args: (_ for _ in ()).throw(OSError("disk full"))
+    )
+    assert setup.revert_desktop(device.state) == "failed"
+    assert desktop.status(device.state).enabled
+    assert "Routing may still be enabled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source", ["desktop", "machine"])
+def test_generated_catalog_cli_routes_only_workspace_models(device, monkeypatch, source):
+    from ucode import codex_config
+    from ucode.agents import LaunchOptions
+    from ucode.smart_routing import v2
+
+    catalog = codex._desktop_catalog_path()
+    if source == "machine":
+        catalog = device.root / "machine-catalog.json"
+        monkeypatch.setattr(published_agent_config, "codex_machine_catalog_path", lambda: catalog)
+        monkeypatch.setattr(published_agent_config, "agent_version", lambda *args: "0.177.4")
+        monkeypatch.setattr(managed_files, "per_user_paths", lambda paths: [])
+        monkeypatch.setattr(managed_files, "CODEX_SYSTEM_CONFIG_PATH", device.root / "system.toml")
+        monkeypatch.setattr(
+            managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", device.root / "requirements.toml"
+        )
+        monkeypatch.setattr(
+            published_agent_config, "CODEX_MANAGED_CONFIG_PATH", device.root / "managed.toml"
+        )
+        raw = {
+            "enabled_agents": [
+                {"agent": "CODING_AGENT_CODEX", "config": {"smart_routing": {"enabled": True}}}
+            ]
+        }
+        manifest = managed_config.normalize_managed_config(raw)
+        [plan] = published_agent_config.plan_agents(manifest, WS, ["codex"], {}, None)
+        catalog.write_text(plan.files[catalog])
+        assert CHILD not in catalog.read_text()
+        monkeypatch.setattr(codex, "_managed_catalog_path", lambda: catalog)
+        monkeypatch.setattr(codex, "_desktop_catalog_path", lambda: device.root / "other.json")
+        monkeypatch.setattr(codex, "published_agent_config_used", lambda: True)
+        system = managed_files.CODEX_SYSTEM_CONFIG_PATH
+        system.write_text(plan.files[system])
+        monkeypatch.setattr(codex, "codex_system_config_path", lambda: system)
+        monkeypatch.setattr(codex, "user_mcp_config_path", lambda: device.root / "no-user.toml")
+        monkeypatch.setattr(codex, "CODEX_MODEL_CATALOG_PATH", device.root / "no-static.json")
+    monkeypatch.setattr(codex, "custom_catalog_path", lambda: catalog)
+    monkeypatch.setattr(
+        codex,
+        "custom_catalog_models",
+        lambda: codex_config.catalog_slugs(json.loads(catalog.read_text())),
+    )
+    monkeypatch.setattr(codex, "clear_model_preferences", lambda state: False)
+    launches = []
+    monkeypatch.setattr(v2, "launch_codex", lambda state, args, **kwargs: launches.append(kwargs))
+    codex.launch(copy.deepcopy(device.state), [], options=LaunchOptions(launch_smart_routing=True))
+    assert launches[0]["available_models"] == [PARENT, CHILD]
+    assert "gpt-6.3-astra" not in launches[0]["available_models"]
+    if source == "machine":
+        assert launches[0]["workspace_catalog"] is True
+        output = device.root / "session-catalog.json"
+        v2._codex_routing_catalog(
+            codex.SPEC["binary"],
+            catalog,
+            launches[0]["available_models"],
+            output,
+            workspace=WS,
+            get_token=lambda: "unused",
+            workspace_catalog=True,
+        )
+        assert CHILD in output.read_text()
+
+
+def test_machine_workspace_catalog_never_overrides_locked_catalog(device, monkeypatch):
+    from ucode.smart_routing import v2
+
+    locked_catalog = device.root / "admin.json"
+    locked_catalog.write_text(json.dumps({"models": [{"slug": "admin-model"}]}))
+    managed = device.root / "managed.toml"
+    managed.write_text(tomlkit.dumps({"model_catalog_json": str(locked_catalog)}))
+    monkeypatch.setattr(v2, "codex_managed_config_path", lambda: managed)
+    with pytest.raises(RuntimeError, match="managed Codex catalog"):
+        v2._codex_routing_catalog(
+            codex.SPEC["binary"],
+            None,
+            [CHILD],
+            device.root / "session.json",
+            workspace=WS,
+            get_token=lambda: "unused",
+            workspace_catalog=True,
+        )
+    assert json.loads(locked_catalog.read_text())["models"][0]["slug"] == "admin-model"

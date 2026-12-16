@@ -31,6 +31,7 @@ from ucode.codex_config import (
     custom_catalog_path,
     first_config_value,
     is_codex_app_server_launch,
+    managed_catalog_path,
     report_default_model,
     strip_hook_trust_state,
 )
@@ -891,7 +892,7 @@ def write_tool_config(
             _print_app_catalog_restart_notice()
         try:
             if codex_routing.status(state).enabled:
-                codex_routing.configure_from_policy(state, explicit=_explicit_configure)
+                codex_routing.configure_from_policy(state)
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning_err(f"Codex Desktop routing could not be refreshed: {exc}")
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app
@@ -910,7 +911,7 @@ def write_tool_config(
         from ucode.agents.desktop import codex_routing
 
         try:
-            codex_routing.configure_from_policy(state)
+            codex_routing.configure_from_policy(state, explicit=True)
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning_err(f"Codex Desktop routing was not enabled: {exc}")
     _sync_desktop_tracing(workspace if tracing else None)
@@ -2401,13 +2402,19 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     """Whether an explicit caller/user override or ug's matching machine-wide catalog already
     supplies Codex's model catalog so ug's per-launch ``-c`` can step aside."""
-    for index, arg in enumerate(tool_args):
-        arg_value = None
-        if arg in ("-c", "--config") and index + 1 < len(tool_args):
-            arg_value = tool_args[index + 1]
-        elif arg.startswith("--config=") or arg.startswith("-c="):
-            arg_value = arg.partition("=")[2]
-        if arg_value is not None and arg_value.partition("=")[0].strip() == "model_catalog_json":
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-c", "--config"):
+            arg_value = next(args, "")
+        elif arg.startswith("--config="):
+            arg_value = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            arg_value = arg[2:].removeprefix("=")
+        else:
+            continue
+        if arg_value.partition("=")[0].strip() == "model_catalog_json":
             return True
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):
@@ -3055,15 +3062,26 @@ def _launch_smart_routing(
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
     settings_model = settings_default_model(state)
-    desktop_catalog = available_models is None and custom_catalog_path() == _desktop_catalog_path()
-    if desktop_catalog:
+    catalog_path = custom_catalog_path() if available_models is None else None
+    desktop_catalog = catalog_path is not None and catalog_path == _desktop_catalog_path()
+    machine_catalog = (
+        catalog_path is not None
+        and catalog_path == _managed_catalog_path()
+        and published_agent_config_used()
+        and not state.get("codex_static_models")
+        and managed_catalog_path(codex_managed_config_path()) is None
+        and not _catalog_supplied_below_launch(tool_args)
+    )
+    generated_catalog = desktop_catalog or machine_catalog
+    if generated_catalog:
         native_models = set(custom_catalog_models() or [])
         static = state.get("codex_static_models")
         candidates = static if isinstance(static, list) and static else routing_models(state)
         models = [
             model
             for model in candidates
-            if isinstance(model, str) and codex_model_id(model) in native_models
+            if isinstance(model, str)
+            and (machine_catalog or codex_model_id(model) in native_models)
         ]
     else:
         models = (
@@ -3089,7 +3107,8 @@ def _launch_smart_routing(
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
         **({"launch_config": launch_config} if launch_config is not None else {}),
-        **({"available_models": models} if launch_config is not None or desktop_catalog else {}),
+        **({"available_models": models} if launch_config is not None or generated_catalog else {}),
+        **({"workspace_catalog": True} if machine_catalog else {}),
     )
 
 

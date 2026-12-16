@@ -401,16 +401,8 @@ def revert_desktop(state: dict | None = None) -> str:
         if codex_routing.remove(state):
             results.append("removed")
     except Exception as exc:  # noqa: BLE001 -- Preserve other cleanup operations on failure
-        if codex_routing.status(state).enabled:
-            print_warning(f"Could not revert Codex Desktop routing: {exc}. Run ug revert again.")
-            results.append("failed")
-        else:
-            print_warning(
-                "Codex Desktop routing is off, but its preference could not be saved: "
-                f"{exc}. Fix the preference file before turning routing on."
-            )
-            if codex_routing.installed_group() is None:
-                results.append("removed")
+        print_warning(f"Could not revert Codex Desktop routing: {exc}. Run ug revert again.")
+        results.append("failed")
     if claude_desktop_directory() is None:
         if "failed" in results:
             return "failed"
