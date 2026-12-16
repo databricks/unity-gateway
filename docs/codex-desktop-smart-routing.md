@@ -58,6 +58,8 @@ writing native settings itself.
 On installs one user-level `PreToolUse` hook. UG asks native Codex to trust only that
 exact handler and native hash, then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.
+An explicit reconfigure retries approval when an unchanged hook is still untrusted;
+ordinary launch refreshes do not start another app-server for an already-trusted hook.
 Native approvals remain user choices after off/revert; UG removes its hook, and does
 not delete native trust entries. If desired,
 revoke approval through Codex's native hook controls before removing the hook.
@@ -87,8 +89,10 @@ or older handlers; remove those manually before enabling again. There is no sepa
 catalog backup. Status checks
 hook presence and stale configuration, not native trust or inference. Routing commands
 are user-only and accept neither `--user` nor `--global`; root `ug --dry-run ...` makes
-no changes. Revert includes hook cleanup. Unreadable or symlinked hook files are
-preserved with manual cleanup guidance. The shared hook lock stays to protect concurrent setup.
+no changes. Revert includes hook cleanup and clears this workspace's opt-in. Unreadable or
+symlinked hook files are preserved with manual cleanup guidance; if the optional
+preference file cannot be saved, revert finishes cleanup, warns, and leaves routing off.
+The shared hook lock stays to protect concurrent setup.
 
 On/off never edit, repair, replace, or restore model catalogs. Configure preserves
 foreign user references. If native configuration is incompatible or its catalog is

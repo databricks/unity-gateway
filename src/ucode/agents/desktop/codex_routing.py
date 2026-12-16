@@ -21,6 +21,7 @@ from typing import BinaryIO, NamedTuple
 import tomlkit
 
 from ucode import config_io, managed_config, managed_files, workspace
+from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import routing_catalog_entries
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
@@ -170,9 +171,14 @@ def _provider_matches(settings: dict, state: dict) -> bool:
         MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold(),
     }
     dynamic_headers = provider.get("env_http_headers", {})
-    if not isinstance(dynamic_headers, Mapping) or any(
-        isinstance(name, str) and name.casefold() in (selector_names | source_names)
-        for name in dynamic_headers
+    if not isinstance(dynamic_headers, Mapping):
+        return False
+    if dynamic_headers and (
+        dynamic_headers != codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS
+        or any(
+            os.environ.get(name, "").strip()
+            for name in codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS.values()
+        )
     ):
         return False
     headers = provider.get("http_headers", {})
@@ -473,82 +479,90 @@ def _binding_configuration(configuration: dict) -> dict:
     }
 
 
+def _install_binding_locked(configuration: dict, preference: bool | str) -> None:
+    document, before = _read_hooks()
+    groups = _groups(document)
+    marked = [group for group in groups if _mentions_routing(group)]
+    previous = _owned_binding(marked[0]) if len(marked) == 1 else None
+    if marked and previous is None:
+        raise RuntimeError(
+            "An edited or older UG hook was preserved. Remove it manually before enabling routing."
+        )
+    if (
+        previous
+        and previous.get("python") == os.path.abspath(sys.executable)
+        and all(previous.get(key) == value for key, value in configuration.items())
+        and marked[0] == _hook_group(previous)
+    ):
+        _set_managed_enabled(configuration, preference)
+        return
+    binding = {
+        **configuration,
+        "python": os.path.abspath(sys.executable),
+        "enabled_since": time.time(),
+    }
+    document.setdefault("hooks", {})["PreToolUse"] = [
+        *[group for group in groups if group not in marked],
+        _hook_group(binding),
+    ]
+    _write_hooks(document, before)
+    _set_managed_enabled(configuration, preference)
+
+
 def configure(state: dict, *, preference: bool | str = True) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
     managed = managed_binding()
     if managed is not None:
-        _configuration(_managed_state(state, managed), managed=True)
-        migrate_user_hook()
-        _set_managed_enabled(managed, True)
+        with _locked():
+            _configuration(_managed_state(state, managed), managed=True)
+            _migrate_user_hook_locked()
+            _set_managed_enabled(managed, True)
         return
     configuration = _binding_configuration(_configuration(state))
     with _locked():
-        document, before = _read_hooks()
-        groups = _groups(document)
-        marked = [group for group in groups if _mentions_routing(group)]
-        previous = _owned_binding(marked[0]) if len(marked) == 1 else None
-        if marked and previous is None:
-            raise RuntimeError(
-                "An edited or older UG hook was preserved. Remove it manually before enabling routing."
-            )
-        if (
-            previous
-            and previous.get("python") == os.path.abspath(sys.executable)
-            and all(previous.get(key) == value for key, value in configuration.items())
-            and marked[0] == _hook_group(previous)
-        ):
-            _set_managed_enabled(configuration, preference)
-            return
-        binding = {
-            **configuration,
-            "python": os.path.abspath(sys.executable),
-            "enabled_since": time.time(),
-        }
-        document.setdefault("hooks", {})["PreToolUse"] = [
-            *[group for group in groups if group not in marked],
-            _hook_group(binding),
-        ]
-        _write_hooks(document, before)
-        _set_managed_enabled(configuration, preference)
+        _install_binding_locked(configuration, preference)
 
 
-def configure_from_policy(state: dict) -> None:
+def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
     if config_io.is_dry_run() or machine_wide_only():
         return
     managed = managed_binding()
     if managed is not None:
-        migrate_user_hook()
+        with _locked():
+            _migrate_user_hook_locked()
         return
     key = workspace.state_workspace_key(state)
     if not key:
         return
-    preferences = _read_preferences()
-    if preferences is None:
-        raise RuntimeError("Cannot read Codex Desktop routing preferences.")
-    installed = _installed_binding()
-    previous = bool(
-        installed
-        and workspace.workspace_key(installed["workspace"], installed.get("workspace_id")) == key
-    )
     policy = managed_config.load_managed_state(key) or {}
     codex = (policy.get("enabled_agents") or {}).get("codex") or {}
     policy_enabled = codex.get("smart_routing_enabled") is True
-    choice = preferences.get(key)
-    if choice == "policy" and not policy_enabled:
-        if previous:
-            migrate_user_hook()
-        return
-    if choice is False or (choice is None and not (previous or policy_enabled)):
-        return
-    if choice not in (None, True, "policy"):
-        return
-    preference = True if choice is True or (choice is None and previous) else "policy"
-    installed_before = _installed_binding()
-    configure(state, preference=preference)
+    with _locked():
+        preferences = _read_preferences()
+        if preferences is None:
+            raise RuntimeError("Cannot read Codex Desktop routing preferences.")
+        installed = _installed_binding()
+        previous = bool(
+            installed
+            and workspace.workspace_key(installed["workspace"], installed.get("workspace_id"))
+            == key
+        )
+        choice = preferences.get(key)
+        if choice == "policy" and not policy_enabled:
+            if previous:
+                _migrate_user_hook_locked()
+            return
+        if choice is False or (choice is None and not (previous or policy_enabled)):
+            return
+        if choice not in (None, True, "policy"):
+            return
+        preference = True if choice is True or (choice is None and previous) else "policy"
+        installed_before = installed
+        _install_binding_locked(_binding_configuration(_configuration(state)), preference)
     from ucode.agents.desktop.codex_hook_approval import approve_hook
 
-    if installed_before is not None and _installed_binding() == installed_before:
+    if installed_before is not None and _installed_binding() == installed_before and not explicit:
         return  # an unchanged binding keeps its native approval
     if not approve_hook():
         print_warning("Codex Desktop routing hook needs approval in Codex Settings > Hooks.")
@@ -557,49 +571,75 @@ def configure_from_policy(state: dict) -> None:
 def remove(state: dict | None = None) -> bool:
     if config_io.is_dry_run() or machine_wide_only():
         return False
-    managed = managed_binding()
-    if managed is not None:
-        enabled = _managed_enabled(managed)
-        migrate_user_hook()
-        _set_managed_enabled(managed, False)
-        return enabled
-    removed = migrate_user_hook()
-    if state and state.get("workspace"):
+    with _locked():
+        managed = managed_binding()
+        if managed is not None:
+            try:
+                enabled = _managed_enabled(managed)
+                preference_error = None
+            except (OSError, RuntimeError, ValueError) as exc:
+                enabled = False
+                preference_error = exc
+            _migrate_user_hook_locked()
+            if preference_error is None:
+                try:
+                    _set_managed_enabled(managed, False)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    preference_error = exc
+            if preference_error is not None:
+                raise RuntimeError(
+                    "Could not save the managed off preference: "
+                    f"{preference_error}. Routing stays off until the preference file is fixed."
+                ) from preference_error
+            return enabled
         try:
-            _set_managed_enabled(state, False)
+            installed = _installed_binding()
+        except (OSError, RuntimeError, ValueError):
+            installed = None
+        removed = _migrate_user_hook_locked()
+        targets = {
+            workspace.workspace_key(target["workspace"], target.get("workspace_id")): target
+            for target in (state, installed)
+            if target and target.get("workspace")
+        }
+        try:
+            for target in targets.values():
+                _set_managed_enabled(target, False)
         except (OSError, RuntimeError, ValueError) as exc:
             result = "UG user hook removed, but" if removed else "No owned user hook was removed;"
             raise RuntimeError(
                 f"{result} could not save the off preference: {exc}. "
-                "Routing may be re-enabled by configure."
+                "Routing stays off until the preference file is fixed."
             ) from exc
-    return removed
+        return removed
+
+
+def _migrate_user_hook_locked() -> bool:
+    try:
+        document, before = _read_hooks()
+    except (RuntimeError, ValueError) as exc:
+        print_warning(f"Codex hooks were preserved: {exc} Remove any UG handler manually.")
+        return False
+    groups = _groups(document)
+    kept = [
+        group for group in groups if not isinstance(group, dict) or _owned_binding(group) is None
+    ]
+    if any(_mentions_routing(group) for group in kept):
+        print_warning(
+            "Edited UG hooks were preserved and cannot route. Remove them manually if no longer needed."
+        )
+    if kept == groups:
+        return False
+    document["hooks"]["PreToolUse"] = kept
+    _write_hooks(document, before)
+    return True
 
 
 def migrate_user_hook() -> bool:
     if config_io.is_dry_run() or machine_wide_only() or not hooks_path().exists():
         return False
     with _locked():
-        try:
-            document, before = _read_hooks()
-        except (RuntimeError, ValueError) as exc:
-            print_warning(f"Codex hooks were preserved: {exc} Remove any UG handler manually.")
-            return False
-        groups = _groups(document)
-        kept = [
-            group
-            for group in groups
-            if not isinstance(group, dict) or _owned_binding(group) is None
-        ]
-        if any(_mentions_routing(group) for group in kept):
-            print_warning(
-                "Edited UG hooks were preserved and cannot route. Remove them manually if no longer needed."
-            )
-        if kept == groups:
-            return False
-        document["hooks"]["PreToolUse"] = kept
-        _write_hooks(document, before)
-        return True
+        return _migrate_user_hook_locked()
 
 
 def _session_context(payload: dict, home: Path) -> tuple[dict, dict]:

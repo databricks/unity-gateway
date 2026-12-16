@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,7 +19,7 @@ import pytest
 import tomlkit
 from typer.testing import CliRunner
 
-from ucode import cli, config_io, managed_config, managed_files
+from ucode import cli, config_io, managed_config, managed_files, published_agent_config
 from ucode.agents import codex
 from ucode.agents.desktop import codex_routing as desktop
 from ucode.smart_routing import codex_routing as routing
@@ -139,6 +140,62 @@ def test_managed_hook_routes_without_user_setup_and_honors_off(managed_device, r
     assert command("off").exit_code == 0
     assert invoke(payload(device), argv).stdout == ""
     assert len(routed) == 1
+
+
+def test_managed_generated_requirements_route_and_reject_active_source(
+    managed_device, routed, monkeypatch
+):
+    device, _ = managed_device
+    raw = {
+        "default_agent": "CODING_AGENT_CODEX",
+        "enabled_agents": [
+            {
+                "agent": "CODING_AGENT_CODEX",
+                "config": {
+                    "models": {"model_services": [PARENT, CHILD]},
+                    "smart_routing": {"enabled": True},
+                },
+            }
+        ],
+    }
+    manifest = managed_config.normalize_managed_config(raw)
+    monkeypatch.setattr(published_agent_config, "agent_version", lambda *args: "0.177.4")
+    monkeypatch.setattr(managed_files, "per_user_paths", lambda paths: [])
+    monkeypatch.setattr(
+        codex,
+        "workspace_headers",
+        lambda url: desktop.workspace.selector_headers("123") if url == WS else {},
+    )
+    requirements = managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+    requirements.write_text(
+        tomlkit.dumps(
+            published_agent_config.codex_requirements_ug_values(
+                manifest, WS, databricks_profile="eng", use_pat=True
+            )
+        )
+    )
+    policy = device.root / "machine-policy.json"
+    monkeypatch.setattr(managed_config, "MANAGED_CONFIG_PATH", policy)
+    policy.write_text(
+        json.dumps({"workspace": desktop.workspace.workspace_key(WS, "123"), "config": raw})
+    )
+    device.state["use_pat"] = True
+    group = desktop.installed_group()
+    assert group is not None
+
+    tokens = []
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *args: tokens.append(args) or "synthetic-token"
+    )
+    result = invoke(payload(device), shlex.split(group["hooks"][0]["command"]))
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"]["model"] == CHILD
+    assert tokens == [(WS, "eng", True)]
+
+    monkeypatch.setenv("UG_CODEX_MODEL_PROVIDER_SERVICE", "other-source")
+    result = invoke(payload(device), shlex.split(group["hooks"][0]["command"]))
+    assert result.stdout == ""
+    assert len(routed) == 1 and len(tokens) == 1
 
 
 def test_managed_hook_supersedes_old_user_handler_without_double_routing(managed_device, routed):
@@ -447,6 +504,65 @@ def test_reconfigure_refreshes_explicit_opt_in_and_default_stays_off(
     assert len(native_approval) == 2
 
 
+def test_concurrent_off_wins_over_stale_policy_refresh(device, monkeypatch, native_approval):
+    monkeypatch.setattr(
+        managed_config,
+        "load_managed_state",
+        lambda key: {"enabled_agents": {"codex": {"smart_routing_enabled": True}}},
+    )
+    assert command("on").exit_code == 0
+    original_read_preferences = desktop._read_preferences
+    off_threads = []
+    race_started = False
+
+    def read_preferences_while_off_runs():
+        preferences = original_read_preferences()
+        nonlocal race_started
+        if not race_started:
+            race_started = True
+            thread = threading.Thread(target=lambda: desktop.remove(device.state))
+            off_threads.append(thread)
+            thread.start()
+            time.sleep(0.05)
+        return preferences
+
+    monkeypatch.setattr(desktop, "_read_preferences", read_preferences_while_off_runs)
+    desktop.configure_from_policy(device.state)
+    for thread in off_threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    assert desktop.status(device.state) == (False, False)
+    assert desktop.installed_group() is None
+    preference = json.loads(
+        (config_io.APP_DIR / "codex-desktop-routing.json").read_text(encoding="utf-8")
+    )
+    assert preference[desktop.workspace.state_workspace_key(device.state)] is False
+
+
+def test_explicit_reconfigure_retries_failed_native_approval(
+    device, monkeypatch, native_approval, capsys
+):
+    from ucode.agents.desktop import codex_hook_approval
+
+    assert command("on").exit_code == 0
+    installed = desktop.installed_group()
+    attempts = []
+
+    def approve():
+        attempts.append(True)
+        return len(attempts) == 2
+
+    monkeypatch.setattr(codex_hook_approval, "approve_hook", approve)
+    desktop.configure_from_policy(device.state, explicit=True)
+    assert attempts == [True]
+    assert "needs approval" in capsys.readouterr().out
+    desktop.configure_from_policy(device.state)
+    assert attempts == [True]
+    desktop.configure_from_policy(device.state, explicit=True)
+    assert attempts == [True, True]
+    assert desktop.installed_group() == installed
+
+
 def test_codex_configure_applies_policy_then_respects_user_off(
     device, monkeypatch, native_approval
 ):
@@ -550,6 +666,8 @@ def test_fallback_never_authenticates(device, routed, monkeypatch, kind):
         "catalog",
         "candidates",
         "namespace",
+        "active_provider_source",
+        "active_parent_schema",
     ],
 )
 def test_stale_or_unsupported_context_never_authenticates(device, routed, monkeypatch, change):
@@ -593,6 +711,16 @@ def test_stale_or_unsupported_context_never_authenticates(device, routed, monkey
             provider["env_http_headers"] = {
                 codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER: "other-source"
             }
+        elif change in {"active_provider_source", "active_parent_schema"}:
+            provider["env_http_headers"] = dict(codex._LAUNCH_ROUTING_HEADER_ENV_VARS)
+            monkeypatch.setenv(
+                (
+                    "UG_CODEX_MODEL_PROVIDER_SERVICE"
+                    if change == "active_provider_source"
+                    else "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA"
+                ),
+                "other-source",
+            )
         else:
             settings["features"] = {"multi_agent_v2": {"tool_namespace": "other"}}
         settings_path.write_text(tomlkit.dumps(settings))
@@ -725,11 +853,45 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
 def test_revert_removes_owned_hook(device, routed, monkeypatch):
     from ucode.agents.desktop import setup
 
+    unrelated = "https://unrelated.example"
+    preference_path = config_io.APP_DIR / "codex-desktop-routing.json"
+    preference_path.parent.mkdir(parents=True, exist_ok=True)
+    preference_path.write_text(json.dumps({unrelated: False}))
     for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
         monkeypatch.setattr(setup, name, lambda: "unchanged")
     monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
-    assert setup.revert_desktop() == "removed"
+    assert setup.revert_desktop(device.state) == "removed"
     assert desktop.status() == (False, False)
+    preference = json.loads(preference_path.read_text(encoding="utf-8"))
+    assert preference[desktop.workspace.state_workspace_key(device.state)] is False
+    assert preference[unrelated] is False
+    desktop.configure_from_policy(device.state)
+    assert not desktop.hooks_path().read_text().count(desktop.HOOK_MARKER)
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_revert_finishes_cleanup_when_preference_is_malformed(
+    managed_device, managed, monkeypatch, capsys
+):
+    from ucode.agents.desktop import setup
+
+    device, install = managed_device
+    group = install() if managed else None
+    if not managed:
+        assert command("on").exit_code == 0
+    for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
+        monkeypatch.setattr(setup, name, lambda: "unchanged")
+    monkeypatch.setattr(setup, "claude_desktop_directory", lambda: None)
+    preference = config_io.APP_DIR / "codex-desktop-routing.json"
+    preference.parent.mkdir(parents=True, exist_ok=True)
+    preference.write_text("{broken")
+
+    assert setup.revert_desktop(device.state) == ("unchanged" if managed else "removed")
+    output = capsys.readouterr()
+    assert "preference" in output.out + output.err
+    assert desktop.status(device.state) == (False, False)
+    assert desktop.installed_group() == (group if managed else None)
+    assert preference.read_text(encoding="utf-8") == "{broken"
 
 
 @pytest.mark.parametrize("models", [[CHILD], ["system.ai.*"]])

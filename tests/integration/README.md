@@ -728,10 +728,12 @@ pointer and an unchanged repeat configure with no restart notice; a second case 
 catalog pointer through configure and revert. Revert of ug's pointer is covered by
 `test_ug_codex_managed_model_discovery.py`. It does not cover desktop tracing (its systemd/launchd
 service needs a user session), the GUI, or inference.
-`test_ug_codex_desktop_macos.py` covers the GUI and inference on macOS only: after the same managed
-configure it opens the pinned ChatGPT desktop app, answers onboarding and sends a prompt through
-Accessibility clicks and real keystrokes, and requires the exact answer on screen and in the
-app's rollout, with `system.ai.gpt-5-6-sol` as the completed turn's model. The harness launches
+`test_ug_codex_desktop_macos.py` covers the GUI, inference, and child routing on macOS only: after
+a managed configure it opens the pinned ChatGPT desktop app, answers onboarding and sends prompts
+through Accessibility clicks and real keystrokes, and requires the exact answer on screen and in
+the app's rollout. The default journey uses the managed `system.ai.gpt-5-6-sol` GPT model and
+native v2 collaboration; the fallback journey uses the v1 GLM parent and also checks explicit-model
+bypass and off behavior. The harness launches
 the app with its Sparkle updater off through the app's own `CODEX_SPARKLE_ENABLED` gate, so it
 cannot replace the SHA-pinned build mid-job, and every launch asserts the installed version is
 the job's pin. Each click is one native command that activates the app, waits for the element
@@ -3295,7 +3297,7 @@ Local component tests cover configure/on/shared-router/off, v1/v2 payloads, nati
 metadata, workspace isolation, user edits, and graceful fallback. Configure owns catalog
 preparation; routing controls only own their hook. Managed and foreign references are preserved.
 The Windows shell component module requires a Windows runner. These tests do not prove native
-hook admission, GPT v2 inference, or GUI rendering.
+hook admission or GUI rendering.
 
 Configure journeys require the dedicated Desktop catalog reference while retaining exact
 admin model lists, native CLI discovery, user settings/comments, and managed-file scope
@@ -3303,10 +3305,11 @@ boundaries. Switching to a UC model-location source must detach the old static D
 catalog. Automatic native approval has controlled API component coverage in
 `test_codex_hook_approval.py`; it is not a native Desktop UI pass.
 
-The macOS journey checks native automatic trust for UG's handler, completes child file
-reads, and correlates each matching native spawn and child with exactly one routing decision
-and its selected model while preserving the parent. Explicit-model and off scenarios retain
-native delegation without decisions.
+The macOS journeys check native automatic trust for UG's handler, complete child file reads,
+and correlate each matching native spawn and child with exactly one routing decision and its
+selected model while preserving the parent. The default journey covers the native GPT v2 parent;
+the GLM journey covers v1, explicit-model bypass, and off. Both retain native delegation when
+routing is bypassed or disabled.
 If an approval appears, the driver requires a matching pending `exec_command` and exact `cat`
 of the task file in the same native accessibility subtree; other requests fail closed.
 Its on/off commands are inherently user-only and do not take configure's `--user` flag.

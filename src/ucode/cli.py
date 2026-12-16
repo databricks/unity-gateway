@@ -2340,7 +2340,7 @@ def revert() -> int:
     }
     if auto_targets:
         set_claude_auto_revert_targets(auto_targets)
-    desktop_result = revert_desktop()
+    desktop_result = revert_desktop(state)
     managed_configs = state.get("managed_configs") or {}
     mcp_results = revert_mcp_configs(state)
     # Before restoring backups: one written by an earlier ug may hold a token.

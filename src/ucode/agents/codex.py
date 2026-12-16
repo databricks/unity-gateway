@@ -891,7 +891,7 @@ def write_tool_config(
             _print_app_catalog_restart_notice()
         try:
             if codex_routing.status(state).enabled:
-                codex_routing.configure_from_policy(state)
+                codex_routing.configure_from_policy(state, explicit=_explicit_configure)
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning_err(f"Codex Desktop routing could not be refreshed: {exc}")
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app

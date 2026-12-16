@@ -1915,7 +1915,7 @@ class TestAfterPublishedAgentConfig:
         monkeypatch.setattr(claude, "revert_managed_settings", restore("claude"))
         monkeypatch.setattr(codex, "revert_managed_config", restore("codex"))
         monkeypatch.setattr(cli_mod, "revert_machine_policy", restore("policy"))
-        monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
+        monkeypatch.setattr(desktop_setup, "revert_desktop", lambda state: "unchanged")
         monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
         monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
         monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)

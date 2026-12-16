@@ -194,7 +194,7 @@ def isolated_revert(monkeypatch):
     """Exclude unrelated agent cleanup from managed-file reporting scenarios."""
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
-    monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
+    monkeypatch.setattr(desktop_setup, "revert_desktop", lambda state: "unchanged")
     monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
     monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
     monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)
