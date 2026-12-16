@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
+
+from rich.markup import escape
 
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.ui import print_warning_err
 
 _BASE_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _STABLE_VERSION_RE = re.compile(r"v?\d+\.\d+\.\d+$")
@@ -29,53 +32,58 @@ def _is_stable(value: str) -> bool:
     return bool(_STABLE_VERSION_RE.fullmatch(value.strip()))
 
 
-def published_versions(package: str, *, _timeout: float = 15) -> list[str]:
+def published_versions(package: str) -> list[str]:
     """Return every published version of an npm package, in npm's ascending
     order, or an empty list if the registry can't be reached."""
-    logger = logging.getLogger(__name__)
     if not shutil.which("npm"):
-        logger.warning("Cannot query published versions: npm not found")
+        print_warning_err("Cannot query published versions: npm not found")
         return []
+    return _published_versions(package, subprocess_cross_os.run)
+
+
+def _published_versions(
+    package: str, run: Callable[..., subprocess.CompletedProcess[str]]
+) -> list[str]:
     for attempt in range(2):
         try:
-            result = subprocess_cross_os.run(
+            result = run(
                 ["npm", "view", package, "versions", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=_timeout,
+                timeout=15,
                 check=False,
             )
             break
         except subprocess.TimeoutExpired:
-            logger.warning(
-                "npm version lookup timed out (attempt %d of 2); check registry access", attempt + 1
+            print_warning_err(
+                f"npm version lookup timed out (attempt {attempt + 1} of 2); check registry access"
             )
         except OSError as exc:
-            logger.warning("npm version lookup failed to start: %s", type(exc).__name__)
+            print_warning_err(f"npm version lookup failed to start: {type(exc).__name__}")
             return []
     else:
         return []
     if result.returncode != 0:
-        logger.warning(
-            "npm version lookup exited with status %d; check registry access", result.returncode
+        print_warning_err(
+            f"npm version lookup exited with status {result.returncode}; check registry access"
         )
         return []
     if not result.stdout.strip():
-        logger.warning("npm version lookup returned empty output")
+        print_warning_err("npm version lookup returned empty output")
         return []
     try:
         versions = json.loads(result.stdout)
     except json.JSONDecodeError:
-        logger.warning("npm version lookup returned invalid JSON")
+        print_warning_err("npm version lookup returned invalid JSON")
         return []
     if isinstance(versions, str):
         versions = [versions]
     if not isinstance(versions, list):
-        logger.warning("npm version lookup returned an unexpected JSON type")
+        print_warning_err("npm version lookup returned an unexpected JSON type")
         return []
     strings = [v for v in versions if isinstance(v, str)]
     if not strings:
-        logger.warning("npm version lookup returned no version strings")
+        print_warning_err("npm version lookup returned no version strings")
     return strings
 
 
@@ -87,7 +95,10 @@ def latest_version_below(package: str, ceiling: tuple[int, int, int]) -> str | N
     eligible = [(v, base) for v, base in candidates if base is not None and base < ceiling]
     if not eligible:
         if candidates:
-            logging.getLogger(__name__).warning("No published versions fall below the ceiling")
+            ceiling_text = ".".join(map(str, ceiling))
+            print_warning_err(
+                f"No published versions of {escape(package)} fall below {ceiling_text}"
+            )
         return None
     max_base = max(base for _, base in eligible)
     at_max = [v for v, base in eligible if base == max_base]
