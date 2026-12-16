@@ -355,13 +355,51 @@ def test_configure_prepares_catalog_without_enabling_routing(device, static):
     assert all(row["multi_agent_tools_in_code_mode"] for row in rows)
     gpt = next(row for row in rows if row["slug"] == "gpt-6.1-sol")
     assert (gpt["tool_mode"], gpt["multi_agent_version"]) == ("code_mode_only", "v2")
-    assert ("gpt-6.3-astra" in {row["slug"] for row in rows}) is (not static)
+    assert {row["slug"] for row in rows if row["visibility"] == "list"} == {PARENT, CHILD}
     assert settings["model"] == "gpt-6.1-sol" and settings["user_setting"] == "preserved"
     assert not desktop.hooks_path().exists()
     before = catalog.read_bytes()
     assert command("on").exit_code == 0
     assert command("off").exit_code == 0
     assert catalog.read_bytes() == before
+
+
+def test_revert_and_configure_replaces_workspace_catalog(device, monkeypatch):
+    catalog = codex._desktop_catalog_path()
+    settings_path = device.home / "config.toml"
+    monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *args, **kwargs: False)
+    monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *args: False)
+    monkeypatch.setattr(published_agent_config, "revert_codex_windows_user_config", lambda: False)
+
+    def visible():
+        return {
+            model["slug"]
+            for model in json.loads(catalog.read_text())["models"]
+            if model["visibility"] == "list"
+        }
+
+    assert visible() == {PARENT, CHILD}
+    codex.revert_legacy_shared_config()
+    assert not catalog.exists()
+    assert "model_catalog_json" not in tomlkit.parse(settings_path.read_text())
+
+    new_model = "system.ai.glm-5-3-flash"
+    device.state["codex_models"] = [CHILD, new_model]
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert visible() == {CHILD, new_model}
+    assert tomlkit.parse(settings_path.read_text())["model_catalog_json"] == str(catalog)
+
+
+def test_failed_workspace_discovery_preserves_desktop_catalog(device):
+    catalog = codex._desktop_catalog_path()
+    before = catalog.read_bytes()
+    device.state.update(codex_models=[], _discovery_reasons={"codex": "network error"})
+    with pytest.raises(RuntimeError, match="Could not discover any Codex models"):
+        codex.write_tool_config(copy.deepcopy(device.state))
+    assert catalog.read_bytes() == before
+    assert tomlkit.parse((device.home / "config.toml").read_text())["model_catalog_json"] == str(
+        catalog
+    )
 
 
 @pytest.mark.parametrize("static", [False, True])
@@ -1108,7 +1146,7 @@ def test_real_configure_scopes_prepare_catalog_without_installing_hook(
     )
     assert result.exit_code == 0, result.output
     assert not desktop.hooks_path().exists()
-    if static and flags != ["--user"]:
+    if (static and flags != ["--user"]) or flags == ["--global"]:
         managed_settings = tomlkit.parse(managed_path.read_text())
         managed_reference = (
             managed_settings.get("model_catalog_json")
@@ -1158,7 +1196,7 @@ def test_cli_refresh_preserves_desktop_scope_and_foreign_references(
         assert "system.ai.new-model" not in slugs
     else:
         assert "system.ai.new-model" in slugs
-        assert "gpt-6.3-astra" in slugs
+        assert "gpt-6.3-astra" not in slugs
     assert desktop.status(device.state) == (True, True)
     assert len(native_approval) == (1 if static else 2)
     if static:
@@ -1190,26 +1228,21 @@ def test_cli_refresh_keeps_explicit_desktop_off(device, native_approval):
 def test_cli_refresh_rebinds_when_only_candidates_change(device, native_approval):
     assert command("on").exit_code == 0
     assert desktop.status(device.state) == (True, True)
-    # PARENT is also a bundled native model, so dropping it changes the binding
-    # digest without changing the catalog bytes.
     device.state["codex_models"] = [CHILD]
-    catalog_before = codex._desktop_catalog_path().read_bytes()
     codex._explicit_configure = False
     codex.write_tool_config(copy.deepcopy(device.state))
-    assert codex._desktop_catalog_path().read_bytes() == catalog_before
+    rows = json.loads(codex._desktop_catalog_path().read_bytes())["models"]
+    assert {row["slug"] for row in rows if row["visibility"] == "list"} == {CHILD}
     assert desktop.status(device.state) == (True, True)
     assert len(native_approval) == 2
 
 
-def test_cli_refresh_removes_unavailable_workspace_models(device):
+def test_cli_refresh_preserves_catalog_when_workspace_discovery_is_empty(device):
+    before = codex._desktop_catalog_path().read_bytes()
     device.state["codex_models"] = []
     codex._explicit_configure = False
     codex.write_tool_config(copy.deepcopy(device.state))
-    slugs = {
-        row["slug"] for row in json.loads(codex._desktop_catalog_path().read_bytes())["models"]
-    }
-    assert CHILD not in slugs
-    assert "gpt-6.3-astra" in slugs
+    assert codex._desktop_catalog_path().read_bytes() == before
 
 
 @pytest.mark.parametrize("static", [False, True])
@@ -1302,15 +1335,19 @@ def test_catalog_invalidation_detaches_only_owned_references(device, desktop_ref
     assert settings["user_setting"] == "preserved"
 
 
-def test_failed_reconfigure_detaches_stale_desktop_catalog(device, monkeypatch):
+def test_failed_reconfigure_preserves_desktop_catalog(device, monkeypatch):
+    catalog = codex._desktop_catalog_path()
+    before = catalog.read_bytes()
     monkeypatch.setattr(
         codex,
         "prepare_codex_catalog",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("unavailable")),
     )
-    codex.write_tool_config(copy.deepcopy(device.state))
+    with pytest.raises(RuntimeError, match="unavailable"):
+        codex.write_tool_config(copy.deepcopy(device.state))
     settings = tomlkit.parse((device.home / "config.toml").read_text())
-    assert "model_catalog_json" not in settings
+    assert settings["model_catalog_json"] == str(catalog)
+    assert catalog.read_bytes() == before
     assert settings["user_setting"] == "preserved"
 
 
@@ -1408,7 +1445,7 @@ def test_fresh_configure_supplies_native_provider_and_catalog(device, monkeypatc
     assert command("on").exit_code == 0
 
 
-def test_unavailable_desktop_metadata_does_not_block_cli_configure(device, monkeypatch):
+def test_unavailable_desktop_metadata_blocks_configure(device, monkeypatch):
     path = device.home / "config.toml"
     settings = tomlkit.parse(path.read_text())
     settings.pop("model_catalog_json")
@@ -1418,7 +1455,8 @@ def test_unavailable_desktop_metadata_does_not_block_cli_configure(device, monke
         raise RuntimeError("upgrade Codex")
 
     monkeypatch.setattr(codex, "prepare_codex_catalog", unavailable)
-    codex.write_tool_config(copy.deepcopy(device.state))
+    with pytest.raises(RuntimeError, match="upgrade Codex"):
+        codex.write_tool_config(copy.deepcopy(device.state))
     assert codex.CODEX_CONFIG_PATH.exists()
     assert not desktop.hooks_path().exists()
     assert command("on").exit_code == 1
@@ -1523,9 +1561,11 @@ def test_generated_catalog_cli_routes_only_workspace_models(device, monkeypatch,
             ]
         }
         manifest = managed_config.normalize_managed_config(raw)
-        [plan] = published_agent_config.plan_agents(manifest, WS, ["codex"], {}, None)
+        [plan] = published_agent_config.plan_agents(
+            manifest, WS, ["codex"], {}, None, codex_workspace_models=[PARENT, CHILD]
+        )
         catalog.write_text(plan.files[catalog])
-        assert CHILD not in catalog.read_text()
+        assert CHILD in catalog.read_text()
         monkeypatch.setattr(codex, "_managed_catalog_path", lambda: catalog)
         monkeypatch.setattr(codex, "_desktop_catalog_path", lambda: device.root / "other.json")
         monkeypatch.setattr(codex, "published_agent_config_used", lambda: True)

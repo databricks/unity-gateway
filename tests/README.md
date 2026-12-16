@@ -3307,6 +3307,10 @@ without adding a provider lock that would override subscription authentication.
 Reconfigure replaces the earlier credential-export setting; the separate exporter and its
 capability probe have been removed. No live Desktop inference is claimed by these checks.
 
+Codex Desktop workspace catalog component checks cover configure, revert, and reconfigure with
+changed models, as well as static managed lists and Linux/Windows machine paths. They check visible
+catalog membership and preservation on discovery failure; they do not establish a Windows UI pass.
+
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors

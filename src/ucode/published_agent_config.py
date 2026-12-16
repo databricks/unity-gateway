@@ -36,7 +36,12 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    discover_codex_models,
+    discover_model_services,
+    get_databricks_token,
+    get_model_provider_service,
+)
 from ucode.managed_config import (
     ManagedConfigTargetError,
     _is_feature_disabled,
@@ -838,6 +843,7 @@ def plan_agents(
     *,
     claude_mcp_names: set[str] | None = None,
     get_token: Callable[[], str] | None = None,
+    codex_workspace_models: list[str] | None = None,
 ) -> list[AgentPlan]:
     previously_written = set(((previous_state or {}).get("agents") or {}).keys())
     enabled = manifest.get("enabled_agents") or {}
@@ -905,17 +911,22 @@ def plan_agents(
             machine_catalog = codex_machine_catalog_path()
             static = _codex_static_models(manifest)
             desktop_routing = _codex_desktop_routing_enabled(manifest)
-            catalog_path = machine_catalog if static or desktop_routing else None
-            if catalog_path is not None:
+            names = static or codex_workspace_models
+            catalog_path = machine_catalog if names else None
+            if names:
                 try:
                     catalog = prepare_codex_catalog(
                         codex_agent.SPEC["binary"],
-                        static or [],
+                        names,
                         workspace=workspace,
                         get_token=get_token,
-                        **({"include_bundled": True} if not static else {}),
+                        **({"warn_missing_metadata": False} if not static else {}),
                     )
                 except RuntimeError as exc:
+                    if not static:
+                        raise ManagedRunError(
+                            EXIT_FETCH, f"Could not build the Codex workspace model catalog: {exc}"
+                        ) from exc
                     # An admin often deploys ug before Codex; the list then reaches Codex only
                     # through `ug codex` instead of failing the whole managed run.
                     catalog_path = None
@@ -1281,6 +1292,30 @@ def run(
             except RuntimeError as exc:
                 raise ManagedRunError(EXIT_FETCH, str(exc)) from exc
 
+    codex_workspace_models = None
+    if (
+        not dry_run
+        and "codex" in agents
+        and "codex" in enabled
+        and not _codex_static_models(manifest)
+        and not managed_provider_service(manifest, "codex")
+        and not managed_unity_catalog_location(manifest, "codex")
+    ):
+        try:
+            discovery_token = get_token()
+            _, models, _, oss_models, reason = discover_model_services(host, discovery_token)
+            if not models:
+                models, reason = discover_codex_models(host, discovery_token)
+            codex_workspace_models = list(dict.fromkeys([*models, *oss_models]))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            raise ManagedRunError(
+                EXIT_FETCH, f"Could not discover Codex models for the workspace: {exc}"
+            ) from exc
+        if not codex_workspace_models:
+            raise ManagedRunError(
+                EXIT_FETCH, f"Could not discover Codex models for the workspace: {reason}"
+            )
+
     try:
         plans = plan_agents(
             manifest,
@@ -1289,10 +1324,25 @@ def run(
             mcp_entries,
             previous,
             claude_mcp_names=claude_mcp_names,
-            get_token=(lambda: token) if token is not None else None,
+            get_token=get_token if token is not None or codex_workspace_models else None,
+            codex_workspace_models=codex_workspace_models,
         )
     except ValueError as exc:
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
+    if (
+        dry_run
+        and "codex" in agents
+        and "codex" in enabled
+        and not _codex_static_models(manifest)
+        and not managed_provider_service(manifest, "codex")
+        and not managed_unity_catalog_location(manifest, "codex")
+    ):
+        for plan in plans:
+            if plan.agent == "codex":
+                plan.warnings.append(
+                    "Workspace model discovery is deferred until configure; "
+                    "the Codex catalog is not included in this preview."
+                )
 
     marker_path = managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH
     marker_text = json.dumps(_next_state(key, plans, previous), indent=2, sort_keys=True) + "\n"

@@ -12,8 +12,9 @@ Provider-service and model-location configurations retain the limitations below.
 
 The managed command resolves the developer's own authentication and native catalog
 when it runs, without referring to MDM's root-account home or profile. Configure
-prepares the machine catalog, preserving explicit model restrictions. Unrestricted
-managed installs retain bundled models. No trust hashes or bypass flags are written.
+prepares the machine catalog from the workspace inventory or an explicit model list.
+Workspace discovery uses the configuring administrator's credentials. A discovery failure
+stops the managed run before it replaces existing files. No trust hashes or bypass flags are written.
 
 Managed hooks remain installed when a user runs `ug codex-desktop-smart-routing off`;
 a per-user, workspace-scoped preference disables routing. On re-enables it without
@@ -38,8 +39,8 @@ ug codex-desktop-smart-routing on
 
 Configure prepares native model metadata using UG's existing catalog builder. Standard
 gateway configurations receive a Desktop catalog, including when no static model list
-was selected. Unrestricted catalogs retain the native bundled menu; static managed
-lists stay restrictive, and routing only offers configured workspace candidates.
+was selected. The picker contains discovered workspace models or the explicit managed list;
+bundled Codex models supply metadata but do not add extra entries.
 GPT v2 models keep their native protocol/tool mode and expose collaboration
 to code mode. When workspace policy enables routing, configure installs and trusts the
 user hook if no managed hook is available. Reconfigure refreshes an existing opt-in.

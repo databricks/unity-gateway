@@ -659,6 +659,27 @@ def write_tool_config(
         from ucode.smart_routing.codex_hooks import routing_models
 
         desktop_models = routing_models(state)
+        if (
+            _explicit_configure
+            and not static_models
+            and not desktop_models
+            and "_discovery_reasons" in state
+        ):
+            raise RuntimeError(
+                "Could not discover any Codex models for the workspace. "
+                "Existing Desktop settings were preserved; check access and retry `ug configure`."
+            )
+        if _explicit_configure and machine_wide_only() and catalog is None and desktop_models:
+            catalog = prepare_codex_catalog(
+                SPEC["binary"],
+                desktop_models,
+                workspace=workspace,
+                get_token=lambda: launch_token(state, workspace),
+                warn_missing_metadata=False,
+            )
+            managed_catalog_path = _managed_catalog_path()
+            if managed_catalog_path is None:
+                raise RuntimeError("This platform has no machine-wide Codex catalog location.")
         if not _explicit_configure and not machine_wide_only() and not is_dry_run():
             try:
                 settings = codex_routing._native_config(codex_routing.hooks_path().parent)
@@ -667,11 +688,16 @@ def write_tool_config(
                 ) and codex_routing._provider_matches(settings, state)
             except (OSError, RuntimeError, ValueError):
                 refresh_desktop_catalog = False
+        if refresh_desktop_catalog and not desktop_models:
+            print_warning_err(
+                "Could not refresh the Codex Desktop catalog without workspace models."
+            )
+            refresh_desktop_catalog = False
         if (
             (_explicit_configure or refresh_desktop_catalog)
             and desktop_catalog is None
             and not machine_wide_only()
-            and (desktop_models or refresh_desktop_catalog)
+            and desktop_models
         ):
             try:
                 desktop_catalog = prepare_codex_catalog(
@@ -679,10 +705,11 @@ def write_tool_config(
                     desktop_models,
                     workspace=workspace,
                     get_token=lambda: launch_token(state, workspace),
-                    include_bundled=True,
                     warn_missing_metadata=False,
                 )
             except RuntimeError as exc:
+                if _explicit_configure:
+                    raise
                 print_warning_err(f"Desktop routing catalog unavailable: {exc}")
         if desktop_catalog is not None:
             enable_code_mode_collaboration(desktop_catalog)
