@@ -1207,8 +1207,12 @@ class _SlowUpstream:
         later_delay_s: float | None = None,
         later_status: int | None = None,
         later_body: bytes | None = None,
+        later_drop: bool = False,
     ):
-        """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request."""
+        """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request.
+
+        ``later_drop`` closes later connections without a response, a transport error.
+        """
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         outer = self
@@ -1223,6 +1227,9 @@ class _SlowUpstream:
                 later = outer.requests > 1 and later_delay_s is not None
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
                 time.sleep(later_delay_s if later else delay_s)
+                if later and later_drop:
+                    self.close_connection = True
+                    return
                 code = later_status if later and later_status is not None else status
                 payload = later_body if later and later_body is not None else body
                 self.send_response(code)
@@ -1381,6 +1388,17 @@ class TestEarlyStreamHeaders:
         )
         assert b" 200 " in raw.split(b"\r\n", 1)[0]
         assert b'data: {"error": {"code": 503, "message": "still down"' in raw
+        assert upstream.requests == 2
+
+    def test_held_http_failure_beats_a_later_transport_error(self):
+        error = b'{"error": {"code": 503, "message": "gateway overloaded"}}'
+        upstream = _SlowUpstream(
+            delay_s=0.6, status=503, body=error, later_delay_s=1.2, later_drop=True
+        )
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert b'"code": 503, "message": "gateway overloaded"' in raw
         assert upstream.requests == 2
 
     def test_upstream_answering_before_the_hedge_threshold_gets_one_request(self):

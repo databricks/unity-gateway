@@ -893,18 +893,24 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
         state: dict[str, Any] = {"done": False, "pending": 0}
 
         def settle(stream: Any, resp: httpx.Response | None, exc: BaseException | None) -> None:
+            discard = None
             with lock:
                 state["pending"] -= 1
-                ok = resp is not None and resp.status_code < 400
                 if state["done"]:
                     discard = stream
-                elif ok or state["pending"] == 0:
-                    discard = state.pop("held", None)
-                    state.update(done=True, stream=stream, resp=resp, error=exc)
-                    ready.set()
                 else:
-                    discard = state.pop("held", None)
-                    state["held"] = stream
+                    held = state.pop("held", None)
+                    if resp is None and held is not None:
+                        # A held HTTP failure carries the gateway's status; keep it over a
+                        # transport error so the client sees the real cause.
+                        stream, resp, exc = held
+                    elif held is not None:
+                        discard = held[0]
+                    if (resp is not None and resp.status_code < 400) or state["pending"] == 0:
+                        state.update(done=True, stream=stream, resp=resp, error=exc)
+                        ready.set()
+                    elif stream is not None:
+                        state["held"] = (stream, resp, None)
             if discard is not None:
                 discard.__exit__(None, None, None)
 
@@ -955,7 +961,8 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             # The client went away while waiting; release the upstream when it opens.
             with lock:
                 state["done"] = True
-                streams = [state.pop("stream", None), state.pop("held", None)]
+                held = state.pop("held", None)
+                streams = [state.pop("stream", None), held[0] if held else None]
             for stream in streams:
                 if stream is not None:
                     stream.__exit__(None, None, None)
