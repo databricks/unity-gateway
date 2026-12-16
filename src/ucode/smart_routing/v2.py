@@ -2239,6 +2239,7 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
     configured_model: str | None = None,
+    configured_catalog_path: Path | None = None,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
@@ -2334,7 +2335,9 @@ def launch_codex(
         and tool_args[:1] != ["resume"]
     )
     try:
-        catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
+        catalog_path = (
+            configured_catalog_path or overlay.get("model_catalog_json") or custom_catalog_path()
+        )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
         overlay["model_catalog_json"] = _codex_routing_catalog(

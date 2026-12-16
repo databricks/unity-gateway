@@ -1783,6 +1783,11 @@ verify the saved model enables a subsequent warm launch without workspace discov
 asserts `ug configure` probes despite a fresh record. Authentication, managed-config and budget
 fetches, and most agent configuration and launch behavior are faked at the CLI boundary. These are
 component checks and do not establish live launch-time savings.
+`TestExternalCodexConfigCatalog` checks external catalog eligibility, preserves rows whose
+visibility is omitted, rejects hidden-only catalogs, and verifies cold/stale saved model state is
+replaced through the CLI's loopback model-list request. It also checks late managed-policy
+fallback uses one final configuration pass and that the per-launch catalog reaches routing without
+rewriting its source. Agent handoff is captured; native Codex behavior is not exercised.
 
 `test_mcp_web_search_concurrency.py` drives the real stdio dispatcher with controlled
 HTTP and authentication boundaries. It covers concurrent results and catalog requests,

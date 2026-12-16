@@ -1,7 +1,7 @@
 # Cloud Agents in Databricks Sandbox (preview)
 
-> **Experimental.** `ug cloud` is a work in progress: commands, flags and behaviour can change or
-> break without notice. Every `ug cloud` command prints this warning on stderr.
+> **Preview.** `ug cloud` is a work in progress: commands, flags and behaviour can change or
+> break without notice. Every `ug cloud` command prints a one-line preview notice on stderr.
 
 `ug cloud` runs the whole Claude or Codex process in a Databricks Sandbox while you use your
 local terminal. It uses your configured ug workspace, or an explicit `--profile` or `--workspace`

@@ -4204,7 +4204,9 @@ def claude_router_hook_cmd(
         sys.stdout.write(json.dumps(output))
 
 
-def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> dict:
+def _first_run_workspace(
+    tool: str, custom_oauth: CustomOAuthConfig | None, *, skip_model_discovery: bool = False
+) -> dict:
     existing = load_state()
     workspace = existing.get("workspace")
     profile = existing.get("profile")
@@ -4215,7 +4217,13 @@ def _first_run_workspace(tool: str, custom_oauth: CustomOAuthConfig | None) -> d
     if not workspace:
         workspace, profile = _prompt_for_configuration(tool)
     configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
-    return configure_shared_state(workspace, profile=profile, tools=[tool], **configure_kwargs)
+    return configure_shared_state(
+        workspace,
+        profile=profile,
+        tools=[tool],
+        **({"skip_model_discovery": True} if skip_model_discovery else {}),
+        **configure_kwargs,
+    )
 
 
 def _auto_configure_tool(
@@ -5055,10 +5063,23 @@ def _launch_tool(
             skip_cli_version_check=skip_preflight,
         )
         first_codex_launch = needs_auto_configure and tool == AGENT_CODEX
+        config_catalog = (
+            codex_agent.configured_external_catalog(ctx.args)
+            if tool == AGENT_CODEX
+            and codex_agent.accepts_config_catalog(
+                gate_managed,
+                provider or get_provider_service(existing, tool),
+                parent_schema or get_model_location(existing, tool),
+            )
+            else None
+        )
+        deferred_first_codex_discovery = bool(first_codex_launch and config_catalog)
         configure_kwargs = {"custom_oauth": custom_oauth} if custom_oauth is not None else {}
         if first_codex_launch:
             # Resolve the launch source and its authentication before writing Codex settings.
-            state = _first_run_workspace(tool, custom_oauth)
+            state = _first_run_workspace(
+                tool, custom_oauth, skip_model_discovery=bool(config_catalog)
+            )
         else:
             if needs_auto_configure:
                 _auto_configure_tool(tool, provider=provider, **configure_kwargs)
@@ -5145,6 +5166,16 @@ def _launch_tool(
         ):
             overriding_relay_service = selected_service
             provider = None
+        can_reuse_config_catalog = codex_agent.accepts_config_catalog(
+            managed, provider, parent_schema
+        )
+        deferred_catalog_discovery = (
+            deferred_first_codex_discovery
+            and not can_reuse_config_catalog
+            and not state.get("codex_models")
+        )
+        if not can_reuse_config_catalog:
+            config_catalog = None
         # Managed smart routing overrides individual routing env vars, but not the flag or a known
         # version. Its version is applied right before launch, after the launch options below.
         managed_smart_routing_applies = (
@@ -5247,12 +5278,15 @@ def _launch_tool(
                 state, state_cli_profile(state), **picker_catalog_scope
             )
 
-        skip_model_discovery = _skip_model_discovery(
-            managed,
-            tool,
-            provider=provider,
-            managed_parent_schema=managed_parent_schema,
-            family_defaults=family_defaults,
+        skip_model_discovery = not deferred_catalog_discovery and (
+            bool(config_catalog)
+            or _skip_model_discovery(
+                managed,
+                tool,
+                provider=provider,
+                managed_parent_schema=managed_parent_schema,
+                family_defaults=family_defaults,
+            )
         )
         server_side_search = tool == AGENT_CLAUDE and claude_agent.use_server_side_web_search(
             state, warn=False
@@ -5555,7 +5589,7 @@ def _launch_tool(
                 launch_model=model or forwarded_model or route_root_model,
                 discovered_catalog=picker_catalog,
             )
-        if first_codex_launch and not (provider or parent_schema or relayed):
+        if first_codex_launch and not (provider or parent_schema or relayed or config_catalog):
             with spinner("Checking Codex availability..."):
                 ok = check_gateway_endpoint(state, tool)
             if not ok:
@@ -5673,6 +5707,8 @@ def _launch_tool(
         )
         if tool == AGENT_CLAUDE:
             launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
+        elif config_catalog:
+            launch_options = replace(launch_options, codex_config_catalog=config_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
