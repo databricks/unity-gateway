@@ -184,8 +184,9 @@ PROMPT_DELEGATE_CONTEXT = {
         "user faithfully and in full."
     ),
 }
-# Server review never runs a rewritten brief unreviewed and telemetry opt-outs keep UG from
-# editing a spawn at all; under either, nothing attaches the request, so the delegation
+# Server review never runs a rewritten brief unreviewed, telemetry opt-outs keep UG from
+# editing a spawn at all, and most permission modes never route a spawn through the review
+# gate the rewrite needs; under any of these, nothing attaches the request, so the delegation
 # instruction instead points the root at the full request preserved in its own prompt.
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
@@ -1503,13 +1504,22 @@ BRIEF_ATTACHMENT_FLAGS = (
 )
 
 
-def brief_attachment_available(*, agent: str) -> bool:
+# The Claude permission modes whose permission decider answers "ask" for an Agent spawn
+# both before and after the rewrite, so the mod's review gate (routing-state.ts's
+# hasReviewGate) lets it attach the request. Measured on Claude Code 2.1.325: default,
+# acceptEdits, dontAsk and bypassPermissions answer "allow", so the mod never rewrites
+# there. A mode outside this set, or none, gets the full-brief instruction.
+BRIEF_ATTACHMENT_PERMISSION_MODES = frozenset({"auto", "plan"})
+
+
+def brief_attachment_available(*, agent: str, permission_mode: object = None) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
-    Claude uses its mod's review and telemetry gates. Codex keeps native permission
-    review when routing is skipped, so the root writes the full brief itself.
+    Claude uses its mod's review and telemetry gates plus the hook's permission mode.
+    Codex keeps native permission review when routing is skipped, so the root writes
+    the full brief itself.
     """
-    if agent != AGENT_CLAUDE:
+    if agent != AGENT_CLAUDE or permission_mode not in BRIEF_ATTACHMENT_PERMISSION_MODES:
         return False
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
     if (
@@ -1637,7 +1647,8 @@ def prompt_route_output(
         return _native_turn_output(honors_request=prompt_route_revision)
     instruction = (
         PROMPT_DELEGATE_CONTEXT[agent]
-        if agent == AGENT_CLAUDE and brief_attachment_available(agent=agent)
+        if agent == AGENT_CLAUDE
+        and brief_attachment_available(agent=agent, permission_mode=payload.get("permission_mode"))
         else PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     return {
