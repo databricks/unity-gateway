@@ -654,7 +654,14 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
         tuple(map(int, version)) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION for version in versions
     )
     assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
-    assert "retry-max-time = 60" in action
+    # A stalled attempt must abort while retry budget remains.
+    for setting in (
+        "retry-max-time = 180",
+        "max-time = 120",
+        "speed-limit = 1024",
+        "speed-time = 30",
+    ):
+        assert action.count(setting) == 2, setting
     assert "if: ${{ inputs.node == 'true' }}" in action
     assert "if: ${{ inputs.uv == 'true' }}" in action
     assert "if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}" in action

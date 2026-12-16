@@ -39,6 +39,8 @@ runs:
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: ${{ inputs.uv-enable-cache }}
+    # curl skips retries once retry-max-time has elapsed, so it must exceed max-time, and
+    # speed-time aborts a stalled transfer early enough to leave room for retries.
     - name: Bound Windows Databricks CLI download retries
       if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
       shell: pwsh
@@ -48,9 +50,11 @@ runs:
         @(
           "retry = 3"
           "retry-all-errors"
-          "retry-max-time = 60"
+          "retry-max-time = 180"
           "connect-timeout = 20"
           "max-time = 120"
+          "speed-limit = 1024"
+          "speed-time = 30"
         ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
     # Linux and macOS downloads also hit transient resets from release-assets.githubusercontent.com.
     - name: Bound Databricks CLI download retries
@@ -58,8 +62,9 @@ runs:
       shell: bash
       run: |
         mkdir -p "$RUNNER_TEMP/databricks-cli-curl"
-        printf '%s\n' "retry = 3" "retry-all-errors" "retry-max-time = 60" \
-          "connect-timeout = 20" "max-time = 120" > "$RUNNER_TEMP/databricks-cli-curl/.curlrc"
+        printf '%s\n' "retry = 3" "retry-all-errors" "retry-max-time = 180" \
+          "connect-timeout = 20" "max-time = 120" "speed-limit = 1024" "speed-time = 30" \
+          > "$RUNNER_TEMP/databricks-cli-curl/.curlrc"
     - if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}
       uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
       env:
