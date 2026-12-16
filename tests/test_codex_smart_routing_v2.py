@@ -199,6 +199,17 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+def test_collaboration_guidance_closes_returned_children_before_respawning():
+    # Completed children keep occupying a concurrency slot, so without this
+    # rule the root's next spawn stalls once every slot holds a finished child.
+    guidance = " ".join(v2.CODEX_V2_COLLABORATION_GUIDANCE.split())
+    assert "close_agent" in guidance
+    assert "returned child you will not follow up with" in guidance
+    assert "before you spawn another agent" in guidance
+    # The saving #2070 added: no close call once the session is done spawning.
+    assert "when the session will not spawn again" in guidance
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
