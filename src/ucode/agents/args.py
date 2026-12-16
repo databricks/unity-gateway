@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -16,6 +17,7 @@ class LaunchOptions:
     launch_smart_routing: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
+    codex_config_catalog: tuple[Path, list[str]] | None = None
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )
