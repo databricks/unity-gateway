@@ -1,11 +1,13 @@
 #!/bin/bash
 #
 # macOS MDM provisioning script, written for Jamf Pro policies: install
-# ug, the Databricks CLI, Claude Code and Codex machine-wide and run
-# `ug configure` as root, which installs the workspace policy at
-# /etc/unitygateway/managed-settings.json. It also adds `claude` and
-# `codex` aliases to /etc/zshrc and /etc/bashrc, so users launch with
-# `claude` or `codex` in a new terminal, with no sudo.
+# ug and the Databricks CLI machine-wide and run `ug configure` as root,
+# which installs the workspace policy at /etc/unitygateway/managed-settings.json.
+# It does not install Claude Code, Codex or Node.js; install the agents
+# separately, ideally before running this. Users launch with `ug claude`
+# or `ug codex`, with no sudo. Re-running removes the `claude` and `codex`
+# aliases that earlier versions of this script added to /etc/zshrc and
+# /etc/bashrc.
 #
 # Jamf parameters ($1-$3 are reserved by Jamf):
 #   $4  Databricks workspace URL, starting with https://
@@ -16,7 +18,7 @@
 #       ($7 and $8 are mutually exclusive)
 #
 # The token is used for this run only; developers sign in with their own
-# OAuth. Needs access to PyPI, GitHub, astral.sh, nodejs.org and npmjs.org.
+# OAuth. Needs access to PyPI, GitHub and astral.sh.
 
 set -euo pipefail
 umask 022
@@ -64,8 +66,6 @@ override=()
 [ -n "$PRINCIPAL" ] && override=(--principal "$PRINCIPAL")
 [ -n "$GROUP_NAMES" ] && override=(--group "$GROUP_NAMES")
 PREFIX=/usr/local/unity-gateway
-NODE_VERSION=22.23.5
-NODE_SHA256=89fadefd7798158d8990ca9ed7dbb58f8ca7593adb92fe3da8a445db99415533
 # ug release: latest PyPI release by default. Production fleets should pin a
 # version with UG_VERSION (e.g. 0.2.3): releases ship daily and this installs
 # as root. UG_REF installs a git ref (tag or commit) instead.
@@ -94,8 +94,6 @@ export UV_TOOL_DIR="$PREFIX/tools"
 export UV_TOOL_BIN_DIR=/usr/local/bin
 export UV_PYTHON_INSTALL_DIR="$PREFIX/python"
 export UV_PYTHON_PREFERENCE=only-managed
-# ug's npm installer must put agents on every user's PATH, not in root's home.
-export npm_config_prefix=/usr/local
 mkdir -p /usr/local/bin
 
 # The Command Line Tools are only needed for the git install path (they provide git).
@@ -129,17 +127,6 @@ if [ ! -x /usr/local/bin/databricks ]; then
   curl -fsSL "$CLI_URL" | sh
 fi
 
-# ug configure installs missing agents with npm; provide a shared Node.js runtime.
-if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  package="node-v$NODE_VERSION.pkg"
-  /usr/bin/curl -fsSL -o "$tmp/$package" \
-    "https://nodejs.org/dist/v$NODE_VERSION/$package"
-  printf '%s  %s\n' "$NODE_SHA256" "$tmp/$package" | /usr/bin/shasum -a 256 -c -
-  /usr/sbin/installer -pkg "$tmp/$package" -target /
-fi
-
 # Get short lived credential; curl reads the client id and secret from
 # stdin (-K -) so they don't appear in its arguments.
 resp="$(printf 'user = "%s:%s"\n' "$5" "$6" \
@@ -155,19 +142,11 @@ fi
 export DATABRICKS_BEARER
 
 /usr/local/bin/ug configure --global --mdm --workspace "$WORKSPACE" \
-  --agents claude,codex ${override[@]+"${override[@]}"} </dev/null
+  --agents claude,codex --skip-installs ${override[@]+"${override[@]}"} </dev/null
 unset DATABRICKS_BEARER resp
 
-# Aliases for every user's interactive zsh and bash shells. The block is
-# rewritten on each run, which restores it if a macOS update resets
-# the file.
+# Remove the aliases that earlier versions of this script added.
 for rc in /etc/zshrc /etc/bashrc; do
   [ -f "$rc" ] || continue
   sed -i '' '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc"
-  cat >>"$rc" <<'ALIASES'
-# BEGIN unity-gateway (managed by MDM)
-alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'
-alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'
-# END unity-gateway
-ALIASES
 done

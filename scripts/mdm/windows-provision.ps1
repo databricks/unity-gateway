@@ -63,9 +63,6 @@ if ($nativeArch -notin 'ARM64', 'AMD64') { throw "Unsupported architecture: $nat
 $Arm = $nativeArch -eq 'ARM64'
 $Prefix = Join-Path $env:ProgramW6432 'UnityGateway'
 $BinDir = Join-Path $Prefix 'bin'
-$NodeDir = Join-Path $Prefix 'node'
-$NpmDir = Join-Path $Prefix 'npm'
-$NodeReleases = 'https://nodejs.org/dist'
 $CliReleases = 'https://github.com/databricks/cli/releases/download'
 $CliVersionUrl = 'https://raw.githubusercontent.com/databricks/setup-cli/main/VERSION'
 $UgRepo = 'https://github.com/databricks/unity-gateway'
@@ -86,7 +83,6 @@ $env:UV_PYTHON_INSTALL_DIR = Join-Path $Prefix 'python'
 $env:UV_PYTHON_PREFERENCE = 'only-managed'
 # Copies, not cache hard links, so installed files inherit Program Files' read access for users.
 $env:UV_LINK_MODE = 'copy'
-$env:npm_config_prefix = $NpmDir
 
 # Download, checksum, PATH and profile helpers
 function Get-File($Url, $OutFile) {
@@ -133,34 +129,24 @@ function Set-SharedReadAccess($Dir) {
     if ($LASTEXITCODE -ne 0) { throw "Setting shared runtime permissions failed: $LASTEXITCODE" }
   }
 }
-function Get-AgentAliases($Ug) {
-  $escaped = $Ug.Replace("'", "''")
-  @"
-# BEGIN unity-gateway
-function claude {
-  `$previous = `$env:UG_SKIP_OS_SETTINGS
-  try { `$env:UG_SKIP_OS_SETTINGS = '1'; & '$escaped' claude @args }
-  finally { `$env:UG_SKIP_OS_SETTINGS = `$previous }
-}
-function codex {
-  `$previous = `$env:UG_SKIP_OS_SETTINGS
-  try { `$env:UG_SKIP_OS_SETTINGS = '1'; & '$escaped' codex @args }
-  finally { `$env:UG_SKIP_OS_SETTINGS = `$previous }
-}
-# END unity-gateway
-"@
-}
-function Update-AgentProfile($Text, $Block) {
-  $text = "$Text" -replace '(?s)# BEGIN unity-gateway.*?# END unity-gateway\r?\n?', ''
-  if (-not $Block) { return $text.TrimEnd() }
-  ($text.TrimEnd() + "`r`n" + $Block).TrimStart()
+function Remove-AgentProfileBlock($Path) {
+  # Strip the marked alias block that older versions of this script wrote.
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $pattern = '(?s)# BEGIN unity-gateway.*?# END unity-gateway\r?\n?'
+  $text = "$(Get-Content -Raw -LiteralPath $Path)"
+  if ($text -notmatch $pattern) { return }
+  Set-Content -LiteralPath $Path -Encoding UTF8 -Value (($text -replace $pattern, '').TrimEnd())
 }
 
+# Legacy locations: older script versions installed Node.js and npm agents here.
+$NodeDir = Join-Path $Prefix 'node'
+$NpmDir = Join-Path $Prefix 'npm'
 $profiles = @("$env:SystemRoot\System32\WindowsPowerShell\v1.0\profile.ps1")
 $pwsh7 = Join-Path $env:ProgramW6432 'PowerShell\7'
 if (Test-Path -LiteralPath $pwsh7) { $profiles += Join-Path $pwsh7 'profile.ps1' }
 
-# Remove this deployment; leave shared Git and execution policy alone
+# Remove this deployment, including items older script versions installed; leave shared
+# Git and execution policy alone
 if ($Uninstall) {
   $ug = Join-Path $BinDir 'ug.exe'
   if (-not (Test-Path -LiteralPath $ug)) { throw 'ug is missing; repair the installation before uninstalling.' }
@@ -170,21 +156,15 @@ if ($Uninstall) {
     $null | & $ug revert
     if ($LASTEXITCODE -ne 0) { throw "ug revert failed: $LASTEXITCODE" }
   } finally { $env:UG_SKIP_OS_SETTINGS = $previousSkip }
-  foreach ($path in $profiles) {
-    if (Test-Path -LiteralPath $path) {
-      $text = Get-Content -Raw -LiteralPath $path
-      Set-Content -LiteralPath $path -Encoding UTF8 -Value (Update-AgentProfile $text '')
-    }
-  }
+  foreach ($path in $profiles) { Remove-AgentProfileBlock $path }
   foreach ($dir in $BinDir, $NpmDir, $NodeDir) { Set-MachinePath $dir -Remove }
   Remove-Item -Recurse -Force -LiteralPath $Prefix
   Write-Output 'Unity Gateway deployment removed. Shared Git and execution policy were left unchanged.'
   return
 }
 
-New-Item -ItemType Directory -Force -Path $BinDir, $NpmDir | Out-Null
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 Set-MachinePath $BinDir
-Set-MachinePath $NpmDir
 $Tmp = Join-Path $Prefix ".tmp-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 try {
@@ -243,26 +223,11 @@ try {
     Expand-Archive -LiteralPath (Join-Path $Tmp $zip) -DestinationPath (Join-Path $Tmp 'cli')
     Copy-Item (Join-Path $Tmp 'cli\databricks.exe') $BinDir
   }
-
-  # Install Node.js for ug's npm agent installer
-  if (-not (Test-Path -LiteralPath (Join-Path $NodeDir 'npm.cmd'))) {
-    $releases = Invoke-RestMethod -UseBasicParsing -Uri "$NodeReleases/index.json"
-    $version = ($releases | Where-Object { $_.lts } | Select-Object -First 1).version
-    if ($version -notmatch '^v\d+\.\d+\.\d+$') { throw 'No valid Node.js LTS release found.' }
-    $name = "node-$version-win-$(if ($Arm) { 'arm64' } else { 'x64' })"
-    Get-File "$NodeReleases/$version/$name.zip" (Join-Path $Tmp "$name.zip")
-    Get-File "$NodeReleases/$version/SHASUMS256.txt" (Join-Path $Tmp 'node-sums')
-    Assert-Sha256 (Join-Path $Tmp "$name.zip") (Get-Sha256Sum (Join-Path $Tmp 'node-sums') "$name.zip")
-    Expand-Archive -LiteralPath (Join-Path $Tmp "$name.zip") -DestinationPath $Tmp
-    New-Item -ItemType Directory -Force -Path $NodeDir | Out-Null
-    Copy-Item (Join-Path $Tmp "$name\*") $NodeDir -Recurse -Force
-  }
-  Set-MachinePath $NodeDir
 } finally {
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 
-# Get a provisioning token and configure agents with ug's npm fallback
+# Get a provisioning token and configure agents
 $previousBearer = $env:DATABRICKS_BEARER
 $previousSkip = $env:UG_SKIP_OS_SETTINGS
 try {
@@ -275,7 +240,7 @@ try {
   $env:DATABRICKS_BEARER = $resp.access_token
   $env:UG_SKIP_OS_SETTINGS = $null
   $override = Get-OverrideArgs $Principal $Group
-  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex @override
+  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex --skip-installs @override
   if ($LASTEXITCODE -ne 0) { throw "ug configure failed: $LASTEXITCODE" }
 } finally {
   $env:DATABRICKS_BEARER = $previousBearer
@@ -284,30 +249,12 @@ try {
   $basic = $null
   $resp = $null
 }
-foreach ($name in 'claude', 'codex') {
-  if (-not (Test-Path -LiteralPath (Join-Path $NpmDir "$name.cmd"))) {
-    throw "$name was not installed in $NpmDir. Check ug configure's output."
-  }
-}
 
 # Allow standard users to read and run the shared installation
 Set-SharedReadAccess $Prefix
 
-# Add PowerShell aliases for all users
-if ((Get-ExecutionPolicy -Scope LocalMachine) -in 'Undefined', 'Restricted') {
-  try { Set-ExecutionPolicy -Scope LocalMachine RemoteSigned -Force }
-  catch { if ($_.FullyQualifiedErrorId -notlike 'ExecutionPolicyOverride*') { throw } }
-}
-foreach ($scope in 'MachinePolicy', 'UserPolicy', 'LocalMachine') {
-  if ((Get-ExecutionPolicy -Scope $scope) -in 'AllSigned', 'Restricted') {
-    Write-Warning "$scope execution policy may prevent the PowerShell aliases from loading."
-  }
-}
-$block = Get-AgentAliases (Join-Path $BinDir 'ug.exe')
-foreach ($path in $profiles) {
-  $text = if (Test-Path -LiteralPath $path) { Get-Content -Raw -LiteralPath $path } else { '' }
-  Set-Content -LiteralPath $path -Encoding UTF8 -Value (Update-AgentProfile $text $block)
-}
+# Remove the PowerShell aliases that older versions of this script added
+foreach ($path in $profiles) { Remove-AgentProfileBlock $path }
 
 # Record a completed deployment and keep the script for Intune uninstall
 $scriptHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash

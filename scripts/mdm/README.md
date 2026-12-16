@@ -16,6 +16,25 @@ sudo env UG_VERSION=0.2.3 bash linux-provision.sh _ _ _ https://myws.cloud.datab
 To install a specific git ref (tag or commit) instead, use `UG_REF` / `-UgRef` the same way. The two
 are mutually exclusive; setting both fails the provisioning run.
 
+## What provisioning installs
+
+Provisioning installs `uv`, `ug` and the Databricks CLI, then runs `ug configure --global --mdm
+--skip-installs` to write the workspace policy and the agents' machine-wide settings. It does not
+install Claude Code, Codex or Node.js, and it does not create `claude` or `codex` aliases or
+profile functions. Admins or developers install the agents separately. Native installers don't need
+Node.js. npm installs do (for example npm-distributed Codex on Windows), and so do `npx`-based stdio
+MCP servers.
+
+**Install the agents before provisioning**, or rerun provisioning after installing them. Codex's
+static model list is only enforced for bare `codex` when Codex is installed at configure time. If
+an agent is missing, `ug configure` warns that it could not configure it.
+
+Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway launch: model
+discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
+still route through the gateway using the machine-wide settings, but skip those launch features. On
+a machine provisioned against a published workspace configuration, `ug` skips the OS-managed
+writes automatically, so developers set nothing and need no sudo.
+
 ## 1. Publish the workspace configuration
 
 Enable Claude Code and Codex in your workspace's coding-agent configuration and select models
@@ -63,16 +82,18 @@ secure secret injection. Review the [Windows credential requirements](windows-se
 before deployment. Do not embed credentials in the source script or package, and redact logs
 before sharing them.
 
-If your network requires PyPI or npm mirrors, configure approved registry endpoints in the
+If your network requires a PyPI mirror, configure an approved registry endpoint in the
 installer's process environment before packaging it. A working interactive-user network
-connection does not establish that SYSTEM can download dependencies. The Windows guide has an
+connection does not establish that SYSTEM can download dependencies. Provisioning needs no access
+to `nodejs.org` or `registry.npmjs.org`; installing the agents does, unless you use native
+installers. The Windows guide has an
 [optional proxy example](windows-setup.md#1-prepare-the-package).
 
 ## 4. Deploy to one device
 
 Use the platform guide to assign the policy or app only to a pilot device. The script installs
-shared dependencies, then runs `ug configure --global --mdm` to install the workspace policy and
-supported agents' machine-wide settings. The shared runtime must be readable/runnable by
+shared dependencies, then runs `ug configure --global --mdm --skip-installs` to install the
+workspace policy and the machine-wide settings of the agents that are already installed. The shared runtime must be readable/runnable by
 standard users, not installed under root's or SYSTEM's private profile.
 
 On Windows, monitor the app's **Device install status**, not just the device Sync pane. The initial
@@ -85,18 +106,18 @@ After Windows installation, restart or sign out and back in so terminals inherit
 On macOS, open a new terminal. Use a normal, non-administrator session:
 
 ```text
-claude
+ug claude
 ```
 
 Sign in to Databricks if prompted, complete a prompt, exit, and test Codex separately:
 
 ```text
-codex
+ug codex
 ```
 
 Confirm that requests use the expected workspace/models and that configured MCP servers and skills
-work. Native agent launches do not establish the MDM wrapper behavior; follow the platform guide's
-command-resolution checks too.
+work. Also run bare `claude` or `codex` once: they should reach the gateway through the
+machine-wide settings. Follow the platform guide's command-resolution checks too.
 
 ## 6. Expand and maintain the deployment
 
@@ -106,9 +127,11 @@ one. See the [Windows guide](windows-setup.md#8-restart-and-verify-as-a-develope
 developers continue to authenticate with their own OAuth.
 
 Review the platform guide before software updates or removal. Windows marker-existence detection
-does not schedule recurring configuration refreshes. `ug revert` alone does not uninstall shared
-tools or restore execution policy; the Windows script's `-Uninstall` handles its deployment files
-and profile blocks, while leaving shared Git and execution policy unchanged.
+does not schedule recurring configuration refreshes. Rerunning provisioning removes the `claude` and
+`codex` alias blocks that older script versions added; it leaves Node.js and npm that earlier runs
+installed. `ug revert` alone does not uninstall shared tools; the Windows script's `-Uninstall`
+still cleans up the legacy profile blocks, PATH entries and Node.js/npm directories of older
+deployments, while leaving shared Git and any execution policy change unchanged.
 
 For which settings a managed configure run owns, see the
 [admin-managed agent settings reference](../../docs/admin-managed-settings-reference.md).
@@ -118,15 +141,13 @@ For which settings a managed configure run owns, see the
 `linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool
 that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` client id, `$6` client
 secret, optional `$7` override user and `$8` override groups, mutually exclusive; `$1`-`$3` are
-ignored), installs `ug` and the Databricks CLI under `/usr/local`, and
-installs Node.js 22 (checksum-pinned, under `/usr/local/unity-gateway/node`) if `node` or `npm` is
-missing. `ug configure --global --mdm` then installs any missing Claude Code or Codex with
-`npm install -g` into `/usr/local`, and writes the machine-wide files under `/etc/unitygateway/`,
-`/etc/claude-code/` and `/etc/codex/`. Agents already on the `PATH` are reused, not migrated to
-npm; remove an earlier native install before rerunning if npm should own it. It adds the same
-`claude` and `codex` aliases to whichever of `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc`
-and `/etc/zshrc` exist. It installs any missing `curl`, `git`,
-`python3`, `tar` or `unzip` with `apt-get` or `dnf`. For example:
+ignored), installs `ug` and the Databricks CLI under `/usr/local`, and runs
+`ug configure --global --mdm --skip-installs`, which writes the machine-wide files under
+`/etc/unitygateway/`, `/etc/claude-code/` and `/etc/codex/` for the agents that are installed. It
+installs no agents and no Node.js, and adds no aliases; it removes the aliases that older versions
+added to whichever of `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc` exist,
+and leaves Node.js that earlier runs installed under `/usr/local/unity-gateway/node`. It installs
+any missing `curl`, `git`, `python3`, `tar` or `unzip` with `apt-get` or `dnf`. For example:
 
 ```bash
 sudo bash linux-provision.sh _ _ _ https://myws.cloud.databricks.com "$CLIENT_ID" "$CLIENT_SECRET"

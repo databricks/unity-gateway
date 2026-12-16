@@ -9,13 +9,19 @@ deployment device. Intune runs the installer as SYSTEM; developers use their own
 - Enroll a Windows 11 Pro, Enterprise or Education x64/ARM64 device in Intune. Have permission to
   create Win32 apps and device groups. Keep an administrator account available for recovery;
   removing administrator access from your only account is not part of this procedure.
+- Install Claude Code and Codex on the device, or plan to rerun provisioning after you do. The
+  script installs `uv`, `ug` and the Databricks CLI only; it does not install the agents or
+  Node.js. Native installers don't need Node.js. npm installs (for example npm-distributed Codex) and
+  `npx`-based stdio MCP servers do. Codex's static model list is only enforced for bare `codex`
+  when Codex is installed at configure time, so install the agents before provisioning.
 - Publish a workspace configuration with Claude Code and Codex and models for both. The
   provisioning service principal needs workspace access and access to the configured models,
   MCP servers and skills. Generate a dedicated OAuth secret with the
   `ai-gateway:read unity-catalog:read` scopes.
-- Allow the device's SYSTEM account to reach your workspace, GitHub/release-download hosts, PyPI,
-  `nodejs.org`, and `registry.npmjs.org`. Configure approved registry mirrors before packaging if
-  public PyPI/npm are blocked on your network.
+- Allow the device's SYSTEM account to reach your workspace, GitHub/release-download hosts and
+  PyPI. Configure an approved PyPI mirror before packaging if public PyPI is blocked on your
+  network. Installing the agents needs their own download hosts, for example `nodejs.org` and
+  `registry.npmjs.org` for npm installs.
 
 The example uses a secret argument in Intune. It can appear in management/process logs and app
 settings; it is not secure secret injection. Proceed only if your organization permits this
@@ -24,9 +30,8 @@ credentials in the script/package or share populated commands/logs. An approved 
 source can instead supply `DATABRICKS_CLIENT_SECRET` to the installer process; Intune does not
 provide that source or set the variable automatically.
 
-The script changes an unset or `Restricted` LocalMachine execution policy to `RemoteSigned` and
-adds PowerShell profile functions. Group Policy is not overridden. Confirm these changes are
-permitted on the target device.
+The script does not change the execution policy or add PowerShell profile functions. Developers
+launch with `ug claude` and `ug codex`.
 
 ## 1. Prepare the package
 
@@ -47,10 +52,9 @@ block, using your organization's approved endpoints:
 
 ```powershell
 $env:UV_DEFAULT_INDEX = 'https://<approved-pypi-host>/simple'
-$env:npm_config_registry = 'https://<approved-npm-host>/'
 ```
 
-Omit those settings when public registries are reachable. Do not include proxy passwords in the
+Omit that setting when public PyPI is reachable. Do not include proxy passwords in the
 package. Keep `C:\UGPackage` limited to `windows-provision.ps1`; the preparation tool packages
 that folder's contents.
 
@@ -137,11 +141,12 @@ On **Detection rules**, select **Manually configure detection rules > Add > File
 | Detection method | **File or folder exists** |
 | Associated with a 32-bit app on 64-bit clients | **No** |
 
-The marker is written after configure, permission repair and profile setup finish. If it already
+The marker is written after configure, permission repair and legacy profile cleanup finish. If it already
 exists, Intune can consider the app installed without running the new package. This initial-pilot
 rule does not detect software versions or schedule configuration refreshes.
 
-1. Save the rule. Add nothing on **Dependencies** or **Supersedence** for this pilot.
+1. Save the rule. Add nothing on **Dependencies** or **Supersedence** for this pilot. The script
+   installs `uv`, `ug` and the Databricks CLI itself, but not the agents; deploy those separately.
 2. On **Assignments**, under **Required**, add **Unity Gateway Windows pilot**.
 3. Leave **Available** and **Uninstall** empty. Do not select **All users** or **All devices**.
 4. Review the summary and click **Create**.
@@ -167,18 +172,23 @@ inspect logs instead of installing manually over the failed attempt.
 ## 8. Restart and verify as a developer
 
 Restart Windows or sign out and back in. Opening a new tab in an existing terminal can retain a
-stale PATH and prevent Codex's npm launcher from finding `node`.
+stale PATH and prevent it from finding `ug`.
 
-Open normal, non-elevated **Windows PowerShell** (not `-NoProfile`):
+Open normal, non-elevated **Windows PowerShell**:
 
 ```powershell
-Get-Command ug, node, claude, codex | Select-Object Name, Source, CommandType
+Get-Command ug, claude, codex | Select-Object Name, Source, CommandType
 ```
 
-Expect `ug` and `node` under `C:\Program Files\UnityGateway`, and `claude`/`codex` as **Function**.
-Run `claude`, sign in to Databricks as the developer if prompted, and complete a prompt. Exit and
-test `codex` separately. The aliases apply to Windows PowerShell and PowerShell 7 when installed
-during provisioning, not cmd.exe or Git Bash.
+Expect `ug` under `C:\Program Files\UnityGateway\bin`, and `claude` and `codex` as **Application**
+from wherever you installed them, not **Function**. Run `ug claude`, sign in to Databricks as the
+developer if prompted, and complete a prompt. Exit and test `ug codex` separately. That is the
+full Unity Gateway launch: model discovery, tracing, smart routing, and per-user MCP servers and
+skills. Bare `claude` and `codex` still route through the gateway using the machine-wide settings,
+but skip those launch features.
+
+On a device provisioned against a published workspace configuration, plain `ug` launches skip the
+OS-managed writes automatically, so developers set no environment variable.
 
 Verify the configured models, MCP servers and skills before expanding the device group. Keep a
 separate recovery administrator; do not demote your only administrator to test ordinary-user launches.
@@ -202,9 +212,9 @@ exit code, not PowerShell stderr.
 | `0x80070001` with `lpExitCode 1` | PowerShell failed; this is not a specific PyPI diagnosis. Check which shared tools exist and collect the script error before retrying. Do not map code 1 to success. |
 | uv exists but ug does not | Check Git/PyPI reachability as SYSTEM and approved mirrors. Edit the package source and rebuild if settings need to change. |
 | `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess`. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
-| Codex reports missing bundled models and its `.cmd` says Node is unrecognized | Sign out/restart, then verify `Get-Command node` resolves the shared runtime. |
+| Codex reports missing bundled models and its `.cmd` says Node is unrecognized | An npm-installed Codex needs Node.js, which the script no longer installs. Install Node.js or use a native Codex install, then rerun provisioning. |
+| `ug configure` warns an agent isn't installed | Install the agent, then rerun provisioning so its machine-wide settings are written. |
 | The app shows Installed but never ran | Check whether the marker already existed before assignment. |
-| Profile scripts are blocked | Check `Get-ExecutionPolicy -List`. Do not override organization policy; direct launch is `$env:UG_SKIP_OS_SETTINGS = '1'; ug claude` or `ug codex`. |
 
 To retry with a changed script, rebuild the package on the packaging computer and upload the new
 `.intunewin` in the app's **Properties > App information > Edit > Select file**, then save and sync
@@ -214,14 +224,17 @@ An already-present marker can prevent reinstalling an updated package.
 ## Updates and removal
 
 For fleet updates, pilot a revised package, version-aware detection and supersedence. Existing
-Git/uv/Node/CLI installations are reused; npm agent compatibility handling is owned by `ug`.
-The script is not a general dependency updater. An administrator installing or upgrading shared
+Git/uv/CLI installations are reused. Rerunning provisioning removes the `claude` and `codex`
+profile functions that older script versions added; it leaves Node.js and npm that earlier runs
+installed and does not reset an execution policy they changed. The script is not a general
+dependency updater. An administrator installing or upgrading shared
 packages outside this script can introduce private permissions again; rerun provisioning to reapply
 shared-runtime RX.
 
 Remove the Required assignment before assigning Uninstall, and close running agents. The script
-runs `ug revert` before removing its profiles, PATH entries and shared runtime. It leaves Git,
-execution policy and individual users' Databricks credentials alone. Do not delete the runtime
+runs `ug revert` before removing its shared runtime, plus the profile blocks, PATH entries and
+Node.js/npm directories that older script versions created. It leaves Git, any execution policy
+change and individual users' Databricks credentials alone. Do not delete the runtime
 before reverting managed settings, which can reference its absolute path.
 
 References: [Win32 app settings](https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32)
