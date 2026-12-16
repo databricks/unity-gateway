@@ -14504,7 +14504,18 @@ class TestExternalCodexConfigCatalog:
 
     @pytest.mark.parametrize(
         "case",
-        ["missing", "invalid", "empty", "owned", "scoped", "session", "cli", "provider", "profile"],
+        [
+            "missing",
+            "invalid",
+            "empty",
+            "owned",
+            "desktop-symlink",
+            "scoped",
+            "session",
+            "cli",
+            "provider",
+            "profile",
+        ],
     )
     def test_unsafe_or_owned_catalog_falls_back(self, gateways, monkeypatch, tmp_path, case):
         gateway = gateways()
@@ -14512,6 +14523,18 @@ class TestExternalCodexConfigCatalog:
         monkeypatch.setenv("CODEX_HOME", str(tmp_path))
         if case == "owned":
             catalog = cli_mod.codex_agent.CODEX_MODEL_CATALOG_PATH
+        elif case == "desktop-symlink":
+            actual = tmp_path / "actual"
+            actual.mkdir()
+            alias = tmp_path / "alias"
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except OSError:
+                pytest.skip("directory symlinks are unavailable")
+            monkeypatch.setattr(
+                cli_mod.codex_agent, "CODEX_MODEL_CATALOG_PATH", alias / "codex-model-catalog.json"
+            )
+            catalog = actual / "codex-model-catalog-desktop-relay.json"
         elif case == "scoped":
             catalog = cli_mod.codex_agent._model_catalog_path(gateway.url, "provider:test")
         elif case == "session":

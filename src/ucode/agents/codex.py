@@ -2396,6 +2396,7 @@ def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | No
         if (
             _is_ug_owned_catalog_reference(str(path))
             or path == base
+            or path == _desktop_relay_catalog_path().resolve()
             or (
                 path.parent == base.parent
                 and re.fullmatch(
