@@ -732,7 +732,8 @@ service needs a user session), the GUI, or inference.
 a managed configure it opens the pinned ChatGPT desktop app, answers onboarding and sends prompts
 through Accessibility clicks and real keystrokes, and requires the exact answer on screen and in
 the app's rollout. The default journey uses the managed `system.ai.gpt-5-6-sol` GPT model and
-native v2 collaboration; the fallback journey uses the v1 GLM parent and also checks explicit-model
+native v2 collaboration. The decision must match the fresh child's assignment and native spawn,
+and that child must read the file on the selected model. The v1 GLM journey also checks explicit-model
 bypass and off behavior. The harness launches
 the app with its Sparkle updater off through the app's own `CODEX_SPARKLE_ENABLED` gate, so it
 cannot replace the SHA-pinned build mid-job, and every launch asserts the installed version is

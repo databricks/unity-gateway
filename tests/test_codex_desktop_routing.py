@@ -391,6 +391,10 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     files = [device.home / "config.toml", codex._desktop_catalog_path()]
     before = [file.read_bytes() for file in files]
     assert command("on").exit_code == 0
+    assert (
+        tomlkit.parse(files[0].read_text())["features"]["multi_agent_v2"]["non_code_mode_only"]
+        is False
+    )
     installed = path.read_bytes()
     assert command("on").exit_code == 0 and path.read_bytes() == installed
     assert "preference: on" in command("status").stdout
@@ -401,8 +405,37 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     assert desktop.status() == (False, False)
 
 
+@pytest.mark.parametrize(
+    "features",
+    [
+        "[features.multi_agent_v2]\nnon_code_mode_only = true",
+        "features = {multi_agent_v2 = false}",
+        "features.multi_agent_v2.non_code_mode_only = false",
+        "features = { hooks = true }",
+        "[features.multi_agent_v2]\n# User settings",
+    ],
+)
+def test_routing_preserves_existing_feature_settings(device, features):
+    config = device.home / "config.toml"
+    before = (
+        (features + "\n").encode() + config.read_bytes()
+        if features.startswith("features")
+        else config.read_bytes() + features.encode() + b"\n"
+    )
+    config.write_bytes(before)
+    assert command("on").exit_code == 0
+    value = tomlkit.parse(config.read_text())["features"]["multi_agent_v2"]
+    if "non_code_mode_only" in features or "multi_agent_v2 = false" in features:
+        assert config.read_bytes() == before
+    else:
+        assert value["non_code_mode_only"] is False
+    assert command("off").exit_code == 0
+    assert config.read_bytes() == before
+
+
 @pytest.mark.parametrize("kind", ["malformed", "symlink"])
 def test_off_removes_owned_hook_when_preference_is_unwritable(device, kind):
+    config = (device.home / "config.toml").read_bytes()
     assert command("on").exit_code == 0
     hooks = read_hooks()
     other = {"matcher": "Bash", "hooks": []}
@@ -421,7 +454,6 @@ def test_off_removes_owned_hook_when_preference_is_unwritable(device, kind):
             pytest.skip(f"Cannot create symlink: {exc}")
     else:
         preference.write_text("{broken")
-    config = (device.home / "config.toml").read_bytes()
     result = command("off")
     assert result.exit_code == 1
     assert "removed" in result.output and "preference" in result.output
@@ -862,6 +894,8 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
     other = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}
     desktop.hooks_path().write_text(json.dumps(other))
     original = config_io.atomic_write_json
+    config = device.home / "config.toml"
+    before = config.read_bytes()
     with monkeypatch.context() as failure:
         failure.setattr(
             config_io,
@@ -870,6 +904,8 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
         )
         assert command("on").exit_code == 1
     assert read_hooks() == other
+    assert command("off").exit_code == 0
+    assert config.read_bytes() == before
     assert command("on").exit_code == 0
     assert config_io.atomic_write_json is original
 
@@ -1395,6 +1431,7 @@ def test_generated_catalog_cli_routes_only_workspace_models(device, monkeypatch,
         monkeypatch.setattr(published_agent_config, "codex_machine_catalog_path", lambda: catalog)
         monkeypatch.setattr(published_agent_config, "agent_version", lambda *args: "0.177.4")
         monkeypatch.setattr(managed_files, "per_user_paths", lambda paths: [])
+        monkeypatch.setenv("ProgramData", str(device.root))
         monkeypatch.setattr(managed_files, "CODEX_SYSTEM_CONFIG_PATH", device.root / "system.toml")
         monkeypatch.setattr(
             managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", device.root / "requirements.toml"
@@ -1414,7 +1451,9 @@ def test_generated_catalog_cli_routes_only_workspace_models(device, monkeypatch,
         monkeypatch.setattr(codex, "_managed_catalog_path", lambda: catalog)
         monkeypatch.setattr(codex, "_desktop_catalog_path", lambda: device.root / "other.json")
         monkeypatch.setattr(codex, "published_agent_config_used", lambda: True)
-        system = managed_files.CODEX_SYSTEM_CONFIG_PATH
+        system = managed_files.codex_system_config_path()
+        assert system is not None and system.is_relative_to(device.root)
+        system.parent.mkdir(parents=True, exist_ok=True)
         system.write_text(plan.files[system])
         monkeypatch.setattr(codex, "codex_system_config_path", lambda: system)
         monkeypatch.setattr(codex, "user_mcp_config_path", lambda: device.root / "no-user.toml")

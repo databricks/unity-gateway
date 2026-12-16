@@ -385,11 +385,12 @@ class SubagentCalculation:
 
 
 def correlate_codex_spawns(
-    sessions: dict, decisions: list[dict], filename: str
+    sessions: dict, decisions: list[dict], filename: str, *, v2_assignment: str | None = None
 ) -> list[tuple[dict, str]]:
     """Match each routed task spawn to its native child and exactly one decision."""
     spawns = {}
     outputs = {}
+    native_children = {}
     for records in sessions.values():
         metadata = next(
             (row["payload"] for row in records if row.get("type") == "session_meta"), {}
@@ -399,6 +400,19 @@ def correlate_codex_spawns(
         parent = metadata.get("id")
         for row in records:
             payload = row.get("payload", {})
+            if v2_assignment is not None:
+                item = payload.get("item", {})
+                if (
+                    row.get("type") == "event_msg"
+                    and payload.get("type") == "item_completed"
+                    and item.get("type") == "SubAgentActivity"
+                    and item.get("kind") == "started"
+                ):
+                    key = (parent, item["id"])
+                    assert key not in spawns, item
+                    spawns[key] = v2_assignment
+                    native_children[key] = item["agent_thread_id"]
+                continue
             if row.get("type") != "response_item":
                 continue
             key = (parent, payload.get("call_id"))
@@ -433,9 +447,12 @@ def correlate_codex_spawns(
     result = []
     children = set()
     for key, decision in by_spawn.items():
-        output = json.loads(outputs[key])
-        child = output.get("agent_id")
-        assert child and child not in children, output
+        child = (
+            native_children[key]
+            if key in native_children
+            else json.loads(outputs[key]).get("agent_id")
+        )
+        assert child and child not in children, key
         children.add(child)
         result.append((decision, child))
     return result

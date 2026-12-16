@@ -55,7 +55,10 @@ without changing machine settings. A fresh installation needs ordinary configure
 establish the native gateway provider; on reports missing provider setup rather than
 writing native settings itself.
 
-On installs one user-level `PreToolUse` hook. UG asks native Codex to trust only that
+On installs one user-level `PreToolUse` hook. For v2 code-mode models, older Desktop
+engines also need `features.multi_agent_v2.non_code_mode_only = false` in native
+settings to expose plaintext delegation. On supplies this default when absent.
+Off removes UG's setting and preserves explicit user or policy values. UG asks native Codex to trust only that
 exact handler and native hash, then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.
 An explicit reconfigure retries approval when an unchanged hook is still untrusted;

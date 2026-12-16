@@ -297,8 +297,8 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
     """Scenario: configure the managed default GPT model, then route a native Desktop child.
 
     Expected: the app completes a gateway turn on the managed default, its parent context uses
-    native v2 collaboration, UG's owned hook is automatically trusted, and one fresh child is
-    correlated with exactly one routing decision and its selected model. Onboarding and the
+    native v2 collaboration, UG's owned hook is automatically trusted, and each fresh child reads
+    the file on the model selected for its assignment. Onboarding and the
     prompt use visible native controls; nothing is seeded.
     """
     session = live_session
@@ -325,9 +325,15 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
         assert_desktop_parent_version(session, "v2")
 
         routed_task = FileTask(session)
+        assignment = routed_task.prompt_with_path
+        prompt = (
+            "Use the native collaboration spawn tool in code mode to start a fresh child. "
+            "Set fork_turns to none and omit the model. Give the child this exact message: "
+            f'"{assignment}" Wait for the child and reply only with its result.'
+        )
         decisions_before = routing_decisions(session)
         try:
-            run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
+            run_desktop_child_task(app, session, routed_task, prompt)
         finally:
             decisions_after = routing_decisions(session)
             session.record(
@@ -336,9 +342,11 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
             )
         new_decisions = decisions_after[len(decisions_before) :]
         pairs = correlate_codex_spawns(
-            agent_sessions(session, "codex"), new_decisions, routed_task.filename
+            agent_sessions(session, "codex"),
+            new_decisions,
+            routed_task.filename,
+            v2_assignment=assignment,
         )
-        assert len(pairs) == 1
         assert_completed_task_model(session, "codex", routed_task.value, MANAGED_CODEX_MODEL)
         for decision, child_id in pairs:
             assert_subagent_routed(

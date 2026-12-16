@@ -30,7 +30,8 @@ from tests.integration.utils.terminal import (
 )
 
 
-def test_codex_spawn_decisions_correlate_one_to_one():
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_codex_spawn_decisions_correlate_one_to_one(version):
     message = "Read input-unique.txt"
     digest = hashlib.sha256(message.encode()).hexdigest()
     records = [{"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}}]
@@ -58,6 +59,21 @@ def test_codex_spawn_decisions_correlate_one_to_one():
                 },
             ]
         )
+        if version == "v2":
+            records.append(
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "item_completed",
+                        "item": {
+                            "type": "SubAgentActivity",
+                            "kind": "started",
+                            "id": call,
+                            "agent_thread_id": f"v2-child-{number}",
+                        },
+                    },
+                }
+            )
         decisions.append(
             {
                 "decision_id": str(number),
@@ -70,17 +86,21 @@ def test_codex_spawn_decisions_correlate_one_to_one():
             }
         )
     sessions = {"parent": records}
-    assert [
-        child
-        for _, child in evidence.correlate_codex_spawns(sessions, decisions, "input-unique.txt")
-    ] == ["child-1", "child-2"]
+
+    def correlate(rows):
+        return evidence.correlate_codex_spawns(
+            sessions, rows, "input-unique.txt", v2_assignment=message if version == "v2" else None
+        )
+
+    prefix = "v2-child" if version == "v2" else "child"
+    assert [child for _, child in correlate(decisions)] == [f"{prefix}-1", f"{prefix}-2"]
     with pytest.raises(AssertionError):
-        evidence.correlate_codex_spawns(sessions, [decisions[0], decisions[0]], "input-unique.txt")
+        correlate([decisions[0], decisions[0]])
     with pytest.raises(AssertionError):
-        evidence.correlate_codex_spawns(sessions, decisions[:1], "input-unique.txt")
+        correlate(decisions[:1])
     decisions[1]["task_sha256"] = "wrong"
     with pytest.raises(AssertionError):
-        evidence.correlate_codex_spawns(sessions, decisions, "input-unique.txt")
+        correlate(decisions)
 
 
 def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
