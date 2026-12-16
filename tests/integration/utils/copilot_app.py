@@ -423,7 +423,11 @@ class AppDesktop:
 
         The app keeps its GitHub token and provider secrets in the default keychain; a locked or
         missing one shows a dialog that would hang the job."""
-        self.keychain = self.session.home.parent / "copilot-app.keychain-db"
+        # Security resolves the user's keychains from HOME; a fresh home has none.
+        keychains = self.session.home / "Library/Keychains"
+        keychains.mkdir(parents=True, exist_ok=True)
+        (self.session.home / "Library/Preferences").mkdir(parents=True, exist_ok=True)
+        self.keychain = keychains / "login.keychain-db"
         self.keychain_password = secrets.token_hex(16)
         # A fresh home has neither setting, and `security` reports that as an error.
         self.previous_keychains = {

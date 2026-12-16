@@ -1162,17 +1162,17 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     ]
     assert "continue-on-error: true" in app
     assert "DESKTOP_APP: 'true'" in app
-    assert "os: [macos-latest, windows-latest]" in app
     driver = (WORKFLOW.parent.parent.parent / "tests/integration/utils/copilot_app.py").read_text()
-    pins = {
-        name: re.search(rf'(?m)^{name}_SHA256 = "([0-9a-f]{{64}})"$', driver)
-        for name in ("MACOS", "WINDOWS")
-    }
-    assert all(pins.values()), pins
-    assert (
-        "key: copilot-app-${{ runner.os }}-${{ matrix.os == 'windows-latest' && "
-        f"'{pins['WINDOWS'].group(1)}' || '{pins['MACOS'].group(1)}' }}}}"
-    ) in app
+    for os_name, name in (("macos-latest", "MACOS"), ("windows-latest", "WINDOWS")):
+        asset = re.search(rf'(?m)^{name}_ASSET = "([^"]+)"$', driver)
+        sha256 = re.search(rf'(?m)^{name}_SHA256 = "([0-9a-f]{{64}})"$', driver)
+        assert asset and sha256, name
+        assert (
+            f"          - os: {os_name}\n            app_asset: {asset.group(1)}\n"
+            f"            app_sha256: {sha256.group(1)}\n"
+        ) in app
+    assert "key: copilot-app-${{ matrix.app_sha256 }}" in app
+    assert "Download the pinned GitHub Copilot app and block its self-update" in app
     assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app" in app
     assert LIVE_STEPS_USE in app
     live_steps = LIVE_STEPS.read_text()
