@@ -25,9 +25,23 @@ profile functions. Admins or developers install the agents separately. Native in
 Node.js. npm installs do (for example npm-distributed Codex on Windows), and so do `npx`-based stdio
 MCP servers.
 
+`ug configure --skip-installs` writes the agents' settings files (for example
+`/etc/claude-code/managed-settings.json` and `/etc/codex/`) whether or not the agent is installed.
+For each missing agent it warns once that it is writing settings files only, and that steps needing
+the agent CLI are skipped until it is installed. Those steps are Codex's static model list, Claude
+plugin setup and replacing an existing native MCP entry. They finish on the next configure after
+the agent is installed, which for MDM is the next provisioning run. Installed agents are never
+upgraded or downgraded under the flag; configure warns when an installed version is outside the
+supported range.
+
 **Install the agents before provisioning**, or rerun provisioning after installing them. Codex's
-static model list is only enforced for bare `codex` when Codex is installed at configure time. If
-an agent is missing, `ug configure` warns that it could not configure it.
+static model list is only enforced for bare `codex` when Codex is installed at configure time.
+
+The flag applies to `ug configure` only. If a developer runs `ug claude` or `ug codex` and the agent
+is missing, the launch still tries to install it for that developer. Unity Gateway installs Claude
+Code and Codex with `npm install -g`, so that needs Node.js and npm on the developer's PATH and
+fails otherwise; it has no native installer for them. Install a native build yourself beforehand to
+avoid needing Node.js.
 
 Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway launch: model
 discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
@@ -93,7 +107,8 @@ installers. The Windows guide has an
 
 Use the platform guide to assign the policy or app only to a pilot device. The script installs
 shared dependencies, then runs `ug configure --global --mdm --skip-installs` to install the
-workspace policy and the machine-wide settings of the agents that are already installed. The shared runtime must be readable/runnable by
+workspace policy and the agents' machine-wide settings, whether or not the agents are installed yet.
+The shared runtime must be readable/runnable by
 standard users, not installed under root's or SYSTEM's private profile.
 
 On Windows, monitor the app's **Device install status**, not just the device Sync pane. The initial
@@ -143,7 +158,7 @@ that runs it as root. It takes the same arguments (`$4` workspace URL, `$5` clie
 secret, optional `$7` override user and `$8` override groups, mutually exclusive; `$1`-`$3` are
 ignored), installs `ug` and the Databricks CLI under `/usr/local`, and runs
 `ug configure --global --mdm --skip-installs`, which writes the machine-wide files under
-`/etc/unitygateway/`, `/etc/claude-code/` and `/etc/codex/` for the agents that are installed. It
+`/etc/unitygateway/`, `/etc/claude-code/` and `/etc/codex/` whether or not the agents are installed. It
 installs no agents and no Node.js, and adds no aliases; it removes the aliases that older versions
 added to whichever of `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc` exist,
 and leaves Node.js that earlier runs installed under `/usr/local/unity-gateway/node`. It installs

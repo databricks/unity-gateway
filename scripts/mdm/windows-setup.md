@@ -12,8 +12,12 @@ deployment device. Intune runs the installer as SYSTEM; developers use their own
 - Install Claude Code and Codex on the device, or plan to rerun provisioning after you do. The
   script installs `uv`, `ug` and the Databricks CLI only; it does not install the agents or
   Node.js. Native installers don't need Node.js. npm installs (for example npm-distributed Codex) and
-  `npx`-based stdio MCP servers do. Codex's static model list is only enforced for bare `codex`
-  when Codex is installed at configure time, so install the agents before provisioning.
+  `npx`-based stdio MCP servers do. Provisioning writes the agents' settings files whether or not
+  they are installed and warns once per missing agent. Codex's static model list, Claude plugin
+  setup and replacing an existing native MCP entry need the agent CLI and finish on the next
+  provisioning run after it is installed, so install the agents before provisioning. A developer's
+  `ug claude` or `ug codex` still tries to install a missing agent with `npm install -g`, which
+  needs Node.js and npm.
 - Publish a workspace configuration with Claude Code and Codex and models for both. The
   provisioning service principal needs workspace access and access to the configured models,
   MCP servers and skills. Generate a dedicated OAuth secret with the
@@ -213,7 +217,7 @@ exit code, not PowerShell stderr.
 | uv exists but ug does not | Check Git/PyPI reachability as SYSTEM and approved mirrors. Edit the package source and rebuild if settings need to change. |
 | `PermissionError` reading `ucode/managed_replace.sh` | Check the packaged script includes `Set-SharedReadAccess`. Standard users need RX, not write access; re-running that installer reapplies the permissions. |
 | Codex reports missing bundled models and its `.cmd` says Node is unrecognized | An npm-installed Codex needs Node.js, which the script no longer installs. Install Node.js or use a native Codex install, then rerun provisioning. |
-| `ug configure` warns an agent isn't installed | Install the agent, then rerun provisioning so its machine-wide settings are written. |
+| `ug configure` warns an agent wasn't found and only its settings files were written | Install the agent, then rerun provisioning so the steps that need its CLI finish. |
 | The app shows Installed but never ran | Check whether the marker already existed before assignment. |
 
 To retry with a changed script, rebuild the package on the packaging computer and upload the new

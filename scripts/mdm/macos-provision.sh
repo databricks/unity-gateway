@@ -148,5 +148,9 @@ unset DATABRICKS_BEARER resp
 # Remove the aliases that earlier versions of this script added.
 for rc in /etc/zshrc /etc/bashrc; do
   [ -f "$rc" ] || continue
+  if grep -q '^# BEGIN unity-gateway' "$rc" && ! grep -q '^# END unity-gateway' "$rc"; then
+    echo "$rc has a BEGIN unity-gateway line with no END line. Fix it and run this again." >&2
+    exit 1
+  fi
   sed -i '' '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc"
 done

@@ -29,7 +29,7 @@ def provision(tmp_path):
         (etc / name).write_text("# existing settings\n")
     downloads = tmp_path / "downloads"
     downloads.mkdir()
-    for name in ("mkdir", "mktemp", "rm", "cat"):
+    for name in ("mkdir", "mktemp", "rm", "cat", "grep"):
         executable = shutil.which(name)
         assert executable is not None
         (mocks / name).symlink_to(executable)
@@ -233,6 +233,16 @@ def test_provision_trims_the_override_target(provision):
         "--group",
         "eng,ml",
     ]
+
+
+def test_provision_refuses_an_unterminated_legacy_alias_block(provision):
+    run, root = provision
+    rc = root / "etc/zshrc"
+    rc.write_text("# BEGIN unity-gateway (managed by MDM)\n# existing settings\n")
+    result = run()
+    assert result.returncode == 1
+    assert "no END line" in result.stderr
+    assert rc.read_text() == "# BEGIN unity-gateway (managed by MDM)\n# existing settings\n"
 
 
 def test_provision_propagates_configure_failure(provision):

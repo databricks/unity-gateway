@@ -20,8 +20,8 @@ variables.
    principal's client id and secret as policy parameters.
 2. The script installs `ug` and the Databricks CLI under `/usr/local`, exchanges the credentials
    for a short-lived token, and runs `ug configure --global --mdm --agents claude,codex
-   --skip-installs`. That installs no agents; it warns about any agent that isn't installed and
-   can't be configured. It installs the workspace policy at `/etc/unitygateway/managed-settings.json`
+   --skip-installs`. That installs no agents; it warns once per missing agent that it is
+   writing that agent's settings files only. It installs the workspace policy at `/etc/unitygateway/managed-settings.json`
    and records `mdm_os: Mac` for MDM telemetry. Neither the credentials nor the token are written
    to disk.
 
@@ -53,9 +53,9 @@ variables.
 - The Command Line Tools, or permission for the script to install them through `softwareupdate`
   (about 1 GB). `uv` needs `git` to install `ug`.
 - Claude Code and Codex installed. **Install them before the policy runs**, or rerun the policy
-  after installing them: Codex's static model list is only enforced for bare `codex` when Codex is
-  installed at configure time. Native installers don't need Node.js. npm installs and `npx`-based
-  stdio MCP servers do.
+  after installing them: Codex's static model list, Claude plugin setup and replacing an existing
+  native MCP entry need the agent CLI and finish on the next run after it is installed. Native
+  installers don't need Node.js. npm installs and `npx`-based stdio MCP servers do.
 
 ## 1. Create the service principal
 
@@ -92,11 +92,18 @@ variables.
 The script reinstalls `ug` on each run and installs the Databricks CLI only when it's missing.
 It installs no agents and no Node.js.
 
-`ug configure --skip-installs` configures the agents that are already installed and warns about any
-it can't configure because the agent isn't there. It may configure only one agent when the
-workspace enables only that agent. A nonzero configure exit fails the policy. Existing agent
-versions are subject to Unity Gateway's compatibility checks; the script does not update the
-agents or the Databricks CLI.
+`ug configure --skip-installs` writes the settings files for the agents the workspace enables
+whether or not they are installed. For each missing agent it warns once that it is writing settings
+files only; the steps that need the agent CLI (Codex's static model list, Claude plugin setup,
+replacing an existing native MCP entry) finish on the next policy run after the agent is installed.
+A nonzero configure exit fails the policy. Installed agents are never upgraded or downgraded under
+the flag, and configure warns when an installed version is outside the supported range; the script
+does not update the agents or the Databricks CLI.
+
+The flag applies to the policy run only. If a developer runs `ug claude` or `ug codex` and the agent
+is missing, the launch still tries to install it for that developer, with `npm install -g` for
+Claude Code and Codex, which needs Node.js and npm and fails without them. Install the agents
+beforehand.
 
 Macs provisioned by older versions of the script keep the Node.js, npm and agents that those runs
 installed; rerunning the policy does not remove them, and the old `claude` and `codex` aliases in
