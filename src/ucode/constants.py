@@ -13,6 +13,7 @@ LOOPBACK_HOST = "127.0.0.1"
 AGENT_CLAUDE = "claude"
 AGENT_CODEX = "codex"
 AGENT_COPILOT = "copilot"
+AGENT_GENIE = "genie"
 AGENT_VSCODE = "vscode"
 COWORK_HARNESS = "cowork"
 # The Gateway reports Claude route options under this harness name.
