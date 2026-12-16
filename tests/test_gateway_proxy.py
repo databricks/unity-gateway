@@ -1212,8 +1212,7 @@ class _SlowUpstream:
         """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request.
 
         ``later_drop`` closes later connections without a response, a transport error.
-        ``disconnects`` counts
-        requests whose client hung up while the upstream was still waiting to answer.
+        ``disconnects`` counts requests whose client hung up while the upstream was still waiting.
         """
         import select
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
