@@ -1694,18 +1694,21 @@ test('a dropped notice mid-turn queues no slot', {
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
 });
 
-test('a refused step denies every parallel brief-less spawn, and the next step passes', {
+test('every brief-less spawn with a held brief is denied, and a re-spawn carrying the request passes', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
   mock.clock(on);
   const request = 'fix the parser\n\nParent note: inspect the parser';
+  const composed = JSON.stringify({ model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: request });
+  const plain = JSON.stringify({ model: 'system.ai.claude-sonnet-5', rationale: 'Small task' });
+  // One router answer per routed call, in call order: the bare calls hold a composed brief, and
+  // the re-spawn, which already carries the request, gets no composed prompt.
+  const answers = [composed, composed, composed, plain, composed];
   // The review approves only the brief itself, so every composed brief is refused on the stream.
   on('tool.check', (_$, e) => ({ decision: JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
   on('session.id', () => ({ value: 'session-1' }));
   on('env.get', () => ({ value: undefined }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: request,
-  }) } }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: answers.shift() ?? plain } }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   const calls: any[] = [];
@@ -1714,6 +1717,7 @@ test('a refused step denies every parallel brief-less spawn, and the next step p
   on('turn.complete', () => ({ text: '' }));
   const steps = [
     spawnStep([['batch-a', originalInput], ['batch-b', originalInput]]),
+    spawnStep([['later-bare', originalInput]]),
     spawnStep([['respawn', { ...originalInput, prompt: request }]]),
     spawnStep([['next-turn', originalInput]]),
   ];
@@ -1722,16 +1726,17 @@ test('a refused step denies every parallel brief-less spawn, and the next step p
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
   await $.prompt.submit({ text: 'fix the parser' });
-  const batch = releasedSpawns(await registeredStepChunks($, 'refused-turn'));
-  expect(batch.map(([id]) => id)).toEqual(['batch-a', 'batch-b']);
-  const batchResults = [];
-  for (const [id, input] of batch) batchResults.push(await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input }));
-  expect(batchResults.map((result) => result.deny)).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  const denials = [];
+  for (const [id, input] of releasedSpawns(await registeredStepChunks($, 'turn', 0))) {
+    denials.push([id, (await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny]);
+  }
+  expect(denials).toEqual([['batch-a', BRIEF_NOT_ATTACHED_DENY], ['batch-b', BRIEF_NOT_ATTACHED_DENY]]);
+  const [[laterId, laterInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 1));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: laterId, ...laterInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
   expect(calls).toEqual([]);
-  const [[respawnId, respawnInput]] = releasedSpawns(await registeredStepChunks($, 'refused-turn', 1));
-  const respawn = await $.tool.call({ tool: 'Agent', tool_use_id: respawnId, ...respawnInput });
-  expect(respawn.deny).toBeUndefined();
-  expect(calls.at(-1).tool_use_id).toBe('respawn');
+  const [[respawnId, respawnInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 2));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: respawnId, ...respawnInput })).deny).toBeUndefined();
+  expect(calls.map((call) => call.tool_use_id)).toEqual(['respawn']);
   // The refusal ends with its turn: the next turn's first brief-less spawn is refused again.
   await $.turn.complete({ answer: '', isAborted: false });
   await $.prompt.submit({ text: 'fix the parser' });

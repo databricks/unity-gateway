@@ -2156,7 +2156,9 @@ def with_verbatim_brief(
             # The turn told the root to write the full brief; its spawn runs as written.
             return payload
     note = tool_input[field].strip()
-    if not task or note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
+    # The request already written as whole lines of the note (the re-spawn shape) runs as written;
+    # a note that only quotes part of the request inside a longer line is still composed.
+    if not task or f"\n{task}\n" in f"\n{note}\n":
         return payload
     from ucode.smart_routing import routing
 

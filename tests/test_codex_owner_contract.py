@@ -1560,6 +1560,39 @@ def test_claude_attach_promise_follows_the_permission_mode(
     assert brief == expected
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        # The shape a refused spawn is told to re-spawn with: the request, then the note.
+        "fix the parser\n\nmy note",
+        # The request embedded as its own line in the middle of the note.
+        "Context first.\nfix the parser\nthen stop.",
+    ],
+)
+def test_spawn_note_already_carrying_the_request_runs_as_written(monkeypatch, note):
+    """A re-spawn that writes the request into its prompt is never recomposed.
+
+    Composing it again would hand the mod a brief it must refuse, so the loop ends here: the
+    spawn runs exactly as the root wrote it.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE))
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": note},
+    }
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    assert (
+        orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == note
+    )
+
+
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
     """A per-prompt-route revision session routes its root's prompt.
