@@ -10556,6 +10556,19 @@ class _ModelServicesGateway:
             def do_GET(self):
                 parsed = urlsplit(self.path)
                 query = parse_qs(parsed.query)
+                if parsed.path == "/ai-gateway/codex/v1/models":
+                    gateway.requests.append(
+                        {
+                            "path": parsed.path,
+                            "provider": self.headers.get("Databricks-Model-Provider-Service"),
+                        }
+                    )
+                    body = json.dumps({"models": [{"slug": "provider-model"}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 kind = "listing" if "parent" in query else "probe"
                 gateway.requests.append(
                     {
@@ -10941,6 +10954,316 @@ class TestConfigureSharedStateCachedGatewayVerification:
         )
         assert len(gateway.probes()) == 2
         assert state["gateway_verified"]["profile"] == "DEFAULT"
+
+
+class TestCodexCallerCatalog:
+    @staticmethod
+    def _setup(gateway, monkeypatch, tmp_path):
+        real_save_state(
+            {
+                "workspace": gateway.url,
+                "profile": "DEFAULT",
+                "available_tools": ["codex"],
+                "gateway_verified": TestConfigureSharedStateCachedGatewayVerification._record(),
+            }
+        )
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "token")
+        monkeypatch.setattr(cli_mod, "ensure_bootstrap_dependencies", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "ensure_provider_state", lambda _tool: cli_mod.load_state())
+        monkeypatch.setattr(cli_mod, "configure_tool", lambda _tool, state, *_a, **_k: state)
+        monkeypatch.setattr(cli_mod, "_reconcile_managed_mcp_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "refresh_downloaded_skills_on_launch", lambda *_a, **_k: None)
+        monkeypatch.setattr(cli_mod, "redirect_output_to_stderr", lambda: None)
+        monkeypatch.setattr(
+            cli_mod.codex_agent,
+            "launch_relay_and_routing",
+            lambda *_a, **_k: cli_mod.codex_agent.LaunchAuth(False, False, None),
+        )
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text('model_provider = "Databricks"\n')
+        monkeypatch.setattr(cli_mod.codex_agent, "CODEX_CONFIG_PATH", profile)
+        monkeypatch.setattr(cli_mod.codex_agent, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(cli_mod.codex_agent, "agent_version", lambda _binary: "0.180.0")
+        monkeypatch.setattr(cli_mod.codex_agent, "_launch_token", lambda *_a, **_k: "token")
+        launches = []
+        monkeypatch.setattr(cli_mod.codex_agent, "exec_or_spawn", launches.append)
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        return launches
+
+    @pytest.mark.parametrize(("valid", "managed"), [(True, False), (False, False), (True, True)])
+    def test_first_launch_probes_gateway_and_discovers_only_without_valid_catalog(
+        self, gateways, monkeypatch, tmp_path, valid, managed
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state["available_tools"] = []
+        real_save_state(state)
+        if managed:
+            policy = {
+                "enabled_agents": {"codex": {"model_config": {"default_model": "admin-model"}}}
+            }
+            monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_a, **_k: (policy, False))
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]} if valid else {}))
+        args = ["-c", f"model_catalog_json={catalog}"]
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.probes()
+        if valid and not managed:
+            assert gateway.requests == gateway.probes()
+            assert launches[0][-2:] == args
+        else:
+            assert len(gateway.requests) > len(gateway.probes())
+            assert not any("model_catalog_json=" in arg for arg in launches[0])
+
+    @pytest.mark.parametrize("position", ["interactive", "app-server-before", "app-server-after"])
+    def test_warm_launch_preserves_catalog_without_http(
+        self, gateways, monkeypatch, tmp_path, position
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "main.default.model"}]}))
+        config = ["-c", f"model_catalog_json={json.dumps(str(catalog))}"]
+        if position == "app-server-before":
+            args = [*config, "app-server", "--listen", "ws://127.0.0.1:4310"]
+        elif position == "app-server-after":
+            args = ["app-server", "--listen", "ws://127.0.0.1:4310", *config]
+        else:
+            args = config
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert launches[0][-len(args) :] == args
+        assert 'model="main.default.model"' in launches[0]
+
+    @pytest.mark.parametrize(
+        "contents",
+        [
+            None,
+            '{"models": []}',
+            '{"models": [{"slug": "valid"}, null]}',
+            '{"models": [], "n": ' + "1" * 5000 + "}",
+        ],
+    )
+    def test_invalid_catalog_falls_back_to_discovery(
+        self, gateways, monkeypatch, tmp_path, contents
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        catalog = tmp_path / "catalog.json"
+        if contents is not None:
+            catalog.write_text(contents)
+
+        result = runner.invoke(app, ["codex", "--", "-c", f"model_catalog_json={catalog}"])
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) >= 2
+        assert not any("model_catalog_json=" in arg for arg in launches[0])
+        assert "Ignoring the Codex model catalog because it is invalid" in result.output
+
+    @pytest.mark.parametrize("form", ["-c", "-cattached", "-c=", "--config", "--config="])
+    def test_last_catalog_override_wins(self, gateways, monkeypatch, tmp_path, form):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "main.default.last"}]}))
+        override = f"model_catalog_json='{catalog}'"
+        last = (
+            ["-c" + override]
+            if form == "-cattached"
+            else ([form + override] if form.endswith("=") else [form, override])
+        )
+
+        result = runner.invoke(app, ["codex", "--", "-c", "model_catalog_json=/missing", *last])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert launches[0][-len(last) :] == last
+        assert 'model="main.default.last"' in launches[0]
+
+    def test_invalid_attached_catalog_overrides_are_removed(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        config = f"model_catalog_json={tmp_path / 'missing.json'}"
+        positional = ["--", f"--config={config}"]
+        args = [
+            f"-c={config}",
+            f"--config={config}",
+            f"-c{config}",
+            "-c",
+            "other=true",
+            *positional,
+        ]
+
+        result = runner.invoke(app, ["codex", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert not any(
+            "model_catalog_json=" in arg for arg in launches[0][: launches[0].index("--")]
+        )
+        assert launches[0][-4:] == ["-c", "other=true", *positional]
+        assert gateway.probes()
+
+    def test_standalone_launch_keeps_discovery(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+
+        result = runner.invoke(app, ["codex"])
+
+        assert result.exit_code == 0, result.output
+        assert len(gateway.probes()) == 1
+        assert len(gateway.requests) >= 2
+
+    def test_launch_preserves_caller_catalog_at_ug_owned_path(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        catalog = cli_mod.codex_agent.CODEX_MODEL_CATALOG_PATH
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"models": [{"slug": "main.default.model"}]})
+        catalog.write_text(original)
+        monkeypatch.setattr(cli_mod, "configure_tool", agents.configure_tool)
+
+        result = runner.invoke(app, ["codex", "--", "-c", f"model_catalog_json={catalog}"])
+
+        assert result.exit_code == 0, result.output
+        assert catalog.read_text() == original
+        assert launches[0][-1] == f"model_catalog_json={catalog}"
+        assert gateway.requests == []
+
+    def test_caller_catalog_keeps_user_default_model(self, gateways, monkeypatch, tmp_path):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "config.toml").write_text('model = "user-model"\n')
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "catalog-model"}]}))
+
+        result = runner.invoke(app, ["codex", "--", "-c", f"model_catalog_json={catalog}"])
+
+        assert result.exit_code == 0, result.output
+        assert not any(arg.startswith("model=") for arg in launches[0])
+        assert gateway.requests == []
+
+    @pytest.mark.parametrize("source", ["managed", "managed-provider", "machine", "location"])
+    def test_source_takes_precedence_over_caller_catalog(
+        self, gateways, monkeypatch, tmp_path, source
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]}))
+        source_args = []
+        if source in {"managed", "managed-provider"}:
+            model_config = (
+                {"model_provider_service": "main.default.provider"}
+                if source == "managed-provider"
+                else {"default_model": "admin-model"}
+            )
+            managed = {"enabled_agents": {"codex": {"model_config": model_config}}}
+            monkeypatch.setattr(
+                cli_mod, "_fetch_managed_config", lambda *_a, **_k: (managed, False)
+            )
+            monkeypatch.setattr(
+                cli_mod, "resolve_provider_models", lambda *_a, **_k: (None, None, False)
+            )
+        elif source == "machine":
+            managed_path = tmp_path / "managed.toml"
+            managed_path.write_text('model_catalog_json = "/admin/catalog.json"\n')
+            monkeypatch.setattr(
+                cli_mod.codex_agent, "codex_managed_config_path", lambda: managed_path
+            )
+        else:
+            source_args = ["--model-location", "main.default"]
+        launched = []
+        monkeypatch.setattr(
+            cli_mod, "launch_agent", lambda *args, **kwargs: launched.append((args, kwargs))
+        )
+
+        config = f"model_catalog_json={catalog}"
+        args = ["-c", config]
+        result = runner.invoke(app, ["codex", *source_args, "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert not any("model_catalog_json=" in arg for arg in launched[0][0][2])
+        assert launched[0][1]["options"].codex_catalog_models is None
+        assert "another model source takes precedence" in " ".join(result.output.split())
+
+    def test_provider_launch_preserves_caller_catalog_after_discovery(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        launches = self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            cli_mod, "resolve_provider_models", lambda *_a, **_k: (None, None, False)
+        )
+        monkeypatch.setattr(cli_mod.codex_agent, "validate_codex_catalog", lambda *_a: None)
+        catalog = tmp_path / "caller.json"
+        catalog.write_text(json.dumps({"models": [{"slug": "caller-model"}]}))
+        args = ["-c", f"model_catalog_json={catalog}"]
+
+        result = runner.invoke(app, ["codex", "--provider", "main.default.provider", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert {
+            "path": "/ai-gateway/codex/v1/models",
+            "provider": "main.default.provider",
+        } in gateway.requests
+        assert launches[0][-2:] == args
+        assert sum("model_catalog_json=" in arg for arg in launches[0]) == 2
+
+    def test_routing_receives_catalog_models_instead_of_saved_models(
+        self, gateways, monkeypatch, tmp_path
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        state = cli_mod.load_state()
+        state["codex_models"] = ["saved-model"]
+        real_save_state(state)
+        catalog = tmp_path / "catalog.json"
+        catalog.write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {"slug": "main.default.first", "multi_agent_tools_in_code_mode": False},
+                        {"slug": "main.default.second"},
+                    ]
+                }
+            )
+        )
+        captured = []
+        monkeypatch.setattr(
+            cli_mod.codex_agent.agents, "ensure_minimum_version", lambda *_a, **_k: None
+        )
+        monkeypatch.setattr(
+            cli_mod.smart_routing_v2, "launch_codex", lambda *_a, **kw: captured.append(kw)
+        )
+
+        config = f"model_catalog_json={catalog}"
+        args = ["-c", config]
+        result = runner.invoke(app, ["codex", "--enable-smart-routing", "--", *args])
+
+        assert result.exit_code == 0, result.output
+        assert gateway.requests == []
+        assert captured[0]["available_models"] == ["main.default.first", "main.default.second"]
+        assert captured[0]["caller_catalog_arg"] == args
+        assert captured[0]["caller_catalog_disables_code_mode"] is True
+        assert captured[0]["start_model"] == "main.default.first"
 
 
 class TestWarmClaudeLaunchGatewayVerification:

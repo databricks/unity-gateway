@@ -632,12 +632,18 @@ def configure_tool(
     parent_schema: str | None = None,
     picker_catalog: AnthropicModelCatalog | None = None,
     derive_managed_model_inputs: bool = False,
+    preserve_codex_catalog: bool = False,
 ) -> dict:
     metrics.annotate(config_scope=config_scope())
     result: dict | tuple[dict, str]
     if tool == AGENT_CODEX:
         result = codex.write_tool_config(
-            state, model, provider=provider, parent_schema=parent_schema, relayed=relayed
+            state,
+            model,
+            provider=provider,
+            parent_schema=parent_schema,
+            relayed=relayed,
+            preserve_catalog=preserve_codex_catalog,
         )
     elif tool == AGENT_CLAUDE:
         # A Model Provider Service or parent schema routes by header and discovers models natively,

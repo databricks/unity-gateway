@@ -895,6 +895,15 @@ Claude's decoy catalog includes both decoys while the scoped picker excludes bot
 CI collects it through the shared `dedicated-cuj` job. Its request checks accept the known
 Claude thinking-display 400 only with a successful, otherwise identical native retry.
 
+The CUJ3 catalog discovery journey does not cover caller-supplied Codex catalog startup;
+`TestCodexCallerCatalog` in `tests/test_cli.py` covers it with loopback component tests.
+Authentication, managed-config fetch and native handoff are substituted; configuration writes
+are substituted except in the caller-file preservation case. Its routing-inventory checks also
+replace the routing launcher. Component tests cover competing saved models and positional catalog
+text after `--`. Routing-launch tests in `tests/test_codex_smart_routing_v2.py` assert unchanged
+caller-file bytes at handoff and child spawn. These checks do not establish native caller-catalog
+startup or inference.
+
 The Claude Bedrock journeys use Unity Catalog service-credential auth
 (`eng-ml-inference-bedrock-inference`) and frontier models. The configure journey selects
 `us.anthropic.claude-sonnet-5-5` from the restricted

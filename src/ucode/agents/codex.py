@@ -24,6 +24,7 @@ from tomlkit.exceptions import ParseError
 from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    ModelVisibility,
     catalog_slugs,
     codex_config_args,
     codex_managed_config_path,
@@ -137,7 +138,7 @@ from ucode.workspace import (
 )
 from ucode.workspace_key import workspace_key
 
-from .args import LaunchOptions
+from .args import LaunchOptions, codex_config_arg, without_codex_config_arg
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -542,6 +543,7 @@ def write_tool_config(
     provider: str | None = None,
     parent_schema: str | None = None,
     relayed: bool = False,
+    preserve_catalog: bool = False,
 ) -> dict:
     workspace = state["workspace"]
     # Leave model selection to Codex. The gateway still receives the configured
@@ -730,17 +732,18 @@ def write_tool_config(
 
     # `ug configure --global` writes only the machine-wide file below.
     if not machine_wide_only():
-        if catalog is not None:
-            if _explicit_configure and desktop_model_service_relay:
-                # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
-                if catalog_path:
-                    _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
-            else:
-                sync_app_model_catalog(catalog)
-        elif not is_dry_run():
-            detach_app_model_catalog()
-            if CODEX_MODEL_CATALOG_PATH.exists():
-                CODEX_MODEL_CATALOG_PATH.unlink()
+        if not preserve_catalog:
+            if catalog is not None:
+                if _explicit_configure and desktop_model_service_relay:
+                    # Desktop owns a separate catalog so later CLI discovery cannot replace its picker.
+                    if catalog_path:
+                        _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
+                else:
+                    sync_app_model_catalog(catalog)
+            elif not is_dry_run():
+                detach_app_model_catalog()
+                if CODEX_MODEL_CATALOG_PATH.exists():
+                    CODEX_MODEL_CATALOG_PATH.unlink()
 
         doc = read_toml_safe(CODEX_CONFIG_PATH)
         # This file is ug's own profile layer; a stale hooks.state snapshot here
@@ -2332,14 +2335,8 @@ def _is_ug_owned_catalog_reference(value: object) -> bool:
 def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     """Whether an explicit caller/user override or ug's matching machine-wide catalog already
     supplies Codex's model catalog so ug's per-launch ``-c`` can step aside."""
-    for index, arg in enumerate(tool_args):
-        arg_value = None
-        if arg in ("-c", "--config") and index + 1 < len(tool_args):
-            arg_value = tool_args[index + 1]
-        elif arg.startswith("--config=") or arg.startswith("-c="):
-            arg_value = arg.partition("=")[2]
-        if arg_value is not None and arg_value.partition("=")[0].strip() == "model_catalog_json":
-            return True
+    if codex_config_arg(tool_args, "model_catalog_json")[1]:
+        return True
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):
         return True
@@ -2820,7 +2817,13 @@ def launch(
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
     if options.launch_smart_routing and not (provider or parent_schema):
-        _launch_smart_routing(state, tool_args)
+        _launch_smart_routing(
+            state,
+            tool_args,
+            available_models=options.codex_catalog_models,
+            catalog_arg=options.codex_catalog_arg,
+            catalog_disables_code_mode=options.codex_catalog_disables_code_mode,
+        )
         return
     if workspace and (provider or parent_schema):
         _reject_managed_model_catalog()
@@ -2859,6 +2862,14 @@ def launch(
             f"Cannot launch Codex with the ucode profile because {CODEX_CONFIG_PATH} "
             "is missing or empty. Run `ug configure --agents codex` first."
         )
+    if options.codex_catalog_models:
+        profile_doc.pop("model_catalog_json", None)
+        if (
+            not settings_default_model(state)
+            and not _tool_args_select_model(tool_args)
+            and not codex_config_arg(tool_args, "model")[0]
+        ):
+            profile_doc["model"] = options.codex_catalog_models[0]
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
     _export_launch_routing_headers(profile_doc)
@@ -2973,6 +2984,8 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    catalog_arg: list[str] | None = None,
+    catalog_disables_code_mode: bool = False,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -2990,7 +3003,7 @@ def _launch_smart_routing(
         )
     start_model = (
         configured_model
-        or (codex_model_id(models[0]) if models else None)
+        or ((models[0] if catalog_arg else codex_model_id(models[0])) if models else None)
         or APP_SERVER_SMART_ROUTING_STARTING_MODEL
     )
     smart_routing_v2.launch_codex(
@@ -3000,12 +3013,64 @@ def _launch_smart_routing(
         start_model=start_model,
         configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {}
-        ),
+        **({"caller_catalog_arg": catalog_arg} if catalog_arg else {}),
+        **({"caller_catalog_disables_code_mode": True} if catalog_disables_code_mode else {}),
+        **({"available_models": models} if catalog_arg or launch_config is not None else {}),
+        **({"launch_config": launch_config} if launch_config is not None else {}),
     )
+
+
+@dataclass(frozen=True)
+class CallerCatalog:
+    models: list[str] | None
+    arg: list[str]
+    tool_args: list[str]
+    owns_ug_catalog: bool = False
+    disables_code_mode: bool = False
+
+
+def caller_catalog_args(tool_args: list[str], *, use_catalog: bool) -> CallerCatalog:
+    catalog_path, catalog_arg = codex_config_arg(tool_args, "model_catalog_json")
+    managed_path = codex_managed_config_path() if catalog_arg else None
+    machine_catalog = managed_path and read_toml_safe(managed_path).get("model_catalog_json")
+    models = None
+    disables_code_mode = False
+    if catalog_path and use_catalog and not machine_catalog:
+        try:
+            catalog = read_json_safe(Path(catalog_path).expanduser())
+            rows = catalog.get("models")
+            if (
+                isinstance(rows, list)
+                and rows
+                and all(
+                    isinstance(row, dict)
+                    and isinstance(row.get("slug"), str)
+                    and row["slug"].strip()
+                    for row in rows
+                )
+            ):
+                models = catalog_slugs(
+                    catalog, required_visibility=ModelVisibility.LIST
+                ) or catalog_slugs(catalog)
+                disables_code_mode = any(
+                    row.get("multi_agent_tools_in_code_mode") is False for row in rows
+                )
+        except ValueError:
+            models = None
+    if catalog_arg and not models:
+        reason = (
+            "another model source takes precedence"
+            if not use_catalog or machine_catalog
+            else "it is invalid"
+        )
+        print_warning(f"Ignoring the Codex model catalog because {reason}.")
+        tool_args = without_codex_config_arg(tool_args, "model_catalog_json")
+    owns_ug_catalog = bool(
+        models
+        and catalog_path
+        and Path(catalog_path).expanduser().resolve() == CODEX_MODEL_CATALOG_PATH.resolve()
+    )
+    return CallerCatalog(models, catalog_arg, tool_args, owns_ug_catalog, disables_code_mode)
 
 
 def disable_smart_routing(state: dict) -> bool:
