@@ -268,6 +268,66 @@ def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(
     assert completed_codex_usage_reports(session, {}) == []
 
 
+def test_codex_usage_answer_may_drop_folded_model_name_fragments(tmp_path):
+    # Shape of CI run 49816923084: the answer dropped one folded `luna` fragment.
+    session = SimpleNamespace(home=tmp_path)
+    path = tmp_path / ".codex/sessions/root.jsonl"
+    pad = " " * 20
+    report = "\n".join(
+        [
+            "Requests (newest last)",
+            " When     Model              Baseline           Saved      ",
+            " just now ug_e2e.models.gpt_ ug_e2e.models.gpt_ $0.0000    ",
+            "          luna               luna               " + pad,
+            "",
+            "Usage by model",
+            "ug_e2e.models.gpt_luna ($0.002718)",
+        ]
+    )
+    result = {
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "turn_id": "usage",
+            "item": {
+                "type": "DynamicToolCall",
+                "tool": "ug_smart_router",
+                "arguments": {"action": "usage"},
+                "status": "completed",
+                "success": True,
+                "content_items": [{"type": "inputText", "text": json.dumps({"report": report})}],
+            },
+        },
+    }
+
+    def displays(displayed):
+        answer = {
+            "type": "event_msg",
+            "payload": {
+                "type": "task_complete",
+                "turn_id": "usage",
+                "last_agent_message": f"```text\n{displayed}\n```",
+            },
+        }
+        write_rows(path, [result, answer])
+        try:
+            return completed_codex_usage_reports(session, {}) == [report]
+        except AssertionError:
+            return False
+
+    lines = report.splitlines()
+    assert displays(report)
+    assert displays(report.replace(lines[3], "          luna"))
+    for wrong in (
+        report.replace(lines[3], "          luna               lunar"),
+        report.replace(lines[3], "luna"),
+        report.replace(lines[3] + "\n", ""),
+        report.replace("$0.0000", "$0.0001"),
+        report.replace("gpt_luna (", "gpt_lun ("),
+    ):
+        assert not displays(wrong), wrong
+
+
 def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
     pane = (
         "Usage\nActual estimated cost: $0.4700\nBaseline estimated cost: $1.0000\n"
