@@ -321,7 +321,7 @@ def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
     )
     monkeypatch.setattr("ucode.cli._restore_mcp_after_workspace_switch", lambda *args: None)
     monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (None, False))
-    monkeypatch.setattr("ucode.cli.refuse_user_scope_over_managed_config", lambda *args: None)
+    monkeypatch.setattr("ucode.cli.note_user_scope_over_managed_config", lambda *args: None)
     monkeypatch.setattr("ucode.cli._configure_managed_mcp_servers", lambda *args, **kwargs: [])
     monkeypatch.setattr("ucode.cli._configure_managed_skills", lambda *args: True)
     monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
