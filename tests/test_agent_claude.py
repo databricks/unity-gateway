@@ -835,6 +835,8 @@ class TestStaticModelsNeedSubscriptionRelay:
         "claude_static_models": ["main.default.relayed", "main.default.oss", "system.ai.kimi"],
     }
 
+    _REAL_RELAY_BLOCKING = staticmethod(claude._relay_blocking_managed_settings)
+
     @pytest.fixture(autouse=True)
     def _no_managed_settings(self, monkeypatch):
         monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: [])
@@ -908,6 +910,26 @@ class TestStaticModelsNeedSubscriptionRelay:
         out = capsys.readouterr().out
         assert "apiKeyHelper" in out
         assert "ug revert" in out
+
+    @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
+    def test_skipped_configure_note_and_launch_error_give_the_same_revert_hint(
+        self, monkeypatch, capsys, tmp_path, skip_mode
+    ):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", self._REAL_RELAY_BLOCKING)
+        TestRelayBlockingManagedSettings._enable_skip(monkeypatch, skip_mode)
+        self._relay_backed(monkeypatch)
+        assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
+        note = " ".join(capsys.readouterr().out.split())
+        with pytest.raises(RuntimeError) as exc_info:
+            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+        offers_revert = skip_mode != "published-marker"
+        assert ("run `ug revert`" in note) is offers_revert
+        assert ("run `ug revert`" in str(exc_info.value)) is offers_revert
+        assert "sudo ug revert" not in note
+        assert "sudo ug revert" not in str(exc_info.value)
 
     def test_configure_saves_the_result_and_launch_reuses_it(self, monkeypatch):
         looked_up = self._relay_backed(monkeypatch)
@@ -999,11 +1021,10 @@ class TestStaticModelsNeedSubscriptionRelay:
 
 
 class TestRelayBlockingManagedSettings:
-    def test_skipped_or_missing_managed_settings_dont_block(self, monkeypatch):
-        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
-        assert claude._relay_blocking_managed_settings() == []
-        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
+    def test_missing_managed_settings_does_not_block(self, monkeypatch, tmp_path):
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        assert claude._relay_blocking_managed_settings() == []
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: tmp_path / "missing.json")
         assert claude._relay_blocking_managed_settings() == []
 
     def test_reports_auth_keys_that_override_the_relay(self, monkeypatch, tmp_path):
@@ -1012,6 +1033,89 @@ class TestRelayBlockingManagedSettings:
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
         assert claude._relay_blocking_managed_settings() == ["apiKeyHelper"]
+
+    @staticmethod
+    def _enable_skip(monkeypatch, skip_mode: str) -> None:
+        if skip_mode == "env":
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        elif skip_mode == "user-scope":
+            monkeypatch.setattr(managed_files, "_config_scope", "user")
+        elif skip_mode == "published-marker":
+            monkeypatch.setattr(
+                managed_files, "published_agent_config_marker", lambda: {"workspace": WS}
+            )
+
+    def test_reports_auth_keys_even_when_managed_settings_are_skipped(self, monkeypatch, tmp_path):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "apiKeyHelper": "ug auth-token",
+                    "env": {
+                        "ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic",
+                        "ANTHROPIC_CUSTOM_HEADERS": "Databricks-Model-Provider-Service: main.relay.sub",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        assert claude.managed_settings_skipped() is True
+        assert claude._relay_blocking_managed_settings() == [
+            "apiKeyHelper",
+            "env.ANTHROPIC_BASE_URL",
+            "env.ANTHROPIC_CUSTOM_HEADERS",
+        ]
+
+    @pytest.mark.parametrize("skip_mode", ["env", "user-scope", "published-marker"])
+    def test_reconcile_allows_non_relayed_and_clean_relayed_when_skipped(
+        self, monkeypatch, tmp_path, skip_mode
+    ):
+        conflicting = tmp_path / "conflicting.json"
+        conflicting.write_text(json.dumps({"apiKeyHelper": "it-helper"}), encoding="utf-8")
+        clean = tmp_path / "clean.json"
+        clean.write_text(json.dumps({"permissions": {"deny": []}}), encoding="utf-8")
+        verified: list = []
+        monkeypatch.setattr(
+            claude, "mark_managed_file_verified", lambda *a, **kw: verified.append(a)
+        )
+        self._enable_skip(monkeypatch, skip_mode)
+        assert claude.managed_settings_skipped() is True
+        # Non-relayed launches still trust the managed file untouched (#1263).
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: conflicting)
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], False, []) is False
+        # Relayed launches with no conflicting keys pass without mutating verification state.
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: clean)
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
+        assert verified == []
+
+    @pytest.mark.parametrize("raw", [b"{not-json", b"\xff\xfe"], ids=["corrupt-json", "non-utf8"])
+    def test_reconcile_skipped_ignores_unreadable_managed_file(self, monkeypatch, tmp_path, raw):
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        bad = tmp_path / "unreadable.json"
+        bad.write_bytes(raw)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: bad)
+        assert claude._relay_blocking_managed_settings() == []
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks require Windows privileges")
+    def test_reconcile_skipped_follows_symlink_and_ignores_broken_symlink(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        target = tmp_path / "mdm-target.json"
+        target.write_text(json.dumps({"apiKeyHelper": "mdm-helper"}), encoding="utf-8")
+        link = tmp_path / "managed-settings.json"
+        link.symlink_to(target)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: link)
+        with pytest.raises(RuntimeError, match="Claude subscription relay cannot start"):
+            claude._reconcile_managed_settings({}, lambda base: base, [], True, [])
+
+        broken = tmp_path / "broken-link.json"
+        broken.symlink_to(tmp_path / "does-not-exist.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: broken)
+        assert claude._reconcile_managed_settings({}, lambda base: base, [], True, []) is False
 
 
 class TestRenderOverlayOtelTracing:

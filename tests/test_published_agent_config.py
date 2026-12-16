@@ -1238,6 +1238,31 @@ class TestGlobalCli:
         assert result.exit_code == machine.EXIT_WRITE, result.output
         assert "Cannot remove Claude Auto settings" in result.output
 
+    def test_run_rolls_back_claude_auto_cleanup_on_failure(self, monkeypatch, writes):
+        path = claude.managed_settings_path()
+        assert path is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = {"modelOverrides": {"ug-auto-old": "main", "admin": "keep"}, "other": True}
+        path.write_text(json.dumps(original), encoding="utf-8")
+        monkeypatch.setattr(
+            machine,
+            "save_managed_state",
+            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("marker write failed")),
+        )
+        with pytest.raises(machine.ManagedRunError) as exc_info:
+            machine.run(
+                key=WS,
+                raw=_raw_config(codex_config={}),
+                agents=["codex"],
+                dry_run=False,
+                token="tok",
+                profile=None,
+            )
+        assert exc_info.value.code == machine.EXIT_WRITE
+        assert json.loads(path.read_text(encoding="utf-8")) == original
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
+
     def test_static_catalog_reuses_configure_credentials(self, monkeypatch, writes, global_cli):
         raw = _raw_config(codex_config={"models": {"model_services": ["main.team.opaque"]}})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
@@ -1568,6 +1593,66 @@ class TestGlobalCli:
         assert "relays a subscription" in " ".join(result.output.split())
         assert written == {}
 
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_an_unreadable_provider_service_fails_closed_before_any_write(
+        self, monkeypatch, writes, global_cli, agent, dry_run
+    ):
+        written, _ = writes
+        reason = "HTTP 403 Forbidden"
+        auto_path = claude.managed_settings_path()
+        assert auto_path is not None
+        auto_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_auto = {"modelOverrides": {"ug-auto-old": "main", "admin": "keep"}, "other": True}
+        auto_path.write_text(json.dumps(existing_auto), encoding="utf-8")
+
+        config = {"models": {"model_provider_service": "main.relay.sub"}}
+        raw = _raw_config(**{f"{agent}_config": config})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (None, reason),
+        )
+        result = _configure("--agents", agent, *(["--dry-run"] if dry_run else []))
+        output = " ".join(result.output.split())
+        assert result.exit_code == machine.EXIT_FETCH, result.output
+        assert "Could not check whether" in output
+        assert reason in output
+        assert written == {}
+        assert json.loads(auto_path.read_text(encoding="utf-8")) == existing_auto
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_a_non_relayed_provider_service_still_writes(
+        self, monkeypatch, writes, global_cli, agent
+    ):
+        written, _ = writes
+        config = {"models": {"model_provider_service": "main.direct.apikey"}}
+        raw = _raw_config(**{f"{agent}_config": config})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: ({"name": name, "relayed": False}, None),
+        )
+        result = _configure("--agents", agent)
+        assert result.exit_code == 0, result.output
+        if agent == "claude":
+            claude_path = claude.managed_settings_path()
+            assert claude_path in written
+            doc = json.loads(written[claude_path])
+            assert doc["apiKeyHelper"]
+            assert "main.direct.apikey" in doc["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        else:
+            req_path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+            assert req_path in written
+            doc = tomllib.loads(written[req_path])
+            assert doc["model_provider"] == "Databricks"
+            assert (
+                "Databricks-Model-Provider-Service"
+                in (doc["model_providers"]["Databricks"]["env_http_headers"])
+            )
+
     def test_a_failed_read_before_the_first_managed_run_merges(
         self, monkeypatch, writes, global_cli
     ):
@@ -1676,7 +1761,99 @@ class TestGlobalCli:
         result = _configure("--dry-run", "--agents", "claude", "--from-file", str(_draft(tmp_path)))
         assert result.exit_code == 0, result.output
         assert "apiKeyHelper" in result.output
+        assert "relays a subscription" not in result.output
         assert written == {} and global_cli == []
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_preview_from_file_with_provider_service_warns_without_sign_in(
+        self, monkeypatch, writes, global_cli, tmp_path, agent
+    ):
+        written, _ = writes
+        draft = tmp_path / f"{agent}-provider.json"
+        raw = _raw_config(
+            **{
+                f"{agent}_config": {
+                    "models": {"model_provider_service": "main.relay.sub"},
+                    "default_models": {"default_model": "claude-sonnet-4-5"},
+                }
+            }
+        )
+        if agent == "codex":
+            raw["default_agent"] = "CODING_AGENT_CODEX"
+        draft.write_text(json.dumps(raw))
+        monkeypatch.setattr(
+            machine, "get_databricks_token", lambda *a, **kw: pytest.fail("draft requested login")
+        )
+        monkeypatch.setattr(machine, "has_machine_privileges", lambda: False)
+
+        result = _configure("--dry-run", "--agents", agent, "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        assert "main.relay.sub" in output
+        # The service name also appears in previewed headers; this proves the warning ran.
+        assert "relays a subscription" in output
+        assert written == {} and global_cli == []
+
+    def test_run_without_token_signs_in_lazily_to_verify_provider_service(
+        self, monkeypatch, writes
+    ):
+        written, _ = writes
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.direct.apikey"},
+                "default_models": {"default_model": "claude-sonnet-4-5"},
+            }
+        )
+        seen_tokens: list[str] = []
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "lazy-token")
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                seen_tokens.append(token) or {"name": name, "relayed": False},
+                None,
+            ),
+        )
+        machine.run(
+            key=WS,
+            raw=raw,
+            agents=["claude"],
+            dry_run=False,
+            source="/tmp/draft.json",
+            token=None,
+            profile=None,
+        )
+        assert seen_tokens == ["lazy-token"]
+        assert written != {}
+
+    def test_run_without_token_fails_closed_when_lazy_sign_in_is_unavailable(
+        self, monkeypatch, writes
+    ):
+        written, _ = writes
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "claude-sonnet-4-5"},
+            }
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda host, profile: (_ for _ in ()).throw(RuntimeError("not logged in")),
+        )
+        with pytest.raises(machine.SignInUnavailable) as exc_info:
+            machine.run(
+                key=WS,
+                raw=raw,
+                agents=["claude"],
+                dry_run=False,
+                source="/tmp/draft.json",
+                token=None,
+                profile=None,
+            )
+        assert exc_info.value.code == machine.EXIT_FETCH
+        assert written == {}
 
     def test_preview_custom_codex_service_needs_no_credentials(
         self, monkeypatch, writes, global_cli, tmp_path
