@@ -377,6 +377,10 @@ class AppDesktop:
         self.client = session.home.parent / "macos-ax"
 
     def __enter__(self):
+        if self.platform == "win32":
+            # The Windows app resolves its home from the user profile, not USERPROFILE, and
+            # honors COPILOT_HOME, as ug and ug's restart of the app do.
+            self.session.env["COPILOT_HOME"] = str(self.home / ".copilot")
         if self.platform == "darwin":
             self.session.run(
                 "swiftc",
@@ -512,10 +516,16 @@ class AppDesktop:
         version = installed_version()
         assert version == PINNED_VERSION, f"The installed app is {version}, not {PINNED_VERSION}"
         self.actions.append("launch the app")
+        # The app never gets the suite's Databricks credential; ug's plugin uses the profile.
+        env = {
+            name: value
+            for name, value in self.session.env.items()
+            if name not in ("DATABRICKS_BEARER", "DATABRICKS_TOKEN", "DATABRICKS_CLIENT_SECRET")
+        }
         proc = subprocess.Popen(
             [str(self.executable)],
             cwd=self.home,
-            env=self.session.env,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=self.log,
             stderr=subprocess.STDOUT,
@@ -540,18 +550,25 @@ class AppDesktop:
             if command.strip() == str(self.executable)
         ]
 
+    def alive(self, pid: int) -> bool:
+        """Whether ``pid`` runs, reaping it first if this driver launched it."""
+        for proc in self.launched:
+            if proc.pid == pid and proc.poll() is not None:
+                return False
+        return alive(pid)
+
     def owner_pid(self) -> int | None:
         """The pid the running app wrote, if that process is alive."""
         try:
             pid = int((self.home / ".copilot/run/app-owner.pid").read_text().split()[0])
         except (OSError, ValueError, IndexError):
             return None
-        return pid if alive(pid) else None
+        return pid if self.alive(pid) else None
 
     def ui_pid(self) -> int:
         """The app process that owns the window."""
         for pid in (self.owner_pid(), *(proc.pid for proc in reversed(self.launched))):
-            if pid and alive(pid):
+            if pid and self.alive(pid):
                 return pid
         pids = self.app_pids()
         assert pids, "The app is not running"
@@ -578,7 +595,7 @@ class AppDesktop:
         for proc in self.launched:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=0)
-        gone = _wait_until(lambda: not self.app_pids() and not any(map(alive, pids)), 30)
+        gone = _wait_until(lambda: not self.app_pids() and not any(map(self.alive, pids)), 30)
         assert gone, f"The app did not exit within 30s: {self.app_pids()}"
 
     # Accessibility
