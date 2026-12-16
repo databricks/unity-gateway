@@ -25,6 +25,7 @@ from tomlkit.exceptions import ParseError
 from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    ModelVisibility,
     catalog_slugs,
     codex_config_args,
     codex_managed_config_path,
@@ -2419,7 +2420,9 @@ def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | No
             )
         ):
             return None
-        return CodexConfigCatalog(path, catalog_slugs(catalog))
+        return CodexConfigCatalog(
+            path, catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
+        )
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -3084,7 +3087,7 @@ def _launch_smart_routing(
     # Prefer the custom catalog if it exists.
     models = available_models
     if configured_catalog:
-        models = configured_catalog.models
+        models = configured_catalog.models or routing_models(state)
     if models is None:
         models = custom_catalog_models() or routing_models(state)
     configured_model = settings_model

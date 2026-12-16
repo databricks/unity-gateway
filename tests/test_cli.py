@@ -14592,3 +14592,21 @@ class TestExternalCodexConfigCatalog:
 
         assert result.exit_code == 0, result.output
         assert gateway.probes() and len(gateway.requests) > len(gateway.probes())
+
+    @pytest.mark.parametrize("visible", [False, True])
+    def test_only_visible_models_are_routing_candidates(
+        self, gateways, monkeypatch, tmp_path, visible
+    ):
+        gateway = gateways()
+        self._setup(gateway, monkeypatch, tmp_path)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        rows = [{"slug": "hidden", "visibility": "hide"}]
+        if visible:
+            rows.append({"slug": "shown", "visibility": "list"})
+        (tmp_path / "catalog.json").write_text(json.dumps({"models": rows}))
+        (tmp_path / "config.toml").write_text('model_catalog_json = "catalog.json"\n')
+
+        catalog = cli_mod.codex_agent.configured_external_catalog([])
+
+        assert catalog is not None
+        assert catalog.models == (["shown"] if visible else [])
