@@ -190,7 +190,7 @@ REPLY = {"type": "assistant", "message": {"content": []}}
 
 def _reminder(context: str) -> str:
     context_id = orchestrator._CONTEXT_ID_PATTERN.match(context).group(1)
-    return f"{orchestrator.REMINDER_ID_PREFIX}{context_id}] {orchestrator.CLAUDE_REMINDER}"
+    return f"{orchestrator.REMINDER_ID_PREFIX}{context_id}] {orchestrator.CONTEXT_REMINDER}"
 
 
 @pytest.mark.parametrize("preview", [False, True])
@@ -626,13 +626,98 @@ def test_orchestrator_recognizes_a_delivery_recorded_by_claude_code():
     assert orchestrator._delivered_context_id(str(transcript)) == "19ab87b11dda"
 
 
-def test_codex_orchestrator_context_is_unchanged(orchestrator_session, tmp_path):
-    transcript = tmp_path / "transcript.jsonl"
-    context = _submit(transcript, agent="codex")
-    _record(transcript, _injected(context), REPLY)
+def _codex_injected(context: str, *, role: str = "developer") -> dict:
+    return {
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": role,
+            "content": [{"type": "input_text", "text": context}],
+        },
+    }
 
-    assert not context.startswith(orchestrator.CONTEXT_ID_PREFIX)
-    assert _submit(transcript, agent="codex") == context
+
+@pytest.mark.parametrize("launch", [None, {}], ids=["standing", "subagent-only"])
+def test_codex_followup_does_not_repeat_the_workflow(orchestrator_session, tmp_path, launch):
+    transcript = tmp_path / "rollout.jsonl"
+    payload = {
+        "hook_event_name": "UserPromptSubmit",
+        "transcript_path": str(transcript),
+        "prompt": "please spawn a subagent to compute 1+1",
+    }
+    first = orchestrator.hook_output(payload, agent="codex", launch=launch)
+    context = first["hookSpecificOutput"]["additionalContext"]
+    workflow = orchestrator_session["codex"].joinpath("SKILL.md").read_text()
+    assert workflow in context
+    # The native harness may prepend a truncation notice to a persisted developer message.
+    _record(transcript, _codex_injected(f"Warning: truncated output\n{context}"))
+
+    for _ in range(3):
+        output = orchestrator.hook_output(payload, agent="codex", launch=launch)
+        reminder = output["hookSpecificOutput"]["additionalContext"]
+        assert workflow not in reminder
+        assert orchestrator.CONTEXT_REMINDER in reminder
+        if launch is not None:
+            assert orchestrator.UNROUTED_DELEGATE_CONTEXT in reminder
+        _record(transcript, _codex_injected(reminder))
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        {"type": "compacted", "payload": {"message": "summary", "replacement_history": []}},
+        {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}},
+    ],
+    ids=["compaction", "rollback"],
+)
+def test_codex_reinjects_after_history_changes(orchestrator_session, tmp_path, boundary):
+    transcript = tmp_path / "rollout.jsonl"
+    first = _submit(transcript, agent="codex")
+    _record(transcript, _codex_injected(first), boundary)
+    assert _submit(transcript, agent="codex") == first
+
+    compact = orchestrator.hook_output(
+        {"hook_event_name": "SessionStart", "source": "compact"}, agent="codex"
+    )["hookSpecificOutput"]["additionalContext"]
+    assert compact == first
+    _record(transcript, _codex_injected(compact))
+    assert _submit(transcript, agent="codex") == _reminder(first)
+
+
+def test_codex_reinjects_after_toggles_or_workflow_changes(orchestrator_session, tmp_path):
+    transcript = tmp_path / "rollout.jsonl"
+    first = _submit(transcript, agent="codex")
+    _record(transcript, _codex_injected(first))
+    session_env.set_session_environment({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"})
+    disabled = _submit(transcript, agent="codex")
+    assert orchestrator.DISABLED_CONTEXT in disabled
+    _record(transcript, _codex_injected(disabled))
+    assert _submit(transcript, agent="codex") is None
+    session_env.set_session_environment({})
+    assert _submit(transcript, agent="codex") == first
+    _record(transcript, _codex_injected(first))
+
+    orchestrator.skill_directory().joinpath("SKILL.codex.md").write_text("updated workflow")
+    updated = _submit(transcript, agent="codex")
+    assert "updated workflow" in updated
+    _record(transcript, _codex_injected(updated))
+    assert _submit(transcript, agent="codex") == _reminder(updated)
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "tool"])
+def test_codex_quotations_do_not_count_as_delivery(orchestrator_session, tmp_path, role):
+    transcript = tmp_path / "rollout.jsonl"
+    first = _submit(transcript, agent="codex")
+    _record(transcript, _codex_injected(first, role=role))
+    assert _submit(transcript, agent="codex") == first
+
+
+def test_codex_missing_or_unreadable_transcript_keeps_full_context(orchestrator_session, tmp_path):
+    transcript = tmp_path / "rollout.jsonl"
+    first = _submit(transcript, agent="codex")
+    assert _submit(transcript, agent="codex") == first
+    transcript.mkdir()
+    assert _submit(transcript, agent="codex") == first
 
 
 def test_uninstalls_one_skill_from_agent_roots(bundled_skill):

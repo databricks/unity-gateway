@@ -1020,6 +1020,10 @@ These component checks do not establish end-to-end launch latency.
 
 Agent-specific bundled instruction selection and prompt/compaction hook content
 are covered in `../test_skills.py`; those component checks do not run live agents.
+Codex workflow deduplication, trivial follow-ups, compaction/rollback recovery,
+toggles, skill updates and transcript fallbacks have component coverage there;
+`../test_codex_owner_contract.py` preserves per-turn routing alongside deduplication.
+These checks do not prove live context-window usage or automatic-compaction thresholds.
 
 Custom OAuth startup with an expired ordinary profile has no automated integration
 coverage. Validate Claude's default, model-location, and provider catalogs in Isaac
