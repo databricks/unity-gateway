@@ -55,6 +55,26 @@ runs:
       uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
       with:
         version: ${{ env.OPENCODE_VERSION }}
+    # The GitHub Copilot app has no updater switch outside its signed-in UI and installs a newer
+    # release on its next launch. Its update manifest and builds are release assets, so their
+    # hosts are blocked once the toolchain is installed, and the block is checked.
+    - name: Block the GitHub Copilot app's self-update
+      if: ${{ env.DESKTOP_APP == 'true' && env.AGENT == 'copilot' && runner.os != 'Linux' }}
+      shell: bash
+      run: |
+        entries=$'127.0.0.1 release-assets.githubusercontent.com\n127.0.0.1 objects.githubusercontent.com\n::1 release-assets.githubusercontent.com\n::1 objects.githubusercontent.com\n'
+        if [ "$RUNNER_OS" = Windows ]; then
+          printf '%s' "$entries" >> "$SYSTEMROOT/System32/drivers/etc/hosts"
+          ipconfig //flushdns > /dev/null
+        else
+          printf '%s' "$entries" | sudo tee -a /etc/hosts > /dev/null
+          sudo dscacheutil -flushcache
+          sudo killall -HUP mDNSResponder
+        fi
+        if curl -fsSL --max-time 20 -o /dev/null https://github.com/github/app/releases/download/v1.7.0/latest.json; then
+          echo "::error::The GitHub Copilot app's release assets are still reachable"
+          exit 1
+        fi
     - name: Mark setup done
       if: ${{ github.event_name == 'pull_request' }}
       shell: bash
