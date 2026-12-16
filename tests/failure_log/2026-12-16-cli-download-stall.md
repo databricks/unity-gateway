@@ -1,7 +1,7 @@
 - date: 2026-12-16
 - test: `ci.yml` job `Integration / E2E CUJs · CUJ 2 · MPS and named MCP` (setup-test-tools Databricks CLI download)
 - kind: test bug
-- PR: pending
+- PR: #2458
 
 Scheduled run 49880839026 (main, `f8cc0f3d3`) failed before any test ran: the `databricks/setup-cli`
 release download on Linux received 0 bytes until `max-time = 120` ended it with
