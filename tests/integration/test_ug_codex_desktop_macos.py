@@ -303,7 +303,7 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
     """
     session = live_session
     marker = fresh_id()
-    use_managed_config_fixture(session, "managed_workspace_default")
+    use_managed_config_fixture(session, "codex_desktop_v2")
     profile = configure_databricks_token_profile(session, workspace)
     session.run(
         "configure",
@@ -349,6 +349,10 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
         )
         assert_completed_task_model(session, "codex", routed_task.value, MANAGED_CODEX_MODEL)
         for decision, child_id in pairs:
+            assert {option["model"] for option in decision["route_options"]} == {
+                MANAGED_CODEX_MODEL,
+                DESKTOP_V1_PARENT_MODEL,
+            }
             assert_subagent_routed(
                 session,
                 "codex",

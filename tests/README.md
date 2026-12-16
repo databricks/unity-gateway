@@ -2782,6 +2782,9 @@ Subagent-routing failures have shared warning coverage in `test_codex_routing.py
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
 
+The live macOS Desktop v2 case keeps the managed GPT parent and offers both GPT and GLM for
+delegation. It matches the routing decision to the native child that read the file on the chosen model.
+
 Codex Desktop component coverage in `test_codex_desktop_routing.py` follows the real Codex
 configuration writer through catalog preparation, hook installation, shared-router selection,
 and removal. A loopback HTTP journey verifies actual serialization and routing logs without
