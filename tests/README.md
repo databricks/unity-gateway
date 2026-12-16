@@ -3360,5 +3360,6 @@ overwrite them); normalized workspace comparisons in saved state and hints; and 
 around `--` and nested-launch flags. Regressions cover a single complete timing summary for bare
 `ug cloud` and shell tunnel failures remaining on stderr. `test_claude_launch_settings.py` covers
 headless auto defaults with the bypass-availability flag, BOM-prefixed permission settings, and
-unreadable native settings. `tests/cloud_live.py` is the opt-in live driver. It is not run by the
-unit suite; these cases do not establish live Sandbox or native Claude behavior.
+unreadable native settings. `tests/cloud_live.py` is the opt-in live driver, and `tests/cloud_integration/` the opt-in live pytest
+suite (see its README). Neither is run by the unit suite; these cases do not establish live Sandbox or
+native Claude behavior.

@@ -3088,7 +3088,8 @@ reconciliation behavior retains existing component coverage; terminal appearance
 ## Cloud Sandbox launcher
 
 `ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
-The opt-in live driver `tests/cloud_live.py` creates billable Sandboxes and is not part of this suite.
+The opt-in live driver `tests/cloud_live.py` and the pytest suite `tests/cloud_integration/` create
+billable Sandboxes and are not part of this suite.
 
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
