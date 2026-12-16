@@ -111,6 +111,7 @@ Guard, authentication, or router failures leave native delegation unchanged, inc
 configuration changes while selection is pending. Desktop chat toggles are deferred.
 
 Local tests cover configure/on/selection/off with temporary files and a loopback router,
-both native protocol payloads, ownership, workspace isolation, and fallback. Native
-macOS/Windows execution, GPT v2 inference, and child-header rendering still need live
-validation; component tests do not establish those outcomes.
+both native protocol payloads, ownership, workspace isolation, and fallback. The macOS
+Desktop test verifies native hook approval and a child file read on the router-selected
+model with both GPT v2 and GLM v1 parents. Windows Desktop routing and child-header
+rendering still need live validation.

@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
 from ucode import cli
@@ -73,12 +74,16 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     ]
     assert calls[-1][0] == "hooks/list"
     assert "approved by native Codex" in result.output
-    assert path.read_bytes() == original
+    expected = tomlkit.parse(original)
+    expected["features"] = {"multi_agent_v2": {"non_code_mode_only": False}}
+    assert tomlkit.parse(path.read_bytes()) == expected
     before_status = list(calls)
     assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "status"]).exit_code == 0
     assert calls == before_status
     assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
     assert len([method for method, _ in calls if method == "config/value/write"]) == 1
+    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "off"]).exit_code == 0
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize(
