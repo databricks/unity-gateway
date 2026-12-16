@@ -1791,6 +1791,32 @@ class TestGlobalCli:
         assert catalogs == [["main.team.opaque"]]
         assert writes[0] == {} and global_cli == []
 
+    def test_preview_codex_provider_draft_needs_no_credentials(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "codex.json"
+        raw = _raw_config(
+            codex_config={
+                "models": {"model_provider_service": "main.team.openai"},
+                "default_models": {"default_model": "gpt-5.2"},
+            }
+        )
+        raw["default_agent"] = "CODING_AGENT_CODEX"
+        draft.write_text(json.dumps(raw))
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("draft requested login")
+        )
+        monkeypatch.setattr(
+            machine, "get_model_provider_service", lambda *a: pytest.fail("draft fetched provider")
+        )
+
+        result = _configure("--dry-run", "--agents", "codex", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert f'base_url = "{WS}/ai-gateway/codex/v1"' in result.output
+        assert 'model = "gpt-5.2"' in result.output
+        assert writes == ({}, []) and global_cli == []
+
     def test_preview_relay_provider_classification_uses_cached_token_without_reauth(
         self, monkeypatch, writes, global_cli, tmp_path
     ):

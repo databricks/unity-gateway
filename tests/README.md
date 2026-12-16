@@ -14,8 +14,11 @@ validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
 Component tests in `test_agent_claude.py` cover changing a UG-written provider on
 `--global` reconfigure, preserving admin headers, rejecting credential headers and
 selecting subscription auth for static models under matching machine policy.
-`test_background_service.py` covers saved and explicit port conflicts, including
-reconfiguration when existing clients still use the reserved port.
+`test_background_service.py` checks that new automatic allocations skip port 24863,
+existing and explicit assignments work without a Claude policy pin, and enabling
+the pin preserves registered clients' URLs on conflict.
+`test_published_agent_config.py` checks offline Codex-only provider draft previews,
+cached-credential Claude provider previews and validation during provisioning.
 `test_gateway_proxy_integration.py` checks that the shared helper refreshes its
 Databricks token after a 401 while preserving Claude's subscription credentials on retry.
 

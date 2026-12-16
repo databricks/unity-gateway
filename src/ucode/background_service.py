@@ -582,8 +582,16 @@ def _configured_port() -> int | None:
     return _check_requested_port(int(value))
 
 
+def _reserved_for_claude(candidate: int | None) -> bool:
+    if candidate != CLAUDE_RELAY_FIXED_PORT:
+        return False
+    from ucode.agents.claude import managed_relay_is_pinned
+
+    return managed_relay_is_pinned()
+
+
 def _check_requested_port(candidate: int) -> int:
-    if candidate == CLAUDE_RELAY_FIXED_PORT:
+    if _reserved_for_claude(candidate):
         raise RuntimeError(
             f"Port {candidate} is reserved for the managed Claude relay. Choose a different "
             f"background-service port or unset {PORT_ENV} and {_RENAMED_PORT_ENV}."
@@ -603,12 +611,15 @@ def check_legacy_claude_port_conflict() -> None:
 
 
 def _choose_port(saved: int | None) -> int:
+    if _reserved_for_claude(saved):
+        check_legacy_claude_port_conflict()
+        saved = None
     if (configured := _configured_port()) is not None:
         return configured
-    if saved is not None and saved != CLAUDE_RELAY_FIXED_PORT:
+    if saved is not None:
         return saved
     taken = _services_ports()
-    taken.add(CLAUDE_RELAY_FIXED_PORT)  # MDM reserves this port even between Claude sessions.
+    taken.add(CLAUDE_RELAY_FIXED_PORT)  # Leave room for a future managed Claude relay.
     candidates = [candidate for candidate in PORT_RANGE if candidate not in taken]
     random.shuffle(candidates)
     for candidate in candidates[:200]:
@@ -653,7 +664,7 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
     """Register ``entry`` (replacing a listener of the same name, and the listeners named in
     ``replaces``, e.g. its earlier names) and make sure the service runs it. Returns the service's
     port. Raises RuntimeError when the service can't be set up."""
-    check_legacy_claude_port_conflict()
+    chosen = _choose_port(port())
     migrate_renamed()
     config = _load()
     current = {
@@ -681,7 +692,6 @@ def enable(entry: Listener, *, replaces: Iterable[str] = ()) -> int:
                 f"{other.host}, and one process can select only one workspace per host. "
                 "Configure both for the same workspace."
             )
-    chosen = _choose_port(port())
     from ucode.managed_files import explicit_managed_writes
 
     # Only `ug configure` records the shell's settings; a launch from another shell must not

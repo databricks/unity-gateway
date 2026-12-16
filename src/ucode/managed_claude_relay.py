@@ -235,7 +235,6 @@ def _serve(payload: dict) -> None:
             workspace,
             token,
             port,
-            managed_claude_relay=True,
             managed_lease=lease,
             routes_to_subscription_relay=lambda model, credential: (
                 model_services_need_subscription_relay(workspace, credential, [model])

@@ -18,6 +18,7 @@ from unittest.mock import Mock
 import pytest
 
 from ucode import background_service, managed_claude_relay, managed_files
+from ucode.agents import claude
 
 _SERVICE_PATH = background_service.service_path
 _PROBE = background_service.probe
@@ -380,7 +381,17 @@ def test_the_port_setting_wins(units, monkeypatch):
         background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
 
 
-def test_unused_saved_claude_port_is_replaced(units):
+@pytest.fixture
+def pinned_claude_relay(tmp_path, monkeypatch):
+    path = tmp_path / "managed-settings.json"
+    path.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": claude.CLAUDE_RELAY_BASE_URL}}))
+    monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+    monkeypatch.setattr(
+        claude, "machine_managed_file_is_trusted", lambda candidate: candidate == path
+    )
+
+
+def test_unused_saved_claude_port_is_replaced(units, pinned_claude_relay):
     reserved = background_service.CLAUDE_RELAY_FIXED_PORT
     background_service._save({"port": reserved, "listeners": {}})
     port = background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
@@ -389,15 +400,21 @@ def test_unused_saved_claude_port_is_replaced(units):
 
 
 @pytest.mark.parametrize("variable", [background_service.PORT_ENV, "UG_LOGIN_SERVICE_PORT"])
-def test_explicit_background_port_cannot_reserve_claude_port(units, monkeypatch, variable):
+def test_explicit_background_port_cannot_reserve_claude_port(
+    units, pinned_claude_relay, monkeypatch, variable
+):
     monkeypatch.setenv(variable, str(background_service.CLAUDE_RELAY_FIXED_PORT))
     with pytest.raises(RuntimeError, match="reserved"):
         background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
+    with pytest.raises(RuntimeError, match="reserved"):
+        background_service.move_to(background_service.CLAUDE_RELAY_FIXED_PORT)
     assert background_service.port() is None
 
 
 @pytest.mark.parametrize("filename", ["background-service.json", "login-service.json"])
-def test_legacy_listener_urls_survive_a_reserved_port_conflict(units, filename):
+def test_legacy_listener_urls_survive_a_reserved_port_conflict(
+    units, pinned_claude_relay, monkeypatch, filename
+):
     entry = background_service.Listener("alpha", "/alpha/", "ucode.x:a")
     background_service.enable(entry)
     old = {**background_service._load(), "port": background_service.CLAUDE_RELAY_FIXED_PORT}
@@ -406,14 +423,44 @@ def test_legacy_listener_urls_survive_a_reserved_port_conflict(units, filename):
     if path.name != filename:
         path.rename(path.with_name(filename))
     units.clear()
+    monkeypatch.setenv(background_service.PORT_ENV, "24680")
     with pytest.raises(RuntimeError, match="ug revert"):
         background_service.enable(background_service.Listener("beta", "/beta/", "ucode.x:b"))
     with pytest.raises(RuntimeError, match="ug revert"), managed_claude_relay.session({}):
         pytest.fail("Claude started on the port still registered to the background service")
     assert background_service._load() == old
+    assert path.with_name(filename).exists()
     assert units == []
+    monkeypatch.delenv(background_service.PORT_ENV)
     assert background_service.disable(entry.name)
     assert background_service.enable(entry) != old["port"]
+
+
+@pytest.mark.parametrize("variable", [background_service.PORT_ENV, "UG_LOGIN_SERVICE_PORT"])
+def test_background_port_without_a_managed_claude_pin(units, monkeypatch, variable):
+    port = background_service.CLAUDE_RELAY_FIXED_PORT
+    entry = background_service.Listener("alpha", "/alpha/", "ucode.x:a")
+    monkeypatch.setenv(variable, str(port))
+    managed_files.set_machine_wide_only(True)
+    assert background_service.enable(entry) == port
+
+    monkeypatch.delenv(variable)
+    assert background_service.enable(entry) == port
+    background_service.move_to(24680)
+    background_service.move_to(port)
+    assert background_service.url("/alpha/") == f"http://127.0.0.1:{port}/alpha/"
+    with pytest.raises(RuntimeError, match="ug revert"), managed_claude_relay.session({}):
+        pytest.fail("Claude took the port of a registered listener")
+
+
+def test_automatic_background_port_skips_claude_port_even_without_a_pin(units, monkeypatch):
+    monkeypatch.setattr(
+        background_service, "PORT_RANGE", [background_service.CLAUDE_RELAY_FIXED_PORT]
+    )
+    monkeypatch.setattr(background_service, "_services_ports", set)
+    monkeypatch.setattr(background_service, "_bindable", lambda port: True)
+    with pytest.raises(RuntimeError, match="No free port"):
+        background_service.enable(background_service.Listener("alpha", "/alpha/", "ucode.x:a"))
 
 
 @pytest.mark.parametrize(

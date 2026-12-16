@@ -1255,10 +1255,11 @@ def run(
     provider_agents = [
         agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
     ]
-    relayed_claude = False
-    if provider_agents:
-        token = token if token is not None else sign_in(host, profile, require_existing=dry_run)
-        relayed_claude = _uses_claude_subscription_relay(manifest, provider_agents, host, token)
+    if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
+        token = sign_in(host, profile, require_existing=dry_run)
+    relayed_claude = token is not None and _uses_claude_subscription_relay(
+        manifest, provider_agents, host, token
+    )
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):

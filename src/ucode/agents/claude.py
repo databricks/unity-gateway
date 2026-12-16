@@ -801,8 +801,10 @@ def relayed_proxy_base_url(state: dict) -> str:
 
 
 def _fixed_relay_required() -> bool:
-    if machine_wide_only():
-        return True
+    return machine_wide_only() or managed_relay_is_pinned()
+
+
+def managed_relay_is_pinned() -> bool:
     path = _managed_settings_path()
     if path is None or not machine_managed_file_is_trusted(path):
         return False
@@ -3808,7 +3810,6 @@ def _relayed_proxy(state: dict) -> Iterator[None]:
         workspace,
         token_provider,
         port,
-        managed_claude_relay=False,
         routes_to_subscription_relay=routes_to_subscription_relay,
     )
     # start_relay_proxy falls back to an OS-assigned port when the cached one is taken

@@ -1257,7 +1257,6 @@ def start_relay_proxy(
     port: int,
     *,
     agent: str = AGENT_CLAUDE,
-    managed_claude_relay: bool = False,
     managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
@@ -1268,11 +1267,10 @@ def start_relay_proxy(
     ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
-    if managed_claude_relay:
+    handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if managed_lease is not None:
         handler_type = _ManagedClaudeRelayHandler
         fallback_on_bind_error = False
-    handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
-    if managed_lease:
         handler_attrs["managed_lease"] = staticmethod(managed_lease)
     if routes_to_subscription_relay:
         handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)

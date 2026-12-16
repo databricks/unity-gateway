@@ -5126,10 +5126,7 @@ class TestClaudeLaunch:
             def wait(self):
                 return 0
 
-        def start_relay_proxy(
-            workspace, token_provider, port, *, managed_claude_relay, routes_to_subscription_relay
-        ):
-            assert not managed_claude_relay
+        def start_relay_proxy(workspace, token_provider, port, *, routes_to_subscription_relay):
             assert callable(routes_to_subscription_relay)
             calls.append(("proxy", workspace, port, token_provider(False)))
             return Server(), Cache(), Client()
