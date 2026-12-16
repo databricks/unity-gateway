@@ -1461,7 +1461,7 @@ jobs:
         run: |
           $msix = Join-Path $env:RUNNER_TEMP 'ChatGPT.msix'
           if (-not (Test-Path -LiteralPath $msix)) {
-            curl.exe -fsSL --retry 3 -o $msix "https://persistent.oaistatic.com/codex-app-prod/releases/$env:CHATGPT_APP_VERSION/ChatGPT-x64.msix"
+            curl.exe -fsSL --retry 3 --ssl-revoke-best-effort -o $msix "https://persistent.oaistatic.com/codex-app-prod/releases/$env:CHATGPT_APP_VERSION/ChatGPT-x64.msix"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if ((Get-FileHash -LiteralPath $msix -Algorithm SHA256).Hash -ne $env:CHATGPT_APP_SHA256) {
