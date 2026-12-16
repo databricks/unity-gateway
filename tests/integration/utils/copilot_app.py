@@ -13,6 +13,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -39,10 +40,15 @@ DESKTOP_TOOLS = (
     "secret-tool",
     "xdotool",
     "import",
+    "convert",
     "dpkg-query",
 )
 APP_LABEL_SUFFIX = " (Databricks)"
 STEP_TIMEOUT_S = 60
+# The sidebar footer that shows the signed-in account's avatar and name.
+ACCOUNT_LANDMARK = r"^User profile and settings$"
+# AT-SPI screen boxes are a few pixels off the window under openbox.
+REDACT_PAD = 24
 POLL_S = 0.5
 
 
@@ -165,6 +171,7 @@ class AppDesktop:
         # Screens before onboarding show the GitHub account, so screenshots wait for the composer.
         self.screenshots = False
         self.shots = 0
+        self.account = ""
 
     def __enter__(self):
         missing = [tool for tool in DESKTOP_TOOLS if not shutil.which(tool)]
@@ -262,6 +269,8 @@ class AppDesktop:
             **process_group_options(),
         )
         self.launched.append(proc)
+        # ug's restart waits for the pid it signals to exit, which an unreaped child never does.
+        threading.Thread(target=proc.wait, daemon=True).start()
         return proc.pid
 
     def app_pids(self) -> list[int]:
@@ -381,22 +390,39 @@ class AppDesktop:
         self._xdotool("key", *keys)
 
     def screenshot(self, name: str) -> None:
+        """Save the screen with every element that shows the signed-in account painted over. A
+        screen whose account footer can't be found is not saved."""
         if not self.screenshots or "DISPLAY" not in self.session.env:
             return
         self.shots += 1
-        with contextlib.suppress(Exception):
-            subprocess.run(
-                [
-                    shutil.which("import"),
-                    "-window",
-                    "root",
-                    str(self.session.artifacts / f"copilot-app-{self.shots:02d}-{name}.png"),
-                ],
-                env=self.session.env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=30,
-            )
+        path = self.session.artifacts / f"copilot-app-{self.shots:02d}-{name}.png"
+        try:
+            boxes = self._atspi({"op": "extents", "name": ACCOUNT_LANDMARK, "showing": True})[1]
+            if not boxes:
+                return
+            if self.account:
+                boxes += self._atspi(
+                    {"op": "extents", "name": re.escape(self.account), "showing": True}
+                )[1]
+            draw = []
+            for x, y, width, height in boxes:
+                left, top = x - REDACT_PAD, y - REDACT_PAD
+                right, bottom = x + width + REDACT_PAD, y + height + REDACT_PAD
+                draw += ["-draw", f"rectangle {left},{top} {right},{bottom}"]
+            for argv in (
+                [shutil.which("import"), "-window", "root", str(path)],
+                [shutil.which("convert"), str(path), "-fill", "black", *draw, str(path)],
+            ):
+                subprocess.run(
+                    argv,
+                    env=self.session.env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    check=True,
+                    timeout=30,
+                )
+        except Exception:
+            path.unlink(missing_ok=True)
 
 
 def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
@@ -434,6 +460,7 @@ def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
             "values (?, ?, ?, 'github', 1, ?)",
             (account, login["login"], login["host"], json.dumps(settings)),
         )
+    desktop.account = login["login"]
     desktop.actions.append("restored the captured sign-in")
 
 
@@ -479,7 +506,13 @@ def wait_for_restart(desktop: AppDesktop, reopened: int, timeout: float = 240) -
     return pid
 
 
-def open_model_rows(desktop: AppDesktop, rows: str = r"\(Databricks\)$") -> list[dict]:
+def row_label(row: dict) -> str:
+    """A picker row's model label, without the provider name the app appends after a comma."""
+    head, comma, _ = row["name"].rpartition(", ")
+    return head if comma and head.endswith(APP_LABEL_SUFFIX) else row["name"]
+
+
+def open_model_rows(desktop: AppDesktop, rows: str = r"\(Databricks\)(, [^,]+)?$") -> list[dict]:
     """Open the composer's Model submenu and return its rows once one matches ``rows``.
 
     A press right after a pick can land while the last menu is still closing, so the menu is
@@ -501,14 +534,14 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
     desktop.wait("entry", r"^Message$", showing=True)
     rows = open_model_rows(desktop)
     desktop.session.record(f"copilot-app-rows-{len(desktop.actions)}.json", rows)
-    row = next((row for row in rows if row["name"] == label), None)
+    row = next((row for row in rows if row_label(row) == label), None)
     if row is None:
         desktop.fail(f"The picker has no row {label!r}")
     # A new chat starts on the last model used, and pressing a checked row returns it to Default.
     if "checked" in row["states"]:
         desktop.key("Escape", "Escape")
     else:
-        desktop.press("radio menu item", f"^{re.escape(label)}$")
+        desktop.press("radio menu item", f"^{re.escape(label)}(, [^,]+)?$")
     model = label.removesuffix(APP_LABEL_SUFFIX)
     if not _wait_until(
         lambda: any(

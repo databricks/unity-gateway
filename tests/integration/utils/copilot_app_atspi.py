@@ -2,8 +2,9 @@
 
 usage: python3 copilot_app_atspi.py '<json request>'
 
-The request names an ``op`` (``find``, ``press``, ``focus`` or ``tree``), an AT-SPI ``role``, a
-``name`` regular expression, and optionally ``showing`` (only elements on screen) and ``index``.
+The request names an ``op`` (``find``, ``extents``, ``press``, ``focus`` or ``tree``), an AT-SPI
+``role`` (any role for ``extents``), a ``name`` regular expression, and optionally ``showing`` (only
+elements on screen) and ``index``. ``extents`` prints each match's screen box as x, y, width, height.
 It prints one JSON result; a ``press`` or ``focus`` without a match exits with status 3.
 """
 
@@ -66,7 +67,7 @@ def matches(request):
     for app in apps():
         for node, _ in walk(app):
             try:
-                if node.get_role_name() != request["role"]:
+                if request.get("role") and node.get_role_name() != request["role"]:
                     continue
                 if not pattern.search(node.get_name() or ""):
                     continue
@@ -98,6 +99,13 @@ def main():
     found = matches(request)
     if op == "find":
         print(json.dumps([row for _, row in found]))
+        return 0
+    if op == "extents":
+        boxes = []
+        for node, _ in found:
+            box = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            boxes.append([box.x, box.y, box.width, box.height])
+        print(json.dumps(boxes))
         return 0
     index = request.get("index", 0)
     if index >= len(found):
