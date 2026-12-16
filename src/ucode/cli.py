@@ -1353,6 +1353,7 @@ def _setup_single_agent(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    force_login: bool = False,
 ) -> dict:
     """Log in, discover the agent's models, and write its config, then print the summary.
 
@@ -1370,7 +1371,7 @@ def _setup_single_agent(
     states = _configure_shared_workspace_states(
         workspace_entries,
         [tool],
-        force_login=True,
+        force_login=force_login,
         use_pat=use_pat,
         databricks_ai_tools_enabled=databricks_ai_tools_enabled,
         custom_oauth=custom_oauth,
@@ -1635,6 +1636,7 @@ def configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    force_login: bool = False,
 ) -> int:
     """Configure a workspace while sharing one lazy privileged settings session.
 
@@ -1654,6 +1656,7 @@ def configure_workspace_command(
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
+            force_login=force_login,
         )
 
 
@@ -1669,6 +1672,7 @@ def _configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    force_login: bool = False,
 ) -> int:
     if tool is not None and selected_tools is not None:
         raise RuntimeError("Use either --agent or --agents, not both.")
@@ -1695,13 +1699,14 @@ def _configure_workspace_command(
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
+            force_login=force_login,
         )
         return 0
 
     states = _configure_shared_workspace_states(
         workspace_entries,
         selected_tools,
-        force_login=True,
+        force_login=force_login,
         use_pat=use_pat,
         databricks_ai_tools_enabled=databricks_ai_tools_enabled,
         custom_oauth=custom_oauth,
@@ -6344,8 +6349,8 @@ def configure(
             "--profile",
             help="Use a Databricks CLI profile for authentication. Without --workspace, "
             "the existing profile's host from ~/.databrickscfg supplies the "
-            "workspace URL. Auth behaves like --workspace: OAuth login is forced "
-            "unless --use-pat is also passed.",
+            "workspace URL. Reuses an existing valid OAuth session unless "
+            "--force-login is passed (or --use-pat for PAT authentication).",
         ),
     ] = None,
     profiles: Annotated[
@@ -6365,6 +6370,14 @@ def configure(
             "~/.databrickscfg for the selected profile instead of OAuth. "
             "Requires --profile; no interactive login is run. Intended for "
             "CI / headless environments.",
+        ),
+    ] = False,
+    force_login: Annotated[
+        bool,
+        typer.Option(
+            "--force-login",
+            help="Force a fresh Databricks OAuth login even if the selected profile "
+            "already has a valid session.",
         ),
     ] = False,
     client_id: Annotated[
@@ -6686,6 +6699,8 @@ def configure(
         skip_kwargs: dict = {}
         if use_pat:
             skip_kwargs["use_pat"] = True
+        if force_login:
+            skip_kwargs["force_login"] = True
         if enable_databricks_ai_tools is not None:
             skip_kwargs["databricks_ai_tools_enabled"] = enable_databricks_ai_tools
         if custom_oauth is not None:
@@ -6745,7 +6760,7 @@ def configure(
                 mcp_states = _configure_shared_workspace_states(
                     workspace_entries or [_prompt_for_configuration(None)],
                     tools=[],
-                    force_login=not use_pat,
+                    force_login=force_login and not use_pat,
                     use_pat=use_pat,
                     custom_oauth=custom_oauth,
                     claude_server_side_web_search=enable_server_side_web_search,
@@ -6765,7 +6780,7 @@ def configure(
             mcp_states = _configure_shared_workspace_states(
                 workspace_entries,
                 tools=[],
-                force_login=not use_pat,
+                force_login=force_login and not use_pat,
                 use_pat=use_pat,
                 custom_oauth=custom_oauth,
                 claude_server_side_web_search=enable_server_side_web_search,
