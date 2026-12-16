@@ -77,28 +77,35 @@ def _assert_turn(session, desktop, recorder, label, model, route):
 
 def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace, copilot_app):
     """Scenario: a developer signed in to the GitHub Copilot app (macOS or Windows, the pinned
-    build) opens it,
-    finishes onboarding, runs `ug configure --agents copilot` with a saved token profile, then quits
-    and reopens the app as configure tells them. The profile is user-owned input: saved with
-    `databricks configure` for the workspace, then pointed at a recording forwarder by editing its
-    host in ~/.databrickscfg. They chat on the Databricks Claude test model, then
-    on the GPT test model, and finally run `ug revert` with the app open.
+    build) opens it, finishes onboarding, runs `ug configure --agents copilot` with a saved token
+    profile, then quits and reopens the app as configure tells them. The profile is user-owned
+    input: saved with `databricks configure` for the workspace, then pointed at a recording
+    forwarder by editing its host in ~/.databrickscfg. They chat on the Databricks Claude test
+    model, then on the GPT test model, and finally run `ug revert` with the app open.
 
     Expected: onboarding goes through its visible "Continue as" and Skip buttons; nothing is seeded
     but the fixture's restored sign-in (the app's Keychain item or Windows credential, and its
-    account row), restored after a first signed-out launch showed the sign-in wall. After the reopen,
-    ug's plugin restarts the app once by itself (its restart log says relaunched and the app's pid
-    changes), and the running app is the pinned package. `ug status` reports the plugin installed
-    and the models registered for that app version. The picker's Model submenu lists both test
-    models as "(Databricks)" rows. Each chat answers with its random marker; every gateway request
-    of the turn reaches the model's route (Anthropic Messages, Responses) through a recording
-    forwarder for the picked model and gets a non-empty HTTP 200; the app's saved session events
-    record the turn on that model with an API call id and no error. `ug revert` removes the rows
-    from the open app, and after a reopen the picker lists no Databricks row. No file under the home
-    holds the Databricks bearer, except the developer's own ~/.databrickscfg profile, or the GitHub
-    token. Input is the OS accessibility API: AX mouse clicks and System Events keys on macOS, UI
-    Automation Invoke/focus and SendInput keys on Windows. Not covered: GitHub sign-in itself,
-    Linux, a Copilot seat, provider services, MCP and tracing in the app.
+    account row), restored after a first signed-out launch showed the sign-in wall. After the
+    reopen, ug's plugin restarts the app once by itself (its restart log says relaunched and the
+    app's pid changes), and the running app is the pinned build. `ug status` reports the plugin
+    installed and the models registered for that app version. The picker's Model submenu lists both
+    test models as "(Databricks)" rows. Each chat answers with its random marker; every gateway
+    request of the turn reaches the model's route (Anthropic Messages, Responses) through a
+    recording forwarder for the picked model and gets a non-empty HTTP 200; the app's saved session
+    events record the turn on that model with an API call id and no error. `ug revert` removes the
+    rows from the open app, and after a reopen the picker lists no Databricks row. No file under the
+    home holds the Databricks bearer, except the developer's own ~/.databrickscfg profile, or the
+    GitHub token.
+
+    Input is the OS accessibility API, the same clients ug's other desktop lanes use: on macOS AX
+    mouse clicks at element frames and System Events keys (the app's WKWebView has no inspector or
+    CDP); on Windows UI Automation Invoke or focus and SendInput keys. The app turns WebView2's UIA
+    provider off, but UIA still reads its buttons and text through MSAA, and the reply's text is
+    also asserted from the app's own session events. UIA is used over the app's test-only CDP mode
+    or a WebView2 debugging-port policy because ug's restart relaunches the app without that mode's
+    arguments, and both are undocumented or machine-wide extras the journey does not need. Not
+    covered: GitHub sign-in itself, Linux, a Copilot seat, provider services, MCP and tracing in
+    the app.
     """
     session = live_session
     desktop = copilot_app
