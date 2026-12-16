@@ -983,7 +983,7 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
                     self.wfile.flush()
                     keepalives += 1
                     log_proxy_diagnostic("early_stream_keepalive_sent", count=keepalives)
-                if not hedged and 0 < self.early_hedge_after_s <= waited_s:
+                if not hedged and 0 < self.early_hedge_after_s <= waited_s and not ready.is_set():
                     # The client never sees this wait end on its own (keepalives defeat its
                     # header timeout), so a stalled gateway request gets one parallel twin.
                     hedged = True
