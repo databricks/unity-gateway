@@ -164,7 +164,12 @@ def render_usage_report(report: dict[str, object], *, markdown: bool = False) ->
 
     usage, segment = _object(report.get("usage")), _object(report.get("savings"))
     if not usage or not segment:
-        return USAGE_UNAVAILABLE
+        reason = report.get("reason")
+        return (
+            f"{USAGE_UNAVAILABLE}\nDebug: {reason}"
+            if isinstance(reason, str)
+            else USAGE_UNAVAILABLE
+        )
     label = "saved" if segment["saved"] else "extra cost"
     estimate = f"Est. {label}: {segment['amount']} ({segment['percent']})"
     actual, baseline = _report_cost(usage["actual"]), _report_cost(usage["baseline"])
