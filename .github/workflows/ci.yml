@@ -298,7 +298,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
             export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           fi
-          UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
+          UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" UG_TEST_HANG_DIR="$RUNNER_TEMP/hang" \
             "$VENV_BIN/python" -m pytest "${files[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
       - &unit-report
         name: Upload this shard's timings
@@ -309,6 +309,15 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
+      - &unit-hang
+        # A timed-out shard leaves no log; tests/hang_dump.py names its stuck test and stacks.
+        name: Upload this shard's hang stacks
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: unit-hang-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/hang
+          if-no-files-found: ignore
       - *budget-check
 
   unit-windows:
@@ -351,6 +360,7 @@ jobs:
       - *quarantine-download
       - *unit-run
       - *unit-report
+      - *unit-hang
       - *budget-check
 
   windows-provisioning:
