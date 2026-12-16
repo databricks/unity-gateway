@@ -34,6 +34,7 @@ from ucode.smart_routing.config import resolve_environment
 
 AUTO_MODEL = "ug-auto-codex"
 SESSION_ENV_VAR = "UCODE_SESSION_ENV_FILE"
+SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
@@ -62,7 +63,7 @@ def start_session(
 ) -> Path:
     """Create an empty override file and expose it to the launched harness."""
     target = os.environ if env is None else env
-    path = (directory or Path(tempfile.mkdtemp(prefix="ug-session-env-"))) / "env.json"
+    path = (directory or Path(tempfile.mkdtemp(prefix=SESSION_DIRECTORY_PREFIX))) / "env.json"
     atomic_write_json(path, {})
     target.pop(CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR, None)
     target[SESSION_ENV_VAR] = str(path)
@@ -124,7 +125,7 @@ def codex_app_server_session_directory() -> Path | None:
     root = _codex_app_server_root(create=True)
     if root is None:
         return None
-    directory = Path(tempfile.mkdtemp(prefix="ug-session-env-", dir=root))
+    directory = Path(tempfile.mkdtemp(prefix=SESSION_DIRECTORY_PREFIX, dir=root))
     # The marker must exist from creation on: prune only removes marked directories, so a
     # launch that fails after this point would otherwise leak its directory forever.
     try:
@@ -141,7 +142,7 @@ def prune_stale_codex_app_server_sessions() -> None:
     root = _codex_app_server_root(create=False)
     if root is None:
         return
-    for directory in root.glob("ug-session-env-*"):
+    for directory in root.glob(f"{SESSION_DIRECTORY_PREFIX}*"):
         marker = directory / _CODEX_APP_SERVER_PID_FILE
         try:
             if directory.is_symlink() or marker.is_symlink():

@@ -1156,8 +1156,11 @@ Claude launch component checks also cover a cold server-side-search launch with 
 that probes without listing, followed by a warm launch that reuses saved verification after
 process caches are cleared. Relayed launch checks retain the search-model lookup and assert the
 selected model is saved to state. Model-services requests use loopback HTTP; configuration and
-launch are faked at the CLI boundary. These cases do not exercise policy changes during startup
-or fallback discovery after restart. Unchanged native-deny selection has component coverage in
+launch are faked at the CLI boundary. `../test_cli.py::TestExternalCodexConfigCatalog` checks
+late managed-policy fallback, hidden-only catalog rejection with empty and stale saved model lists,
+and catalog source preservation using loopback model-list HTTP; agent handoff is captured rather
+than starting native Codex. Fallback after process restart is not exercised. Unchanged native-deny
+selection has component coverage in
 `../test_agent_claude.py::TestServerSideWebSearchOptIn`, including user/managed and project denies
 for normal and routed launches; this does not establish live policy behavior.
 Controlled failure checks cover abandoning the listing after a failed probe and propagating
