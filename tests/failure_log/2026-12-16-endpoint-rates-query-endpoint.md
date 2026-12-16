@@ -1,7 +1,7 @@
 - date: 2026-12-16
 - test: `tests/test_workspace_selection.py::TestEndpointRatesTransport::test_repeated_names_and_host_scoped_workspace_headers`
 - kind: change detector
-- PR: pending
+- PR: #2449
 
 `fetch_endpoint_rates` now tries `POST /api/ai-gateway/v2/endpoint-rates:queryEndpointRates`
 first and falls back to the `batchGet` GET only while the query endpoint's server-side flag is
