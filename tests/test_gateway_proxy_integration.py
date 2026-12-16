@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
+from tests.test_managed_claude_relay import _port_free, _wait
 from ucode import gateway_proxy, managed_claude_relay, metrics
 from ucode.agents import claude
 
@@ -291,14 +292,7 @@ class TestRelayedProxyEndToEnd:
             "Bearer initial",
             "Bearer fresh",
         ]
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            except ConnectionRefusedError:
-                return
-            time.sleep(0.05)
-        pytest.fail("Managed Claude relay still accepts connections after the last session exits")
+        _wait(lambda: _port_free(port))
 
     def test_forwards_request_with_swap_header_and_passthrough(self, make_gateway):
         # The whole relayed data-plane over real sockets: the proxy injects a fresh

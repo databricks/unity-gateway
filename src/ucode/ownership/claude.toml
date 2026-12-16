@@ -31,7 +31,7 @@ note = "Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscr
 [[managed_settings]]
 path = "env.ANTHROPIC_BASE_URL"
 class = "reserved"
-note = "The AI Gateway endpoint, or the fixed loopback endpoint served by `ug claude` for a subscription relay."
+note = "The AI Gateway endpoint, or the fixed loopback endpoint shared by overlapping managed `ug claude` subscription sessions. The on-demand helper stops after the last launcher disconnects."
 
 [[managed_settings]]
 path = "env.ANTHROPIC_CUSTOM_HEADERS"
