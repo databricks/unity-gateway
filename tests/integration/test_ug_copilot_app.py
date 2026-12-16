@@ -55,9 +55,9 @@ def _assert_turn(session, desktop, recorder, label, model, route):
     prompt = f"Reply with exactly {marker} and nothing else."
     pick_model(desktop, label)
     checkpoint = recorder.checkpoint()
-    reply = send(desktop, prompt)
+    reply = send(desktop, prompt, marker)
     assert marker in reply, reply
-    turn = saved_turn(session, prompt)
+    turn = saved_turn(session, prompt, marker)
     requests = [
         request
         for request in recorder.requests_after(checkpoint)
@@ -170,7 +170,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(
         desktop.launch()
         desktop.wait("entry", r"^Message$", 120, showing=True)
         desktop.press("push button", r"^New$")
-        after = open_model_rows(desktop, r".")
+        after = open_model_rows(desktop, r".", empty=True)
         desktop.key("Escape", "Escape")
         session.record("copilot-app-rows-after-revert.json", after)
         assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
