@@ -14514,6 +14514,7 @@ class TestExternalCodexConfigCatalog:
             "session",
             "cli",
             "provider",
+            "project-provider",
             "profile",
         ],
     )
@@ -14549,6 +14550,11 @@ class TestExternalCodexConfigCatalog:
                 else json.dumps({"models": [] if case == "empty" else [{"slug": "model"}]})
             )
         (tmp_path / "config.toml").write_text(f"model_catalog_json = {json.dumps(str(catalog))}\n")
+        if case == "project-provider":
+            project = tmp_path / "project" / ".codex"
+            project.mkdir(parents=True)
+            (project / "config.toml").write_text('model_provider = "Other"\n')
+            monkeypatch.chdir(project.parent)
         args = {
             "cli": ["-c", "model_catalog_json=other.json"],
             "provider": ["-c", 'model_provider="Other"'],

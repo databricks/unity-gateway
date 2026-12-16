@@ -2369,10 +2369,10 @@ def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | No
         config = user_mcp_config_path()
         for directory in (Path.cwd(), *Path.cwd().parents):
             project = directory / ".codex" / "config.toml"
-            if project.resolve() != config.resolve() and "model_catalog_json" in read_toml_safe(
-                project
-            ):
-                return None
+            if project.resolve() != config.resolve():
+                project_doc = read_toml_safe(project)
+                if "model_catalog_json" in project_doc or "model_provider" in project_doc:
+                    return None
         managed = codex_managed_config_path()
         managed_doc = read_toml_safe(managed) if managed else {}
         if "model_catalog_json" in managed_doc:
