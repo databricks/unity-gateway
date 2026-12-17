@@ -1199,8 +1199,12 @@ def test_missing_native_root_uses_recorded_then_launch_root(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize(
     "task",
-    ["start " + "x" * 9000, "<system-reminder>context</system-reminder>\nship it"],
-    ids=["long-prompt", "system-reminder"],
+    [
+        "start " + "x" * 9000,
+        "<system-reminder>context</system-reminder>\nship it",
+        "Review the PR.\r\nDescription:\r\nFix metric names.",
+    ],
+    ids=["long-prompt", "system-reminder", "crlf-line-endings"],
 )
 def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tmp_path, task):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
