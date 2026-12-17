@@ -51,6 +51,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -452,6 +453,7 @@ def _routed_claude_agent_definitions(model_ids: list[str]) -> dict[str, dict[str
 def _claude_mod_launch_options(
     env: Mapping[str, str] | None = None, *, config_version: str | None = None
 ) -> dict:
+    launch_env = env if env is not None else os.environ
     source = resolve_environment(env, agent=AGENT_CLAUDE)
     version = selected_version(env) if config_version is None else config_version
     source[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = (
@@ -485,6 +487,7 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "1" if launch_env.get(ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR) == "1" else "",
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
@@ -1019,6 +1022,7 @@ def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
 
 def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = None) -> None:
     """Write the native routing mod and roles; model IDs support legacy hook agents."""
+    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     write_json_file(
         plugin_dir / ".claude-plugin" / "plugin.json",
         {
@@ -1062,6 +1066,18 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Startup route validation",
                     "description": "1 when ug runs the startup routes:validate check",
+                },
+                "debugChatEnabled": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Smart Router diagnostic preview",
+                    "description": "1 to enable the independent diagnostic chat with automatic Isaac feedback",
+                },
+                "debugInstructions": {
+                    "type": "string",
+                    "default": (mods / "smart-router-debug.md").read_text(encoding="utf-8"),
+                    "title": "Smart Router investigation guide",
+                    "description": "Local evidence and answer guidance for the diagnostic chat",
                 },
                 "validateCommand": {
                     "type": "string",
@@ -1141,7 +1157,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             ),
         )
     orchestrator.add_claude_agents(plugin_dir)
-    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",
@@ -1150,6 +1165,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "constants.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
+        "smart-router-debug.ts",
         "routing-state.ts",
         "routing-logs.ts",
         "smart-routing-status.ts",
