@@ -55,9 +55,11 @@ variables.
 - Claude Code and Codex installed. **Install them before the policy runs**, or rerun the policy
   after installing them: Codex's static model list, Claude plugin setup and replacing an existing
   native MCP entry need the agent CLI and finish on the next run after it is installed. The script
-  sees only agents on its own PATH (`/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`), so a per-user
-  install such as `~/.local/bin` or `/opt/homebrew/bin` doesn't count. To have bare `codex` enforce
-  the static model list, install Codex in `/usr/local/bin`; otherwise `ug codex` still applies it.
+  sees only agents on its own PATH (`/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`), so an agent
+  installed outside it, such as in `~/.local/bin` or Homebrew's `/opt/homebrew/bin`, doesn't count.
+  To have bare `codex` enforce the static model list, install Codex in `/usr/local/bin` (for an npm
+  install, with Node.js there too); otherwise `ug codex` still applies it, and a list an earlier run
+  enforced is dropped.
   Native installers don't need Node.js. npm installs and `npx`-based stdio MCP servers do.
 
 ## 1. Create the service principal
@@ -160,7 +162,9 @@ smart routing, and per-user MCP servers and skills. Bare `claude` and `codex` st
 Gateway through the machine-wide settings the policy installed, but skip those launch features.
 
 On a Mac provisioned against a published workspace configuration, plain `ug` launches skip the
-OS-managed writes automatically, so developers set no environment variable and need no sudo.
+OS-managed writes automatically (step 1), so developers set no environment variable and need no
+sudo. On a workspace without a published configuration, set `UG_SKIP_OS_SETTINGS=1` before
+`ug claude` or `ug codex`.
 
 ## Rotate the secret
 
