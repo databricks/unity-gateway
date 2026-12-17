@@ -2123,12 +2123,13 @@ notice, new text after a failed form with an explicit or selected category, new
 reports after submission, Cancel
 from either form, external pane closure, and session clearing or resuming, including
 closing an already-open form and rejecting a target lookup, environment read or form
-placement that finishes after session end.
+placement that finishes after session end. A rejected pane close must still forward
+the session-end event and let a later report select the new task.
 A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
-External pane closure uses the shared registered-handler adapter because the
-native test facade cannot dispatch that host event.
+External pane closure and rejected close promises use the shared registered-handler
+adapter to exercise those host boundaries directly.
 A retained form identifies the earlier task with a readable, abbreviated prompt
 preview, including prompts containing newline, NUL and zero-width space. A form kept open
 across a new prompt updates this preview before any further input. Submitting

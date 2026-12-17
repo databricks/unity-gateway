@@ -402,7 +402,7 @@ export function registerIsaacFeedback(
     state.cancelRoutingOff = undefined;
     state.routingOffPending = undefined;
     // Native panes survive session changes unless explicitly closed.
-    if (id) await $.ui.close({ id });
+    if (id) await $.ui.close({ id }).catch(() => {});
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {

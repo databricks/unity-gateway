@@ -989,7 +989,8 @@ the old pane closes before a new report begins. Native component cases cover tar
 selection, Cancel and the readable abbreviated preview with pane placement and Isaac
 process boundaries replaced. They also cover retry after a failed history inspection,
 closing an already-open form, and closing a form whose placement completes after its
-session ends. That delayed placement is a component check; live session lifecycle
+session ends. Rejected pane-close promises must still allow session cleanup.
+Delayed placement and close rejection are component checks; live session lifecycle
 and target attribution require native and receiving-side checks.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.

@@ -103,35 +103,51 @@ test('cancelling feedback lets the next report select a new task', { options }, 
   expect(targets()).toEqual([LATER]);
 });
 
-test('externally closing feedback lets the next report select a new task', async () => {
-  // The native test facade cannot dispatch a host pane close; use the registered event handlers.
-  const handlers = registeredHandlers();
-  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
-  const targets: string[] = [];
-  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
-  const engine: any = {
-    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
-    session: { id: async () => 'feedback-session' },
-    process: { run: async (argv: string[]) => {
-      if (argv.includes('--with-evidence')) targets.push(argv[argv.indexOf('--turn-id') + 1]);
-      return { exitCode: 0, stdout: '', stderr: '' };
-    } },
-    ui: {
-      open: async () => ({ isPlaced: true }), close: (input: any) => emit('ui.close', input),
-      invalidate: () => {}, log: () => {}, toast: () => {},
-      resolve: formComponents,
-    },
-  };
-  await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
-  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
-  await emit('ui.close', { id: PANE.requestId });
-  expect(targets).toEqual([]);
-  await emit('session.append', { door: 'prompt', uuid: LATER, message: {} });
-  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
-  const form = await emit('ui.render', PANE);
-  await formElement(form, 'reason').onSubmit('A later task failed');
-  expect(targets).toEqual([LATER]);
-});
+for (const boundary of [
+  { name: 'externally closing feedback lets the next report select a new task',
+    event: 'ui.close', input: { id: PANE.requestId }, rejectClose: false },
+  { name: 'session cleanup continues if closing the feedback form fails',
+    event: 'session.end', input: { reason: 'clear' }, rejectClose: true },
+]) {
+  test(boundary.name, async () => {
+    // Drive host closure and rejected engine promises through the registered handlers.
+    const handlers = registeredHandlers();
+    registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+    const targets: string[] = [];
+    const emit = (event: string, input: any) => handlers.emit(engine, event, input);
+    const engine: any = {
+      env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+      session: { id: async () => 'feedback-session' },
+      process: { run: async (argv: string[]) => {
+        if (argv.includes('--with-evidence')) targets.push(argv[argv.indexOf('--turn-id') + 1]);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      } },
+      ui: {
+        open: async () => ({ isPlaced: true }),
+        close: async (input: any) => {
+          if (boundary.rejectClose) throw new Error('Pane already closed');
+          return emit('ui.close', input);
+        },
+        invalidate: () => {}, log: () => {}, toast: () => {},
+        resolve: formComponents,
+      },
+    };
+    await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
+    await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+    let forwarded = false;
+    await handlers.emit(engine, boundary.event, boundary.input, async () => {
+      forwarded = true;
+      return {};
+    });
+    expect(forwarded).toBe(true);
+    expect(targets).toEqual([]);
+    await emit('session.append', { door: 'prompt', uuid: LATER, message: {} });
+    await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+    const form = await emit('ui.render', PANE);
+    await formElement(form, 'reason').onSubmit('A later task failed');
+    expect(targets).toEqual([LATER]);
+  });
+}
 
 test('retrying feedback from an empty session cannot select a later task', { options }, async ($, on) => {
   const logs: unknown[] = [];
