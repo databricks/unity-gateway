@@ -1069,10 +1069,10 @@ export function register(on: On, options: PluginOptions): void {
         if (pendingState) {
           pendingState.pendingSteps -= 1;
           pendingState.dirty = true;
-          // A background step can finish after the parent's last turn.complete.
-          const turnFinished = pendingState.turnCompleted && pendingState.pendingSteps === 0;
-          if (turnFinished || epoch !== sessionEpoch
-            || pendingState !== sessionUsage || !savingsSessionActive) void flush($);
+          // Each completed request is priced now; other requests may still be pending.
+          void flush($);
+          if (usagePaneOpen) $.ui.invalidate('ui.render');
+          void publishSavingsStatusline($);
         }
       }
     }
@@ -1821,6 +1821,8 @@ type SessionUsage = {
   canPersist: boolean;
   dirty: boolean;
   writeRevision: number;
+  // An estimate has been produced for this session; later fail-closed states say so.
+  priced: boolean;
 };
 let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
@@ -2061,7 +2063,7 @@ async function ready($: any, snapshot?: Environment): Promise<boolean> {
           entries: new Map(), requests: [], requestHistoryComplete: true, routedAgents: new Set(), startModel: null, firstPromptSeen: false,
           lastMainModel: null, firstMainModel: null, userSwitched: false,
           incompleteUsage: false, pendingSteps: 0, turnCompleted: false,
-          canPersist: false, dirty: false, writeRevision: 0,
+          canPersist: false, dirty: false, writeRevision: 0, priced: false,
         };
       }
       endedUsage.delete(sessionId);
@@ -2196,11 +2198,12 @@ async function writeUsage($: any, state: SessionUsage): Promise<void> {
 
 async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void> {
   const revision = state.writeRevision;
+  // Price the last saved snapshot: it holds completed requests only, so pending
+  // requests are excluded by construction. Later saves supersede this revision.
   const current = (): boolean => state === sessionUsage && savingsSessionActive
-    && state.writeRevision === revision && !state.dirty;
-  // Retain the last completed estimate while admitted requests finish. Missing
-  // usage and failed saves still clear it; pending work is not incomplete usage.
-  if (!current() || !savingsActive || state.pendingSteps > 0) return;
+    && state.writeRevision === revision;
+  // Missing usage and failed saves still clear the estimate; pending work does not.
+  if (!current() || !savingsActive) return;
   try {
     // Starting before the subprocess makes its remaining lifetime conservative.
     const startedAt = await savingsNow($);
@@ -2278,6 +2281,7 @@ function publishSavingsStatusline($: EngineInterface): Promise<void> {
 }
 
 function setEstimate($: EngineInterface, next: Estimate | null): void {
+  if (next !== null && sessionUsage) sessionUsage.priced = true;
   if (next === null && !usagePaneOpen) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
     estimate = next;
@@ -2402,10 +2406,10 @@ function savingsDisplayable(): boolean {
     && state !== null && state.canPersist && !state.incompleteUsage;
 }
 
+// The latest estimate covers completed requests only. Pending requests and unsaved
+// or unpriced changes are reported beside it rather than hiding it.
 function currentSavingsEstimate(): Estimate | null {
-  const state = sessionUsage;
-  return savingsDisplayable() && state && !state.dirty && state.pendingSteps === 0
-    && estimate?.revision === state.writeRevision ? estimate : null;
+  return savingsDisplayable() ? estimate : null;
 }
 
 async function closeUsagePane($: EngineInterface): Promise<void> {
@@ -2419,7 +2423,7 @@ async function closeUsagePane($: EngineInterface): Promise<void> {
 
 type SavingsUi = ReturnType<EngineInterface['ui']['resolve']>;
 
-function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string, empty = false) {
+function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: string, elapsed?: string, empty = false, pending = 0, priced = false) {
   const { Box, Text } = ui;
   const usage = current?.usage;
   return [
@@ -2437,8 +2441,12 @@ function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: st
           `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
         ] }),
       ] }),
+      ...(pending > 0 ? [Text({ dimColor: true, children: [
+        `${pending} ${pending === 1 ? 'request is' : 'requests are'} still pending and not included in this estimate yet.`,
+      ] })] : []),
     ] : [Text({ dimColor: true, children: [empty
       ? 'No completed requests yet. Run a task to see costs and savings.'
+      : priced ? 'The usage estimate is unavailable right now.'
       : 'A usage estimate is not available yet.'] })]),
   ];
 }
@@ -2636,7 +2644,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const empty = sessionUsage !== null && !sessionUsage.firstPromptSeen
       && !sessionUsage.incompleteUsage && sessionUsage.entries.size === 0 && sessionUsage.pendingSteps === 0;
     return Box({ flexDirection: 'column', gap: 1, children: [
-      ...renderUsageHeader(ui, current, context, elapsed, empty),
+      ...renderUsageHeader(ui, current, context, elapsed, empty, sessionUsage?.pendingSteps ?? 0, sessionUsage?.priced === true),
       Box({ flexDirection: 'column', children: [
         Text({ dimColor: true, children: [
           "Press U for Claude's cost, API/wall durations, code changes and limits.",

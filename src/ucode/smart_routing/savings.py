@@ -276,10 +276,23 @@ def _read_usage_price(
 
 
 def _price_usage(
-    document: dict, *, price_cache: Path, require_change: bool = True
+    document: dict,
+    *,
+    price_cache: Path,
+    require_change: bool = True,
+    include_pending: bool = False,
 ) -> _UsagePrice | None:
+    """Price the snapshot's accepted requests.
+
+    Pending requests are not in ``entries`` yet, so pricing them is never needed. Codex's
+    footer still treats a pending snapshot as unpriceable; the Claude pane opts in.
+    """
     entries, pending = _snapshot_fields(document)
-    if document.get("incomplete_usage") is True or pending != 0:
+    if (
+        document.get("incomplete_usage") is True
+        or pending is None
+        or (pending != 0 and not include_pending)
+    ):
         return None
     cached = read_price_cache_with_expiry(price_cache)
     if cached is None:
@@ -355,11 +368,15 @@ def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
     return {"saved": saved >= 0, "amount": amount, "percent": f"{percent}%"}
 
 
-def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
+def usage_summary(
+    document: dict, *, price_cache: Path, include_pending: bool = False
+) -> dict[str, object]:
     """Price one accepted usage snapshot without refreshing endpoint prices."""
     output: dict[str, object] = {"savings": None}
     try:
-        computed = _price_usage(document, price_cache=price_cache, require_change=False)
+        computed = _price_usage(
+            document, price_cache=price_cache, require_change=False, include_pending=include_pending
+        )
         if computed is not None:
             valid_for_ms = int((computed.expires_at - time.time()) * 1000)
             if valid_for_ms > 0:
@@ -388,7 +405,8 @@ def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start:
     # The mod must get a parseable line whatever goes wrong.
     try:
         document = json.loads(usage_path.read_text(encoding="utf-8"))
-        return json.dumps(usage_summary(document, price_cache=price_cache))
+        # The Claude pane prices completed requests while others are still pending.
+        return json.dumps(usage_summary(document, price_cache=price_cache, include_pending=True))
     except (OSError, UnicodeError, ValueError):
         return json.dumps({"savings": None})
 

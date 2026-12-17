@@ -573,8 +573,11 @@ render site inside that tab, so the UG pane is separate. Turning routing off clo
 an open UG pane, including after its estimate has expired.
 Before the first task, the pane shows that there are no completed requests yet,
 alongside available native session figures and the button for Claude's Usage screen.
-It fills in costs after completed responses are priced. Pending, incomplete or expired
-usage keeps the pane available but hides dollar amounts.
+It fills in costs after completed responses are priced, and reprices after each completed
+request, including while other requests in the same turn or background subagents are still
+running. Requests still pending are reported as a count beside the latest estimate and are
+not included in it. Incomplete, expired or failed-save usage keeps the pane available but
+hides dollar amounts.
 Without routing, enabled savings or readable session state, `/smart-router usage`
 reports that usage is unavailable and points to `/usage`.
 A panel-opening failure also points to `/usage`. The command does not change routing settings.
@@ -583,10 +586,11 @@ the supported layout and scrolls overflowing content.
 
 There is no automatic savings banner or cost-line amount. Routing confirmations,
 validation warnings and the prompt's routing indicator retain their native places.
-Session off/on excludes disabled turns from the totals. Missing, incomplete, expired
-or not-yet-priced usage suppresses the amount, including while a request or accounting
-update is pending. The background pricer computes the breakdown and savings from
-the same saved usage and price-cache snapshot. Opening `/smart-router usage` makes no model,
+Session off/on excludes disabled turns from the totals. Missing, incomplete, expired or
+failed-save usage suppresses the amount. A pending request does not: the pane keeps the
+latest estimate from completed requests and states how many requests are still pending.
+The background pricer computes the breakdown and savings from the same saved usage and
+price-cache snapshot. Opening `/smart-router usage` makes no model,
 token-count or price-refresh request and never waits for a pricing calculation.
 
 Rate refresh runs in the background; failure to start its optional worker preserves

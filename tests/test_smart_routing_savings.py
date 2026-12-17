@@ -932,8 +932,44 @@ def test_resumed_presets_keep_each_recorded_baseline(tmp_path, price_cache, firs
     )
 
 
-@pytest.mark.parametrize("pending", [1, True, -1, 0.5])
-def test_pending_or_malformed_request_counts_hide_the_estimate(
+@pytest.mark.parametrize("pending", [1, 2])
+def test_completed_requests_are_priced_while_others_are_pending(
+    tmp_path, price_cache, pending, monkeypatch
+):
+    usage = write_usage(tmp_path, [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
+    completed = priced(usage, price_cache)
+    assert completed is not None
+    document = json.loads(usage.read_text())
+    document["pending_steps"] = pending
+    usage.write_text(json.dumps(document))
+    # Pending requests are not in the entries, so the estimate covers completed work only.
+    assert priced(usage, price_cache) == completed
+    # Codex's footer keeps its stricter gate until it opts in separately.
+    assert (
+        savings.usage_savings(usage, price_cache=price_cache, baseline_session_start=False) is None
+    )
+    # Pending work is durable even though it is not priced.
+    snapshot = json.dumps(document)
+    with io.TextIOWrapper(io.BytesIO(snapshot.encode()), encoding="utf-8") as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        assert (
+            savings.main(
+                [
+                    "--price-cache",
+                    str(price_cache),
+                    "--usage",
+                    str(usage),
+                    "--write-usage",
+                    "--no-price",
+                ]
+            )
+            == 0
+        )
+    assert json.loads(usage.read_text()) == document
+
+
+@pytest.mark.parametrize("pending", [True, -1, 0.5])
+def test_malformed_request_counts_hide_the_estimate(
     tmp_path, price_cache, pending, monkeypatch, capsys
 ):
     usage = write_usage(tmp_path, [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
@@ -944,7 +980,6 @@ def test_pending_or_malformed_request_counts_hide_the_estimate(
     assert priced(usage, price_cache) is None
     snapshot = usage.read_bytes()
     usage.write_bytes(before)
-    # Pending work is durable even though pricing cannot claim a complete estimate.
     with io.TextIOWrapper(io.BytesIO(snapshot), encoding="utf-8") as stdin:
         monkeypatch.setattr(sys, "stdin", stdin)
         result = savings.main(
@@ -957,13 +992,9 @@ def test_pending_or_malformed_request_counts_hide_the_estimate(
                 "--no-price",
             ]
         )
-    valid_pending = type(pending) is int and pending >= 0
-    assert result == (0 if valid_pending else 1)
+    assert result == 1
     assert json.loads(capsys.readouterr().out) == {"savings": None}
-    if valid_pending:
-        assert json.loads(usage.read_bytes()) == document
-    else:
-        assert usage.read_bytes() == before
+    assert usage.read_bytes() == before
 
 
 def test_native_session_storage_is_durable_and_workspace_scoped(tmp_path):

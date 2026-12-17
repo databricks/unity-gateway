@@ -224,7 +224,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     state.prices += 1;
     if (state.priceBarrier) await state.priceBarrier;
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      savings: state.showEstimate && usage.entries.length && !usage.pending_steps ? { saved: state.saved, amount: state.amount, percent: '60%' } : null,
+      savings: state.showEstimate && usage.entries.length ? { saved: state.saved, amount: state.amount, percent: '60%' } : null,
       valid_for_ms: state.validForMs,
       usage: fixture.usageSummary !== undefined ? fixture.usageSummary : {
         actual: state.saved ? '0.12' : '0.48', baseline: '0.30',
@@ -614,11 +614,13 @@ test('/smart-router usage never waits for pending pricing or reports the previou
   await $.prompt.submit({ text: 'next' });
   await $.turn.step({ turnId: 'next', index: 0, messageCount: 1, model: state.selectedModel }).next();
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
-  expect(JSON.stringify(await row.drawn())).not.toContain('$');
+  // The previous estimate stays visible while the new completed request is repriced.
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
   await $.turn.complete({ answer: 'done', isAborted: false });
   await clock.advance(1);
   expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
-  expect(JSON.stringify(await row.drawn())).not.toContain('$');
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  expect(JSON.stringify(await row.drawn())).not.toContain('pending');
   expect(await $.command.run({ command: 'usage', args: '' })).toEqual(native);
   expect(state.openedPanes).toBe(2);
   finishPricing();
@@ -746,7 +748,7 @@ test('an inspection step stopped before inference preserves complete savings', {
   expect(usage.output_tokens).toBe(2);
 });
 
-test('ordinary tool-loop steps save and price only at the turn boundary', { options }, async ($, on) => {
+test('ordinary tool-loop steps save and price as each request completes', { options }, async ($, on) => {
   const { state, clock } = await savingsFixture($, on);
   for (const turnId of ['first', 'second']) {
     const writes = state.writes;
@@ -755,13 +757,13 @@ test('ordinary tool-loop steps save and price only at the turn boundary', { opti
     for (let index = 0; index < 3; index += 1) {
       await $.turn.step({ turnId, index, messageCount: index + 1, model: state.selectedModel }).next();
       await clock.advance(1);
-      expect(state.writes).toBe(writes);
-      expect(state.prices).toBe(prices);
+      expect(state.writes).toBe(writes + index + 1);
+      expect(state.prices).toBe(prices + index + 1);
     }
     await $.turn.complete({ answer: 'done', isAborted: false });
     await clock.advance(1);
-    expect(state.writes).toBe(writes + 1);
-    expect(state.prices).toBe(prices + 1);
+    expect(state.writes).toBe(writes + 3);
+    expect(state.prices).toBe(prices + 3);
     const mainUsage = state.usage.entries.find((entry: any) => entry.agent === 'main').usage;
     expect(mainUsage.input_tokens).toBe(turnId === 'first' ? 3 : 6);
     expect(mainUsage.output_tokens).toBe(mainUsage.input_tokens);
@@ -819,7 +821,7 @@ for (const visitOtherSession of [false, true]) {
 
 for (const timing of ['foreground', 'before completion', 'after completion']) {
   const background = timing !== 'foreground';
-  test(background ? `background steps starting ${timing} refresh the savings report` : 'the savings report hides amounts across a long request', { options: publicationOptions }, async ($, on) => {
+  test(background ? `background steps starting ${timing} refresh the savings report` : 'the savings report keeps the completed amount across a long request', { options: publicationOptions }, async ($, on) => {
     const { state, clock, row, env } = await savingsFixture($, on, { launchOptions: publicationOptions });
     await $.command.run({ command: 'smart-router', args: 'usage' });
     await $.prompt.submit({ text: 'next' });
@@ -841,7 +843,8 @@ for (const timing of ['foreground', 'before completion', 'after completion']) {
     try {
       for (let elapsed = 0; elapsed < 8000; elapsed += 2000) {
         await clock.advance(2000);
-        expect(JSON.stringify(await row.drawn())).not.toContain('$0.18');
+        expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+        expect(JSON.stringify(await row.drawn())).toContain('1 request is still pending');
         if (elapsed === 2000 && timing !== 'after completion') {
           // Another turn may finish and save while a background request is pending.
           await $.turn.complete({ answer: 'other turn finished', isAborted: false });
@@ -2063,4 +2066,56 @@ test('saving a static Auto model away and back retains the intervening switch', 
   const recorded = state.usage.entries.find((entry: any) => entry.agent === child.agentId);
   expect(recorded.baseline).toBe(autoModels[0].model);
   expect(recorded.before_user_switch).toBe(false);
+});
+
+test('a pending request keeps the shown estimate and reports the pending count', { options }, async ($, on) => {
+  const { state, clock, row } = await savingsFixture($, on);
+  await clock.advance(1);
+  expect(JSON.stringify(await row.drawn())).toContain('$0.18');
+  const child = await spawnChild($, 'pending-child', state.selectedModel);
+  let release!: () => void;
+  state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
+  const request = $.turn.step({ turnId: 'pending', index: 0, messageCount: 1, model: state.selectedModel, agentId: child.agentId }).next();
+  await started;
+  state.stepBarrier = null;
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  const pending = JSON.stringify(await row.drawn());
+  expect(pending).toContain('$0.18');
+  expect(pending).toContain('1 request is still pending and not included in this estimate yet.');
+  expect(pending).not.toContain('A usage estimate is not available yet.');
+  release();
+  await request;
+  await clock.advance(1);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  const settled = JSON.stringify(await row.drawn());
+  expect(settled).toContain('$0.18');
+  expect(settled).not.toContain('pending');
+});
+
+test('a completed request is priced while another request is still pending', { options }, async ($, on) => {
+  const { state, clock, row } = await savingsFixture($, on);
+  const child = await spawnChild($, 'slow-child', state.selectedModel);
+  let release!: () => void;
+  state.stepBarrier = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { state.stepStarted = resolve; });
+  const slow = $.turn.step({ turnId: 'slow', index: 0, messageCount: 1, model: state.selectedModel, agentId: child.agentId }).next();
+  await started;
+  state.stepBarrier = null;
+  state.amount = '$0.27';
+  await $.prompt.submit({ text: 'main' });
+  await $.turn.step({ turnId: 'main', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.pending_steps).toBe(1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.output_tokens).toBe(1);
+  expect(await $.command.run({ command: 'smart-router', args: 'usage' })).toEqual({});
+  const pane = JSON.stringify(await row.drawn());
+  expect(pane).toContain('$0.27');
+  expect(pane).toContain('1 request is still pending');
+  release();
+  await slow;
+  await clock.advance(1);
+  expect(state.usage.pending_steps).toBe(0);
+  expect(JSON.stringify(await row.drawn())).not.toContain('pending');
 });
