@@ -1316,7 +1316,7 @@ def test_enabling_installs_marker_hooks_and_disabling_removes_only_them():
     record_handlers = [
         group["hooks"][0]
         for group in doc["hooks"]["PostToolUse"]
-        if group.get("matcher") != "Agent|Task"
+        if group.get("matcher") != claude_hooks.SPAWN_TOOL_MATCHER
     ]
     assert [handler["command"] for handler in record_handlers] == [
         "user-post-tool",
