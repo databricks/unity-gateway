@@ -36,6 +36,10 @@ supported range.
 
 **Install the agents before provisioning**, or rerun provisioning after installing them. Codex's
 static model list is only enforced for bare `codex` when Codex is installed at configure time.
+The provisioning run sees only agents on its own PATH (on macOS, `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`),
+so a per-user install such as `~/.local/bin` or Homebrew's `/opt/homebrew/bin` doesn't count. To have bare `codex`
+enforce the list, install Codex where that PATH finds it, for example `/usr/local/bin` on macOS or Linux, or a
+machine-wide location on the system PATH on Windows. Otherwise `ug codex` still applies the list.
 
 The flag applies to `ug configure` only. If a developer runs `ug claude` or `ug codex` and the agent
 is missing, the launch still tries to install it for that developer. Unity Gateway installs Claude

@@ -54,8 +54,11 @@ variables.
   (about 1 GB). `uv` needs `git` to install `ug`.
 - Claude Code and Codex installed. **Install them before the policy runs**, or rerun the policy
   after installing them: Codex's static model list, Claude plugin setup and replacing an existing
-  native MCP entry need the agent CLI and finish on the next run after it is installed. Native
-  installers don't need Node.js. npm installs and `npx`-based stdio MCP servers do.
+  native MCP entry need the agent CLI and finish on the next run after it is installed. The script
+  sees only agents on its own PATH (`/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`), so a per-user
+  install such as `~/.local/bin` or `/opt/homebrew/bin` doesn't count. To have bare `codex` enforce
+  the static model list, install Codex in `/usr/local/bin`; otherwise `ug codex` still applies it.
+  Native installers don't need Node.js. npm installs and `npx`-based stdio MCP servers do.
 
 ## 1. Create the service principal
 

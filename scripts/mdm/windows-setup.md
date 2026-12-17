@@ -15,7 +15,9 @@ deployment device. Intune runs the installer as SYSTEM; developers use their own
   `npx`-based stdio MCP servers do. Provisioning writes the agents' settings files whether or not
   they are installed and warns once per missing agent. Codex's static model list, Claude plugin
   setup and replacing an existing native MCP entry need the agent CLI and finish on the next
-  provisioning run after it is installed, so install the agents before provisioning. A developer's
+  provisioning run after it is installed, so install the agents before provisioning. The script sees only agents on SYSTEM's PATH, so a
+  per-user install doesn't count. To have bare `codex` enforce the static model list, install Codex
+  in a machine-wide location on the system PATH; otherwise `ug codex` still applies it. A developer's
   `ug claude` or `ug codex` still tries to install a missing agent with `npm install -g`, which
   needs Node.js and npm.
 - Publish a workspace configuration with Claude Code and Codex and models for both. The
