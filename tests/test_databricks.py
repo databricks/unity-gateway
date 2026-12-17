@@ -4332,14 +4332,13 @@ class TestGetDatabricksToken:
 
         monkeypatch.setattr(custom_oauth_mod, "ensure_databricks_cli_version", lambda *_: None)
         monkeypatch.setattr(custom_oauth_mod, "has_valid_databricks_auth", lambda *_: False)
-        monkeypatch.setattr(custom_oauth_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
 
         def login_run(command, **kwargs):
             login_calls.append(command)
             return subprocess.CompletedProcess(command, 0, "", "")
 
         monkeypatch.setattr(custom_oauth_mod, "run", login_run)
-        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
 
         def token_run(command, **kwargs):
             token_calls.append(command)
@@ -4376,7 +4375,7 @@ class TestGetDatabricksToken:
         monkeypatch.setattr(custom_oauth_mod, "ensure_databricks_cli_version", lambda *_: None)
         monkeypatch.setattr(custom_oauth_mod, "external_bearer_configured", lambda: False)
         monkeypatch.setattr(custom_oauth_mod, "has_valid_databricks_auth", lambda *_: False)
-        monkeypatch.setattr(custom_oauth_mod, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "databricks")
         monkeypatch.setattr(
             custom_oauth_mod, "run", lambda command, **kwargs: login_calls.append(command)
         )
@@ -4881,10 +4880,70 @@ class TestProbeUnityGatewayCapabilities:
             db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
 
         message = str(excinfo.value)
-        assert "databricks auth login" in message
+        # Without auth context the hint stays the generic host-only login.
+        assert f"databricks auth login --host {WS}" in message
+        assert "--profile" not in message
         assert "USE CATALOG" not in message
         assert "USE SCHEMA" not in message
         assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
+
+    def test_missing_scope_403_prints_the_caller_reauth_hint(self, monkeypatch):
+        """The hint carries the auth source's own profile and scopes, shell-quoted."""
+
+        def fake_get(url, token, **kwargs):
+            return None, (
+                "HTTP 403 Forbidden: Provided OAuth token does not have required "
+                "scopes: unity-catalog"
+            )
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        hint = (
+            f"databricks auth login --host {WS} --profile ug-oauth-example --client-id client "
+            "--scopes all-apis"
+        )
+
+        with pytest.raises(RuntimeError, match="missing an OAuth scope") as excinfo:
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token", reauth_hint=hint)
+
+        message = str(excinfo.value)
+        assert f"scopes:\n  {hint}" in message
+        assert "--scopes all-apis" in message
+
+    def test_databricks_login_argv_builds_the_login_command(self, monkeypatch):
+        # Discovery is environment-dependent; a sentinel pins that the run path
+        # gets the resolved CLI path, not the bare display name.
+        monkeypatch.setattr(db_mod, "databricks_cli_path", lambda: "/opt/cli/databricks")
+        argv = db_mod.databricks_login_argv(
+            WS,
+            profile="my profile",
+            client_id="client",
+            scopes=["offline_access", "all-apis"],
+            workspace_id="111",
+        )
+
+        assert argv == [
+            "/opt/cli/databricks",
+            "auth",
+            "login",
+            "--host",
+            f"{WS}?w=111",
+            "--profile",
+            "my profile",
+            "--client-id",
+            "client",
+            # offline_access is dropped: the login grants refresh automatically.
+            "--scopes",
+            "all-apis",
+        ]
+
+    def test_databricks_login_command_is_shell_quoted_and_names_databricks(self):
+        command = db_mod.databricks_login_command(
+            WS, profile="my profile", scopes=["offline_access", "all-apis"]
+        )
+
+        assert (
+            command == f"databricks auth login --host {WS} --profile 'my profile' --scopes all-apis"
+        )
 
     def test_probe_model_services_later_page_error_is_reachable_not_empty(self, monkeypatch):
         responses = iter(
