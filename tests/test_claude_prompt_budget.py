@@ -74,11 +74,14 @@ def test_stalled_auth_or_router_is_abandoned_at_the_budget(
 @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
 def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-    captured = []
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    client.makefile.return_value.__enter__.return_value.readline.return_value = b'{"action":"allow"}'
+    monkeypatch.setattr(claude_pty, "time", SimpleNamespace(monotonic=lambda: 100.0))
     monkeypatch.setattr(
-        claude_pty,
-        "request_first_prompt_route",
-        lambda path, payload, *, timeout: captured.append(timeout),
+        claude_pty, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *_: client)
     )
     result = CliRunner().invoke(
         cli.app,
@@ -86,7 +89,8 @@ def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
         input=json.dumps({"prompt": "hello"}),
     )
     assert result.exit_code == 0, result.output
-    assert captured == [10.0]
+    assert json.loads(client.sendall.call_args.args[0])["deadline"] == 110.0
+    client.settimeout.assert_called_with(10.0)
 
 
 def _ask(path, deadline):

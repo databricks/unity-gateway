@@ -212,6 +212,9 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
+    from ucode.smart_routing.prompt_route import CLAUDE_PROMPT_ROUTE_BUDGET_S
+
+    timeout = min(timeout, CLAUDE_PROMPT_ROUTE_BUDGET_S)
     deadline = time.monotonic() + timeout
     request = {
         "method": "route_first_prompt",
