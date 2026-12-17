@@ -16,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from importlib import metadata
@@ -136,6 +137,9 @@ class FakeCloud:
         self.session_wait_raises: BaseException | None = None
         self.session_terminated = False
         self.terminal_states: dict[str, str] = {}
+        self.terminal_sandboxes: dict[str, tuple[str, ...]] = {}
+        self.terminal_metadata: dict[str, str] = {}
+        self.probed_sandboxes: list[str] = []
         self.terminal_status = _ok("ended\n")
         self.state: dict = {}
         # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
@@ -199,6 +203,8 @@ class FakeCloud:
 
     def spawn_session(self, argv, **kwargs):
         self.session_argv = argv
+        if match := re.search(r"ug-cloud-([0-9a-f]{32}).*?@ug_cloud ([0-9a-f]+)", argv[-1], re.S):
+            self.terminal_metadata[match[1]] = match[2]
 
         def wait():
             if self.session_wait_raises is not None:
@@ -217,8 +223,19 @@ class FakeCloud:
         command = args[-1]
         self.remote_commands.append(command)
         if "list-panes" in command:
-            ids = re.findall(r"ug-cloud-([0-9a-f]{32})", command)
-            return _ok("".join(self.terminal_states.get(key, "ended") + "\n" for key in ids))
+            sid = args[-2].split("@sandbox-")[1]
+            self.probed_sandboxes.append(sid)
+            lines = []
+            for terminal, state in self.terminal_states.items():
+                if sid not in self.terminal_sandboxes.get(terminal, ("existing",)):
+                    continue
+                metadata = self.terminal_metadata.get(terminal, "")
+                fields = state.split(":", 2)
+                if len(fields) != 3:
+                    return _ok(state)
+                name, attached, title = fields
+                lines.append(f"{terminal}:{name}:{attached}:123:{metadata}:{title}\n")
+            return _ok("".join(lines))
         if "has-session" in command:
             return self.terminal_status
         if "UG_VERSION=" in command:
@@ -330,6 +347,8 @@ class FakeCloud:
         if "--version" in args:
             return _ok("Databricks CLI v1.31.0\n")
         if args[-1] == "-G":
+            if self.terminal_states:
+                return _ok(G_CONFIG.replace(SANDBOX_ALIAS, args[3], 1))
             return _ok(G_CONFIG)
         sub = args[args.index("sandbox") + 1]
         if sub == "list":
@@ -458,7 +477,7 @@ def test_ssh_endpoint_passes_known_hosts_value_through_as_the_cli_set_it(fake, m
         "userknownhostsfile /home/u/.ssh/sandbox/known_hosts",
         "userknownhostsfile /home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other",
     )
-    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: config)
     endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
     argv = endpoint.argv("true", tty=False)
     assert "UserKnownHostsFile=/home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other" in argv
@@ -468,7 +487,7 @@ def test_ssh_endpoint_passes_known_hosts_value_through_as_the_cli_set_it(fake, m
 def test_ssh_endpoint_fails_closed_without_the_cli_host_key_settings(fake, monkeypatch, missing):
     """S3: without the CLI's proxy and host-key pin, connecting would weaken the check."""
     config = "\n".join(line for line in G_CONFIG.splitlines() if not line.startswith(missing + " "))
-    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: config)
     with pytest.raises(RuntimeError, match="keeps host-key checking strict"):
         cloud.ssh_endpoint(fake.target(), "test-sbx")
 
@@ -489,7 +508,7 @@ def test_ssh_endpoint_rejects_unexpected_settings(fake, monkeypatch, replacement
         for line in G_CONFIG.splitlines()
         for k in [line.split(" ", 1)[0]]
     ]
-    monkeypatch.setattr(cloud, "checked", lambda t, args: "\n".join(lines))
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: "\n".join(lines))
     with pytest.raises(RuntimeError, match="Could not resolve Sandbox SSH settings"):
         cloud.ssh_endpoint(fake.target(), "test-sbx")
 
@@ -981,13 +1000,20 @@ def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path):
 
 @_POSIX_ONLY
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
-def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(tmp_path, monkeypatch):
+def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(
+    tmp_path, monkeypatch, request
+):
     """Real pipes and a real tmux server. Sending Ctrl+D instead of detaching fails this test."""
     # Run the PTY client with the test interpreter. Apple's Python 3.9 waits on stdin
     # after a macOS PTY reports EOF, unlike the Python 3.12 Sandbox.
     monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("TMUX", raising=False)
+    # Isolate socket discovery and stay below the macOS Unix socket path length limit.
+    sockets = tempfile.TemporaryDirectory(dir="/tmp")
+    request.addfinalizer(sockets.cleanup)
+    monkeypatch.setenv("TMUX_TMPDIR", sockets.name)
+    monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "empty-cache")
     terminal = uuid.uuid4().hex
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
     program = """
@@ -1006,7 +1032,9 @@ sys.exit(17)
     @contextlib.contextmanager
     def connect(attach):
         args = [] if attach else [sys.executable, "-I", "-c", program, prompt]
-        command = cloud.remote_command(target, args, tty=True, terminal=terminal, attach=attach)
+        command = cloud.remote_command(
+            target, args, tty=True, terminal=terminal, attach=attach, agent="codex"
+        )
         # Run the actual Sandbox command without loading the developer's login scripts.
         with subprocess.Popen(
             ["bash", "-c", shlex.split(command)[2]],
@@ -1046,8 +1074,16 @@ sys.exit(17)
             first.stdin.close()
             first.wait(timeout=10)
         # The agent's title survives disconnection, even without a transcript.
-        states = cloud._terminal_states(target, "local", [{"terminal": terminal}])
-        assert states == [cloud._TerminalState(attached=False, title="Review: date picker")]
+        [(saved, state)] = cloud._discover_sessions(target, "local")
+        assert saved == {
+            "sandbox": "local",
+            "terminal": terminal,
+            "directory": target.directory,
+            "agent": "codex",
+            "session": None,
+        }
+        assert not state.attached and state.title == "Review: date picker"
+        assert not cloud.SESSION_DIR.exists()
         with connect(True) as second:
             assert wait_for_screen(second) == pid
             second.stdin.write(b"x")
@@ -1506,8 +1542,8 @@ def _picker(monkeypatch, answer):
 
     def pick(prompt, options, *, searchable):
         assert searchable
-        displayed.update(options)
-        return answer
+        displayed.update((key.split(":")[1], label) for key, label in options)
+        return next((key for key, _ in options if key.split(":")[1] == answer), None)
 
     monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
     return displayed
@@ -1517,7 +1553,9 @@ def _open_session(fake, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECT
     result = invoke("--profile", "test", "--id", sid, "--directory", directory, agent)
     assert result.exit_code == 0, result.output
     target = fake.target(directory=directory)
-    return cloud.read_json_safe(cloud.session_path(target, agent))["terminal"]
+    terminal = cloud.read_json_safe(cloud.session_path(target, agent))["terminal"]
+    fake.terminal_sandboxes[terminal] = (sid,)
+    return terminal
 
 
 @pytest.mark.parametrize("agent, other", [("claude", "codex"), ("codex", "claude")])
@@ -1548,11 +1586,77 @@ def test_bare_resume_picks_exact_terminal_across_agents_and_directories(
     assert "Claude Code" in str(displayed) and "Codex" in str(displayed)
     assert sum("list-panes" in command for command in fake.remote_commands) == 2
     script = fake.session_argv[-1]
-    assert first in script and "attach-session" in script and "/src/app" in script
+    assert first in script and "attach-session" in script and "mkdir" not in script
     assert second not in script and third not in script
     assert fake.created_names == fake.deleted == []
     saved = cloud.read_json_safe(cloud.session_path(fake.target(directory="/src/app"), agent))
     assert saved["terminal"] == first
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_picker_discovers_sessions_with_an_empty_cache(fake, monkeypatch, tmp_path, agent):
+    interactive(monkeypatch)
+    directory = "/src/a project: #1's tests"
+    first = _open_session(fake, agent, directory=directory)
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(directory=directory), agent))
+    second = _open_session(fake, "codex" if agent == "claude" else "claude", sid="other")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {first: "agent:0:Fix reminders", second: "agent:1:Check invites"}
+    fake.terminal_status = _ok("live\n")
+
+    # Another machine has the same Databricks identity but no launcher state.
+    monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "second-device")
+    assert not cloud.SESSION_DIR.exists()
+    displayed = _picker(monkeypatch, first)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [first, second]
+    assert "Claude Code" in str(displayed) and "Codex" in str(displayed)
+    assert first in fake.session_argv[-1] and second not in fake.session_argv[-1]
+    assert "attach-session" in fake.session_argv[-1] and "new-session" not in fake.session_argv[-1]
+    cached = cloud.read_json_safe(cloud.session_path(fake.target(directory=directory), agent))
+    assert cached == saved
+    assert fake.created_names == fake.deleted == []
+
+
+def test_picker_prefers_remote_details_and_ignores_invalid_metadata(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "claude", directory="/real")
+    invalid = _open_session(fake, "codex", directory="/real")
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: "agent:0:Active", invalid: "agent:1:Wrong"}
+    fake.terminal_metadata[invalid] = json.dumps(["codex", "relative", None]).encode().hex()
+    target = fake.target(directory="/real")
+    # Neither a stale directory nor a previously valid cache entry overrides remote metadata.
+    cloud.atomic_write_json(
+        cloud._terminal_dir(target, "existing") / f"{terminal}.json",
+        {"terminal": terminal, "sandbox": "existing", "agent": "codex", "directory": "/old"},
+    )
+    fake.session_argv = None
+    displayed = _picker(monkeypatch, None)
+    result = invoke("--profile", "test", "--directory", "/real", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [terminal] and "Claude Code" in displayed[terminal]
+    assert fake.session_argv is None
+
+
+def test_picker_keeps_matching_terminal_ids_separate_across_sandboxes(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = uuid.uuid4().hex
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {terminal: "agent:0:Same title"}
+    fake.terminal_status = _ok("live\n")
+    fake.terminal_sandboxes[terminal] = ("existing", "other")
+    fake.terminal_metadata[terminal] = json.dumps(["codex", "/src", None]).encode().hex()
+
+    def choose_other(prompt, options, *, searchable):
+        assert len(options) == 2
+        return next(key for key, label in options if "other" in label)
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", choose_other)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.session_argv[-2].endswith("@sandbox-other")
 
 
 def test_picker_filters_unavailable_sessions_and_cancels_without_attaching(fake, monkeypatch):
@@ -1572,9 +1676,8 @@ def test_picker_filters_unavailable_sessions_and_cancels_without_attaching(fake,
     result = invoke("--profile", "test", "--directory", cloud.DEFAULT_DIRECTORY, "resume")
     assert result.exit_code == 0, result.output
     assert list(displayed) == [active]
-    checks = " ".join(c for c in fake.remote_commands if "list-panes" in c)
-    assert ended in checks and active in checks
-    assert all(key not in checks for key in (stopped, gone, elsewhere))
+    assert fake.probed_sandboxes == ["existing"]
+    assert ended not in displayed and elsewhere not in displayed
     assert fake.session_argv is None and fake.created_names == fake.deleted == []
 
 
@@ -1602,11 +1705,12 @@ def test_picker_skips_foreign_profiles_and_invalid_terminal_ids(fake, monkeypatc
     cloud.atomic_write_json(
         cloud._terminal_dir(t, "existing") / "bad.json", dict(data, terminal="bad")
     )
+    fake.terminal_states = {terminal: "agent:0:"}
     t.profile = "other"
     cloud.atomic_write_json(cloud._terminal_dir(t, "existing") / f"{terminal}.json", data)
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 1 and "No active cloud sessions" in result.output
-    assert fake.remote_commands == [] and fake.session_argv is None
+    assert fake.probed_sandboxes == ["existing"] and fake.session_argv is None
 
 
 def test_bare_resume_without_live_sessions_leaves_transcripts_for_explicit_resume(
@@ -1687,12 +1791,18 @@ def test_picker_does_not_save_prompts_or_show_secrets_in_titles(fake, monkeypatc
     displayed = _picker(monkeypatch, None)
     assert invoke("--profile", "test", "resume").exit_code == 0
     assert "Check" in displayed[terminal] and "sensitive" not in displayed[terminal]
+    assert "private-prompt" not in bytes.fromhex(fake.terminal_metadata[terminal]).decode()
     for path in cloud.SESSION_DIR.rglob("*.json"):
         assert "private-prompt" not in path.read_text()
 
 
-def test_lost_connection_hint_opens_picker_instead_of_another_latest_terminal(fake, monkeypatch):
+@pytest.mark.parametrize("cache_writable", [True, False])
+def test_lost_connection_hint_opens_picker_instead_of_another_latest_terminal(
+    fake, monkeypatch, cache_writable
+):
     interactive(monkeypatch)
+    if not cache_writable:
+        monkeypatch.setattr(cloud, "atomic_write_json", Mock(side_effect=OSError("read-only")))
     fake.session_returncode = 255
     result = invoke("--profile", "test", "codex")
     assert "Resume: ug cloud --profile test resume\n" in result.output
@@ -1758,7 +1868,7 @@ def test_shell_keeps_tunnel_errors_on_stderr(fake, monkeypatch, tmp_path):
     config = G_CONFIG.replace(
         "databricks sandbox ssh test-sbx --proxy --profile test", shlex.quote(str(tunnel))
     )
-    monkeypatch.setattr(cloud, "checked", lambda _target, _args: config)
+    monkeypatch.setattr(cloud, "checked", lambda _target, _args, **kwargs: config)
     result = invoke("--profile", "test", "shell", "test-sbx")
     assert result.exit_code == 0, result.output
     proxy = next(arg.split("=", 1)[1] for arg in fake.exec_argv if arg.startswith("ProxyCommand="))

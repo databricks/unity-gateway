@@ -81,9 +81,11 @@ transcript export is not included.
 
 ## Resume
 
-Start Claude Code or Codex as usual. Each agent gives its session a title as you work.
-Run `ug cloud resume` to see both agents' active sessions in one list. Type part of a title
-to filter, then press Enter to reconnect. Press Ctrl-C to leave every connection as it is.
+Start a task with `ug cloud claude` or `ug cloud codex`. If you lose your connection or
+switch computers, sign in to the same Databricks workspace with your account and run
+`ug cloud resume`. You'll see both agents' active sessions, even on a computer that has
+never run the task. Type part of the title and press Enter to reconnect. Press Ctrl-C
+to leave every connection as it is.
 
 UG reads the title each agent displays in its live terminal, so changes made with `/rename`
 show up the next time you open the picker. If the agent hasn't set a title yet or terminal
@@ -91,8 +93,10 @@ titles are disabled, the picker shows the Sandbox ID. Sessions with the same tit
 still separate. UG reconnects by terminal ID and doesn't save titles or read transcripts
 to build the list.
 
-The picker looks across remote directories for the current workspace and profile on this
-machine. To narrow the list, run `ug cloud --directory /path/to/project resume`.
+UG checks only running Sandboxes over SSH. Each new terminal records which agent you
+started and its launch directory. For older terminals that lack these
+details, UG needs a matching local record. Cached entries alone never appear in the list.
+To narrow the list, run `ug cloud --directory /path/to/project resume`.
 
 - **Detached** sessions appear first. The remote terminal is still running without a client.
 - **Attached** sessions have a client. Selecting one transfers that terminal to you.
@@ -103,8 +107,8 @@ connection drops, you can reconnect to watch the agent work or read its result. 
 agent keeps its original options. Omit additional agent arguments when reconnecting.
 
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
-target the last conversation for that agent in the selected remote directory. If the agent
-has exited, the shortcut reopens its saved conversation. Claude uses the session ID
+use the last conversation saved **on this computer** for that agent and remote directory.
+If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`. Sessions created by older launchers
 also use this path. Images without `tmux` show a warning and use the original `script` terminal
 where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
