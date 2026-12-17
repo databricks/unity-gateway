@@ -217,9 +217,7 @@ def route_pre_tool_use(
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
         explorer_root_fallback = False
         if pinned is None:
-            pinned = orchestrator.explorer_root_pick(
-                payload, available_models, agent=AGENT_CODEX
-            )
+            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
             explorer_root_fallback = pinned is not None
         if pinned is not None:
             decision, reason = pinned, None

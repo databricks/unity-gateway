@@ -156,7 +156,7 @@ def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_explorer_root_fallback_is_not_declined(monkeypatch, tmp_path, agent):
-    from ucode.smart_routing import codex_routing, routing
+    from ucode.smart_routing import codex_routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
