@@ -4,6 +4,8 @@ the app once no chat is running a turn."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -330,6 +332,66 @@ def test_main_logs_the_outcome_and_never_raises(tmp_path, monkeypatch):
 
     lines = log.read_text().splitlines()
     assert [line.split(" ", 1)[1] for line in lines] == ["relaunched", "failed: x"]
+
+
+class TestLeaveAppJob:
+    TARGET = {"platform": "win32", "pid": 4242, "app": None, "home": "/h"}
+
+    def test_windows_hands_the_target_to_a_copy_outside_the_apps_job(self, monkeypatch):
+        started = []
+
+        def leave(argument):
+            started.append(argument)
+            return True
+
+        monkeypatch.setattr(restart, "leave_app_job", leave)
+        monkeypatch.setattr(restart, "restart_when_idle", lambda target: pytest.fail("ran here"))
+
+        restart.main(json.dumps(self.TARGET))
+
+        assert [json.loads(argument) for argument in started] == [self.TARGET]
+
+    def test_the_copy_restarts_the_app_itself(self, monkeypatch, tmp_path):
+        log = tmp_path / "app-restart.log"
+        target = {**self.TARGET, "log": str(log), "outside_job": True}
+        monkeypatch.setattr(restart, "leave_app_job", lambda argument: pytest.fail("left again"))
+        monkeypatch.setattr(restart, "restart_when_idle", lambda target: "relaunched")
+
+        restart.main(json.dumps(target))
+
+        assert log.read_text().split()[1:] == ["relaunched"]
+
+    def test_a_job_that_refuses_the_breakaway_restarts_in_place(self, monkeypatch, tmp_path):
+        log = tmp_path / "app-restart.log"
+        monkeypatch.setattr(restart, "leave_app_job", lambda argument: False)
+        monkeypatch.setattr(restart, "restart_when_idle", lambda target: "relaunched")
+
+        restart.main(json.dumps({**self.TARGET, "log": str(log)}))
+
+        assert [line.split()[1] for line in log.read_text().splitlines()] == [
+            "in_app_job",
+            "relaunched",
+        ]
+
+    def test_the_copy_breaks_away_detached_with_the_marked_target(self):
+        calls = []
+
+        def popen(argv, **options):
+            calls.append((argv, options))
+
+        assert restart.leave_app_job(json.dumps(self.TARGET), popen=popen)
+
+        ((argv, options),) = calls
+        assert argv[:2] == [sys.executable, "-c"]
+        assert json.loads(argv[3]) == {**self.TARGET, "outside_job": True}
+        assert options["creationflags"] == 0x01000208
+        assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
+
+    def test_a_refused_breakaway_says_so(self):
+        def popen(argv, **options):
+            raise PermissionError("access denied")
+
+        assert not restart.leave_app_job(json.dumps(self.TARGET), popen=popen)
 
 
 def test_without_a_running_app_the_real_watch_gives_up(tmp_path):

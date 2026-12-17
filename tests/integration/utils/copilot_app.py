@@ -740,6 +740,16 @@ class AppDesktop:
             codes = {"Escape": 53, "Return": 36}
             self._osascript("".join(f"key code {codes[key]}\n" for key in keys))
 
+    def open_picker(self) -> None:
+        """Open the composer's model picker: UIA Invoke on Windows, and on macOS the picker's own
+        shortcut, because a posted mouse click doesn't open it there."""
+        if self.platform == "win32":
+            self.press("picker", PICKER)
+            return
+        self.wait("picker", PICKER)
+        self.actions.append("key Command+Shift+E")
+        self._osascript('keystroke "e" using {command down, shift down}\n')
+
     def screenshot(self, name: str) -> None:
         if self.signed_in or not self.app_pids():
             return
@@ -893,7 +903,7 @@ def open_model_rows(
         return desktop.find("menu item", r"^No models available$")
 
     for attempt in range(4):
-        desktop.press("picker", PICKER)
+        desktop.open_picker()
         if not desktop.poll("menu item", r"^Model, ", 3):
             if not attempt:
                 desktop.session.record(

@@ -33,6 +33,13 @@ _RELAUNCH_RETRY_S = 2.0
 _LAUNCH_CHECK_S = 3.0
 _COMMAND_TIMEOUT_S = 10.0
 _PLATFORMS = ("linux", "darwin", "win32")
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_RESUME = (
+    "import sys; from ucode.agents.desktop import copilot_app_restart; "
+    "copilot_app_restart.main(sys.argv[1])"
+)
 _TURN_STARTS = frozenset({"user.message", "assistant.turn_start"})
 # The extension that starts this has the Copilot runtime's environment, with the runtime's own
 # settings and credentials; the relaunched app gets only the user's session environment.
@@ -62,6 +69,7 @@ class Target:
     app: str | None
     home: Path
     log: Path | None = None
+    outside_job: bool = False
 
 
 def parse_target(text: str) -> Target | None:
@@ -83,7 +91,14 @@ def parse_target(text: str) -> Target | None:
         or not isinstance(home, str)
     ):
         return None
-    return Target(platform, pid, app, Path(home), Path(log) if isinstance(log, str) else None)
+    return Target(
+        platform,
+        pid,
+        app,
+        Path(home),
+        Path(log) if isinstance(log, str) else None,
+        data.get("outside_job") is True,
+    )
 
 
 class Events(Protocol):
@@ -266,11 +281,37 @@ def _log(path: Path | None, line: str) -> None:
         pass
 
 
+def leave_app_job(argument: str, *, popen: Callable[..., Any] = subprocess_cross_os.popen) -> bool:
+    """Start this helper again outside the app's job object, and say whether it started.
+
+    The app runs its extensions, and so this helper, in a job that ends every process in it when
+    the app closes, which would end the helper before its relaunch."""
+    data = json.loads(argument)
+    try:
+        popen(
+            [sys.executable, "-c", _RESUME, json.dumps({**data, "outside_job": True})],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_DETACHED_PROCESS
+            | _CREATE_NEW_PROCESS_GROUP
+            | _CREATE_BREAKAWAY_FROM_JOB,
+        )
+    except OSError:
+        return False
+    return True
+
+
 def main(argument: str) -> None:
     """``ug copilot-app-restart``: never raises; the outcome goes to the target's log."""
     target = parse_target(argument)
     if target is None:
         return
+    if target.platform == "win32" and not target.outside_job:
+        if leave_app_job(argument):
+            return
+        # A job that refuses the breakaway may still let the helper outlive the app.
+        _log(target.log, "in_app_job")
     try:
         outcome = restart_when_idle(target)
     except Exception as exc:  # noqa: BLE001 -- a detached helper can report only to its log
