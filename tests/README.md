@@ -3162,31 +3162,35 @@ CUJ4 and CUJ7 share decision, routing-response and served-child correlation. Off
 checks reject missing routes and bad later responses or selections after an earlier success.
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
-`test_codex_remote_savings.py` covers opted-in external app-server preparation and
-local terminal attachment. The attachment tests check native
+`test_codex_remote_savings.py` covers local terminal attachment. The tests check native
 argument preservation, authentication, workspace and private-directory validation,
 disabled or unavailable discovery, recoverable interposer-startup failure metrics, bounded startup and
 app-server survival after terminal exit. Discovery consumes the real launch writer's
 publication, distinguishes workspace selectors on the same host, and rejects
 routing-off sessions. Fresh discovery succeeds after routing is enabled.
 An authenticated WebSocket scenario runs the real interposer and
-collector, checks actual/baseline costs and the footer, then reconnects to the
-original server. The terminal handoff check passes discovered model names to background
+collector, checks actual/baseline costs and the footer, then starts a second adapter
+and resumes the session. Recorded costs survive while incomplete savings stay hidden.
+The terminal handoff check passes discovered model names to background
 price refresh. The CLI boundary retains the remote savings opt-in while suppressing
 local routing across savings on/off and tracing on/off launches, including enabled resume.
 Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
-valid publication outside the owning root. A loopback server rejects unexpected
+valid publication outside the owning root. Reader cases also reject hardlinked files,
+a FIFO containing valid JSON, and oversized JSON. A loopback server rejects unexpected
 credentials to check authenticated and unauthenticated upstream attachment while
 the local listener rejects both missing credentials and the upstream bearer and accepts
 only its own token. `test_launcher.py` checks that a real child
 receives inherited and explicit environments without UG's quiet-startup flag and
 receives only one interrupt when its POSIX foreground process group is interrupted.
-These are component checks;
-live native attachment needs a separate
-recording. Attachment after bare `ug configure`, `ug configure --global`, or
-`ug configure --user` has not been verified. POSIX filesystem checks are excluded on
-Windows. Native Windows attachment fallback has not been validated.
+`test_cli.py::TestConfigureScopeFlags` runs bare, `--global` and `--user` configure
+through the real CLI and settings writers, then dispatches a remote attachment from
+the saved state without changing those files. Workspace APIs and native processes are
+simulated. `test_databricks.py` checks successful shared-host pricing with the foreground
+token cache and workspace-specific price storage.
+These are component checks; live native attachment needs a separate recording.
+POSIX filesystem checks are excluded on Windows. Native Windows attachment fallback
+has not been validated.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
@@ -3198,6 +3202,8 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+The launch-pricing scenario starts and stops the real collector for both interactive
+and external app-server launches, including disabled savings and orchestration-only cases.
 App-server launches share one timeout allowance across metadata and hosted rates.
 Interactive prompt-route launches cap custom metadata at half their wait while keeping
 the background rates request's full timeout. Controlled-clock checks exercise both launch

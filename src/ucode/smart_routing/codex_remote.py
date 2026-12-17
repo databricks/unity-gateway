@@ -35,7 +35,16 @@ from ucode.smart_routing.v2 import CODEX_INTERPOSER_TOKEN_ENV_VAR, start_attachm
 from ucode.ui import print_warning_err
 from ucode.workspace import state_workspace_key
 
-_DIRECTORY = re.compile(r"ug-session-env-[a-z0-9_]+")
+_DIRECTORY = re.compile(re.escape(session_env.SESSION_DIRECTORY_PREFIX) + r"[a-z0-9_]+")
+_ATTACHMENT_ERRORS = (
+    KeyError,
+    AttributeError,
+    TypeError,
+    ValueError,
+    OSError,
+    RuntimeError,
+    WebSocketException,
+)
 
 
 @dataclass(frozen=True)
@@ -235,15 +244,7 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
         def discover() -> None:
             try:
                 found.append(asyncio.run(_discover(remote, upstream_token, workspace)))
-            except (
-                KeyError,
-                AttributeError,
-                TypeError,
-                ValueError,
-                OSError,
-                RuntimeError,
-                WebSocketException,
-            ):
+            except _ATTACHMENT_ERRORS:
                 found.append(None)
 
         # A remote filesystem can stall even a nonblocking regular-file read.
@@ -262,15 +263,7 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
             ws_token=upstream_token,
             tui_ws_token=tui_token,
         )
-    except (
-        KeyError,
-        AttributeError,
-        TypeError,
-        ValueError,
-        OSError,
-        RuntimeError,
-        WebSocketException,
-    ) as exc:
+    except _ATTACHMENT_ERRORS as exc:
         metrics.failure(metrics.SAVINGS_SETUP_OPERATION, exc, continued_with_fallback=True)
         print_warning_err(
             "Smart Routing savings could not attach; continuing with the native terminal."

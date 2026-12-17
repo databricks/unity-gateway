@@ -66,6 +66,7 @@ from ucode.databricks import (
 )
 from ucode.smart_routing import v2
 from ucode.smart_routing.session_env import SessionFileWrites
+from ucode.workspace import workspace_key
 
 WS = "https://example.databricks.com"
 WS_HOST = "example.databricks.com"
@@ -4115,6 +4116,56 @@ class TestGetDatabricksToken:
             assert any("auth token" in call and f"--profile {profile}" in call for call in calls)
             assert not any("auth login" in call for call in calls)
             prices.assert_not_called()
+            assert capfd.readouterr() == ("", "")
+        finally:
+            if worker is not None:
+                worker.join(5)
+            writes.close()
+
+    def test_attachment_price_refresh_reuses_foreground_token_on_shared_host(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        env, log = self._logging_fake(
+            tmp_path,
+            "print(json.dumps({'access_token': 'cached-token', 'expires_in': 3600}))",
+        )
+        monkeypatch.setattr("os.environ", env)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        state = {"workspace": WS, "workspace_id": "123", "profile": "saved-profile"}
+        workspace = workspace_key(WS, "123")
+        assert get_databricks_token(WS, "saved-profile") == "cached-token"
+        requested = []
+
+        def endpoint_rates(selected_workspace, token, models, **_kwargs):
+            requested.append((selected_workspace, token, models))
+            return [
+                {
+                    "model_service": "system.ai.gpt-6-sol",
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 2}],
+                        }
+                    ],
+                }
+            ], None
+
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(5)
+            assert not worker.is_alive()
+            assert requested == [(workspace, "cached-token", ["system.ai.gpt-6-sol"])]
+            cache = v2.pricing.price_cache_path(v2.APP_DIR / "price-cache", workspace)
+            assert v2.pricing.read_price_cache(cache) == {
+                "gpt-6-sol": v2.pricing.ModelPrice(input=Decimal(2))
+            }
+            calls = log.read_text().splitlines()
+            assert sum("auth token" in call for call in calls) == 1
+            assert not any("auth login" in call for call in calls)
             assert capfd.readouterr() == ("", "")
         finally:
             if worker is not None:

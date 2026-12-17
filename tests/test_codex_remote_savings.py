@@ -40,38 +40,6 @@ from ucode.workspace import workspace_key
 WS = "https://example.databricks.com"
 
 
-@pytest.mark.parametrize("show_savings", [False, True])
-def test_external_app_server_prepares_optional_collector(tmp_path, monkeypatch, show_savings):
-    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1" if show_savings else "0")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
-    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_args, **_kwargs: None)
-    controls = tmp_path / "launch" / "env.json"
-    controls.parent.mkdir()
-    controls.write_text("{}")
-    writes = session_env.SessionFileWrites()
-    with v2._codex_savings_launch(
-        {"workspace": "https://example.databricks.com"},
-        controls,
-        "token",
-        ["system.ai.gpt-6-sol"],
-        interactive=False,
-        file_writes=writes,
-    ):
-        collector = codex_savings.start(controls, lambda _: None)
-        try:
-            assert (collector is not None) is show_savings
-            if show_savings:
-                config = json.loads(codex_savings.config_path(controls).read_text())
-                assert config["workspace"] == "https://example.databricks.com"
-                assert (controls.parent / "savings-spawns").is_dir()
-        finally:
-            if collector is not None:
-                collector.stop()
-            writes.close()
-
-
 @pytest.fixture
 def remote_session(tmp_path, monkeypatch, request):
     if os.name == "nt":
@@ -174,14 +142,18 @@ def test_discovery_reads_only_own_live_workspace_publication(remote_session, wor
         "directory_permissions",
         "directory_symlink",
         "config_symlink",
+        "config_hardlink",
+        "config_fifo",
+        "oversized_config",
         "dead_owner",
         "usage_path",
     ],
 )
 def test_unsafe_remote_publications_do_not_start_collectors(
-    remote_session, tmp_path, monkeypatch, damage
+    remote_session, tmp_path, monkeypatch, request, damage
 ):
     controls, response = remote_session
+    assert codex_remote._session(response, WS) is not None
     if damage == "path":
         foreign_root = tmp_path / "foreign"
         foreign_root.mkdir(mode=0o700)
@@ -207,6 +179,21 @@ def test_unsafe_remote_publications_do_not_start_collectors(
         moved = tmp_path / "foreign.json"
         path.rename(moved)
         path.symlink_to(moved)
+    elif damage == "config_hardlink":
+        os.link(codex_savings.config_path(controls), tmp_path / "linked-config.json")
+    elif damage == "config_fifo":
+        path = codex_savings.config_path(controls)
+        content = path.read_bytes()
+        path.unlink()
+        os.mkfifo(path)
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        request.addfinalizer(lambda: os.close(fd))
+        # Valid buffered JSON makes this fail if the regular-file guard is removed.
+        os.write(fd, content)
+    elif damage == "oversized_config":
+        path = codex_savings.config_path(controls)
+        content = path.read_text()
+        path.write_text(content + " " * 65536)
     elif damage == "dead_owner":
         monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
     else:
@@ -216,7 +203,7 @@ def test_unsafe_remote_publications_do_not_start_collectors(
         path.write_text(json.dumps(config))
     try:
         result = codex_remote._session(response, WS)
-    except OSError:
+    except (OSError, ValueError):
         result = None
     assert result is None
 
@@ -267,6 +254,16 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
                 elif message["method"] == "thread/start":
                     assert message["params"]["experimentalRawEvents"] is True
                     threads.append({"id": "root"})
+                    await client.send(
+                        json.dumps(
+                            {
+                                "id": message["id"],
+                                "result": {"thread": threads[0], "model": "gpt-6-sol"},
+                            }
+                        )
+                    )
+                elif message["method"] == "thread/resume":
+                    assert message["params"]["threadId"] == "root"
                     await client.send(
                         json.dumps(
                             {
@@ -393,6 +390,7 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
                     )
                     assert Decimal(report["usage"]["actual"]) == Decimal("13.2")
                     assert Decimal(report["usage"]["baseline"]) == Decimal("24")
+                    entries = json.loads(document.read_text())["entries"]
             finally:
                 await asyncio.to_thread(stop)
             # Disconnecting and stopping the local adapter leaves the original
@@ -400,6 +398,35 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
             async with connect(remote.url, additional_headers=headers) as terminal:
                 await terminal.send(json.dumps({"id": 5, "method": "thread/list", "params": {}}))
                 assert json.loads(await terminal.recv())["result"]["data"] == [{"id": "root"}]
+
+            # A new terminal discovers the same publication and starts its own
+            # collector. A cold resume preserves history but cannot verify all usage.
+            resumed = await codex_remote._discover(remote, "test-token", WS)
+            assert resumed is not None and resumed.controls == controls
+            port, stop = codex_interposer.start_interposer_thread(
+                "127.0.0.1", remote.url, session_controls=resumed.controls, ws_token="test-token"
+            )
+            try:
+                async with (
+                    asyncio.timeout(5),
+                    connect(f"ws://127.0.0.1:{port}", additional_headers=headers) as terminal,
+                ):
+                    await terminal.send(
+                        json.dumps(
+                            {"id": 6, "method": "thread/resume", "params": {"threadId": "root"}}
+                        )
+                    )
+                    assert json.loads(await terminal.recv())["result"]["thread"]["id"] == "root"
+                    while json.loads(footer.read_text()).get("savings") is not None:
+                        await asyncio.sleep(0.01)
+                    assert json.loads(document.read_text())["entries"] == entries
+                    report = savings.usage_summary(
+                        json.loads(document.read_text()), price_cache=prices
+                    )
+                    assert Decimal(report["usage"]["actual"]) == Decimal("13.2")
+                    assert Decimal(report["usage"]["baseline"]) == Decimal("24")
+            finally:
+                await asyncio.to_thread(stop)
 
     asyncio.run(run())
 

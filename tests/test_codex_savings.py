@@ -1827,6 +1827,7 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
     "selector,interactive,expected,refresh",
     [
         (None, True, False, False),
+        (None, False, False, False),
         ("subagent_orch_v0", True, False, True),
         ("subagent_orch_v0", False, False, True),
         ("subagent_auto_savings_v0_claude_only", True, False, False),
@@ -1888,8 +1889,17 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
         ),
     ):
         assert codex_savings.config_path(controls).exists() is expected
+        collector = codex_savings.start(controls, lambda _: None)
+        try:
+            assert (collector is not None) is expected
+            if expected:
+                assert (controls.parent / "savings-spawns").is_dir()
+        finally:
+            if collector is not None:
+                collector.stop()
         if expected:
             config = json.loads(codex_savings.config_path(controls).read_text())
+            assert config["workspace"] == WORKSPACE
             cache = price_cache_path(
                 controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
             )

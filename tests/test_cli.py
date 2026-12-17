@@ -47,8 +47,8 @@ from ucode.codex_config import CODEX_CALLER_OWNS_APP_SERVER_ENV_VAR
 from ucode.databricks import GatewayProbe
 from ucode.managed_config import ManagedConfigResult, normalize_managed_config, policy_receipt
 from ucode.mcp import McpRevertResult
+from ucode.smart_routing import codex_remote, orchestrator, session_log
 from ucode.smart_routing import config as smart_routing_config
-from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
 
@@ -9538,6 +9538,99 @@ class TestConfigureScopeFlags:
         managed_files.set_config_scope("global")
         runner.invoke(app, ["agents", "--help"])
         assert managed_files.config_scope() == "user"
+
+    @pytest.mark.parametrize("mode", ["bare", "global", "user"])
+    def test_codex_remote_attachment_after_configure(self, tmp_path, monkeypatch, mode):
+        """Real CLI configure writes each scope before the CLI dispatches an attachment.
+
+        Workspace APIs, installation, elevation and native processes are simulated.
+        State assembly, settings writes, saved-scope selection and launch dispatch are real.
+        """
+        codex = agents.codex
+        workspace = "https://example.databricks.com"
+        managed = tmp_path / "etc" / "codex" / "managed_config.toml"
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed)
+        monkeypatch.setattr(codex, "agent_version", lambda *_args, **_kwargs: "0.171.0")
+        monkeypatch.setattr(codex, "_launch_token", lambda *_args, **_kwargs: "token")
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *_args, **_kwargs: None)
+        for module in (cli_mod, state_mod, agents, codex):
+            monkeypatch.setattr(module, "save_state", real_save_state)
+        for name in ("install_databricks_cli", "ensure_databricks_auth", "run_databricks_login"):
+            monkeypatch.setattr(cli_mod, name, lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *_args, **_kwargs: True)
+        monkeypatch.setattr(
+            cli_mod, "ensure_bootstrap_dependencies", lambda *_args, **_kwargs: None
+        )
+        monkeypatch.setattr(cli_mod, "resolve_workspace", lambda value: value)
+        monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(cli_mod, "_fetch_managed_config", lambda *_args: (None, False))
+        monkeypatch.setattr(cli_mod, "_refresh_configured_policy", lambda *_args: (None, False))
+        monkeypatch.setattr(cli_mod, "_fetch_budget_recommendation", lambda *_args: None)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", lambda *_args: MODEL_SERVICE_PROBE
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "discover_model_services",
+            lambda *_args: ({}, ["system.ai.gpt-6-sol"], [], [], None),
+        )
+
+        def write_managed(path, content):
+            assert path.is_relative_to(tmp_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(content)
+
+        monkeypatch.setattr(managed_files, "_sudo_replace", write_managed)
+        monkeypatch.setattr(managed_files, "_windows_replace", write_managed)
+        configured = runner.invoke(
+            app,
+            ["configure", "--agent", "codex", "--workspace", workspace]
+            + ([] if mode == "bare" else [f"--{mode}"]),
+        )
+        assert configured.exit_code == 0, configured.output
+        assert managed.exists() is (mode != "user")
+        assert codex.CODEX_CONFIG_PATH.exists() is (mode != "global")
+        assert cli_mod.load_state()["workspace"] == workspace
+        configs = {
+            path: path.read_bytes() for path in (managed, codex.CODEX_CONFIG_PATH) if path.exists()
+        }
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1")
+        attachments = []
+
+        async def discover(remote, _token, selected_workspace):
+            attachments.append((remote.arguments, selected_workspace, managed_files.config_scope()))
+            return codex_remote.Session(tmp_path / "env.json", [])
+
+        monkeypatch.setattr(codex_remote, "_discover", discover)
+        stop = MagicMock()
+        monkeypatch.setattr(
+            codex_remote.codex_interposer,
+            "start_interposer_thread",
+            lambda *_args, **_kwargs: (4321, stop),
+        )
+        child = MagicMock(return_value=0)
+        monkeypatch.setattr(codex_remote, "run_child", child)
+        fallback = MagicMock()
+        monkeypatch.setattr(codex, "exec_or_spawn", fallback)
+        launched = runner.invoke(app, ["codex", "--remote", "ws://127.0.0.1:1234"])
+        assert launched.exit_code == 0, launched.output
+        if hasattr(os, "getuid"):
+            assert attachments == [([], workspace, "user" if mode == "user" else "global")]
+            assert "ws://127.0.0.1:4321" in child.call_args.args[0]
+            stop.assert_called_once_with()
+            fallback.assert_not_called()
+        else:
+            assert attachments == []
+            child.assert_not_called()
+            assert "ws://127.0.0.1:1234" in fallback.call_args.args[0]
+        assert {path: path.read_bytes() for path in configs} == configs
 
     def test_revert_does_not_apply_saved_user_scope(self):
         self._configure(["--user"])
