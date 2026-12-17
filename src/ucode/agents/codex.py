@@ -88,7 +88,6 @@ from ucode.managed_files import (
     codex_system_config_path,
     current_os,
     explicit_managed_writes,
-    gentle_mode,
     is_semantically_equal,
     machine_wide_only,
     managed_companion_file,
@@ -103,13 +102,14 @@ from ucode.managed_files import (
     managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
+    preserve_sessions,
     privileged_files_have_changes,
     published_agent_config_agent_state,
     published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_privileged_files,
-    record_gentle_skip,
+    record_preserve_sessions_skip,
     record_settings_passthrough,
     revert_managed_file,
     same_ug_user_agent,
@@ -1477,9 +1477,9 @@ def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | 
             return policy, conflicts
         migrations.append((policy, tool))
     if migrations:
-        if gentle_mode():
+        if preserve_sessions():
             for policy, _tool in migrations:
-                record_gentle_skip("codex", str(policy))
+                record_preserve_sessions_skip("codex", str(policy))
             return None
         from ucode.published_agent_config import reconcile_codex_native_config
 
@@ -1631,8 +1631,8 @@ def _reconcile_managed_config(
     has_changes = managed_file_has_changes(current_text, managed_before, desired_doc) or (
         companion is not None and privileged_files_have_changes({companion[0]: companion[1]})
     )
-    if has_changes and gentle_mode():
-        record_gentle_skip("codex", str(path))
+    if has_changes and preserve_sessions():
+        record_preserve_sessions_skip("codex", str(path))
         return False
     try:
         with managed_companion_file("codex", path, companion, display="Codex"):
@@ -2022,8 +2022,10 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
         existing[MANAGED_MCP_CONFIG_KEY] = table
     else:
         del existing[MANAGED_MCP_CONFIG_KEY]
-    if (current_text is None or not is_semantically_equal(before, existing)) and gentle_mode():
-        record_gentle_skip("codex", str(path))
+    if (
+        current_text is None or not is_semantically_equal(before, existing)
+    ) and preserve_sessions():
+        record_preserve_sessions_skip("codex", str(path))
         return True
     try:
         reconcile_managed_file(

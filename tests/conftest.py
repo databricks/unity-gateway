@@ -273,9 +273,9 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
-    managed_files_mod.set_gentle_mode(False)
+    managed_files_mod.set_preserve_sessions(False)
     yield
-    managed_files_mod.set_gentle_mode(False)
+    managed_files_mod.set_preserve_sessions(False)
 
 
 _MEASURED_PRICES = {

@@ -362,16 +362,18 @@ then `just lint`. These component checks do not establish live agent or gateway 
 - Preserve existing Rich UI conventions, including `print_warning`, `print_err`, `print_success`, `print_section`, and `spinner`.
 - Avoid broad refactors while fixing a narrow bug.
 
-## Fields `ug` manages
+## Live sessions and config file edits
 
-Before adding, moving, or rewriting files that `ug configure` or `ug <agent>` touch, read
-[docs/agent-config-file-risks.md](docs/agent-config-file-risks.md). Editing files that running
-agent sessions watch or re-validate (such as Codex's `requirements.toml`, Claude Code's
-`managed-settings.json` / `ucode-plugins/` / `~/.claude.json` / `~/.claude/settings.json` /
-`~/.claude/skills`) can block active turns, disconnect MCP servers mid-session, or lose concurrent
-writes. Keep volatile/versioned values out of Codex's locked `requirements.toml` provider entry,
-preserve coupled-file atomicity, and keep `ug configure --gentle` coverage up to date when adding
-writers for high-risk files.
+When changing how `ug` creates, edits, or removes agent config files, plugins, skills, or binaries,
+consider the effect on already-running agent sessions. Agents may re-read, watch, hot-reload, or
+concurrently write those files mid-session (for example, Codex re-validates `requirements.toml`
+provider settings on each turn and blocks open chats if they change, and Claude Code hot-reloads
+settings/MCPs and writes `~/.claude.json` concurrently). Keep volatile or version-stamped values
+out of files that running sessions strictly validate, preserve atomic writes and coupled-file
+ordering, and keep `ug configure --preserve-sessions` aligned when adding or changing disruptive
+writers.
+
+## Fields `ug` manages
 
 This is the allow list of fields `ug` owns. Every field not listed is left
 alone. For each listed field, `ug` does one of:

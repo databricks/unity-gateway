@@ -93,7 +93,6 @@ from ucode.managed_files import (
     claude_header_mod_root,
     current_os,
     explicit_managed_writes,
-    gentle_mode,
     machine_managed_file_is_trusted,
     machine_wide_only,
     managed_file_conflicts,
@@ -107,12 +106,13 @@ from ucode.managed_files import (
     managed_writes_allowed,
     mark_managed_file_verified,
     plan_settings_passthrough,
+    preserve_sessions,
     privileged_files_have_changes,
     published_agent_config_used,
     read_managed_file,
     reconcile_managed_file,
     reconcile_privileged_files,
-    record_gentle_skip,
+    record_preserve_sessions_skip,
     record_settings_passthrough,
     record_ug_picker,
     record_ug_tracing,
@@ -692,8 +692,8 @@ def cleanup_auto_configuration(*, alias_targets: dict[str, str] | None = None) -
     ordered_paths = sorted(changed, key=lambda path: path != CLAUDE_USER_SETTINGS_PATH)
     for path in ordered_paths:
         document = changed[path]
-        if gentle_mode() and path in (managed_path, CLAUDE_USER_SETTINGS_PATH):
-            record_gentle_skip("claude", str(path))
+        if preserve_sessions() and path in (managed_path, CLAUDE_USER_SETTINGS_PATH):
+            record_preserve_sessions_skip("claude", str(path))
             continue
         try:
             if path == managed_path:
@@ -1393,8 +1393,8 @@ def _update_claude_config(path: Path, mutate: Callable[[dict], bool]) -> bool:
     if is_dry_run():
         config = _read_claude_config_for_rewrite(path)
         if config is not None and mutate(config):
-            if gentle_mode():
-                record_gentle_skip("claude", str(path))
+            if preserve_sessions():
+                record_preserve_sessions_skip("claude", str(path))
             else:
                 write_json_file(path, config)
         return config is not None
@@ -1405,8 +1405,8 @@ def _update_claude_config(path: Path, mutate: Callable[[dict], bool]) -> bool:
             try:
                 config = _read_claude_config_for_rewrite(path)
                 if config is not None and mutate(config):
-                    if gentle_mode():
-                        record_gentle_skip("claude", str(path))
+                    if preserve_sessions():
+                        record_preserve_sessions_skip("claude", str(path))
                     else:
                         mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
                         atomic_write_json(path, config)
@@ -1497,16 +1497,16 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
         servers.update(add)
         if had_key and servers == before:
             return False
-        if gentle_mode():
-            record_gentle_skip("claude", str(path))
+        if preserve_sessions():
+            record_preserve_sessions_skip("claude", str(path))
             return False
         removed.update(pending_removed)
         config["mcpServers"] = servers
         return True
 
     if not _update_claude_config(path, mutate):
-        if (add or remove) and gentle_mode():
-            record_gentle_skip("claude", str(path))
+        if (add or remove) and preserve_sessions():
+            record_preserve_sessions_skip("claude", str(path))
             return set()
         if shutil.which("claude") is None:
             raise RuntimeError(
@@ -1612,8 +1612,8 @@ def reconcile_managed_mcp(
     # Nothing to change: never create or rewrite the file just to restate it.
     if desired == existing:
         return True
-    if gentle_mode():
-        record_gentle_skip("claude", str(path))
+    if preserve_sessions():
+        record_preserve_sessions_skip("claude", str(path))
         return True
     owned_paths = [[MANAGED_MCP_SETTINGS_KEY]]
     if admin_allowlist is not None:
@@ -2472,8 +2472,8 @@ def write_tool_config(
             web_search_profile,
         )
         if not _web_search_mcp_is_current(state, web_search_entry):
-            if gentle_mode():
-                record_gentle_skip("claude", str(claude_code_config_path()))
+            if preserve_sessions():
+                record_preserve_sessions_skip("claude", str(claude_code_config_path()))
             else:
                 # Registration runs multiple `claude mcp` subprocesses and can take several seconds.
                 registration_success = _register_web_search_mcp(
@@ -3048,7 +3048,7 @@ def _reconcile_managed_settings(
     wants_mod = _explicit_configure
     # Install the files before the settings name them, so a failed install never enables a
     # plugin that isn't there; a run that can't write as root leaves any earlier entries as is.
-    if gentle_mode():
+    if preserve_sessions():
         installed = bool(
             wants_mod
             and header_mod_root is not None
@@ -3112,7 +3112,7 @@ def _reconcile_managed_settings(
         owned_paths = [*owned_paths, *CLAUDE_HEADER_MOD_PATHS]
     _preserve_permission_denies(managed_before, desired_settings, withdrawn=withdrawn_denies or [])
     conflicts = _managed_settings_conflicts(managed_before, desired_settings, owned_paths)
-    if gentle_mode():
+    if preserve_sessions():
         mod_has_changes = bool(
             installed
             and header_mod_root is not None
@@ -3128,9 +3128,9 @@ def _reconcile_managed_settings(
                 current_text, managed_before, desired_settings
             )
         if settings_has_changes:
-            record_gentle_skip("claude", str(path))
+            record_preserve_sessions_skip("claude", str(path))
         if mod_has_changes and header_mod_root is not None:
-            record_gentle_skip("claude", str(header_mod_root))
+            record_preserve_sessions_skip("claude", str(header_mod_root))
         return False
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_settings)

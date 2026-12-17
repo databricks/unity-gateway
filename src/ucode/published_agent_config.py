@@ -653,9 +653,9 @@ def reconcile_codex_native_config(
                 if (
                     path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
                     and text is not None
-                    and managed_files.gentle_mode()
+                    and managed_files.preserve_sessions()
                 ):
-                    managed_files.record_gentle_skip("codex", str(path))
+                    managed_files.record_preserve_sessions_skip("codex", str(path))
                     continue
                 companion = catalog_companion if tool == CODEX_NATIVE_CONFIG_TOOL else None
                 managed_files.revert_managed_file(
@@ -668,10 +668,10 @@ def reconcile_codex_native_config(
                 continue
             if (
                 path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
-                and managed_files.gentle_mode()
+                and managed_files.preserve_sessions()
                 and managed_files.managed_file_has_changes(text, base, desired)
             ):
-                managed_files.record_gentle_skip("codex", str(path))
+                managed_files.record_preserve_sessions_skip("codex", str(path))
                 continue
             outcome = managed_files._reconcile_managed_file(
                 path,
@@ -1218,13 +1218,13 @@ def _write_files(plans: list[AgentPlan]) -> None:
                 raise FileChangedDuringWrite(path)
 
 
-def _codex_gentle_gated_paths() -> set[Path]:
+def _codex_preserve_sessions_gated_paths() -> set[Path]:
     if managed_files.current_os() is managed_files.OS.WINDOWS:
         return {managed_files.windows_codex_managed_settings_path()}
     return {managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, CODEX_MANAGED_CONFIG_PATH}
 
 
-def _gentle_warning_labels(agent: str, deferred_paths: list[Path]) -> list[str]:
+def _preserve_sessions_warning_labels(agent: str, deferred_paths: list[Path]) -> list[str]:
     if agent != "claude":
         return [str(path) for path in deferred_paths]
     mod_root = claude_agent.claude_header_mod_root()
@@ -1240,17 +1240,17 @@ def _gentle_warning_labels(agent: str, deferred_paths: list[Path]) -> list[str]:
     return labels
 
 
-def _apply_gentle_deferrals(
+def _apply_preserve_sessions_deferrals(
     plans: list[AgentPlan],
     actions: dict[Path, str],
     *,
     dry_run: bool,
 ) -> dict[str, dict[Path, str]]:
-    """Defer gated files with pending changes when ``--gentle`` is set."""
-    if not managed_files.gentle_mode():
+    """Defer gated files with pending changes when ``--preserve-sessions`` is set."""
+    if not managed_files.preserve_sessions():
         return {}
     deferred: dict[str, dict[Path, str]] = {}
-    codex_gated = _codex_gentle_gated_paths()
+    codex_gated = _codex_preserve_sessions_gated_paths()
     for plan in plans:
         if plan.agent == "codex":
             gated = [path for path in plan.files if path in codex_gated]
@@ -1276,19 +1276,21 @@ def _apply_gentle_deferrals(
                     legacy_marker in warning and warning.startswith(("Removed ", "Would remove "))
                 )
             ]
-        labels = _gentle_warning_labels(plan.agent, pending)
+        labels = _preserve_sessions_warning_labels(plan.agent, pending)
         for label in labels:
-            managed_files.record_gentle_skip(plan.agent, label, warn=False)
+            managed_files.record_preserve_sessions_skip(plan.agent, label, warn=False)
         joined = ", ".join(labels)
         if dry_run:
             plan.warnings.append(
-                f"Would skip {joined}: pending changes would not be written under --gentle. "
-                f"Re-run `ug configure --global` without --gentle when no {plan.display} sessions are running to apply."
+                f"Would skip {joined}: pending changes would not be written under "
+                f"--preserve-sessions. Re-run `ug configure --global` without --preserve-sessions "
+                f"when no {plan.display} sessions are running to apply."
             )
         else:
             plan.warnings.append(
-                f"Skipped {joined}: pending changes were not written under --gentle. "
-                f"Re-run `ug configure --global` without --gentle when no {plan.display} sessions are running to apply."
+                f"Skipped {joined}: pending changes were not written under --preserve-sessions. "
+                f"Re-run `ug configure --global` without --preserve-sessions when no {plan.display} "
+                "sessions are running to apply."
             )
     return deferred
 
@@ -1441,7 +1443,7 @@ def run(
 
     marker_path = managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH
     actions = {path: file_action(path, text) for plan in plans for path, text in plan.files.items()}
-    deferred = _apply_gentle_deferrals(plans, actions, dry_run=dry_run)
+    deferred = _apply_preserve_sessions_deferrals(plans, actions, dry_run=dry_run)
     marker_text = (
         json.dumps(_next_state(key, plans, previous, deferred=deferred), indent=2, sort_keys=True)
         + "\n"

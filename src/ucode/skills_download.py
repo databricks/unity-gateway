@@ -531,10 +531,10 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
     missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
     claude_root = Path(base) / ".claude/skills"
     if (stale or missing) and claude_root in roots:
-        from ucode.managed_files import gentle_mode, record_gentle_skip
+        from ucode.managed_files import preserve_sessions, record_preserve_sessions_skip
 
-        if gentle_mode():
-            record_gentle_skip("claude", str(claude_root))
+        if preserve_sessions():
+            record_preserve_sessions_skip("claude", str(claude_root))
             return [], []
 
     removed: list[str] = []

@@ -34,11 +34,11 @@ from ucode.env import env_bool
 from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     config_scope,
-    gentle_mode,
     machine_wide_only,
     managed_write_batch,
+    preserve_sessions,
     published_agent_config_used,
-    record_gentle_skip,
+    record_preserve_sessions_skip,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_model_location, get_provider_service, load_state, save_state
@@ -228,8 +228,8 @@ def ensure_minimum_version(
 ) -> None:
     version_error = version_check()
     if version_error and allow_upgrade:
-        if tool in (AGENT_CLAUDE, AGENT_CODEX) and gentle_mode():
-            record_gentle_skip(tool, f"{TOOL_SPECS[tool]['display']} binary upgrade")
+        if tool in (AGENT_CLAUDE, AGENT_CODEX) and preserve_sessions():
+            record_preserve_sessions_skip(tool, f"{TOOL_SPECS[tool]['display']} binary upgrade")
             return
         print_warning(version_error)
         # Native upgraders run in place; EOF/piped runs take the existing default.
@@ -271,8 +271,8 @@ def _maybe_downgrade_too_new_tool(tool: str) -> bool:
         return False
     spec = TOOL_SPECS[tool]
     installed, target = downgrade
-    if tool in (AGENT_CLAUDE, AGENT_CODEX) and gentle_mode():
-        record_gentle_skip(tool, f"{spec['display']} binary downgrade")
+    if tool in (AGENT_CLAUDE, AGENT_CODEX) and preserve_sessions():
+        record_preserve_sessions_skip(tool, f"{spec['display']} binary downgrade")
         return True
     print_warning(
         f"{spec['display']} {installed} is newer than the latest version known to work "

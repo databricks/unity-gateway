@@ -46,11 +46,11 @@ _config_scope = DEFAULT_CONFIG_SCOPE
 # Set by an explicit `ug configure --global`: that run writes machine-wide settings and no per-user
 # agent settings. Not saved; launches and other commands are unaffected.
 _machine_wide_only = False
-# Set by `ug configure --gentle`: skip writing files that break or disrupt running agent sessions.
-_gentle_mode = False
-_gentle_skips: list[tuple[str, str]] = []
-_gentle_warned: set[tuple[str, str]] = set()
-_GENTLE_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex"}
+# Set by `ug configure --preserve-sessions`: skip writing files that break or disrupt running sessions.
+_preserve_sessions = False
+_preserve_sessions_skips: list[tuple[str, str]] = []
+_preserve_sessions_warned: set[tuple[str, str]] = set()
+_PRESERVE_SESSIONS_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex"}
 MANAGED_BACKUP_DIR = APP_DIR / "managed-backups"
 MANAGED_BACKUP_MANIFEST_PATH = MANAGED_BACKUP_DIR / "manifest.json"
 MANAGED_FINGERPRINT_VERSION = 1
@@ -221,47 +221,49 @@ def machine_wide_only() -> bool:
     return _machine_wide_only
 
 
-def set_gentle_mode(enabled: bool) -> None:
-    """Toggle ``ug configure --gentle`` and clear per-run skip records."""
-    global _gentle_mode
-    _gentle_mode = enabled
-    _gentle_skips.clear()
-    _gentle_warned.clear()
+def set_preserve_sessions(enabled: bool) -> None:
+    """Toggle ``ug configure --preserve-sessions`` and clear per-run skip records."""
+    global _preserve_sessions
+    _preserve_sessions = enabled
+    _preserve_sessions_skips.clear()
+    _preserve_sessions_warned.clear()
 
 
-def gentle_mode() -> bool:
+def preserve_sessions() -> bool:
     """Whether this run skips writing files that can disrupt running agent sessions."""
-    return _gentle_mode
+    return _preserve_sessions
 
 
-def gentle_skips() -> list[tuple[str, str]]:
-    """``(agent, target)`` pairs skipped during this ``--gentle`` run."""
-    return list(_gentle_skips)
+def preserve_sessions_skips() -> list[tuple[str, str]]:
+    """``(agent, target)`` pairs skipped during this ``--preserve-sessions`` run."""
+    return list(_preserve_sessions_skips)
 
 
-def gentle_agent_display(agent: str) -> str:
-    return _GENTLE_AGENT_DISPLAY.get(agent, agent)
+def _preserve_sessions_agent_display(agent: str) -> str:
+    return _PRESERVE_SESSIONS_AGENT_DISPLAY.get(agent, agent)
 
 
-def record_gentle_skip(agent: str, target: str, *, warn: bool = True) -> None:
-    """Record a pending write skipped by ``--gentle`` and warn once per ``(agent, target)``."""
+def record_preserve_sessions_skip(agent: str, target: str, *, warn: bool = True) -> None:
+    """Record a pending write skipped by ``--preserve-sessions`` and warn once per ``(agent, target)``."""
     key = (agent, target)
-    if key in _gentle_warned:
+    if key in _preserve_sessions_warned:
         return
-    _gentle_warned.add(key)
-    _gentle_skips.append((agent, target))
+    _preserve_sessions_warned.add(key)
+    _preserve_sessions_skips.append((agent, target))
     if not warn:
         return
-    display = gentle_agent_display(agent)
+    display = _preserve_sessions_agent_display(agent)
     if is_dry_run():
         print_warning(
-            f"[dry run] Would skip {target}: pending changes would not be written under --gentle. "
-            f"Re-run `ug configure` without --gentle when no {display} sessions are running to apply."
+            f"[dry run] Would skip {target}: pending changes would not be written under "
+            f"--preserve-sessions. Re-run `ug configure` without --preserve-sessions when no "
+            f"{display} sessions are running to apply."
         )
         return
     print_warning(
-        f"Skipped {target}: pending changes were not written under --gentle. "
-        f"Re-run `ug configure` without --gentle when no {display} sessions are running to apply."
+        f"Skipped {target}: pending changes were not written under --preserve-sessions. "
+        f"Re-run `ug configure` without --preserve-sessions when no {display} sessions are "
+        "running to apply."
     )
 
 

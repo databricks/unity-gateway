@@ -8,7 +8,7 @@ import shutil
 from importlib.metadata import distribution
 from pathlib import Path
 
-from ucode.managed_files import gentle_mode, record_gentle_skip
+from ucode.managed_files import preserve_sessions, record_preserve_sessions_skip
 
 _SKILL_ROOTS = {"claude": ".claude/skills", "codex": ".codex/skills"}
 _LEGACY_SKILL_ROOTS = (".agents/skills",)
@@ -92,8 +92,8 @@ def install_skill(skill_name: str, agent: str, home: Path | None = None) -> Path
     base = Path.home() if home is None else home
     destination = base / root / skill_name
     if _bundle_digest(destination) != source_digest:
-        if agent == "claude" and gentle_mode():
-            record_gentle_skip("claude", str(destination))
+        if agent == "claude" and preserve_sessions():
+            record_preserve_sessions_skip("claude", str(destination))
             return destination
         _remove_skill_path(destination)
         shutil.copytree(source, destination)
@@ -111,8 +111,12 @@ def uninstall_agent_skill(skill_name: str, agent: str, home: Path | None = None)
 
     base = Path.home() if home is None else home
     destination = base / root / skill_name
-    if agent == "claude" and (destination.exists() or destination.is_symlink()) and gentle_mode():
-        record_gentle_skip("claude", str(destination))
+    if (
+        agent == "claude"
+        and (destination.exists() or destination.is_symlink())
+        and preserve_sessions()
+    ):
+        record_preserve_sessions_skip("claude", str(destination))
         return False
     return _remove_skill_path(destination)
 
@@ -130,9 +134,9 @@ def uninstall_skill(skill_name: str, home: Path | None = None) -> list[Path]:
         if (
             root == _SKILL_ROOTS["claude"]
             and (destination.exists() or destination.is_symlink())
-            and gentle_mode()
+            and preserve_sessions()
         ):
-            record_gentle_skip("claude", str(destination))
+            record_preserve_sessions_skip("claude", str(destination))
             continue
         if _remove_skill_path(destination):
             removed.append(destination)

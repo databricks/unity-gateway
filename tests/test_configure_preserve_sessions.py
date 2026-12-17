@@ -1,4 +1,4 @@
-"""Tests for `ug configure --gentle` across global, bare, user, and Windows paths."""
+"""Tests for `ug configure --preserve-sessions` across global, bare, user, and Windows paths."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 
 @pytest.fixture
 def published_env(monkeypatch, tmp_path):
-    """Isolated Linux environment for `ug configure --global --gentle` managed runs."""
+    """Isolated Linux environment for `ug configure --global --preserve-sessions` managed runs."""
     from ucode.agents.desktop import setup as desktop_setup
 
     for module, name in (
@@ -106,7 +106,7 @@ def _invoke_global(*args: str):
     return CliRunner().invoke(cli_mod.app, ["configure", "--global", "--workspace", WS, *args])
 
 
-class TestPublishedGlobalGentle:
+class TestPublishedGlobalPreserveSessions:
     def test_skips_gated_files_with_pending_changes_and_updates_safe_files(
         self, monkeypatch, published_env
     ):
@@ -122,7 +122,7 @@ class TestPublishedGlobalGentle:
         )
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
 
-        result = _invoke_global("--gentle")
+        result = _invoke_global("--preserve-sessions")
 
         assert result.exit_code == 0, result.output
         assert req.read_text(encoding="utf-8") == original_req
@@ -140,7 +140,7 @@ class TestPublishedGlobalGentle:
         # Existing requirements.toml stays recorded for future revert; uncreated Claude files do not.
         assert str(req) in marker["agents"]["codex"]["paths"]
         assert marker["agents"]["claude"]["paths"] == []
-        assert not managed_files_mod.gentle_mode()
+        assert not managed_files_mod.preserve_sessions()
 
     def test_couples_requirements_create_and_legacy_lock_removal(self, monkeypatch, published_env):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
@@ -152,7 +152,7 @@ class TestPublishedGlobalGentle:
         raw = _raw_config(codex_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
 
-        result = _invoke_global("--agents", "codex", "--gentle")
+        result = _invoke_global("--agents", "codex", "--preserve-sessions")
 
         assert result.exit_code == 0, result.output
         assert not req.exists()
@@ -174,7 +174,7 @@ class TestPublishedGlobalGentle:
             machine, "get_managed_config", lambda host, token: (_raw_config(claude_config={}), None)
         )
 
-        result = _invoke_global("--gentle")
+        result = _invoke_global("--preserve-sessions")
 
         assert result.exit_code == 0, result.output
         assert req.exists()
@@ -187,27 +187,27 @@ class TestPublishedGlobalGentle:
         raw = _raw_config(claude_config={}, codex_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
 
-        # Populate files normally without --gentle.
+        # Populate files normally without --preserve-sessions.
         first = _invoke_global()
         assert first.exit_code == 0, first.output
 
-        # Re-run with --gentle when everything is already up to date -> silent.
-        second = _invoke_global("--gentle")
+        # Re-run with --preserve-sessions when everything is already up to date -> silent.
+        second = _invoke_global("--preserve-sessions")
         assert second.exit_code == 0, second.output
         assert "skipped" not in second.output.lower()
         assert "pending changes" not in second.output.lower()
 
-    def test_dry_run_gentle_previews_skip_and_writes_nothing(self, monkeypatch, published_env):
+    def test_dry_run_previews_skip_and_writes_nothing(self, monkeypatch, published_env):
         raw = _raw_config(codex_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
 
-        result = _invoke_global("--agents", "codex", "--gentle", "--dry-run")
+        result = _invoke_global("--agents", "codex", "--preserve-sessions", "--dry-run")
 
         assert result.exit_code == 0, result.output
         assert published_env == {}
         assert "Would skip" in result.output
 
-    def test_non_gentle_mode_writes_normally(self, monkeypatch, published_env):
+    def test_default_mode_writes_normally(self, monkeypatch, published_env):
         raw = _raw_config(claude_config={}, codex_config={})
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
 
@@ -218,14 +218,14 @@ class TestPublishedGlobalGentle:
         assert claude.managed_settings_path().exists()
 
 
-class TestMergeAndUserGentle:
+class TestMergeAndUserPreserveSessions:
     def test_claude_merge_skips_managed_settings_and_mods_atomically(
         self, tmp_path, monkeypatch, capsys
     ):
         managed_path, mod_root, writes = _managed_env(tmp_path, monkeypatch)
         managed_files_mod.request_explicit_managed_writes()
         claude.request_explicit_configure(True)
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         claude.write_tool_config(
             {"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4"
@@ -247,7 +247,7 @@ class TestMergeAndUserGentle:
         )
         capsys.readouterr()
 
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
         claude.write_tool_config(
             {"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4"
         )
@@ -300,7 +300,7 @@ class TestMergeAndUserGentle:
             }
 
         state: dict = {"workspace": WS}
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         wrote = codex._reconcile_managed_config(state, compose)
 
@@ -308,12 +308,12 @@ class TestMergeAndUserGentle:
         assert not target.exists()
         assert str(target) in _flat(capsys.readouterr().out)
 
-        managed_files_mod.set_gentle_mode(False)
+        managed_files_mod.set_preserve_sessions(False)
         assert codex._reconcile_managed_config(state, compose) is True
         assert target.exists()
         capsys.readouterr()
 
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
         assert codex._reconcile_managed_config(state, compose) is False
         assert "Skipped" not in capsys.readouterr().out
 
@@ -335,7 +335,7 @@ class TestMergeAndUserGentle:
         monkeypatch.setattr(codex, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(codex, "user_mcp_config_path", lambda: tmp_path / "user-codex.toml")
 
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         assert claude.reconcile_managed_mcp({}, {"slack": {"type": "http", "url": WS}}) is True
         assert json.loads(claude_path.read_text(encoding="utf-8")) == {}
@@ -366,7 +366,7 @@ class TestMergeAndUserGentle:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
 
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         removed = claude.write_user_mcp_servers({"slack": {"type": "http", "url": WS}}, set())
         assert removed == set()
@@ -400,7 +400,7 @@ class TestMergeAndUserGentle:
         monkeypatch.setattr(
             skills_download_mod,
             "_fetch_bundles_and_write",
-            lambda *a, **k: pytest.fail("should not download skills under --gentle"),
+            lambda *a, **k: pytest.fail("should not download skills under --preserve-sessions"),
         )
         written_skills, removed_skills = skills_download_mod.reconcile_managed_skills(
             {"skills": {"names": ["main.default.demo"]}}
@@ -413,22 +413,24 @@ class TestMergeAndUserGentle:
         assert str(dest) in out
 
         # No-op ~/.claude.json write stays silent.
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
         claude.write_user_mcp_servers({}, set())
         assert "Skipped" not in capsys.readouterr().out
 
-    def test_binary_upgrade_and_downgrade_defer_under_gentle(self, monkeypatch, capsys):
+    def test_binary_upgrade_and_downgrade_defer_under_preserve_sessions(self, monkeypatch, capsys):
         monkeypatch.setattr(
             agents_mod,
             "_update_installed_tool_binary",
-            lambda *a, **k: pytest.fail("should not upgrade or downgrade under --gentle"),
+            lambda *a, **k: pytest.fail(
+                "should not upgrade or downgrade under --preserve-sessions"
+            ),
         )
         monkeypatch.setattr(
             agents_mod,
             "_too_new_downgrade",
             lambda tool: ("0.999.0", "0.177.4") if tool == "codex" else None,
         )
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         agents_mod.ensure_minimum_version("codex", lambda: "Codex is too old")
         assert agents_mod._maybe_downgrade_too_new_tool("codex") is True
@@ -444,8 +446,8 @@ class TestMergeAndUserGentle:
         [[], ["--global"], ["--user"]],
         ids=["bare", "global", "user"],
     )
-    def test_cli_configure_gentle_across_all_three_scopes(self, monkeypatch, scope_args):
-        seen_gentle: list[bool] = []
+    def test_cli_configure_preserve_sessions_across_all_three_scopes(self, monkeypatch, scope_args):
+        seen_preserve: list[bool] = []
         seen_scope: list[str] = []
         seen_machine_only: list[bool] = []
 
@@ -457,7 +459,7 @@ class TestMergeAndUserGentle:
         monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **kw: None)
 
         def fake_configure(*args, **kwargs):
-            seen_gentle.append(managed_files_mod.gentle_mode())
+            seen_preserve.append(managed_files_mod.preserve_sessions())
             seen_machine_only.append(managed_files_mod.machine_wide_only())
             return 0
 
@@ -465,15 +467,23 @@ class TestMergeAndUserGentle:
 
         result = CliRunner().invoke(
             cli_mod.app,
-            ["configure", *scope_args, "--gentle", "--workspace", WS, "--agents", "claude"],
+            [
+                "configure",
+                *scope_args,
+                "--preserve-sessions",
+                "--workspace",
+                WS,
+                "--agents",
+                "claude",
+            ],
         )
 
         assert result.exit_code == 0, result.output
-        assert seen_gentle == [True]
+        assert seen_preserve == [True]
         expected_scope = "user" if "--user" in scope_args else "global"
         assert seen_scope == [expected_scope]
         assert seen_machine_only == ["--global" in scope_args]
-        assert managed_files_mod.gentle_mode() is False
+        assert managed_files_mod.preserve_sessions() is False
 
     def test_codex_native_requirements_passthrough_defers(self, tmp_path, monkeypatch, capsys):
         req = tmp_path / "codex" / "requirements.toml"
@@ -501,7 +511,7 @@ class TestMergeAndUserGentle:
             lambda _state: ({"features": {"hooks": True}}, {"model": "system.ai.gpt-6-1-sol"}),
         )
         managed_files_mod.request_explicit_managed_writes()
-        managed_files_mod.set_gentle_mode(True)
+        managed_files_mod.set_preserve_sessions(True)
 
         wrote = machine.reconcile_codex_native_config({"workspace": WS}, announce=False)
 
