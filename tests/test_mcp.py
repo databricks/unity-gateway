@@ -310,6 +310,8 @@ _MISSING_CLI_HELPERS = {
     "claude-add": _MCP_SERVER_CLI_HELPERS["claude"],
     "claude-add-json": _MCP_SERVER_CLI_HELPERS["claude-add-json"],
     "claude-http-add": _MCP_SERVER_CLI_HELPERS["claude-http"],
+    "codex-add": _MCP_SERVER_CLI_HELPERS["codex"],
+    "gemini-add": _MCP_SERVER_CLI_HELPERS["gemini"],
     **{
         f"claude-remove-{scope}": _MCP_SERVER_CLI_HELPERS[f"claude-remove-{scope}"]
         for scope in mcp.MCP_CLEANUP_SCOPES
@@ -324,7 +326,7 @@ def test_missing_agent_cli_is_reported_as_an_error(monkeypatch, call):
 
     monkeypatch.setattr(mcp.subprocess, "run", missing)
 
-    with pytest.raises(RuntimeError, match="`claude` was not found") as raised:
+    with pytest.raises(RuntimeError, match="was not found") as raised:
         call()
 
     assert "'exa'" in str(raised.value)
@@ -945,6 +947,36 @@ class TestApplyMcpServerChanges:
 
         assert changed is True
         assert removed == [("claude", "gone")]
+
+    def test_skip_installs_warns_and_continues_when_a_client_cli_is_missing(
+        self, monkeypatch, capsys
+    ):
+        # A provisioning run configures settings before the agents exist, so an MCP client
+        # whose CLI is missing warns and the registration continues instead of aborting.
+        import ucode.agents as agents_mod
+
+        def missing_cli(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(mcp.subprocess_cross_os, "run", missing_cli)
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        changed = mcp.apply_mcp_server_changes(
+            [], [self._server("slack", ["gemini"])], ["gemini"], WS
+        )
+
+        assert changed is True
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            "Skipped an MCP registration step: Failed to remove MCP server 'slack' via gemini "
+            "CLI: `gemini` was not found" in out
+        )
+
+        # Without the flag the same missing CLI stops the registration with the shared error.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
+        with pytest.raises(mcp.AgentCliMissingError, match="`gemini` was not found"):
+            mcp.apply_mcp_server_changes([], [self._server("other", ["gemini"])], ["gemini"], WS)
 
     def test_same_name_client_change_only_updates_selected_clients(self, monkeypatch):
         writes = {"claude": [], "codex": []}

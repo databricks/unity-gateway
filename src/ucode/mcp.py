@@ -19,7 +19,17 @@ import questionary
 from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import (
+    antigravity,
+    claude,
+    codex,
+    copilot,
+    cursor,
+    gemini,
+    kilo,
+    opencode,
+    skip_agent_installs,
+)
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -185,15 +195,39 @@ def _is_missing_mcp_server_output(output: str) -> bool:
     )
 
 
+class AgentCliMissingError(RuntimeError):
+    """An agent CLI's MCP command couldn't launch because the binary was missing.
+
+    A distinct type lets the MCP work runner warn and continue under ``--skip-installs``; any
+    other registration failure still stops the run.
+    """
+
+
+def _run_agent_mcp_cli(
+    command: list[str],
+    *,
+    action: str,
+    timeout: float,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Launch one agent CLI MCP command, reporting a missing binary the way the caller's own
+    failures are reported, instead of a raw FileNotFoundError that aborts the whole run."""
+    try:
+        return subprocess_cross_os.run(
+            command, check=check, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except FileNotFoundError as exc:
+        raise AgentCliMissingError(f"{action}: `{command[0]}` was not found.") from exc
+
+
 def add_codex_mcp_server(name: str, argv: list[str]) -> None:
     # `--` fences the proxy argv off from codex's own flag parser, registering
     # it as a stdio server (codex spawns the command and speaks MCP over it).
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["codex", "mcp", "add", name, "--", *argv],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via codex CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -210,12 +244,11 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_codex_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["codex", "mcp", "remove", name],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via codex CLI",
             timeout=30,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -257,7 +290,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
     # Register the proxy as a stdio server: `gemini mcp add <name> <cmd> <args…>
     # --type stdio`. The scope/type flags trail the captured command + args.
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             [
                 "gemini",
                 "mcp",
@@ -269,9 +302,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
                 "--scope",
                 MCP_USER_SCOPE,
             ],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
         )
@@ -289,13 +320,12 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_gemini_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["gemini", "mcp", "remove", name, "--scope", MCP_USER_SCOPE],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -2254,7 +2284,18 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
 
     def run_client_ops(ops: list[Callable[[], object]]) -> None:
         for op in ops:
-            op()
+            try:
+                op()
+            except AgentCliMissingError as exc:
+                # --skip-installs provisions before the agents exist: a client whose CLI is
+                # missing warns and the rest of the registration continues. Every other
+                # failure still stops the run.
+                if not skip_agent_installs():
+                    raise
+                print_warning(
+                    f"Skipped an MCP registration step: {exc} Run `ug configure` again after "
+                    "the agent is installed."
+                )
             completed.increment()
 
     def message() -> str:
