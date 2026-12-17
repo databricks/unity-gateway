@@ -1167,10 +1167,10 @@ jobs:
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
       UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
       UG_BUDGET_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_SECRET }}
-      MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
-      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
-      MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
-      MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_PROVISION_CLIENT_ID || '' }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_PROVISION_CLIENT_SECRET || '' }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_CALLER_CLIENT_ID || '' }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_CALLER_CLIENT_SECRET || '' }}
       # Sharded CUJ files: the conftest keeps only this shard's cases and writes the report.
       UG_LIVE_SHARD: ${{ matrix.shard || '' }}
       UG_LIVE_SHARD_LANE: ${{ matrix.shard && format('cuj-{0}', matrix.test) || '' }}

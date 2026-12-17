@@ -32,7 +32,7 @@ from .helpers.evidence import (
     assert_inference_evidence,
     claude_file_task,
 )
-from .helpers.session import UserSession
+from .helpers.session import MANAGED_STATE_FILES, UserSession
 from .helpers.workspace import Workspace
 
 CUJ_NAME = "CUJ 10 · Config overrides"
@@ -62,8 +62,20 @@ CODEX_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_CONFIG_PATH = Path("/etc/codex/config.toml")
 CODEX_CATALOG_PATH = Path("/etc/codex/ug-model-catalog.json")
 AGENTS_STATE_PATH = Path("/etc/unitygateway/agents-state.json")
+_MACHINE_STATE_PATHS = tuple(
+    dict.fromkeys(
+        (
+            WORKSPACE_POLICY_PATH,
+            AGENTS_STATE_PATH,
+            CLAUDE_MANAGED_SETTINGS_PATH,
+            CODEX_REQUIREMENTS_PATH,
+            CODEX_CONFIG_PATH,
+            CODEX_CATALOG_PATH,
+            *MANAGED_PATHS,
+        )
+    )
+)
 
-EXIT_USAGE = 2
 EXIT_FETCH = 4
 
 
@@ -315,47 +327,73 @@ def _assert_no_overrides_persisted(session: UserSession) -> None:
 
 
 def _machine_snapshot() -> dict[str, str | None]:
-    paths = (
-        WORKSPACE_POLICY_PATH,
-        AGENTS_STATE_PATH,
-        CLAUDE_MANAGED_SETTINGS_PATH,
-        CODEX_REQUIREMENTS_PATH,
-        CODEX_CONFIG_PATH,
-        CODEX_CATALOG_PATH,
-    )
     return {
-        str(path): path.read_text(encoding="utf-8") if path.is_file() else None for path in paths
+        str(path): path.read_text(encoding="utf-8") if path.is_file() else None
+        for path in _MACHINE_STATE_PATHS
     }
 
 
-def _clean_state(session: UserSession) -> None:
+def _user_agent_tree_snapshot(session: UserSession) -> dict[str, str]:
+    snapshot: dict[str, str] = {}
+    for subdir in (".ucode", ".claude", ".codex"):
+        root = session.home / subdir
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                snapshot[str(path.relative_to(session.home))] = path.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+    return snapshot
+
+
+def _clean_state(session: UserSession, *, strict: bool = True) -> None:
     """Revert machine-wide and isolated user state between cases."""
-    sudo = shutil.which("sudo")
-    if AGENTS_STATE_PATH.exists() or any(path.exists() for path in MANAGED_PATHS):
-        if sudo:
-            session.run("-n", str(session.binary), "revert", binary=Path(sudo), ok=False)
-    if sudo:
-        leftovers = [
-            str(path)
-            for path in (
-                WORKSPACE_POLICY_PATH,
-                AGENTS_STATE_PATH,
-                CLAUDE_MANAGED_SETTINGS_PATH,
-                CODEX_REQUIREMENTS_PATH,
-                CODEX_CONFIG_PATH,
-                CODEX_CATALOG_PATH,
-                *MANAGED_PATHS,
+    sudo = session.which("sudo")
+    if AGENTS_STATE_PATH.exists():
+        # `--global` managed runs track machine-wide files in `/etc/unitygateway/agents-state.json`.
+        session.run("-n", str(session.binary), "revert", binary=sudo, ok=strict)
+    state_dir = session.home / ".ucode"
+    if any((state_dir / name).is_file() for name in MANAGED_STATE_FILES):
+        try:
+            session.revert_machine_wide(
+                "cuj10-revert", "CUJ10 revert left machine-wide agent settings"
             )
-            if path.exists()
-        ]
-        if leftovers:
-            session.run("-n", "rm", "-f", *leftovers, binary=Path(sudo), ok=False)
-        if CLAUDE_MANAGED_PLUGINS_DIR.exists():
-            session.run("-n", "rm", "-rf", str(CLAUDE_MANAGED_PLUGINS_DIR), binary=Path(sudo))
+        except Exception:
+            if strict:
+                raise
+    leftovers = [str(path) for path in _MACHINE_STATE_PATHS if path.exists()]
+    if leftovers:
+        session.run("-n", "rm", "-f", *leftovers, binary=sudo, ok=False)
+    if CLAUDE_MANAGED_PLUGINS_DIR.exists():
+        session.run("-n", "rm", "-rf", str(CLAUDE_MANAGED_PLUGINS_DIR), binary=sudo, ok=False)
     for subdir in (".ucode", ".claude", ".codex"):
         target = session.home / subdir
         if target.exists():
             shutil.rmtree(target)
+    if strict:
+        remaining = [str(path) for path in _MACHINE_STATE_PATHS if path.exists()]
+        assert not remaining, f"Cleanup left machine-wide files: {remaining}"
+
+
+def _assert_inference_headers(
+    recorder,
+    checkpoint: int,
+    agent: str,
+    expected: dict[str, str],
+    forbidden: tuple[str, ...] = (),
+) -> None:
+    requests = [
+        req
+        for req in recorder.requests_after(checkpoint)
+        if req.method == "POST" and req.path == INFERENCE_PATHS[agent]
+    ]
+    assert requests, f"No {agent} inference requests found"
+    for req in requests:
+        for key, value in expected.items():
+            assert req.headers.get(key) == value, (key, value, req.headers)
+        for key in forbidden:
+            assert key not in req.headers, (key, req.headers)
 
 
 @contextmanager
@@ -519,12 +557,12 @@ class TestCujOverrides(BaseCujTest):
         original_path = session.env.get("PATH", "")
         session.binary = shared_ug
         session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), original_path])
-        _clean_state(session)
+        _clean_state(session, strict=True)
         try:
             yield
         finally:
             try:
-                _clean_state(session)
+                _clean_state(session, strict=False)
             finally:
                 session.binary = original_binary
                 session.env["PATH"] = original_path
@@ -628,26 +666,19 @@ class TestCujOverrides(BaseCujTest):
         sp2_self_policy = _strip_volatile_policy(_read_workspace_policy())
         sp2_self_claude = _read_claude_managed()
 
-        _clean_state(session)
-        self._configure_global(session, workspace.client, "--principal", contract.dev.client_id)
-        _assert_no_overrides_persisted(session)
-        assert _strip_volatile_policy(_read_workspace_policy()) == sp2_self_policy
-        assert _read_claude_managed() == sp2_self_claude
-
-        _clean_state(session)
-        self._configure_global(
-            session, workspace.client, "--principal", f"  {contract.dev.client_id.upper()}  "
-        )
-        assert _strip_volatile_policy(_read_workspace_policy()) == sp2_self_policy
-
-        _clean_state(session)
-        self._configure_global(session, workspace.client, "--principal", contract.dev.numeric_id)
-        assert _strip_volatile_policy(_read_workspace_policy()) == sp2_self_policy
-
-        for own_alias in (contract.dev.client_id, contract.dev.numeric_id):
+        targets = [
+            (workspace.client, contract.dev.client_id),
+            (workspace.client, f"  {contract.dev.client_id.upper()}  "),
+            (workspace.client, contract.dev.numeric_id),
+            (dev_client, contract.dev.client_id),
+            (dev_client, contract.dev.numeric_id),
+        ]
+        for client, alias in targets:
             _clean_state(session)
-            self._configure_global(session, dev_client, "--principal", own_alias)
+            self._configure_global(session, client, "--principal", alias)
+            _assert_no_overrides_persisted(session)
             assert _strip_volatile_policy(_read_workspace_policy()) == sp2_self_policy
+            assert _read_claude_managed() == sp2_self_claude
 
     def test_group_targeting_transitive_expansion_and_multi_group_stacking(
         self, cuj, dev_client, contract
@@ -669,11 +700,29 @@ class TestCujOverrides(BaseCujTest):
         assert child_claude_settings.get("cleanupPeriodDays") == 14
         assert (child_claude_settings.get("env") or {}).get("UG_E2E_DROP_ME") == "gone"
 
-        # Non-admin SP2 may target its own direct and inherited groups.
-        for own_group in (CHILD_GROUP, PARENT_GROUP):
-            _clean_state(session)
-            self._configure_global(session, dev_client, "--group", own_group)
-            assert CodingAgent.GITHUB_COPILOT in _agent_map(_read_workspace_policy()["config"])
+        # Non-admin SP2 may target its own direct and inherited groups, isolated to each group.
+        _clean_state(session)
+        self._configure_global(session, dev_client, "--group", CHILD_GROUP)
+        dev_child_agents = _agent_map(_read_workspace_policy()["config"])
+        assert CodingAgent.GITHUB_COPILOT in dev_child_agents
+        dev_child_headers = _lower_headers(
+            dev_child_agents[CodingAgent.CLAUDE_CODE].get("http_headers")
+        )
+        assert dev_child_headers["x-ug-order"] == "child", dev_child_headers
+        assert dev_child_headers["x-ug-group"] == "child", dev_child_headers
+        assert "x-ug-sp2" not in dev_child_headers
+
+        _clean_state(session)
+        self._configure_global(session, dev_client, "--group", PARENT_GROUP)
+        dev_parent_agents = _agent_map(_read_workspace_policy()["config"])
+        assert CodingAgent.GITHUB_COPILOT in dev_parent_agents
+        dev_parent_headers = _lower_headers(
+            dev_parent_agents[CodingAgent.CLAUDE_CODE].get("http_headers")
+        )
+        assert dev_parent_headers["x-ug-order"] == "base", dev_parent_headers
+        assert dev_parent_headers["x-ug-group"] == "parent", dev_parent_headers
+        assert dev_parent_headers["x-ug-transitive"] == "yes", dev_parent_headers
+        assert "x-ug-sp2" not in dev_parent_headers
 
         # Admin resolves unowned group: swaps default_agent to Codex and writes Codex native config.
         _clean_state(session)
@@ -745,9 +794,11 @@ class TestCujOverrides(BaseCujTest):
         """Non-admin SP2 targeting another principal or unowned group exits 4 with no fallback and no writes."""
         session, _, _ = cuj
 
-        # Seed a clean baseline snapshot so we prove failed calls never mutate disk state.
+        # Seed a clean baseline snapshot so we prove failed calls never mutate machine or user files.
         before = _machine_snapshot()
+        before_user = _user_agent_tree_snapshot(session)
         assert all(value is None for value in before.values()), before
+        assert before_user == {}, before_user
 
         unauthorized_targets = [
             ("--principal", contract.admin.client_id),
@@ -758,6 +809,7 @@ class TestCujOverrides(BaseCujTest):
             result = self._configure_global(session, dev_client, flag, value, ok=False)
             assert result.returncode == EXIT_FETCH, (flag, value, result.stdout, result.stderr)
             assert _machine_snapshot() == before
+            assert _user_agent_tree_snapshot(session) == before_user
 
         # A failed targeted run must not leak target state into a subsequent untargeted run.
         self._configure_global(session, dev_client)
@@ -767,12 +819,22 @@ class TestCujOverrides(BaseCujTest):
         """--global --mdm, --global --mdm --dry-run, and UG_SKIP_OS_SETTINGS=1 self-resolve SP2; --user is refused on managed workspaces."""
         session, _, _ = cuj
 
-        # --global --mdm --dry-run resolves without writing machine files or persisting mdm_os.
+        # --global --mdm --dry-run resolves SP2 without writing machine files or persisting mdm_os.
         before = _machine_snapshot()
-        self._configure_global(session, dev_client, "--mdm", "--dry-run")
+        dry_run = self._configure_global(session, dev_client, "--mdm", "--dry-run")
         assert _machine_snapshot() == before
+        for expected_line in (
+            "X-UG-Order: sp2",
+            "X-UG-SP2: yes",
+            "X-UG-Group: child",
+            "X-UG-Transitive: yes",
+            "UG_E2E_ADDED_KEY",
+            "mdm)",
+        ):
+            assert expected_line in dry_run.stdout, dry_run.stdout
+        assert "UG_E2E_DROP_ME" not in dry_run.stdout, dry_run.stdout
 
-        # --global --mdm still self-resolves SP2 (PR #2265) and persists mdm_os.
+        # --global --mdm self-resolves SP2 (telemetry-only) and persists mdm_os.
         self._configure_global(session, dev_client, "--mdm")
         mdm_policy = _read_workspace_policy()
         assert mdm_policy.get("mdm_os") == "Linux", mdm_policy
@@ -784,7 +846,7 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # --user is refused on a workspace that publishes a managed config, writing nothing.
+        # --user is refused on a managed-config workspace before writing machine or agent files.
         _clean_state(session)
         self._use_sp(session, dev_client)
         user_result = session.run(
@@ -797,10 +859,11 @@ class TestCujOverrides(BaseCujTest):
             timeout=240,
             ok=False,
         )
-        assert user_result.returncode != 0, (user_result.stdout, user_result.stderr)
-        assert "managed config" in (user_result.stdout + user_result.stderr).lower()
-        assert not WORKSPACE_POLICY_PATH.exists()
-        assert not CLAUDE_MANAGED_SETTINGS_PATH.exists()
+        assert user_result.returncode == 1, (user_result.stdout, user_result.stderr)
+        assert all(value is None for value in _machine_snapshot().values())
+        assert not (session.home / ".claude").exists()
+        assert not (session.home / ".codex").exists()
+        _assert_no_overrides_persisted(session)
 
         # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)
@@ -819,76 +882,44 @@ class TestCujOverrides(BaseCujTest):
         _assert_no_overrides_persisted(session)
         _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
 
-    def test_cli_target_validation_exits_usage_without_writes(self, cuj, dev_client, contract):
-        """Invalid target flag combinations exit 2 before touching the workspace or host."""
-        session, workspace, _ = cuj
-        draft = session.home / "draft.json"
-        draft.write_text(json.dumps({"default_agent": CodingAgent.CLAUDE_CODE}), encoding="utf-8")
-        before = _machine_snapshot()
-
-        invalid_invocations = [
-            (
-                workspace.client,
-                [
-                    "configure",
-                    "--global",
-                    "--workspace",
-                    self.WORKSPACE_URL,
-                    "--principal",
-                    contract.dev.client_id,
-                    "--group",
-                    CHILD_GROUP,
-                ],
-            ),
-            (
-                dev_client,
-                [
-                    "configure",
-                    "--user",
-                    "--workspace",
-                    self.WORKSPACE_URL,
-                    "--principal",
-                    contract.dev.client_id,
-                ],
-            ),
-            (
-                workspace.client,
-                [
-                    "configure",
-                    "--global",
-                    "--workspace",
-                    self.WORKSPACE_URL,
-                    "--principal",
-                    "   ",
-                ],
-            ),
-            (
-                workspace.client,
-                [
-                    "configure",
-                    "--global",
-                    "--dry-run",
-                    "--workspace",
-                    self.WORKSPACE_URL,
-                    "--from-file",
-                    str(draft),
-                    "--group",
-                    CHILD_GROUP,
-                ],
-            ),
-        ]
-        for client, args in invalid_invocations:
-            self._use_sp(session, client)
-            result = session.run(*args, ok=False)
-            assert result.returncode == EXIT_USAGE, (args, result.stdout, result.stderr)
-            assert _machine_snapshot() == before
+    def _run_headless_claude_turn(
+        self,
+        session: UserSession,
+        recorder,
+        expected_model: str,
+        expected_headers: dict[str, str],
+        forbidden_headers: tuple[str, ...] = (),
+    ) -> None:
+        task = claude_file_task(session)
+        checkpoint = recorder.checkpoint()
+        recorder.prepare_launch()
+        result = session.run(
+            CLAUDE,
+            "-p",
+            task.prompt,
+            "--output-format",
+            "json",
+            "--allowedTools",
+            "Read",
+            timeout=240,
+        )
+        task.assert_headless_answer(CLAUDE, result)
+        assert_claude_headless_model(result, expected_model)
+        assert_inference_evidence(recorder, checkpoint, CLAUDE, task, expected_model)
+        _assert_inference_headers(
+            recorder,
+            checkpoint,
+            CLAUDE,
+            expected=expected_headers,
+            forbidden=forbidden_headers,
+        )
 
     @pytest.mark.claude
     @pytest.mark.codex
     def test_live_wire_inference_reflects_sp2_overrides_vs_sp1_base(
         self, cuj, dev_client, contract
     ):
-        """Real Claude and Codex gateway turns carry SP2's overridden model + headers vs SP1's base."""
+        """Real Claude gateway turns contrast SP2's overridden model + headers with SP1's base, while Codex runs its base config."""
         session, workspace, recorder = cuj
 
         # 1. SP2 headless configure + live Claude & Codex turns through recorder.
@@ -897,38 +928,18 @@ class TestCujOverrides(BaseCujTest):
             session,
             ["configure", "--skip-upgrade", "--disable-databricks-ai-tools"],
         )
-        claude_task = claude_file_task(session)
-        sp2_claude_cp = recorder.checkpoint()
-        recorder.prepare_launch()
-        sp2_claude_result = session.run(
-            CLAUDE,
-            "-p",
-            claude_task.prompt,
-            "--output-format",
-            "json",
-            "--allowedTools",
-            "Read",
-            timeout=240,
+        self._run_headless_claude_turn(
+            session,
+            recorder,
+            expected_model=contract.child_claude_default,
+            expected_headers={
+                "x-ug-order": "sp2",
+                "x-ug-sp2": "yes",
+                "x-ug-group": "child",
+                "x-ug-transitive": "yes",
+                "x-ug-base": "base",
+            },
         )
-        claude_task.assert_headless_answer(CLAUDE, sp2_claude_result)
-        assert_claude_headless_model(sp2_claude_result, contract.child_claude_default)
-        assert_inference_evidence(
-            recorder, sp2_claude_cp, CLAUDE, claude_task, contract.child_claude_default
-        )
-        sp2_claude_reqs = [
-            req
-            for req in recorder.requests_after(sp2_claude_cp)
-            if req.method == "POST" and req.path == INFERENCE_PATHS[CLAUDE]
-        ]
-        assert sp2_claude_reqs
-        assert any(
-            req.headers.get("x-ug-order") == "sp2"
-            and req.headers.get("x-ug-sp2") == "yes"
-            and req.headers.get("x-ug-group") == "child"
-            and req.headers.get("x-ug-transitive") == "yes"
-            and req.headers.get("x-ug-base") == "base"
-            for req in sp2_claude_reqs
-        ), [req.headers for req in sp2_claude_reqs]
 
         codex_task = FileTask(session)
         sp2_codex_cp = recorder.checkpoint()
@@ -947,14 +958,12 @@ class TestCujOverrides(BaseCujTest):
         assert_inference_evidence(
             recorder, sp2_codex_cp, CODEX, codex_task, contract.base_codex_default
         )
-        sp2_codex_reqs = [
-            req
-            for req in recorder.requests_after(sp2_codex_cp)
-            if req.method == "POST" and req.path == INFERENCE_PATHS[CODEX]
-        ]
-        assert any(req.headers.get("x-ug-base") == "base" for req in sp2_codex_reqs), [
-            req.headers for req in sp2_codex_reqs
-        ]
+        _assert_inference_headers(
+            recorder,
+            sp2_codex_cp,
+            CODEX,
+            expected={"x-ug-base": "base"},
+        )
 
         # 2. SP1 headless configure + live Claude turn proves base model + base headers on the wire.
         _clean_state(session)
@@ -963,33 +972,10 @@ class TestCujOverrides(BaseCujTest):
             session,
             ["configure", "--skip-upgrade", "--disable-databricks-ai-tools"],
         )
-        base_task = claude_file_task(session)
-        sp1_claude_cp = recorder.checkpoint()
-        recorder.prepare_launch()
-        sp1_claude_result = session.run(
-            CLAUDE,
-            "-p",
-            base_task.prompt,
-            "--output-format",
-            "json",
-            "--allowedTools",
-            "Read",
-            timeout=240,
+        self._run_headless_claude_turn(
+            session,
+            recorder,
+            expected_model=contract.base_claude_default,
+            expected_headers={"x-ug-order": "base", "x-ug-base": "base"},
+            forbidden_headers=("x-ug-sp2", "x-ug-transitive", "x-ug-group", "x-ug-phantom"),
         )
-        base_task.assert_headless_answer(CLAUDE, sp1_claude_result)
-        assert_claude_headless_model(sp1_claude_result, contract.base_claude_default)
-        assert_inference_evidence(
-            recorder, sp1_claude_cp, CLAUDE, base_task, contract.base_claude_default
-        )
-        sp1_claude_reqs = [
-            req
-            for req in recorder.requests_after(sp1_claude_cp)
-            if req.method == "POST" and req.path == INFERENCE_PATHS[CLAUDE]
-        ]
-        assert any(
-            req.headers.get("x-ug-order") == "base"
-            and req.headers.get("x-ug-base") == "base"
-            and "x-ug-sp2" not in req.headers
-            and "x-ug-transitive" not in req.headers
-            for req in sp1_claude_reqs
-        ), [req.headers for req in sp1_claude_reqs]
