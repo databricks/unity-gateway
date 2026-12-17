@@ -3276,10 +3276,32 @@ def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypa
     assert source.read_text() == original
 
 
-@pytest.mark.parametrize(("skip", "custom"), [(False, False), (True, False), (True, True)])
-def test_skip_env_var_gates_the_routing_catalog_fallback(monkeypatch, tmp_path, skip, custom):
-    """`UG_SKIP_CODEX_CATALOG_BUILD` stops the fallback catalog build when nothing is
-    configured; a catalog the user configured still reaches the routing reader."""
+@pytest.mark.parametrize(
+    ("skip", "launch_state", "builds"),
+    [
+        (False, {}, True),
+        (True, {}, True),
+        (True, {"codex_static_models": ["start-model"]}, False),
+        (
+            True,
+            {"codex_static_models": ["start-model"], "_codex_launch_provider": "main.p.gpt"},
+            True,
+        ),
+        (
+            True,
+            {"codex_static_models": ["start-model"], "model_locations": {"codex": "main.team"}},
+            True,
+        ),
+    ],
+    ids=["no-var", "no-static-list", "static-skip", "provider", "location"],
+)
+@pytest.mark.parametrize("custom", [False, True])
+def test_skip_env_var_gates_the_routing_catalog_fallback(
+    monkeypatch, tmp_path, skip, launch_state, builds, custom
+):
+    """`UG_SKIP_CODEX_CATALOG_BUILD` stops the fallback catalog build only under the same
+    rule write_tool_config applies: a static list with no provider or model location. A
+    catalog the user configured still reaches the routing reader."""
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
     custom_catalog = tmp_path / "custom.json"
@@ -3304,7 +3326,7 @@ def test_skip_env_var_gates_the_routing_catalog_fallback(monkeypatch, tmp_path, 
 
     with pytest.raises(SystemExit):
         v2.launch_codex(
-            {"workspace": WS},
+            {**launch_state, "workspace": WS},
             ["app-server"],
             binary="codex",
             start_model="start-model",
@@ -3312,6 +3334,6 @@ def test_skip_env_var_gates_the_routing_catalog_fallback(monkeypatch, tmp_path, 
             available_models=["start-model"],
         )
 
-    assert bool(calls) is (custom or not skip)
+    assert bool(calls) is (custom or builds)
     if calls:
         assert calls[0][0][1] == (custom_catalog if custom else None)

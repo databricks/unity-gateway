@@ -33,6 +33,7 @@ from ucode.codex_config import (
     first_config_value,
     is_codex_app_server_launch,
     report_default_model,
+    skip_codex_catalog_build,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -54,7 +55,6 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     SMART_ROUTER_RECIPE_HEADER,
-    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.custom_oauth import (
     CUSTOM_OAUTH_TIMEOUT_MS,
@@ -76,7 +76,6 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
@@ -527,22 +526,6 @@ def revert_legacy_shared_config() -> bool:
     return legacy_changed or app_catalog_changed or desktop_changed or windows_user_changed
 
 
-def _skip_catalog_build(
-    static_models: object, provider: str | None, parent_schema: str | None
-) -> bool:
-    """Interim opt-out: skip the static-list build, drop ug's own profile reference, and
-    leave every other catalog file and reference exactly as it is. Never applies to
-    `ug configure --global` or a run with a provider or model location."""
-    return bool(
-        env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
-        and isinstance(static_models, list)
-        and static_models
-        and not provider
-        and not parent_schema
-        and not machine_wide_only()
-    )
-
-
 def configured_paths(state: dict) -> list[str]:
     """The Codex config files ug writes; the OS-managed file is added by the dispatcher.
 
@@ -557,7 +540,9 @@ def configured_paths(state: dict) -> list[str]:
         isinstance(static_models, list)
         and static_models
         and not provider
-        and not _skip_catalog_build(static_models, provider, get_model_location(state, "codex"))
+        and not skip_codex_catalog_build(
+            static_models, provider, get_model_location(state, "codex")
+        )
     ):
         paths.append(str(CODEX_MODEL_CATALOG_PATH))
     return paths
@@ -585,7 +570,7 @@ def write_tool_config(
         _managed_catalog_path() if static_models and not provider and not parent_schema else None
     )
     # A managed launch drops its saved location, so read it here too, like configured_paths.
-    skip_catalog_build = _skip_catalog_build(
+    skip_catalog_build = skip_codex_catalog_build(
         static_models, provider, parent_schema or get_model_location(state, "codex")
     )
 

@@ -34,6 +34,7 @@ from ucode.codex_config import (
     is_codex_app_server_launch,
     managed_catalog_path,
     report_default_model,
+    skip_codex_catalog_build,
 )
 from ucode.config_io import (
     APP_DIR,
@@ -60,7 +61,6 @@ from ucode.constants import (
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
-    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
@@ -74,7 +74,6 @@ from ucode.databricks import (
     maybe_add_gpt_1m_suffix,
     model_service_destination_models,
 )
-from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
@@ -131,6 +130,7 @@ from ucode.smart_routing.session_env import (
     start_session,
     validation_result_path,
 )
+from ucode.state import get_model_location
 from ucode.ug_headers import ug_headers
 from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
@@ -2342,8 +2342,13 @@ def launch_codex(
         )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
-        # With no catalog configured and the build opted out, subagent assignments stay encrypted.
-        if catalog_path is not None or not env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR):
+        # With no catalog configured and the same skip rule write_tool_config applied,
+        # subagent assignments stay encrypted.
+        if catalog_path is not None or not skip_codex_catalog_build(
+            state.get("codex_static_models"),
+            state.get("_codex_launch_provider"),
+            state.get("_codex_launch_parent_schema") or get_model_location(state, "codex"),
+        ):
             overlay["model_catalog_json"] = _codex_routing_catalog(
                 binary,
                 catalog_path,

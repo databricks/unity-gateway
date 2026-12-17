@@ -231,15 +231,15 @@ without signing in; authentication failures also warn and retain generic metadat
 
 `UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.
 The build's model-service lookups and `codex debug models` subprocesses are skipped; relay
-checks still run. The variable has no effect on `ug configure --global`, a Model Provider
-Service, or a saved model location; those runs still rebuild it.
+checks still run. The variable is ignored for `ug configure --global`, a Model Provider
+Service, or a saved model location.
 
 When the skip applies, ug stops naming its own catalog in its profile layer, so Codex uses
 the `model_catalog_json` from `~/.codex/config.toml` or the machine-wide config. After a
-workspace switch, a catalog ug built earlier keeps listing the previous workspace's models
-until a run without the variable rebuilds it. When no catalog is configured anywhere,
-smart-routed launches also skip the session routing catalog, so plaintext task routing is
-off and subagent assignments stay encrypted.
+workspace switch or a change to the managed list, a catalog ug built earlier keeps listing
+the old models until a run without the variable rebuilds it. When no catalog is configured
+anywhere, smart-routed launches also skip the session routing catalog, so plaintext task
+routing is off and subagent assignments stay encrypted.
 
 Codex loads the catalog at app-server startup. When ug reports a catalog change,
 finish active tasks, restart the app server on the **connected host**, then reconnect.
