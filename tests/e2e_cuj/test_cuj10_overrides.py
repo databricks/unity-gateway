@@ -435,11 +435,13 @@ class TestCujOverrides(BaseCujTest):
     CLIENT_SECRET_ENV = ADMIN_CLIENT_SECRET_ENV
 
     @pytest.fixture(scope="class")
-    def dev_client(self) -> WorkspaceClient:
-        return make_workspace_client(self.WORKSPACE_URL, DEV_CLIENT_ID_ENV, DEV_CLIENT_SECRET_ENV)
+    @classmethod
+    def dev_client(cls) -> WorkspaceClient:
+        return make_workspace_client(cls.WORKSPACE_URL, DEV_CLIENT_ID_ENV, DEV_CLIENT_SECRET_ENV)
 
     @pytest.fixture(scope="class")
-    def contract(self, cuj, dev_client) -> FixtureContract:
+    @classmethod
+    def contract(cls, cuj, dev_client) -> FixtureContract:
         _, workspace, _ = cuj
         admin_id = _scim_identity(workspace.client, ADMIN_CLIENT_ID_ENV)
         dev_id = _scim_identity(dev_client, DEV_CLIENT_ID_ENV)
