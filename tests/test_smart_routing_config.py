@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 
 import pytest
 
@@ -1100,10 +1101,16 @@ def test_session_revision_record_and_fallbacks(tmp_path, monkeypatch):
             record.write_text("")
         else:
             record.unlink()
-        with config.selected_version_scope("subagent_orch_v0"):
-            assert session_env.session_revision(source) == "subagent_orch_v0"
-            selected = {**source, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_only_v1"}
-            assert session_env.session_revision(selected) == "subagent_only_v1"
+        # The scoped context stands in for the window after the launch
+        # consumed its selector and before the record exists.
+        monkeypatch.setattr(
+            config,
+            "_selected_version",
+            ContextVar("smart_router_config_version", default="subagent_orch_v0"),
+        )
+        assert session_env.session_revision(source) == "subagent_orch_v0"
+        selected = {**source, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_only_v1"}
+        assert session_env.session_revision(selected) == "subagent_only_v1"
 
 
 def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypatch):

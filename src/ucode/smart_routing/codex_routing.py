@@ -21,7 +21,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -30,7 +30,7 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
-from ucode.smart_routing.config import CAPABILITY_ROUTED_EFFORT, revision_capabilities
+from ucode.smart_routing.config import routed_effort_accepted
 from ucode.smart_routing.routing import RoutingDecision
 from ucode.smart_routing.session_env import session_revision
 
@@ -119,18 +119,9 @@ def request_routing_decision(
     # Routed effort is revision-scoped: a codex select accepts an effort level
     # only on a revision that enables it (a routed session only).
     revision = session_revision()
-    environment = session_env.effective_environment(agent=AGENT_CODEX)
-    legacy_effort = (
-        not revision
-        and "1"
-        in (
-            environment.get("ENABLE_SMART_ROUTING_V2"),
-            environment.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY"),
-        )
-        and environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
-        in TRUE_ENV_VALUES
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
     )
-    accept_effort = CAPABILITY_ROUTED_EFFORT in revision_capabilities(revision) or legacy_effort
     return routing.select_route(
         workspace,
         token,

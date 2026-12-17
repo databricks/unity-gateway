@@ -48,7 +48,6 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -60,7 +59,6 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
-    TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
@@ -113,14 +111,13 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
-    CAPABILITY_ROUTED_EFFORT,
     CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
     resolve_environment,
-    revision_capabilities,
+    routed_effort_accepted,
     selected_version,
 )
 from ucode.smart_routing.session_env import (
@@ -1231,19 +1228,8 @@ def request_claude_routing_decision(
     # A caller still inside its launch passes its own selection (the record is
     # not written yet); the hooks pass none and read their session's record.
     selected = revision if revision is not None else session_revision()
-    environment = effective_environment(agent=AGENT_CLAUDE)
-    legacy_effort = (
-        not selected
-        and "1"
-        in (
-            environment.get(ENABLE_SMART_ROUTING_ENV_VAR),
-            environment.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
-        )
-        and environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
-        in TRUE_ENV_VALUES
-    )
-    accept_effort = accept_subagent_effort and (
-        CAPABILITY_ROUTED_EFFORT in revision_capabilities(selected) or legacy_effort
+    accept_effort = accept_subagent_effort and routed_effort_accepted(
+        selected, effective_environment(agent=AGENT_CLAUDE)
     )
     return routing.select_route(
         workspace,
