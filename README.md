@@ -299,10 +299,10 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence). When the workspace publishes a managed config, a run that registers
-its MCP servers and skills — every `--user` run except `--agent` for an agent other than Claude
-Code, Codex or Copilot — also fails while a managed file exists for any agent that config
-enables, even if `--agents` names only others; a published-config marker exempts both checks.
+settings take precedence). When the workspace publishes a managed config, a `--user` run that
+registers its MCP servers and skills also fails while a managed file exists for any agent that
+config enables, even if `--agents` names only others (`--agents codex` included); a
+published-config marker exempts both checks.
 On such a workspace `--user` applies that config best effort to your user settings — the
 enabled agents' model choices, MCP servers and skills. Machine-wide-only keys, such as admin native settings, are skipped with a
 warning; an administrator installs them with `ug configure --global`. Later launches use whatever
