@@ -33,6 +33,22 @@ _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
 _DEFAULT_CONTEXT_WINDOW = 32768
 
+_KNOWN_MODEL_SERVICE_MODELS = {
+    f"ai_devtools_prod.default.{model}": model
+    for model in (
+        "gpt-6-1-sol",
+        "gpt-6-2-astra",
+        "gpt-6-3-astra",
+        "gpt-6-1-terra",
+        "gpt-6-astra",
+        "gpt-6-luna",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "kimi-k3",
+        "grok-4-7",
+    )
+}
+
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
 # a million-token context, or the same reasoning efforts. The reasoning efforts
@@ -307,8 +323,14 @@ def _model_service_model_ids(
     get_token: Callable[[], str] | None,
 ) -> dict[str, list[str]]:
     services = list(dict.fromkeys(custom_model_services(names)))
+    model_ids = {
+        name: [_KNOWN_MODEL_SERVICE_MODELS[name]]
+        for name in services
+        if name in _KNOWN_MODEL_SERVICE_MODELS
+    }
+    services = [name for name in services if name not in model_ids]
     if not services or not workspace or get_token is None:
-        return {}
+        return model_ids
     try:
         token = get_token()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
@@ -316,8 +338,7 @@ def _model_service_model_ids(
             "Could not authenticate to resolve Codex model-service metadata. "
             "Using generic compatibility metadata; check your workspace login."
         )
-        return {}
-    model_ids = {}
+        return model_ids
     deadline = monotonic() + _SERVICE_LOOKUP_SECONDS
     for name in services:
         remaining = deadline - monotonic()

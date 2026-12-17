@@ -1127,6 +1127,10 @@ Shared subprocess command resolution is covered by `../test_subprocess_cross_os.
 enforced by Ruff. These component checks do not establish native Windows coverage
 for every agent; the Windows journeys below validate their explicitly selected paths.
 
+`../test_codex_catalog.py` also checks that the ten known `ai_devtools_prod.default`
+aliases skip metadata authentication and service GETs while other services retain destination
+lookup. These component checks use fixture catalogs and HTTP responses, not live inference.
+
 Shared UTF-8 text defaults, decoding-error handling, explicit overrides, and unchanged
 binary output are covered in `../test_subprocess_cross_os.py`. Consumer regressions in
 `../test_databricks.py` and `../test_codex_catalog.py` force a cp1252 default at the
