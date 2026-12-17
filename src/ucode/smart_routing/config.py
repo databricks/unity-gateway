@@ -23,6 +23,7 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
+    TRUE_ENV_VALUES,
 )
 from ucode.constants import SMART_ROUTING_ENV_KEYS as SMART_ROUTING_ENV_KEYS
 
@@ -90,12 +91,13 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_
 
 # The original savings revision with the
 # router-policies-v1 policy layer attached to routes:select, so the server
-# honors a model the user requests in their latest message. The per-prompt
-# route, the attachment-context resolver and routed effort carry no preset key:
-# the revision the session selects decides them (see _CAPABILITY_REVISIONS).
+# honors a model the user requests in their latest message. Routed effort
+# follows the revision table (see _CAPABILITY_REVISIONS), which leaves this
+# revision out; the per-prompt route and the attachment-context resolver
+# still follow their preset keys.
 SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v1_blind_subagent_model"
-# Savings v2 adds per-prompt routing and routed effort to savings v1.
-# Attachment context still requires an explicitly selected revision.
+# Savings v2 turns on the routed-effort and prompt-route preset keys and
+# carries the matching capabilities; the attachment-context preset key stays off.
 SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v2_blind_subagent_model"
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
@@ -139,10 +141,12 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1"
 )
 # The one internal capability table: which selected revision enables each of the
-# three revision-scoped behaviors. A reader consults the session's
-# selected revision name (the launch's session record, the not-yet-consumed
-# selector, or the launch's scoped context) — never an environment key, a
-# session control or a user opt-in, so no _v0 name changes its behavior.
+# three revision-scoped behaviors. Only routed effort reads it; the per-prompt
+# route and the attachment-context resolver still follow their preset keys. A
+# reader consults the session's selected revision name (the launch's session
+# record, the not-yet-consumed selector, or the launch's scoped context). A
+# launch that selected no revision keeps the legacy effort fallback: the
+# effort flag applies only while the launch's routing is on.
 _CAPABILITY_REVISIONS: dict[str, frozenset[str]] = {
     # The routed-effort opt-in revisions keep exactly their shipped capabilities:
     # routed effort, and on ..._routed_effort_v1 the per-prompt route too.
@@ -174,6 +178,23 @@ _CAPABILITY_REVISIONS: dict[str, frozenset[str]] = {
 def revision_capabilities(version: str) -> frozenset[str]:
     """The behaviors a selected revision enables; empty for every other name."""
     return _CAPABILITY_REVISIONS.get(version, frozenset())
+
+
+def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
+    """Whether a routing select accepts an effort level.
+
+    A revision carrying the routed-effort capability decides. A launch that
+    selected no revision keeps the legacy answer: the effort flag, and only
+    while the launch's routing is already on.
+    """
+    if CAPABILITY_ROUTED_EFFORT in revision_capabilities(revision):
+        return True
+    if revision:
+        return False
+    return (
+        "1" in (env.get(ENABLE_SMART_ROUTING_ENV_VAR), env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR))
+        and env.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    )
 
 
 # A version token is at least two characters so a stray flag value ("0"/"1")
@@ -545,20 +566,6 @@ def selected_version(env: Mapping[str, str] | None = None) -> str:
     if env is not None or SMART_ROUTER_CONFIG_VERSION_ENV_VAR in source:
         return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     return _selected_version.get()
-
-
-@contextmanager
-def selected_version_scope(version: str) -> Iterator[None]:
-    """Pin the scoped selected version for a block, restoring the caller's on exit.
-
-    The public seam for tests and embedded callers that need a launch's scoped
-    selection without exporting a selector into the environment.
-    """
-    token = _selected_version.set(version)
-    try:
-        yield
-    finally:
-        _selected_version.reset(token)
 
 
 @contextmanager

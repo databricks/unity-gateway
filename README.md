@@ -1062,13 +1062,16 @@ Where a level applies:
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
-`--enable-smart-routing` or managed routing selects the default preset. With the revision
+version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
+launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
+`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
+or managed routing selects the default preset. With the revision
 selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
 `first_prompt_and_subagent_orch_v0_routed_effort_v0` and
 `subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
-otherwise preserving their respective base versions. Every preset without
-`routed_effort` in its name turns effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+otherwise preserving their respective base versions. Routed effort follows the
+table's Routed effort column; a preset with the column Off turns effort off,
+overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
 The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
 `..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
