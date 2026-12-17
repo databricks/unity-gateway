@@ -3034,10 +3034,13 @@ def test_interposer_audits_native_spawn_without_delaying_tui(monkeypatch, tmp_pa
         }
     )
 
+    started_activity = json.dumps({**json.loads(activity), "method": "item/started"})
+
     async def exercise():
         finished = asyncio.Event()
 
         async def engine(ws):
+            await ws.send(started_activity)
             await ws.send(activity)
             async for frame in ws:
                 await ws.send(frame)
@@ -3061,6 +3064,7 @@ def test_interposer_audits_native_spawn_without_delaying_tui(monkeypatch, tmp_pa
                 port = server.sockets[0].getsockname()[1]
                 try:
                     async with connect(f"ws://127.0.0.1:{port}") as client:
+                        assert await asyncio.wait_for(client.recv(), 5) == started_activity
                         assert await asyncio.wait_for(client.recv(), 5) == activity
                         if controls_state == "enabled":
                             assert await asyncio.to_thread(writing.wait, 5)

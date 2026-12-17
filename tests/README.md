@@ -1016,8 +1016,9 @@ unknown; failed and abandoned spawns do not claim a later child's result.
 Generated-hook and concurrent-process checks preserve private task data and one
 verification notice per decision.
 `test_codex_smart_routing_v2.py` also drives native activity through the websocket
-interposer. It checks call-ID correlation, forwarding during audit I/O, shutdown
-draining, and disabled or unreadable controls. These are component checks.
+interposer. It checks one audit row per native activity, call-ID correlation,
+forwarding during audit I/O, shutdown draining, and disabled or unreadable controls.
+These are component checks.
 `test_integration_evidence.py` covers Claude routing evidence after a failed or
 interrupted attempt. Every observed result or failure for a selected call needs
 a matching decision, and at least one successful result must identify a child.

@@ -159,7 +159,9 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
 
 
 def _module_hook_argv(module: str, event: str) -> list[str]:
-    """Run directly to avoid per-call CLI import overhead. ``-P`` keeps a ``ucode``
+    """Build hook arguments that run ``module`` directly.
+
+    Avoid per-call CLI import overhead. ``-P`` keeps a ``ucode``
     package in the project's working directory from shadowing the installed one.
     """
     return [

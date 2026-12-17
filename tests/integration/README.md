@@ -544,8 +544,8 @@ the original model selector, agent type and tool-call ID in local routing record
 including null omitted selectors. They do not verify inherited model resolution,
 actual execution or a remote metrics export.
 The [component coverage notes](../README.md) describe audit correlation, native
-Codex activity forwarding, failure recovery and missing-identity limits. Those
-checks do not run live agents.
+Codex activity forwarding and deduplication, failure recovery and missing-identity
+limits. Those checks do not run live agents.
 Native journeys still require completed child tasks.
 Native spawn results provide call and child IDs independently of model selection;
 any reported child-model mismatch fails the check. A client that omits both a

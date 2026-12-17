@@ -941,10 +941,8 @@ async def _handle_tui(
                 message = parse(frame)
                 if controller is not None and message is not None:
                     params = message.get("params")
-                    if message.get("method") in (ITEM_STARTED, ITEM_COMPLETED) and isinstance(
-                        params, dict
-                    ):
-                        # Capture native identity before any display-model rewriting.
+                    if message.get("method") == ITEM_COMPLETED and isinstance(params, dict):
+                        # item/started repeats this activity; record the completed native copy.
                         if (started := native_subagent_start(params)) is not None:
                             task = asyncio.create_task(record_native_start(started))
                             audit_tasks.add(task)
