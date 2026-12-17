@@ -1013,11 +1013,11 @@ class TestInstallToolBinary:
         assert "skip-installs skips installing OpenCode" in capsys.readouterr().out
 
     @staticmethod
-    def _skip_installs_installed_agent(monkeypatch, *, too_new=None, minimum_error=None):
-        """An installed agent under --skip-installs, with the version checkers stubbed."""
+    def _skip_installs_installed_agent(monkeypatch, *, minimum_error=None):
+        """An installed agent under --skip-installs, with the minimum-version gate stubbed and
+        every modification path refused. The too-new gate runs its agent's real checker."""
         commands = []
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
-        monkeypatch.setattr("ucode.agents._too_new_installed_version", lambda _: too_new)
         monkeypatch.setattr("ucode.agents._minimum_version_error", lambda _: minimum_error)
         monkeypatch.setattr(
             "ucode.agents.subprocess.run",
@@ -1061,14 +1061,23 @@ class TestInstallToolBinary:
             "--skip-installs leaves Claude Code unchanged; an administrator must update it" in out
         )
 
+    @staticmethod
+    def _too_new_gemini(monkeypatch, version):
+        """Gemini installed above its safe ceiling (0.45.0), read by the real checker."""
+        from ucode.agents import gemini
+
+        monkeypatch.setattr(gemini, "agent_version", lambda _binary, **_k: version)
+
     def test_skip_installs_warns_for_a_too_new_agent_without_downgrading(self, monkeypatch, capsys):
-        self._skip_installs_installed_agent(monkeypatch, too_new="2.1.400")
+        self._too_new_gemini(monkeypatch, "0.46.0")
+        commands = self._skip_installs_installed_agent(monkeypatch)
 
-        assert install_tool_binary("claude") is True
+        assert install_tool_binary("gemini") is True
 
+        assert commands == []
         out = " ".join(capsys.readouterr().out.split())
         assert (
-            "Claude Code 2.1.400 is newer than the latest version known to work with the "
+            "Gemini CLI 0.46.0 is newer than the latest version known to work with the "
             "Databricks Unity Gateway" in out
         )
         assert "--skip-installs leaves it unchanged; an administrator must update it" in out
@@ -1076,16 +1085,18 @@ class TestInstallToolBinary:
     def test_skip_installs_warns_for_a_too_new_agent_without_npm(self, monkeypatch, capsys):
         # The too-new warning reads the installed version alone: a machine above its agent's
         # ceiling warns even when npm is absent, and no npm lookup runs.
-        from ucode.agents import gemini
-
-        monkeypatch.setattr(agents_mod.shutil, "which", lambda binary: f"/usr/bin/{binary}")
-        monkeypatch.setattr(gemini, "agent_version", lambda _binary, **_k: "0.46.0")
+        self._too_new_gemini(monkeypatch, "0.46.0")
+        self._skip_installs_installed_agent(monkeypatch)
+        monkeypatch.setattr(
+            agents_mod.shutil,
+            "which",
+            lambda binary: None if binary == "npm" else f"/usr/bin/{binary}",
+        )
         monkeypatch.setattr(
             agents_mod.subprocess_cross_os,
             "run",
             lambda args, **_k: (_ for _ in ()).throw(AssertionError("should not run a subprocess")),
         )
-        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
 
         assert install_tool_binary("gemini") is True
 

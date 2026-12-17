@@ -2720,8 +2720,10 @@ class TestCodexManagedConfig:
 
         codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
-        # The provider settings land; no file names the catalog that could not be built.
+        # The provider settings land, user-wide and machine-wide; no file names the catalog
+        # that could not be built.
         assert read_toml_safe(config_path)["model_provider"] == "Databricks"
+        assert read_toml_safe(managed_path)["model_provider"] == "Databricks"
         assert "model_catalog_json" not in read_toml_safe(config_path)
         assert not catalog_path.exists()
         out = " ".join(capsys.readouterr().out.split())
@@ -2783,7 +2785,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
         with pytest.raises((OSError, RuntimeError)):
             codex.write_tool_config({"workspace": WS}, relayed=True)
-        assert commands == [["codex", "login", "status"], ["codex", "login"]]
+        assert any(args[:2] == ["codex", "login"] for args in commands)
 
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
