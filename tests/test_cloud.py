@@ -1267,6 +1267,36 @@ def test_agent_arguments_without_an_agent_name_get_a_clear_error(fake, monkeypat
     assert fake.created_names == [] and fake.session_argv is None
 
 
+@pytest.mark.parametrize("environment", [True, False])
+@pytest.mark.parametrize("args", [(), ("--image-uri", "main.eng.events:v1", "codex")])
+def test_temporary_home_for_interactive_launch(fake, monkeypatch, environment, args):
+    interactive(monkeypatch)
+    if environment:
+        monkeypatch.setenv("UG_CLOUD_EPHEMERAL", "1")
+    else:
+        args = ("--ephemeral", *args)
+    result = invoke("--profile", "test", *args)
+    assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [False] and not fake.deleted
+    assert "billed until you delete" not in plain(result.stderr)
+
+
+@pytest.mark.parametrize("args", [("--id", "existing", "codex"), ("resume", "codex")])
+def test_ephemeral_cannot_change_existing_storage(fake, monkeypatch, args):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--ephemeral", *args)
+    assert result.exit_code == 2 and "original storage settings" in plain(result.output)
+    assert not fake.created_names and fake.session_argv is None
+
+
+def test_ephemeral_default_does_not_block_reuse(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setenv("UG_CLOUD_EPHEMERAL", "1")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    assert not fake.created_names and not fake.deleted
+
+
 def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
     interactive(monkeypatch)
     _managed_default(monkeypatch, "codex")

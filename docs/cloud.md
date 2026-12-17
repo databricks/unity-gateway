@@ -70,6 +70,11 @@ processes, so check the last saved result before continuing an interrupted task.
 even while it is stopped. Save anything you want to keep elsewhere before running
 `ug cloud delete ID`. Existing Sandboxes keep their original storage settings.
 
+To use temporary storage, run `ug cloud --ephemeral` or `ug cloud --ephemeral codex`.
+Set `UG_CLOUD_EPHEMERAL=1` to make this your default, including for custom images.
+These interactive Sandboxes stay available after you disconnect, but their files and
+conversations are lost when the Sandbox stops.
+
 Startup shows brief progress and the Sandbox ID. Routine remote ug setup messages are hidden.
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.

@@ -123,6 +123,7 @@ class Target:
     ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
     # Unity Catalog artifact a new Sandbox starts from; None means the service's default image.
     image_uri: str | None = None
+    ephemeral: bool = False
 
     @property
     def key(self) -> str:
@@ -172,6 +173,7 @@ def target(
     resume: bool = False,
     ug_version: str | None = None,
     image_uri: str | None = None,
+    ephemeral: bool = False,
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
@@ -243,7 +245,7 @@ def target(
         )
     except cloud_version.VersionSpecError as exc:
         raise RuntimeError(str(exc)) from None
-    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri)
+    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri, ephemeral)
 
 
 def apply_environment(t: Target) -> None:
@@ -530,6 +532,15 @@ def options(
             "git:<branch, tag or commit>."
         ),
     ),
+    ephemeral: bool = typer.Option(
+        False,
+        "--ephemeral",
+        envvar="UG_CLOUD_EPHEMERAL",
+        help=(
+            "Use temporary home storage for new interactive Sandboxes. Otherwise storage "
+            "persists across stops and is billed until deletion. One-off tasks are always temporary."
+        ),
+    ),
     image_uri: str | None = typer.Option(
         None,
         "--image-uri",
@@ -551,6 +562,14 @@ def options(
         except cloud_version.VersionSpecError as exc:
             raise typer.BadParameter(str(exc), param_hint="--ug-version") from None
     image_uri = _selected_image(ctx, image_uri, sandbox) if launches else None
+    if (
+        ephemeral
+        and (sandbox or ctx.invoked_subcommand == "resume")
+        and ctx.get_parameter_source("ephemeral") is _click.core.ParameterSource.COMMANDLINE
+    ):
+        raise typer.BadParameter(
+            "Existing Sandboxes keep their original storage settings.", param_hint="--ephemeral"
+        )
     # Resolve only when executing, so all help paths work offline. The resume command sets the
     # fifth slot itself.
     ctx.obj = (
@@ -561,6 +580,7 @@ def options(
         False,
         ug_version if launches else cloud_version.AUTO_SPEC,
         image_uri,
+        ephemeral,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
@@ -1835,10 +1855,17 @@ def _run(
         destination = f"Sandbox {sid}" if sid else "a new Sandbox"
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
         if not sid:
+            persistent = not headless and not t.ephemeral
+            if persistent:
+                typer.echo(
+                    "Home storage persists across stops and is billed until you delete the Sandbox. "
+                    "Use ug cloud --ephemeral for temporary storage.",
+                    err=True,
+                )
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
                 with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
-                    data = json.loads(create_sandbox(t, created_name, persistent=not headless))
+                    data = json.loads(create_sandbox(t, created_name, persistent=persistent))
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
                 owned = _reconcile_created(t, created_name)
@@ -1860,11 +1887,6 @@ def _run(
             typer.echo(
                 f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
             )
-            if not headless:
-                typer.echo(
-                    "Home storage persists across stops and is billed until you delete the Sandbox.",
-                    err=True,
-                )
         with timer.phase("ssh-endpoint"):
             endpoint = ssh_endpoint(t, sid)
 
