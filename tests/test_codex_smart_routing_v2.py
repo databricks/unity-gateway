@@ -3425,6 +3425,14 @@ def test_pinned_launch_on_a_hold_revision_waits_for_the_rates_its_hook_routes_wi
     assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-m", "x"], None) == (False, False)
 
 
+@pytest.mark.parametrize("args", [["-pteam"], ["-p=team"], ["-p", "team"]])
+def test_short_codex_profile_spellings_pin_both_gates(monkeypatch, args):
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
+    assert v2._launch_prompt_route(v2.AGENT_CODEX, args, None) == (False, False)
+
+
 def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, monkeypatch):
     """launch_codex feeds its own tool_args into the launch gates.
 

@@ -792,13 +792,8 @@ def _launch_prompt_route(
         app_server = is_codex_app_server_launch(tool_args)
         # An initial prompt, `resume` and `fork` still open the TUI.
         headless = codex_command(tool_args) in {"exec", "e", "review"}
-        # An app-server serves many client threads, each choosing its own
-        # model, so a leading `-c model=...`, a `--model` and a `-p/--profile`
-        # all name only its default root or the machine's own config: none of
-        # them pins, and the threads keep the per-prompt route. A TUI launch's
-        # model flag, config override or profile does pin: the prompt route
-        # would replace a model the caller chose, and profile resolution needs
-        # the full machine config, which the launch shape here does not carry.
+        # App-server threads own their models, so server defaults and profiles
+        # do not pin; a TUI launch's model flag, override or profile does.
         profile_pinned = not app_server and _codex_model_pinned_by_args(tool_args)
         model_arg = not app_server and has_explicit_model_arg(tool_args)
     pinned = bool(headless or launch_model or profile_pinned or model_arg)
@@ -835,7 +830,7 @@ def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
     for arg in tool_args:
         if arg == "--":
             return False
-        if arg in {"-p", "--profile"} or arg.startswith("--profile="):
+        if arg in {"-p", "--profile"} or arg.startswith(("--profile=", "-p")):
             return True
     return False
 
