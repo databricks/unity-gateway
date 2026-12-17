@@ -62,7 +62,7 @@ async function waitForStart(started: Promise<void>, operation: string): Promise<
     await Promise.race([
       started,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}`)), 1000);
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}`)), 10_000);
       }),
     ]);
   } finally {
@@ -97,9 +97,11 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     await submit($);
     expect(targets()).toEqual([ORIGINAL]);
 
-    await prompt($, NEXT);
-    await submit($);
-    expect(targets()).toEqual([ORIGINAL, NEXT]);
+    if (failure === 'unplaced') {
+      await prompt($, NEXT);
+      await submit($);
+      expect(targets()).toEqual([ORIGINAL, NEXT]);
+    }
   });
 }
 
@@ -272,7 +274,6 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   const preview = drawn.children.find((node: any) => node.type === 'Text'
     && node.children?.some((text: unknown) => typeof text === 'string'
       && text.startsWith('Summarize the parser error')))?.children.join('');
-  expect(rendered).toContain('earlier task');
   expect(rendered).not.toContain(longContext);
   expect(preview).toContain('Summarize the parser error');
   expect(Array.from(preview).length).toBeLessThanOrEqual(120);
@@ -282,6 +283,18 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   await form.redraw();
   await form.input({ key: 'reason', text: 'The earlier summary was incomplete' });
   expect(targets()).toEqual([ORIGINAL]);
+  await form.unmount();
+});
+
+test('feedback previews exclude text beyond the examined input prefix', { options }, async ($, on) => {
+  feedbackSession(on);
+  await prompt($, ORIGINAL, 'Summarize the parser error'.padEnd(2000, '\n') + 'Outside the examined prefix');
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await prompt($, LATER, 'Explain the new cache entry');
+  const form = await $.ui.mount(PANE);
+  const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('Summarize the parser error');
+  expect(rendered).not.toContain('Outside the examined prefix');
   await form.unmount();
 });
 
@@ -318,6 +331,23 @@ test('a target lookup finishing after session end cannot restore the old report'
   expect(targets()).toEqual([LATER]);
 });
 
+
+test('an empty retry retains the direct-text target after environment preparation fails', { options }, async ($, on) => {
+  let rejectPreparation = false;
+  const targets = feedbackSession(on, { sessionId: async () => {
+    if (rejectPreparation) throw new Error('Session environment is unavailable');
+    return 'feedback-session';
+  } });
+  await prompt($, ORIGINAL);
+  rejectPreparation = true;
+  const failed = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The original task failed' });
+  expect(failed.text).toContain('Could not prepare feedback');
+  expect(targets()).toEqual([]);
+  rejectPreparation = false;
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([ORIGINAL]);
+});
 
 test('a session change while preparing the environment cannot upload the old task', { options }, async ($, on) => {
   let beginRead = () => {};

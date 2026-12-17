@@ -2118,6 +2118,9 @@ restored for a later off. Failed results and rejected control-process promises c
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
 `native_claude/mod_tests/feedback-target.test.ts` checks that unavailable forms and
 form-opening exceptions retain the original task across a retry and a later prompt.
+Both failures retain their retry checks; the next-report check runs once after
+successful submission. A direct-text environment preparation failure also retains
+the original task for an empty retry after a later prompt.
 It also checks restored-history and empty-session retries, the empty-session log
 notice, new text after a failed form with an explicit or selected category, new
 reports after submission, Cancel
@@ -2134,6 +2137,8 @@ adapter to exercise those host boundaries directly.
 A retained form identifies the earlier task with a readable prompt preview capped
 at 120 Unicode code points, including large prompts containing newline, NUL and
 zero-width space, with an astral character at the cutoff to detect a split surrogate.
+A separate preview case excludes text after the first 2,000 UTF-16 code units,
+even when whitespace normalization leaves room below the output limit.
 A form kept open
 across a new prompt updates this preview before any further input. Submitting
 text-only Other feedback releases that pending report before a later smart-routing report.
@@ -2158,6 +2163,9 @@ The adapter simulates the plugin origin on internal closes and dispatches the
 registered close handlers; this does not establish native host dispatch behavior.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
+It preserves each test's relative path and copies shared modules to `tests/support`.
+Import support relative to the test file: `./support/` from a top-level test and
+`../support/` from a test nested one directory deeper.
 Under quiet/narrow output, off must update persisted and live routing without
 changing the parent session's feedback settings.
 

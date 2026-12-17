@@ -408,7 +408,8 @@ after routing is turned off so users can report on an earlier routed task. It as
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
 feedback reports the latest task in the current session. If the form cannot open,
-retrying without new text keeps the same task. A form also keeps its task when
+or a direct-text submission cannot prepare its environment, retrying without new
+text keeps the same task. A form also keeps its task when
 later work starts, and shows an earlier-task notice and prompt preview.
 
 Cancel and reopen, or enter new feedback text, to report the latest task.
