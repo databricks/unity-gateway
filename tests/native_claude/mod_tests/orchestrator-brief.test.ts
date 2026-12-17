@@ -1816,6 +1816,99 @@ test('every owner call of a retry batch is forwarded with the retry, explorers i
   expect(calls.map((c) => c.tool_use_id).slice(-3)).toEqual(['scout', 'retry-c', 'retry-d']);
 });
 
+test('sequential tool.call siblings are both refused, and the retry starts at the next step', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = 'Request: fix the parser\n\ninspect the parser';
+  const retryFlags: Record<string, boolean> = {};
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags[request.tool_use_id] = request._brief_retry === true;
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['seq-a', originalInput]]),
+    spawnStep([['seq-retry', { ...originalInput, prompt: paraphrase }]]),
+    spawnStep([['next-turn', originalInput]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  // The host dispatches the two siblings of one step one after another at tool.call.
+  await $.prompt.submit({ text: 'fix the parser' });
+  await registeredStepChunks($, 'seq', 0);
+  const first = await $.tool.call({ tool: 'Agent', tool_use_id: 'seq-a', ...originalInput });
+  const second = await $.tool.call({ tool: 'Agent', tool_use_id: 'seq-b', ...originalInput });
+  expect([first.deny, second.deny]).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  expect(calls).toEqual([]);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'seq', 1));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput })).deny).toBeUndefined();
+  expect(retryFlags['seq-retry']).toBe(true);
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'seq-retry', prompt: paraphrase });
+  // The next turn starts fresh: its first brief-less spawn is composed and refused.
+  await $.turn.complete({ answer: '', isAborted: false });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  expect(retryFlags['next-turn']).toBe(false);
+});
+
+test('a spawn naming a worker role and an explorer role is an owner and gets the retry', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const retryFlags: Record<string, boolean> = {};
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags[request.tool_use_id] = request._brief_retry === true;
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const mixed = { prompt: 'Request: fix the parser\n\ninspect', description: 'Mixed', subagent_type: 'worker', agent_type: 'explore' };
+  const steps = [
+    spawnStep([['mixed-refused', originalInput]]),
+    spawnStep([['mixed-retry', mixed]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[refusedId, refusedInput]] = releasedSpawns(await registeredStepChunks($, 'mixed', 0));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: refusedId, ...refusedInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'mixed', 1));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput })).deny).toBeUndefined();
+  expect(retryFlags['mixed-retry']).toBe(true);
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'mixed-retry' });
+});
+
 test('a hidden main TUI never forwards a composed brief bare', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
 }, async ($, on) => {

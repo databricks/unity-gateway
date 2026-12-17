@@ -1716,15 +1716,17 @@ def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
     )
 
 
-def test_unreadable_controls_leave_the_gate_on_the_process_environment(monkeypatch):
-    """With unreadable controls the gate's environment is the one a non-strict read returns."""
+def test_unreadable_controls_close_the_route_gate(monkeypatch):
+    """Unreadable controls close the route gate, as they close the orchestrator: no route runs."""
     _prompt_route_revision_on(monkeypatch)
     session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
     Path(os.environ[session_env.SESSION_ENV_VAR]).write_text("{not json", encoding="utf-8")
-    from ucode.smart_routing.config import resolve_environment
-
-    assert session_env.effective_environment(agent=AGENT_CLAUDE) == resolve_environment(
-        agent=AGENT_CLAUDE
+    payload = {**_prompt_event(), "permission_mode": "auto"}
+    assert (
+        orchestrator.routed_prompt_output(
+            payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+        )
+        is None
     )
 
 
@@ -1795,6 +1797,19 @@ def test_failed_promise_write_gives_the_full_brief(monkeypatch):
     additional = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE] in additional
     assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+
+
+def test_mod_explorer_roles_match_the_python_hook():
+    """The Claude mod's explorer roles stay equal to the hook's, so retries never diverge."""
+    import re
+
+    mod = (
+        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    found = re.search(r"EXPLORER_SPAWN_ROLES: readonly string\[\] = \[([^\]]*)\]", mod)
+    assert found, "the mod declares EXPLORER_SPAWN_ROLES"
+    roles = tuple(re.findall(r"'([^']+)'", found.group(1)))
+    assert roles == orchestrator.EXPLORER_SPAWN_ROLES
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

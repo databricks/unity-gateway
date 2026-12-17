@@ -109,16 +109,16 @@ A re-spawn counts as carrying the request only when the request is written as it
 consecutive lines, after normalizing line endings, inner spacing and blank lines. Codex keeps its
 exact-prefix check.
 
-After a refusal, every later owner spawn of the same turn sends `_brief_retry`. The hook then
-composes nothing, the router routes the exact text the child receives, and the mod forwards it as
-written, so none of them is refused again. The state ends with the turn, and the next turn
-starts fresh.
+From the step after a refusal, every later owner spawn of the same turn sends `_brief_retry`.
+The hook then composes nothing, the router routes the exact text the child receives, and the mod
+forwards it as written, so none of them is refused again. The state ends with the turn, and the
+next turn starts fresh.
 
 The rewrite voids the server-side verdict, so the local fallback check re-approves the
 rewritten call; that is one extra local auto-mode check per routed launch. When the fallback
-check is off — any of those variables
-set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
-`DO_NOT_TRACK` — or `CLAUDE_CODE_AUTO_MODE_SERVER=1` keeps the server's verdict, the stream
+check is off (Claude's own read: any non-empty `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or
+`DISABLE_TELEMETRY`, `DO_NOT_TRACK` set to 1/true/yes/on, or `CLAUDE_CODE_AUTO_MODE_SERVER=1`
+keeps the server's verdict), the stream
 passes through untouched and routing happens at `tool.call` instead, never changing an input
 auto mode has reviewed. The selected model is applied at `agent.spawn` on both paths, and
 parallel calls route as the host dispatches them. The spawn sets the task's description to

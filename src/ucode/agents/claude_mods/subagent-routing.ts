@@ -501,14 +501,25 @@ function refuseUnattachedBrief(id: string, owner: string): string {
 }
 // Owners refused for a held brief this turn. Every later owner route call of the turn sends
 // _brief_retry, so the hook composes nothing and the router routes the exact text the child
-// receives: no composed brief is ever refused again, so no loop can form. Marked only after a
-// batch has routed, so the refusing batch's parallel siblings are still refused. Cleared at turn end.
+// receives: no composed brief is ever refused again, so no loop can form. An owner refused in a
+// step joins this set at its next turn.step, so the refusing step's parallel siblings are still
+// refused. Cleared at turn end.
 const briefRetry = new Set<string>()
+const pendingRetry = new Set<string>()
+export function promoteBriefRetry(agentId: string | undefined): void {
+  const owner = agentId ?? ''
+  if (pendingRetry.delete(owner)) briefRetry.add(owner)
+}
+// Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
+// equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
+export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
 // Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
-const EXPLORER_ROLES: readonly string[] = ['explorer', 'explore']
 function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
-  const explorer = [input.subagent_type, input.agent_type].some(role => typeof role === 'string'
-    && EXPLORER_ROLES.includes(role.split(':').pop()!.trim().toLowerCase()))
+  const roles = ['subagent_type', 'agent_type'].flatMap(field => {
+    const value = input[field]
+    return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
+  })
+  const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
   return !explorer && input.subagent_type !== 'fork' && !input.resume
 }
 // The reply each batch is drawn above.
@@ -528,6 +539,7 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
   briefRetry.delete(owner)
+  pendingRetry.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -742,7 +754,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
     }))
-    for (const owner of refusedOwners) briefRetry.add(owner)
+    for (const owner of refusedOwners) pendingRetry.add(owner)
     const written = new Set<number>()
     for (const chunk of held) {
       const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined
@@ -791,6 +803,7 @@ export const registerSubagentRouting = (
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   briefRetry.clear()
+  pendingRetry.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
@@ -804,7 +817,7 @@ export const registerSubagentRouting = (
     const unattached = tool_use_id && record?.prompt && refusal === undefined
       ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '')
       : undefined
-    if (unattached !== undefined) briefRetry.add(e.agentId ?? '')
+    if (unattached !== undefined) pendingRetry.add(e.agentId ?? '')
     const denied = refusal ?? unattached ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) {
       discardBrief(record)

@@ -1734,9 +1734,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         environment = effective_environment(agent=agent, strict=True)
         brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # On a failed read the non-strict read returns exactly resolve_environment: the process
-        # environment without controls. The gate keeps that value and the brief attaches nothing.
-        environment = resolve_environment(agent=agent)
+        # Unreadable controls close the gate, as _orchestrating does, and attach nothing.
+        environment = {}
         brief_environment = None
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
@@ -2359,9 +2358,13 @@ def spawn_roles(payload: dict) -> list[str]:
     return _script_spawn_roles(text)
 
 
+# The explorer roles; the Claude mod mirrors them in EXPLORER_SPAWN_ROLES, which a test pins equal.
+EXPLORER_SPAWN_ROLES = ("explorer", "explore")
+
+
 def _is_explorer_spawn(payload: dict) -> bool:
     roles = spawn_roles(payload)
-    return bool(roles) and all(role in ("explorer", "explore") for role in roles)
+    return bool(roles) and all(role in EXPLORER_SPAWN_ROLES for role in roles)
 
 
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
