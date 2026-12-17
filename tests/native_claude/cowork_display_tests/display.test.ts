@@ -90,7 +90,7 @@ test('usage prices recorded parent and routed child usage through the local read
   const usageOf = (turn: any) => turn.agentId
     ? {input_tokens: 50, output_tokens: 5} : {input_tokens: 100, output_tokens: 10};
   on('turn.step', async function* (_c, e) {
-    return {turnId: e.turnId, index: e.index, usage: bare ? null : usageOf(e)};
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: bare ? null : usageOf(e)};
   });
   for (const event of [
     {turnId: 'parent', index: 0, model: 'system.ai.claude-sonnet-5-5', messageCount: 1},
