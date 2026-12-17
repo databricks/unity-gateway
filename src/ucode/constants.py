@@ -9,10 +9,13 @@ TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 LOCALHOST = "localhost"
 LOOPBACK_HOST = "127.0.0.1"
+CLAUDE_RELAY_FIXED_PORT = 24863
+CLAUDE_RELAY_PATH = "/claude-subscription-relay"
 
 AGENT_CLAUDE = "claude"
 AGENT_CODEX = "codex"
 AGENT_COPILOT = "copilot"
+AGENT_GENIE = "genie"
 AGENT_VSCODE = "vscode"
 COWORK_HARNESS = "cowork"
 # The Gateway reports Claude route options under this harness name.

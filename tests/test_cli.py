@@ -11675,7 +11675,7 @@ class TestDeniedMachineWorkspaceSwitch:
             "fetch_managed_coding_agent_configs",
             lambda *_a, **_kw: ([{"spec_version": mc_mod.MAX_SPEC_VERSION + 1}], None),
         )
-        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a: "tok")
+        monkeypatch.setattr(pub_mod, "sign_in", lambda *_a, **_kw: "tok")
         monkeypatch.setattr(
             pub_mod,
             "fetch_published",

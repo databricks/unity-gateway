@@ -124,7 +124,7 @@ class TestBuildMcpProxyArgv:
 
 
 class TestConfigOnlyMcpClients:
-    @pytest.mark.parametrize("client", ["claude", "codex", "gemini"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "gemini", "genie"])
     def test_detects_existing_config_without_cli(self, tmp_path, monkeypatch, client):
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
         if client == "claude":
@@ -133,10 +133,13 @@ class TestConfigOnlyMcpClients:
         elif client == "gemini":
             path = tmp_path / "settings.json"
             monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
+        elif client == "genie":
+            path = tmp_path / "genie-config.toml"
+            monkeypatch.setattr(mcp.genie, "config_path", lambda: path)
         else:
             path = tmp_path / "config.toml"
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
-        path.write_text("{}" if client != "codex" else "")
+        path.write_text("{}" if client in ("claude", "gemini") else "")
 
         assert client in mcp.available_mcp_clients()
         assert client in mcp.configured_mcp_clients(
@@ -206,6 +209,16 @@ class TestConfigOnlyMcpClients:
                 mcp.remove_client_mcp_server(client, "github")
 
         assert path.read_text() == invalid
+
+    def test_config_only_genie_reports_its_own_servers(self, tmp_path, monkeypatch):
+        # Genie's config is TOML like Codex's, so without its CLI the status must read Genie's
+        # own file — not fall through to Codex's.
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        config = tmp_path / "genie-config.toml"
+        monkeypatch.setattr(mcp.genie, "config_path", lambda: config)
+        config.write_text('[mcp_servers.genie-own]\ncommand = "x"\n')
+
+        assert mcp.query_live_mcp_status("genie") == {"genie-own": mcp.LIVE_UNKNOWN}
 
     def test_saved_client_without_cli_or_config_needs_explicit_selection(self, monkeypatch):
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: [])

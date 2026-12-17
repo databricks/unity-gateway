@@ -36,7 +36,12 @@ from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
-from ucode.databricks import get_databricks_token, get_model_provider_service
+from ucode.databricks import (
+    fetch_databricks_token_without_reauth,
+    get_databricks_token,
+    get_model_provider_service,
+    service_usable_for_tool,
+)
 from ucode.managed_config import (
     ManagedConfigTargetError,
     _is_feature_disabled,
@@ -182,7 +187,11 @@ def claude_family_pins(manifest: dict) -> dict[str, str]:
 
 
 def claude_ug_values(
-    manifest: dict, workspace: str, mcp_entries: dict[str, dict] | None = None
+    manifest: dict,
+    workspace: str,
+    mcp_entries: dict[str, dict] | None = None,
+    *,
+    relayed: bool = False,
 ) -> dict:
     """Everything UG writes into Claude's managed file: gateway and feature requirements.
 
@@ -200,6 +209,8 @@ def claude_ug_values(
         profile=None,
         provider=provider,
         provider_models=pins if provider else None,
+        relayed=relayed,
+        relayed_base_url=claude_agent.CLAUDE_RELAY_BASE_URL if relayed else None,
         parent_schema=location,
         static_models=managed_static_models(manifest, "claude"),
         otel_tracing=managed_otel_tracing_enabled(manifest, "claude"),
@@ -230,11 +241,13 @@ def build_claude(
     workspace: str,
     mcp_entries: dict[str, dict] | None = None,
     mcp_names: set[str] | None = None,
+    *,
+    relayed: bool = False,
 ) -> ownership.Composed:
     """``mcp_names`` are the MCP servers ug registers for Claude anywhere, which an admin's
     ``allowedMcpServers`` must admit."""
     native = claude_native_settings(_agent_entry(manifest, "claude"))
-    ug_values = claude_ug_values(manifest, workspace, mcp_entries)
+    ug_values = claude_ug_values(manifest, workspace, mcp_entries, relayed=relayed)
     allowlist = (native or {}).get(claude_agent.CLAUDE_ALLOWED_MCP_SERVERS_KEY)
     if isinstance(allowlist, list):
         # Claude Code blocks a server missing from the allowlist, and admins can't be expected to
@@ -815,6 +828,7 @@ def plan_agents(
     *,
     claude_mcp_names: set[str] | None = None,
     get_token: Callable[[], str] | None = None,
+    relayed_claude: bool = False,
 ) -> list[AgentPlan]:
     previously_written = set(((previous_state or {}).get("agents") or {}).keys())
     enabled = manifest.get("enabled_agents") or {}
@@ -836,7 +850,11 @@ def plan_agents(
                     EXIT_USAGE, "This platform has no machine-wide Claude Code settings file."
                 )
             composed = build_claude(
-                manifest, workspace, mcp_entries.get("claude"), claude_mcp_names
+                manifest,
+                workspace,
+                mcp_entries.get("claude"),
+                claude_mcp_names,
+                relayed=relayed_claude,
             )
             path = agent_paths("claude")[0]
             # The recipe mod's files, installed before the settings that name them: the managed
@@ -1033,11 +1051,20 @@ class SignInUnavailable(ManagedRunError):
     """No credential for the workspace yet; ``ug configure --global`` may sign in and merge."""
 
 
-def sign_in(host: str, profile: str | None) -> str:
-    """A token for ``host`` without signing anyone in. Raises :class:`SignInUnavailable`."""
+def sign_in(host: str, profile: str | None, *, require_existing: bool = False) -> str:
+    """Fetch a token for ``host``, optionally requiring an existing login."""
     try:
-        return get_databricks_token(host, profile)
+        get_token = (
+            fetch_databricks_token_without_reauth if require_existing else get_databricks_token
+        )
+        return get_token(host, profile)
     except (RuntimeError, OSError) as exc:
+        if require_existing:
+            raise SignInUnavailable(
+                EXIT_FETCH,
+                f"A cached Databricks credential for {host} is required for this dry run. "
+                "Sign in before previewing this configuration.",
+            ) from exc
         raise SignInUnavailable(EXIT_FETCH, f"Could not authenticate to {host}: {exc}") from exc
 
 
@@ -1225,8 +1252,14 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
-    if token is not None:
-        _reject_relayed_services(manifest, [a for a in agents if a in enabled], host, token)
+    provider_agents = [
+        agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
+    ]
+    if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
+        token = sign_in(host, profile, require_existing=dry_run)
+    relayed_claude = token is not None and _uses_claude_subscription_relay(
+        manifest, provider_agents, host, token
+    )
     mcp_entries: dict[str, dict[str, dict]] = {"claude": {}, "codex": {}}
     claude_mcp_names: set[str] = set()
     if any(agent in enabled for agent in agents):
@@ -1239,7 +1272,9 @@ def run(
 
     # The files hold concrete model ids: Claude Code and Codex take no wildcard in a model list.
     # The saved policy copy below keeps the raw sources, so per-user runs expand them as before.
-    get_token = functools.cache(lambda: token if token is not None else sign_in(host, profile))
+    get_token = functools.cache(
+        lambda: token if token is not None else sign_in(host, profile, require_existing=dry_run)
+    )
     for agent in agents:
         if agent in enabled:
             try:
@@ -1258,6 +1293,7 @@ def run(
             previous,
             claude_mcp_names=claude_mcp_names,
             get_token=(lambda: token) if token is not None else None,
+            relayed_claude=relayed_claude,
         )
     except ValueError as exc:
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
@@ -1315,22 +1351,38 @@ def run(
     print_report(plans, dry_run=False)
 
 
-def _reject_relayed_services(manifest: dict, agents: list[str], host: str, token: str) -> None:
-    """Refuse a model provider service that relays a subscription: each developer signs in to it
-    through a local proxy, which machine-wide files can't express."""
+def _uses_claude_subscription_relay(
+    manifest: dict, agents: list[str], host: str, token: str
+) -> bool:
+    relayed_claude = False
     for agent in agents:
         service_name = managed_provider_service(manifest, agent)
         if not service_name:
             continue
-        service, _reason = get_model_provider_service(service_name, host, token)
-        if service is not None and service.get("relayed"):
+        service, reason = get_model_provider_service(service_name, host, token)
+        if service is None and agent == "claude":
+            raise ManagedRunError(
+                EXIT_FETCH,
+                f"Could not verify whether model provider service '{service_name}' relays a "
+                f"subscription: {reason or 'the service was not returned'}.",
+            )
+        if service is None or not service.get("relayed"):
+            continue
+        if agent == "claude":
+            if not service_usable_for_tool(agent, service):
+                raise ManagedRunError(
+                    EXIT_USAGE,
+                    f"Claude cannot use subscription relay provider '{service_name}'. Select an Anthropic provider with compatible targets.",
+                )
+            relayed_claude = True
+        else:
             raise ManagedRunError(
                 EXIT_USAGE,
                 f"Model provider service '{service_name}' relays a subscription, which each "
-                "developer signs in to themselves, so `ug configure --global` can't write it "
-                "machine-wide. Use a model provider service with an API key, or have developers "
-                "run `ug configure`.",
+                "developer signs in to themselves, and this agent has no supported fixed-port "
+                "subscription relay. Use a provider with an API key.",
             )
+    return relayed_claude
 
 
 def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:

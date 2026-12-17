@@ -19,7 +19,7 @@ import questionary
 from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, genie, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -146,6 +146,11 @@ MCP_CLIENTS = {
         "display": "Cursor",
         "list_command": "cursor-agent mcp list",
     },
+    "genie": {
+        "binary": "genie",
+        "display": "Genie Code CLI",
+        "list_command": "genie mcp list",
+    },
     "antigravity": {
         "binary": "agy",
         "display": "Antigravity CLI",
@@ -159,13 +164,14 @@ CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
     "gemini": lambda: gemini.GEMINI_SETTINGS_PATH,
+    "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
 SKILL_LOCATIONS_BY_CLIENT_KEY = "skill_locations_by_client"
 # MCP-only clients ucode never launches for model routing, so they never land in
 # `available_tools`; they're eligible for MCP config purely on being installed.
-MCP_ONLY_CLIENTS = ("cursor",)
+MCP_ONLY_CLIENTS = ("cursor", "genie")
 EXTERNAL_MCP_SELECTION_PREFIX = "external:"
 SQL_MCP_VALUE = "managed:sql"
 GENIE_SPACE_SELECTION_PREFIX = "genie-space:"
@@ -572,6 +578,9 @@ def configure_client_mcp_server(
     if client == "cursor":
         removed = cursor.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
+    if client == "genie":
+        removed = genie.write_user_mcp_servers({name: genie.build_mcp_server_entry(argv)}, {name})
+        return [MCP_USER_SCOPE] if removed else []
     if client == "antigravity":
         removed = antigravity.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
@@ -598,6 +607,8 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
         return [MCP_USER_SCOPE] if copilot.remove_mcp_server_config(name) else []
     if client == "cursor":
         return [MCP_USER_SCOPE] if cursor.remove_mcp_server_config(name) else []
+    if client == "genie":
+        return [MCP_USER_SCOPE] if genie.write_user_mcp_servers({}, {name}) else []
     if client == "antigravity":
         return [MCP_USER_SCOPE] if antigravity.remove_mcp_server_config(name) else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
@@ -1508,6 +1519,9 @@ def reconcile_managed_mcp_servers(
         ]
     )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
+    if "genie" in agents and "genie" in (state.get("mcp_clients") or []):
+        # An explicitly configured Genie can receive its user TOML before the CLI is installed.
+        configured.add("genie")
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.
@@ -1530,6 +1544,17 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    # Leave Genie One to Genie's native integration to avoid exposing its tools twice.
+    # Keep the previous set intact so reconfigure removes any UG-owned duplicate.
+    working = _servers_without_clients(
+        working,
+        {
+            (name, "genie")
+            for server in working
+            if server.get("url") == build_mcp_service_url(workspace, "system.ai.genie_one_mcp")
+            if (name := _server_name(server))
+        },
+    )
     delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
@@ -1981,6 +2006,7 @@ _MCP_CLIENT_MODULES = {
     "gemini": gemini,
     "copilot": copilot,
     "cursor": cursor,
+    "genie": genie,
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
@@ -2024,6 +2050,8 @@ def _managed_mcp_entry(
         return codex.managed_mcp_entry(argv)
     if client == "cursor":
         return cursor.build_mcp_server_entry(argv)
+    if client == "genie":
+        return genie.build_mcp_server_entry(argv)
     if client == "gemini":
         return gemini.build_mcp_server_entry(argv)
     if client == "copilot":
@@ -2595,7 +2623,7 @@ def setup_mcp_clients(
     if not installed_clients and not explicit_direct:
         raise RuntimeError(
             "No supported MCP clients are available. Install a client CLI or select "
-            "Claude Code, Codex, or Gemini with `ug mcp add --agents`."
+            "Claude Code, Codex, Gemini, or Genie Code with `ug mcp add --agents`."
         )
     clients = configured_mcp_clients(state, installed_clients)
     clients.extend(
@@ -3353,12 +3381,15 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     statuses = parse_mcp_list_output(client, output) if output is not None else {}
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
-        # health. Codex exposes a local enabled bit; Claude's and Gemini's remain unknown.
+        # health. Codex exposes a local enabled bit; the others remain unknown.
         if client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
         elif client == "gemini":
             servers = read_json_safe(gemini.GEMINI_SETTINGS_PATH).get("mcpServers")
+            managed = []
+        elif client == "genie":
+            servers = read_toml_safe(genie.config_path()).get("mcp_servers")
             managed = []
         else:
             servers = read_toml_safe(codex.user_mcp_config_path()).get("mcp_servers")

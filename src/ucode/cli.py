@@ -74,6 +74,7 @@ from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     AGENT_COPILOT,
+    AGENT_GENIE,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
     ISAAC_LAUNCH_MODE_ENV_VAR,
@@ -294,6 +295,7 @@ from ucode.ui import (
     prompt_for_tools,
     prompt_for_workspace,
     prompt_yes_no,
+    prompt_yes_no_default,
     redirect_output_to_stderr,
     set_verbosity,
     spinner,
@@ -1637,6 +1639,7 @@ def configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    genie_client: bool = False,
 ) -> int:
     """Configure a workspace while sharing one lazy privileged settings session.
 
@@ -1656,6 +1659,7 @@ def configure_workspace_command(
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
+            **({"genie_client": True} if genie_client else {}),
         )
 
 
@@ -1671,6 +1675,7 @@ def _configure_workspace_command(
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
+    genie_client: bool = False,
 ) -> int:
     if tool is not None and selected_tools is not None:
         raise RuntimeError("Use either --agent or --agents, not both.")
@@ -1718,6 +1723,12 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+    if genie_client:
+        from ucode.agents import genie
+
+        genie.register_setup()
+        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
+        save_state(state)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -1733,7 +1744,9 @@ def _configure_workspace_command(
                 )
             if not managed_tools:
                 if not is_dry_run():
-                    _configure_managed_mcp_servers(managed)
+                    _configure_managed_mcp_servers(
+                        managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                    )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
                 print_note("No coding agents selected — nothing to configure.")
@@ -1839,7 +1852,9 @@ def _configure_workspace_command(
         save_state(persisted)
         registered_mcps: list[str] = []
         if not is_dry_run():
-            resolved_mcps = _configure_managed_mcp_servers(managed)
+            resolved_mcps = _configure_managed_mcp_servers(
+                managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+            )
             skills_configured = _configure_managed_skills(managed)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
             registered_mcps = [
@@ -1925,12 +1940,14 @@ def _configure_workspace_command(
         provider=provider,
     )
 
-    # No managed config here: undo what a prior managed workspace left behind (its MCP servers and
-    # skills), so switching workspaces doesn't strand the old registry and skills. Cowork is synced
-    # below from the current workspace's user-selected MCP servers.
+    # Without a published policy, clear the previous workspace's managed content. A policy may
+    # still provide Genie MCPs and skills even when it has no managed model agents.
     if not is_dry_run():
-        _configure_managed_mcp_servers(None)
-        _configure_managed_skills(None)
+        _configure_managed_mcp_servers(
+            managed if genie_client else None,
+            **({"extra_agents": {AGENT_GENIE}} if genie_client else {}),
+        )
+        _configure_managed_skills(managed if genie_client else None)
         _restore_mcp_after_workspace_switch(previous_workspace, state)
 
     # Prefer this run's outcome; available_tools is cumulative and can still list a
@@ -2335,6 +2352,7 @@ def _revert_published_agent_config() -> str | None:
 
 
 def revert() -> int:
+    from ucode.agents import genie
     from ucode.agents.desktop.setup import revert_desktop
 
     state = load_state()
@@ -2347,6 +2365,12 @@ def revert() -> int:
     desktop_result = revert_desktop()
     managed_configs = state.get("managed_configs") or {}
     mcp_results = revert_mcp_configs(state)
+    try:
+        genie.revert_setup()
+        genie_revert_failed = False
+    except (OSError, RuntimeError) as exc:
+        print_warning(f"Could not clean up Genie configuration: {exc}")
+        genie_revert_failed = True
     # Before restoring backups: one written by an earlier ug may hold a token.
     copilot_agent.scrub_stored_credentials()
     try:
@@ -2431,6 +2455,9 @@ def revert() -> int:
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
         return 1
+    if genie_revert_failed:
+        print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
+        return 1
     if mcp_results.cleanup_failed:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
         return 1
@@ -2449,6 +2476,7 @@ _HELP_COMMAND_ORDER = (
     "codex",
     "copilot",
     "cursor",
+    AGENT_GENIE,
     "gemini",
     "opencode",
     "kilo",
@@ -2726,7 +2754,7 @@ def _configure_agents_for_mcp(
     workspace_entries: list[tuple[str, str | None]] | None = None,
 ) -> set[str]:
     """Select MCP clients for one workspace without changing agent model settings."""
-    scope = {a if a == "cursor" else normalize_tool(a) for a in requested}
+    scope = {a if a in {"cursor", AGENT_GENIE} else normalize_tool(a) for a in requested}
     installed = available_mcp_clients()
     # A named client whose user MCP config UG writes directly needs no CLI on PATH.
     not_installed = sorted(scope - set(installed) - CONFIG_WRITABLE_MCP_CLIENTS.keys())
@@ -4663,7 +4691,9 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         console.print(line)
 
 
-def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
+def _configure_managed_mcp_servers(
+    managed: dict | None, *, extra_agents: set[str] | None = None
+) -> list[dict] | None:
     """Register the managed config's MCP servers for every enabled MCP-client agent.
 
     Runs during ``ug configure`` after the enabled agents are configured, so a workspace-published
@@ -4676,6 +4706,7 @@ def _configure_managed_mcp_servers(managed: dict | None) -> list[dict] | None:
     """
     managed = managed or {}
     agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
+    agents.update(extra_agents or ())
     try:
         registered = reconcile_managed_mcp_servers(managed, agents)
     except McpServiceListingRateLimited:
@@ -5745,7 +5776,7 @@ def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
 # Subcommands that launch an agent; a bare `ug` launches one too.
-_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor"})
+_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", AGENT_GENIE})
 
 
 class _PromptAwareCommand(TyperCommand):
@@ -5815,8 +5846,8 @@ def default(
         metrics.start_agent("unknown")
     elif command in TOOL_ALIASES:
         metrics.start_agent(TOOL_ALIASES[command])
-    elif command == "cursor":
-        metrics.start_agent("cursor")
+    elif command in {"cursor", AGENT_GENIE}:
+        metrics.start_agent(command)
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
             # Name only the flag's position: the value may be a token.
@@ -6303,6 +6334,76 @@ app.command(
 
 
 @app.command(
+    AGENT_GENIE,
+    context_settings={
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+        "allow_interspersed_args": False,
+    },
+    rich_help_panel="Launch",
+)
+def genie_cmd(ctx: typer.Context) -> None:
+    """Launch Genie Code CLI using its own Databricks authentication."""
+    from ucode.agents import genie
+    from ucode.launcher import exec_or_spawn
+
+    try:
+        if ctx.parent is not None and ctx.parent.params.get("workspace"):
+            raise RuntimeError(
+                "`ug genie` selects its workspace in Genie Code CLI. "
+                "Select the workspace in Genie and run `ug genie` without `--workspace`."
+            )
+        binary = genie.resolve_binary()
+        if not binary:
+            if not prompt_yes_no_default(
+                "Genie Code CLI is not installed. Install it using the official installer "
+                "(which may update your PATH)?",
+                default=False,
+            ):
+                raise RuntimeError(
+                    "Install Genie Code CLI from https://docs.databricks.com/aws/en/"
+                    "genie-code/genie-code-cli, then re-run `ug genie`."
+                )
+            with metrics.measure(
+                metrics.DEPENDENCY_INSTALL_DURATION_MS,
+                operation=metrics.DEPENDENCY_INSTALL_OPERATION,
+                dependency=AGENT_GENIE,
+                action="install",
+            ):
+                genie.install_binary()
+            binary = genie.resolve_binary()
+            if not binary:
+                raise RuntimeError("Genie installation completed, but `genie` could not be found.")
+        state = load_state()
+        if state.get("workspace") and AGENT_GENIE in (state.get("mcp_clients") or []):
+            print_note(
+                "Genie selects its own workspace. Choose the workspace configured in ug "
+                "when using the MCP servers ug registered."
+            )
+        previous_launcher = os.environ.get("GENIE_LAUNCHER")
+        os.environ["GENIE_LAUNCHER"] = "ug"
+        try:
+            exec_or_spawn([binary, *ctx.args])
+        finally:
+            if previous_launcher is None:
+                os.environ.pop("GENIE_LAUNCHER", None)
+            else:
+                os.environ["GENIE_LAUNCHER"] = previous_launcher
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    except OSError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(f"Could not start Genie Code CLI: {exc}")
+        raise typer.Exit(1) from None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err("Genie installation failed. Check the installer output and try again.")
+        raise typer.Exit(1) from None
+
+
+@app.command(
     "cursor",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     rich_help_panel="Launch",
@@ -6606,6 +6707,10 @@ def configure(
     _enable_force_agent_config(ctx, force_agent_config)
     if ctx.invoked_subcommand is not None:
         return
+    requested_agents = [agent] if agent is not None else (agents or "").split(",")
+    if use_pat and any(value.strip().lower() == AGENT_GENIE for value in requested_agents):
+        print_err("Genie Code CLI requires an OAuth user profile. Remove `--use-pat`.")
+        raise typer.Exit(1)
     if verbose not in ("normal", "low"):
         print_err("--verbose must be one of: normal, low.")
         raise typer.Exit(2)
@@ -6703,7 +6808,7 @@ def configure(
                 else [
                     normalize_tool(name)
                     for name in (raw.strip().lower() for raw in (agents or "").split(","))
-                    if name and name != "cursor"
+                    if name and name not in {"cursor", AGENT_GENIE}
                 ]
             )
             _reject_unsupported_model_source(
@@ -6712,6 +6817,8 @@ def configure(
         install_databricks_cli()
         if agent is not None and agents is not None:
             raise RuntimeError("Use either --agent or --agents, not both.")
+        if agent is not None and agent.strip().lower() == AGENT_GENIE:
+            agents, agent = AGENT_GENIE, None
         # --workspaces / --profiles are deprecated aliases of the singular flags.
         if workspace is not None and workspaces is not None:
             raise RuntimeError("Use either --workspace or --workspaces, not both.")
@@ -6777,27 +6884,31 @@ def configure(
             # add` run has a current workspace to target.
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
             wants_cursor = "cursor" in requested
-            model_agent_names = ",".join(a for a in requested if a != "cursor")
+            wants_genie = AGENT_GENIE in requested
+            model_agent_names = ",".join(a for a in requested if a not in {"cursor", AGENT_GENIE})
             mcp_states = None
             if model_agent_names:
                 selected_tools = _parse_agents_option(model_agent_names)
+                genie_kwargs = {"genie_client": True} if wants_genie else {}
                 if workspace_entries is None:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         **skip_kwargs,
+                        **genie_kwargs,
                     )
                 else:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         workspaces=workspace_entries,
                         **skip_kwargs,
+                        **genie_kwargs,
                     )
-            elif wants_cursor:
+            elif wants_cursor or wants_genie:
                 # Cursor only: establish workspace state without the model picker.
                 mcp_states = _configure_shared_workspace_states(
                     workspace_entries or [_prompt_for_configuration(None)],
                     tools=[],
-                    force_login=not use_pat,
+                    force_login=not use_pat and not wants_genie,
                     use_pat=use_pat,
                     custom_oauth=custom_oauth,
                     claude_server_side_web_search=enable_server_side_web_search,
@@ -6807,6 +6918,28 @@ def configure(
                 _parse_agents_option(agents)
             if mcp_states is not None:
                 _restore_mcp_after_workspace_switch(previous_workspace, mcp_states[0])
+            if wants_genie:
+                from ucode.agents import genie
+
+                state = load_state()
+                if not model_agent_names:
+                    managed, _ = _refresh_configured_policy(state, previous_workspace)
+                    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+                    genie.register_setup()
+                    state["mcp_clients"] = sorted(
+                        set(state.get("mcp_clients") or []) | {AGENT_GENIE}
+                    )
+                    save_state(state)
+                    if not is_dry_run():
+                        _configure_managed_mcp_servers(managed, extra_agents={AGENT_GENIE})
+                        _configure_managed_skills(managed)
+                if not is_dry_run():
+                    from ucode.skills_download import sync_genie_downloaded_skills
+
+                    try:
+                        sync_genie_downloaded_skills(state)
+                    except (OSError, RuntimeError) as exc:
+                        print_warning(f"Could not copy downloaded skills to Genie: {exc}")
         elif mcp is not None:
             # MCP-only: `--mcp` without --agent(s) (e.g. Cursor, which isn't a
             # model agent, or adding MCP servers to an already-configured setup).
@@ -7012,9 +7145,9 @@ def _configure_global_from_agent_config(
                     published_agent_config.EXIT_USAGE, str(exc)
                 ) from exc
             try:
-                token = published_agent_config.sign_in(host, profile)
+                token = published_agent_config.sign_in(host, profile, require_existing=dry_run)
             except published_agent_config.SignInUnavailable:
-                if published_agent_config_used():
+                if dry_run or published_agent_config_used():
                     raise
                 # Sign in as the merge would, so the published configuration decides the run.
                 try:
@@ -7193,6 +7326,7 @@ def _require_shared_installation() -> None:
 _PER_USER_AGENT_NAMES = {
     *(name for name, tool in TOOL_ALIASES.items() if tool not in MACHINE_WIDE_TOOLS),
     "cursor",
+    AGENT_GENIE,
     "vscode",
 }
 

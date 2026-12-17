@@ -25,7 +25,13 @@ from ucode.databricks import (
 from ucode.ui import normalize_workspace_url
 
 # Live suites have their own configuration and must be selected explicitly.
-collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
+collect_ignore = [
+    "integration",
+    "e2e_cuj",
+    "native_claude",
+    "connector_behavior",
+    "cloud_integration",
+]
 
 
 def pytest_collection_modifyitems(config, items):
@@ -132,6 +138,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
@@ -426,6 +433,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import genie as genie_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -439,6 +447,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
 
     state_dir = tmp_path / ".ucode"
     state_dir.mkdir()
+    monkeypatch.setattr(genie_mod, "SETUP_STATE_PATH", state_dir / "genie-setup.json")
     monkeypatch.setattr(state_mod, "STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_applied", None)

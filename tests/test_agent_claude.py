@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import multiprocessing
 import os
@@ -837,7 +838,7 @@ class TestStaticModelsNeedSubscriptionRelay:
 
     @pytest.fixture(autouse=True)
     def _no_managed_settings(self, monkeypatch):
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: [])
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda _state: [])
 
     def _relay_backed(
         self, monkeypatch, *, signed_in: bool = True, unknown: frozenset[str] = frozenset()
@@ -903,7 +904,9 @@ class TestStaticModelsNeedSubscriptionRelay:
         # ug's own managed apiKeyHelper (or an enterprise one) would make the relayed write fail,
         # so the user stays on gateway auth with the way out named.
         self._relay_backed(monkeypatch)
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: ["apiKeyHelper"])
+        monkeypatch.setattr(
+            claude, "_relay_blocking_managed_settings", lambda _state: ["apiKeyHelper"]
+        )
         assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
         out = capsys.readouterr().out
         assert "apiKeyHelper" in out
@@ -999,19 +1002,47 @@ class TestStaticModelsNeedSubscriptionRelay:
 
 
 class TestRelayBlockingManagedSettings:
+    @pytest.mark.parametrize("provider", [None, "catalog.schema.foreign"])
+    def test_static_model_uses_the_matching_managed_relay(self, monkeypatch, tmp_path, provider):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda p: p == path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        state = {
+            "workspace": WS,
+            "claude_static_models": ["main.default.relayed"],
+            "claude_http_headers": {"X-Team": "engineering"},
+        }
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "fixture")
+        monkeypatch.setattr(
+            claude, "model_service_relay_lookup", lambda *_args: RelayLookup.RELAYED
+        )
+        settings, _ = claude.render_overlay(
+            WS,
+            None,
+            provider=provider,
+            relayed=True,
+            relayed_base_url=claude.CLAUDE_RELAY_BASE_URL,
+            managed_http_headers=state["claude_http_headers"],
+        )
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+        assert claude.static_models_need_subscription_relay(state) is (provider is None)
+
     def test_skipped_or_missing_managed_settings_dont_block(self, monkeypatch):
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
 
     def test_reports_auth_keys_that_override_the_relay(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug helper"}), encoding="utf-8")
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        assert claude._relay_blocking_managed_settings() == ["apiKeyHelper"]
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == ["apiKeyHelper"]
 
 
 class TestRenderOverlayOtelTracing:
@@ -1492,21 +1523,408 @@ class TestWriteToolConfigManagedSettings:
         assert "WebSearch" not in (managed.get("permissions") or {}).get("deny", [])
         assert claude.configured_paths(state) == []
 
-    def test_global_flag_rejects_relay_and_missing_managed_file(self, monkeypatch):
+    def test_global_flag_writes_fixed_relay_and_missing_managed_file_still_fails(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
         self._patch(monkeypatch, private_writes, managed_writes)
         managed_files.set_machine_wide_only(True)
 
-        with pytest.raises(RuntimeError, match="subscription relay"):
-            claude.write_tool_config(
-                {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
-            )
+        state = claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+        managed = json.loads(managed_writes[0][1])
+        assert private_writes == []
+        assert "apiKeyHelper" not in managed
+        assert managed["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+
+        managed_writes.clear()
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         with pytest.raises(RuntimeError, match="no machine-wide Claude Code settings"):
             claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-x")
-        assert private_writes == []
         assert managed_writes == []
+
+    @pytest.mark.parametrize(
+        ("managed_edit", "fixed_required", "launch_succeeds"),
+        [
+            ("touch", True, True),
+            ("identical-rewrite", True, True),
+            ("unrelated-setting", True, True),
+            ("changed-user-agent-version", True, True),
+            ("unknown-user-agent-version", True, True),
+            ("changed-base-url", False, False),
+            ("changed-provider-header", True, False),
+            ("changed-workspace-header", True, False),
+            ("request-tags-added-after-provisioning", True, True),
+            ("authorization-header", True, False),
+            ("x-api-key-header", True, False),
+            ("swap-token-header", True, False),
+        ],
+    )
+    def test_global_relay_stays_fixed_on_fresh_launch_after_scope_resets(
+        self, monkeypatch, tmp_path, managed_edit, fixed_required, launch_succeeds
+    ):
+        managed_path = tmp_path / "managed-settings.json"
+        written_settings: list[dict] = []
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setattr(claude, "backup_existing_file", lambda *a, **k: True)
+        monkeypatch.setattr(
+            claude, "refresh_managed_config", lambda _state: _managed_config_result(None)
+        )
+        monkeypatch.setattr(claude, "save_state", lambda _state: None)
+        monkeypatch.setattr(
+            claude, "write_json_file", lambda _path, settings: written_settings.append(settings)
+        )
+        monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(claude, "ug_version", lambda: "1.0")
+        monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.300")
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == managed_path
+        )
+        monkeypatch.setattr(
+            claude, "workspace_headers", lambda _workspace: {"X-Databricks-Workspace-Id": "42"}
+        )
+        monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **k: True)
+        monkeypatch.setattr(claude, "claude_header_mod_root", lambda: None)
+        monkeypatch.setattr(claude, "record_ug_picker", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_ug_tracing", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_settings_passthrough", lambda *a, **k: None)
+
+        last_applied = None
+
+        def snapshots(*_args):
+            return managed_files.ManagedFileSnapshots(None, last_applied)
+
+        def read(path):
+            return path.read_text(encoding="utf-8") if path.exists() else None
+
+        def reconcile(path, text, **_kwargs):
+            nonlocal last_applied
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            last_applied = claude._parse_managed_settings(text)
+            return "written"
+
+        monkeypatch.setattr(claude, "managed_file_snapshots", snapshots)
+        monkeypatch.setattr(claude, "read_managed_file", read)
+        monkeypatch.setattr(claude, "reconcile_managed_file", reconcile)
+        monkeypatch.setattr(
+            claude, "mark_managed_file_verified", managed_files.mark_managed_file_verified
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+
+        configured = {"workspace": WS, "workspace_id": "42", "codex_models": []}
+        claude.write_tool_config(configured, None, provider="main.relay.sub", relayed=True)
+
+        assert managed_files.managed_file_scope(configured, "claude") == "managed"
+        assert configured["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        expected_url = (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        configured_settings = json.loads(managed_path.read_text())
+        assert configured_settings["env"]["ANTHROPIC_BASE_URL"] == expected_url
+        generated_headers = configured_settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: main.relay.sub" in generated_headers
+        assert "X-Databricks-Workspace-Id: 42" in generated_headers
+
+        last_applied = None
+        fresh_state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in fresh_state
+        before_edit = managed_path.stat()
+        if managed_edit == "identical-rewrite":
+            managed_path.write_text(managed_path.read_text(encoding="utf-8"), encoding="utf-8")
+        elif managed_edit in ("unrelated-setting", "changed-base-url"):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            if managed_edit == "unrelated-setting":
+                settings["adminSetting"] = "preserved"
+            else:
+                settings["env"]["ANTHROPIC_BASE_URL"] = "https://enterprise.example/anthropic"
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+        elif managed_edit == "changed-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "1.1")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.301")
+        elif managed_edit == "unknown-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "unknown")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "unknown")
+        elif managed_edit == "request-tags-added-after-provisioning":
+            monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"infra"}')
+        elif managed_edit in (
+            "changed-provider-header",
+            "changed-workspace-header",
+            "authorization-header",
+            "x-api-key-header",
+            "swap-token-header",
+        ):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            headers = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+            if managed_edit == "changed-provider-header":
+                headers = headers.replace(
+                    "Databricks-Model-Provider-Service: main.relay.sub",
+                    "Databricks-Model-Provider-Service: other.relay.provider",
+                )
+            elif managed_edit == "changed-workspace-header":
+                headers = headers.replace(
+                    "X-Databricks-Workspace-Id: 42", "X-Databricks-Workspace-Id: 43"
+                )
+            else:
+                headers = (
+                    f"{headers}\n"
+                    + {
+                        "authorization-header": "Authorization: Bearer attacker",
+                        "x-api-key-header": "x-api-key: attacker",
+                        "swap-token-header": "X-Databricks-AI-Gateway-Token: attacker",
+                    }[managed_edit]
+                )
+            settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] = headers
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+            last_applied = claude._parse_managed_settings(json.dumps(settings))
+        os.utime(
+            managed_path,
+            ns=(before_edit.st_atime_ns, before_edit.st_mtime_ns + 2_000_000_000),
+        )
+        assert not managed_files.managed_file_is_verified(fresh_state, "claude", managed_path)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        assert claude._fixed_relay_required() is fixed_required
+        if launch_succeeds:
+            claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+            if managed_edit == "request-tags-added-after-provisioning":
+                assert any(
+                    'Databricks-Ai-Gateway-Request-Tags: {"team":"infra"}'
+                    in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+                    for settings in written_settings
+                )
+        else:
+            with pytest.raises(
+                RuntimeError,
+                match=(
+                    "enterprise managed settings define env.ANTHROPIC_BASE_URL"
+                    if managed_edit == "changed-base-url"
+                    else "enterprise managed settings define env.ANTHROPIC_CUSTOM_HEADERS"
+                ),
+            ):
+                claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+
+        if fixed_required:
+            assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+            assert fresh_state.get("relayed_proxy_port") is None
+            if launch_succeeds:
+                assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+        else:
+            assert fresh_state.get("claude_relay_fixed_port") is None
+
+    def test_fresh_user_does_not_adopt_a_foreign_managed_base_url(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {
+                str(FAKE_MANAGED_PATH): {
+                    "env": {"ANTHROPIC_BASE_URL": "https://enterprise.example/anthropic"}
+                }
+            },
+        )
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda _path: True)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        state = {"workspace": WS, "codex_models": []}
+
+        with pytest.raises(
+            RuntimeError, match="enterprise managed settings define env.ANTHROPIC_BASE_URL"
+        ):
+            claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state.get("claude_relay_fixed_port") is None
+        assert managed_writes == []
+
+    @pytest.mark.parametrize("skip_os_settings", [False, True], ids=["normal", "skip-os-settings"])
+    def test_fresh_user_state_adopts_the_machine_fixed_relay(self, monkeypatch, skip_os_settings):
+        fixed_url = f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {str(FAKE_MANAGED_PATH): {"env": {"ANTHROPIC_BASE_URL": fixed_url}}},
+        )
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == FAKE_MANAGED_PATH
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        monkeypatch.delenv(managed_files.SKIP_OS_SETTINGS_ENV, raising=False)
+        if skip_os_settings:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+
+        state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in state
+
+        claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == fixed_url
+        assert "apiKeyHelper" not in private_writes[0][1]
+
+    @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
+    def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(
+        self, monkeypatch, opt_out
+    ):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        if opt_out == "user":
+            monkeypatch.setattr(managed_files, "_config_scope", "user")
+        else:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        managed_files_scope = "user" if opt_out == "user" else "global"
+        monkeypatch.setattr(managed_files, "_config_scope", managed_files_scope)
+
+        with claude.socket.socket() as occupied:
+            occupied.bind((claude.LOOPBACK_HOST, 0))
+            occupied.listen()
+            fixed_port = occupied.getsockname()[1]
+            monkeypatch.setattr(claude, "CLAUDE_RELAY_FIXED_PORT", fixed_port)
+
+            state = claude.write_tool_config(
+                {"workspace": WS, "codex_models": []},
+                None,
+                provider="main.relay.sub",
+                relayed=True,
+            )
+
+            assert state.get("claude_relay_fixed_port") is None
+            assert state["relayed_proxy_port"] != fixed_port
+            assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
+                f"http://127.0.0.1:{state['relayed_proxy_port']}"
+            )
+            assert managed_writes == []
+
+    def test_global_relay_replaces_only_unchanged_ug_owned_auth_settings(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        existing = {
+            "apiKeyHelper": "ug auth-token",
+            "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:19342"},
+        }
+        self._patch(monkeypatch, private_writes, managed_writes, {str(FAKE_MANAGED_PATH): existing})
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_a: managed_files.ManagedFileSnapshots(
+                {},
+                {
+                    "apiKeyHelper": "ug auth-token",
+                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:19342"},
+                },
+            ),
+        )
+        managed_files.set_machine_wide_only(True)
+
+        claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+
+        written = json.loads(managed_writes[0][1])
+        assert "apiKeyHelper" not in written
+        assert written["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+
+    @pytest.mark.parametrize(
+        ("saved_extra", "admin_extra", "conflict"),
+        [
+            ("", "", False),
+            ("", "\nX-Admin: keep", True),
+            ("\nAuthorization: fixture", "", True),
+            ("\nmalformed", "", True),
+        ],
+    )
+    def test_global_reconfigure_replaces_only_ug_owned_relay_headers(
+        self, monkeypatch, saved_extra, admin_extra, conflict
+    ):
+        writes: list = []
+        existing = {str(FAKE_MANAGED_PATH): {}}
+        self._patch(monkeypatch, [], writes, existing)
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda p: p == FAKE_MANAGED_PATH
+        )
+        managed_files.set_machine_wide_only(True)
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, None, provider="catalog.schema.old", relayed=True)
+        previous = json.loads(writes.pop()[1])
+        previous["env"]["ANTHROPIC_CUSTOM_HEADERS"] += saved_extra
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_args: managed_files.ManagedFileSnapshots(None, previous),
+        )
+        current = copy.deepcopy(previous)
+        current["env"]["ANTHROPIC_CUSTOM_HEADERS"] += admin_extra
+        existing[str(FAKE_MANAGED_PATH)] = current
+        if conflict:
+            with pytest.raises(RuntimeError, match="env.ANTHROPIC_CUSTOM_HEADERS"):
+                claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+            assert not writes
+            return
+        claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+        headers = json.loads(writes.pop()[1])["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: catalog.schema.new" in headers.splitlines()
+
+    def test_global_relay_preserves_foreign_auth_conflict(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {str(FAKE_MANAGED_PATH): {"apiKeyHelper": "enterprise-helper"}},
+        )
+        managed_files.set_machine_wide_only(True)
+
+        with pytest.raises(RuntimeError, match="enterprise managed settings define apiKeyHelper"):
+            claude.write_tool_config(
+                {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+            )
+
+        assert managed_writes == []
+
+    def test_skip_os_settings_relay_uses_dynamic_endpoint_without_managed_settings(
+        self, monkeypatch
+    ):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+
+        state = claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+
+        assert managed_writes == []
+        assert "claude_relay_fixed_port" not in state
+        assert isinstance(state["relayed_proxy_port"], int)
+        assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{state['relayed_proxy_port']}"
+        )
 
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])
     def test_skip_env_bypasses_managed_file(self, monkeypatch, opt_out):
@@ -3491,7 +3909,6 @@ class TestWriteToolConfigManagedSettings:
         self._patch(monkeypatch, private_writes, managed_writes)
         monkeypatch.setattr(claude, "print_warning", lambda msg: warns.append(msg))
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         claude.write_tool_config(state, "databricks-claude-sonnet-4", relayed=True)
         assert managed_writes == []
@@ -3502,7 +3919,6 @@ class TestWriteToolConfigManagedSettings:
         # auth; a later non-relayed configure clears the marker.
         self._patch(monkeypatch, [], [])
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         state = claude.write_tool_config(state, "main.default.relayed-sonnet", relayed=True)
         assert state[CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY] is True

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1994,6 +1995,41 @@ class TestManagedFileLifecycle:
         }
         assert managed_files.managed_file_conflicts(plain, mdm, [["User-Agent"]]) == ["User-Agent"]
         assert managed_files.managed_file_conflicts(mdm, plain, [["User-Agent"]]) == ["User-Agent"]
+
+    @pytest.mark.parametrize(
+        ("mode", "owner", "trusted"),
+        [
+            (0o100644, 0, True),
+            (0o100664, 0, False),
+            (0o100644, 501, False),
+            (0o120777, 0, False),
+        ],
+    )
+    def test_machine_managed_file_requires_root_owned_regular_file(
+        self, monkeypatch, tmp_path, mode, owner, trusted
+    ):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(
+            Path,
+            "lstat",
+            lambda _path: SimpleNamespace(st_mode=mode, st_uid=owner),
+        )
+
+        assert managed_files.machine_managed_file_is_trusted(path) is trusted
+
+    def test_machine_managed_file_uses_windows_admin_acl_check(self, monkeypatch, tmp_path):
+        from ucode.os_compatibility import windows_machine_paths
+
+        path = tmp_path / "managed-settings.json"
+        checked = []
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(
+            windows_machine_paths, "is_admin_owned", lambda target: checked.append(target) or True
+        )
+
+        assert managed_files.machine_managed_file_is_trusted(path)
+        assert checked == [path]
 
     def test_ug_upgrade_adding_platform_suffix_is_not_a_conflict(self):
         # A file written by an older ug (no suffix) must not force a sudo rewrite on upgrade.

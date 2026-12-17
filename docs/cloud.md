@@ -41,6 +41,7 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
 | `ug cloud resume` | Resume whichever agent you opened most recently here |
+| `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
 | `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
 | `ug cloud codex exec "task"` | Run Codex headlessly with the same cleanup behavior |
@@ -126,8 +127,8 @@ Each launch prints one line to stderr (never stdout), for example
 `Sandbox ug 0.2.1 (from image)`, `Sandbox ug 0.2.1+577.g43750186 (installed: the image's ug 0.2.0
 predates ug cloud)`, or `Sandbox ug 0.2.1+577.g43750186 (installed to match your local ug)`. The
 line ends with `from image`, `installed: the image's ug <version> predates ug cloud` or
-`already matched: the image's ug <version> predates ug cloud` (the `auto` fallback), `already
-matched`, `installed 0.2.1` (or `installed git:main`), or `installed to match your local ug`.
+`already matched: the image's ug <version> predates ug cloud` (the `auto` fallback; `installed: the
+image has no usable ug` when the image has none), `already matched`, `installed 0.2.1` (or `installed git:main`), or `installed to match your local ug`.
 
 Timing: a first install takes about 10 seconds from GitHub (about 7 for a release) and a wheel
 install about 2 seconds plus the local build; a warm install is faster, and an already matching ug
@@ -143,8 +144,45 @@ Reinstall ug with `ug upgrade`, or pass `--ug-version 0.2.1`, `--ug-version git:
 
 ug only ever installs its own source from the public GitHub repository, never from a package
 index, so every build a Sandbox runs traces to an exact commit or tag. Dependencies resolve through
-uv's defaults, as `ug upgrade` does locally. Which image a Sandbox starts from is controlled by the
-Sandbox service, not by `ug cloud`.
+uv's defaults, as `ug upgrade` does locally. Without `--image-uri` (below), the Sandbox service
+chooses the image.
+
+## Sandbox image
+
+`--image-uri <catalog>.<schema>.<artifact>:<tag>` (or `UG_CLOUD_IMAGE_URI`; the option wins) creates
+the new Sandbox from that Unity Catalog image instead of the default agent image:
+
+```
+ug cloud --image-uri main.agents.agent-base:v1 claude
+```
+
+It applies only to a Sandbox this run creates. An existing Sandbox keeps the image it started from,
+so `--image-uri` with `--id` or `resume` is refused before anything is created; a
+`UG_CLOUD_IMAGE_URI` default is ignored in those cases, with a note. The launch prints the image
+beside the Sandbox ID, for example `Sandbox: sunny-dolphin-7669 (image main.agents.agent-base:v1)`.
+ug only checks that the value looks like `a.b.c:tag`; the Sandbox API decides whether the image
+exists and is accessible to you, and its error is shown as `Could not create a Sandbox from image
+...: <reason>`.
+
+`databricks sandbox create` has no image option, so with an image `ug cloud` makes the same
+`POST /api/2.0/sandboxes` call the CLI makes, with `spec.environment.image_uri` added. Without an
+image it still runs `databricks sandbox create`.
+
+What the image must provide, since ug cannot check these cheaply beforehand:
+
+- **ug.** With the default `--ug-version auto`, an image with no ug (or one too old) gets this
+  machine's ug installed, as for any old image. `--ug-version image` on an image without ug is
+  refused with a message to use `auto` or an image that includes ug.
+- **uv and Python.** Installing ug needs `uv` on the image's login PATH. Without it the launch
+  stops with `This Sandbox image has no uv ...` and deletes the Sandbox it created. Use an image
+  based on the default agent image, or one that includes uv; or pass `--ug-version image` when the
+  image already has a working ug.
+- **The agent (`claude` or `codex`) and the Sandbox's service-mounted Databricks credential.** There is no
+  pre-launch check for the agent: a missing one surfaces as the Sandbox's own ug error when the
+  agent starts.
+
+An administrator-set default image through the coding agent configuration is not part of this
+option.
 
 ## Authentication
 
@@ -253,3 +291,11 @@ launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · tota
 
 Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
 workspace routing, automatic project sync, and Windows.
+
+## Live integration tests
+
+`tests/cloud_integration/` drives the installed `ug cloud` against a real Sandbox: list, headless
+Claude and Codex round trips, cleanup after success and failure, `--ug-version` selection, config
+parity with the workspace, and a kept Sandbox's `--id` reuse and `delete`. They are skipped unless
+`UG_CLOUD_IT_PROFILE` names a Databricks CLI profile, create billable Sandboxes (about five per
+run), and delete only the Sandboxes they created. See `tests/cloud_integration/README.md`.
