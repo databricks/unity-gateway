@@ -589,6 +589,17 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
                     and codex._requirements_locks_provider()
                 ):
                     managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        elif tool == "kilo":
+            from ucode import managed_files as _managed_files
+            from ucode.published_agent_config import kilo_system_config_overrides_gateway
+
+            # Only keys ug's own Kilo config owns outrank it; the admin's other keys don't.
+            display = "Kilo Code"
+            managed_paths = (
+                [_managed_files.kilo_system_config_path()]
+                if kilo_system_config_overrides_gateway()
+                else []
+            )
         else:
             continue
         for path in managed_paths:
@@ -605,7 +616,8 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     """Whether ``tool``'s published config carries admin native settings, machine-wide only.
 
     Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
-    ``claude_code`` variant) and Codex's ``codex`` variant; no other agent has any.
+    ``claude_code`` variant), Codex's ``codex`` variant and Kilo's ``kilo`` variant; no other agent
+    has any.
     """
     entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
     if tool == AGENT_CLAUDE:
@@ -616,6 +628,9 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     if tool == AGENT_CODEX:
         codex = entry.get("codex")
         return isinstance(codex, dict) and bool(codex)
+    if tool == "kilo":
+        kilo_native = entry.get("kilo")
+        return isinstance(kilo_native, dict) and bool(kilo_native)
     return False
 
 

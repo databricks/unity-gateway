@@ -694,6 +694,30 @@ def _parse_kilo_managed_config(text: str) -> dict:
     return config
 
 
+def kilo_system_config_overrides_gateway() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
+
+    Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
+    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone.
+    """
+    path = managed_files.kilo_system_config_path()
+    text = read_managed_file(path) if path is not None else None
+    if text is None:
+        return False
+    try:
+        doc = _parse_kilo_managed_config(text)
+    except RuntimeError:
+        return False
+    table = ownership.load_table("kilo")
+    for entry in ownership.entries_by_class(table.section("managed_config"), ownership.RESERVED):
+        node: object = doc
+        for key in entry.path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            return True
+    return False
+
+
 def _dump_kilo_managed_config(config: dict) -> str:
     return json.dumps(config, indent=2, sort_keys=True) + "\n"
 
