@@ -4585,7 +4585,7 @@ def test_brief_uses_full_request_when_assignment_only_contains_substring(tmp_pat
         "tool_input": {"subagent_type": "worker", "prompt": "Explain how to fix it later"},
     }
     orchestrator._session_file(payload, "task").write_text("fix it")
-    orchestrator._session_file(payload, "attach").write_text("1")
+    orchestrator.promise_brief_attachment(payload)
     result = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     assert result["tool_input"]["prompt"] == "fix it\n\nParent note: Explain how to fix it later"
 
@@ -4599,7 +4599,7 @@ def test_brief_composes_only_on_a_turn_that_promised_the_attach(tmp_path, monkey
     orchestrator._session_file(payload, "task").write_text("fix it")
     # No attach promise on this turn: the root was told to write the full brief.
     assert orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE) == payload
-    orchestrator._session_file(payload, "attach").write_text("1")
+    orchestrator.promise_brief_attachment(payload)
     composed = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     assert composed["tool_input"]["prompt"] == "fix it\n\nParent note: note"
 
@@ -4653,7 +4653,7 @@ def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
-    orchestrator._session_file(payload, "attach").write_text("1")
+    orchestrator.promise_brief_attachment(payload)
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     if policy_enabled:
         monkeypatch.setenv("ROUTER_POLICIES_VERSION", "v1")

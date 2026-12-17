@@ -1593,6 +1593,48 @@ def test_spawn_note_already_carrying_the_request_runs_as_written(monkeypatch, no
     )
 
 
+def _composing_spawn(monkeypatch, tmp_path, *, agent: str, task: str, note: str) -> dict:
+    """The owner spawn that composes against this turn's task, with its promise recorded."""
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": note}}
+    orchestrator._session_file(payload, "task").write_text(task)
+    orchestrator.promise_brief_attachment(payload)
+    return payload
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize(
+    ("task", "note"),
+    [
+        ("fix the parser", "fix the parser\n\nmy note"),
+        ("fix the parser", "fix the parser\r\n\r\nmy note"),
+        ("fix the parser", "  fix   the   parser  \n\nmy note"),
+        ("fix the parser\n\nwith details", "fix the parser\n\n\nwith   details\n\nmy note"),
+        ("fix the parser", "Context first.\nfix the parser\nthen stop."),
+    ],
+)
+def test_respawn_carrying_the_request_runs_as_written(monkeypatch, tmp_path, agent, task, note):
+    """A re-spawn whose note already writes the request in order runs as written.
+
+    Line endings, inner spacing and blank lines do not change what the note carries, so none
+    of these spawns is composed again: a composed brief would only be refused once more.
+    """
+    payload = _composing_spawn(monkeypatch, tmp_path, agent=agent, task=task, note=note)
+    assert orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"] == note
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_note_quoting_part_of_the_request_is_still_composed(monkeypatch, tmp_path, agent):
+    """A note that only quotes part of the request inside a longer line is composed."""
+    note = "Explain how to fix it later"
+    payload = _composing_spawn(monkeypatch, tmp_path, agent=agent, task="fix it", note=note)
+    composed = orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"]
+    assert composed == f"fix it\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
+
+
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
     """A per-prompt-route revision session routes its root's prompt.

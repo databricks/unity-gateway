@@ -1771,3 +1771,36 @@ test('a hidden main TUI holds no brief, so a bare spawn is never refused', {
   }
   expect(calls.map((call) => call.prompt)).toEqual([originalInput.prompt, originalInput.prompt]);
 });
+
+test('a held brief with no review rewrite API is refused at the spawn, not run as a bare note', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  rememberSessionUserPrompt('fix the parser');
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      prompt: 'fix the parser\n\nParent note: inspect the parser',
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  // The stream has no reviewableRewrite, so the composed brief cannot be checked or applied.
+  async function* source() {
+    yield { kind: 'tool', index: 0, id: 'no-review-api', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop' };
+  }
+  const routing = { ...engine, readTask: async () => fixtureTask, reviewableSpawn: async () => true, routingEnabled: async () => true };
+  const chunks: any[] = [];
+  for await (const chunk of routeAgentStream(routing, {}, source())) chunks.push(chunk);
+  expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+  const result = await handlers['tool.call'](engine,
+    { tool: 'Agent', tool_use_id: 'no-review-api', ...originalInput },
+    async () => ({ result: 'ok' }));
+  expect(result.deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+});

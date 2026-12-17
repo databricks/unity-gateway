@@ -707,10 +707,16 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
-        if (brief && typeof $.reviewableRewrite === 'function') {
+        if (brief) {
+          // A held brief the review did not approve, or could not be reviewed at all, is refused
+          // rather than run as the bare note the router never saw.
           const candidate = { ...label, prompt: brief }
-          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
-          if (changed !== candidate) refuseUnattachedBrief(call.id, step.agentId ?? '')
+          let approved = false
+          if (typeof $.reviewableRewrite === 'function') {
+            try { approved = await $.reviewableRewrite(call.tool, input, candidate) } catch {}
+          }
+          if (approved) changed = candidate
+          else refuseUnattachedBrief(call.id, step.agentId ?? '')
         }
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))

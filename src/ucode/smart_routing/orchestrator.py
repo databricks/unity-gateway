@@ -1655,11 +1655,7 @@ def prompt_route_output(
     if attaches and promise is not None:
         # The spawn composes the brief only on a turn that promised it, so a full-brief
         # turn's owner spawn is never composed, and so never refused for a missing attach.
-        try:
-            _write_private_text(promise, "1")
-        except OSError as error:
-            _log_state_failure("attach promise write", error)
-            attaches = False
+        attaches = promise_brief_attachment(payload)
     elif promise is not None:
         _remove_state_file(promise)
     instruction = PROMPT_DELEGATE_CONTEXT[agent] if attaches else PROMPT_FULL_BRIEF_CONTEXT[agent]
@@ -2109,6 +2105,38 @@ def _claude_request_matches(
     )
 
 
+def _normalized_lines(text: str) -> list[str]:
+    """Lines with CRLF folded, inner whitespace collapsed and blank lines dropped."""
+    lines = (" ".join(line.split()) for line in text.replace("\r\n", "\n").split("\n"))
+    return [line for line in lines if line]
+
+
+def _carries_request(note: str, task: str) -> bool:
+    """Whether the note already holds the request's lines, in order and consecutively."""
+    wanted = _normalized_lines(task)
+    lines = _normalized_lines(note)
+    size = len(wanted)
+    return bool(wanted) and any(
+        lines[start : start + size] == wanted for start in range(len(lines) - size + 1)
+    )
+
+
+def promise_brief_attachment(payload: dict) -> bool:
+    """Record that this turn's owner spawn carries the request, so the spawn composes its brief.
+
+    Returns False when the promise cannot be recorded; the turn then gets the full-brief instruction.
+    """
+    promise = _session_file(payload, "attach")
+    if promise is None:
+        return False
+    try:
+        _write_private_text(promise, "1")
+    except OSError as error:
+        _log_state_failure("attach promise write", error)
+        return False
+    return True
+
+
 def with_verbatim_brief(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> dict:
@@ -2156,9 +2184,9 @@ def with_verbatim_brief(
             # The turn told the root to write the full brief; its spawn runs as written.
             return payload
     note = tool_input[field].strip()
-    # The request already written as whole lines of the note (the re-spawn shape) runs as written;
-    # a note that only quotes part of the request inside a longer line is still composed.
-    if not task or f"\n{task}\n" in f"\n{note}\n":
+    # A re-spawn that already writes the request as consecutive lines runs as written; a note
+    # that only quotes part of the request inside a longer line is still composed.
+    if not task or _carries_request(note, task):
         return payload
     from ucode.smart_routing import routing
 

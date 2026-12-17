@@ -95,11 +95,13 @@ answered for each one, then replaces that `description` with
 header and the task list show the routed label. When the router also returned a brief, the
 same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
 the original and the rewritten call, so the local review still covers the exact prompt the
-child receives. If either check returns `allow` or `deny`, or fails, the spawn is refused with a
+child receives. The prompt hook promises that attach only on a turn whose Claude permission mode
+is `auto` or `plan`, with the main TUI on and no Auto models; any other turn gets the full-brief
+instruction, the root writes the request itself, and no spawn of that turn is composed. If either check returns `allow` or `deny`, or fails, the spawn is refused with a
 message to re-spawn with the full request written into the prompt. Every such brief-less spawn is
 refused, so no bare note starts a child that the router composed a brief for. The re-spawn that
-already carries the request is not recomposed and runs as written. The rewrite voids the server-side verdict,
-so the local fallback check re-approves the rewritten call; that is one extra local
+already carries the request is not recomposed and runs as written. The rewrite voids the
+server-side verdict, so the local fallback check re-approves the rewritten call; that is one extra local
 auto-mode check per routed launch. When the fallback check is off — any of those variables
 set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
 `DO_NOT_TRACK` — or `CLAUDE_CODE_AUTO_MODE_SERVER=1` keeps the server's verdict, the stream
