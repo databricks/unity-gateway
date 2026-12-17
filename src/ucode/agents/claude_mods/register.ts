@@ -1871,6 +1871,8 @@ let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;
 let estimate: Estimate | null = null;
+// Why the last pricing attempt produced no estimate, shown as a dim debug line.
+let estimateReason: string | null = null;
 let flushing: Promise<void> | undefined;
 let rerun = false;
 let pricing: Promise<void> | undefined;
@@ -2256,10 +2258,19 @@ async function priceUsage($: EngineInterface, state: SessionUsage): Promise<void
     if (!current()) return;
     await refreshSavingsState($);
     if (current()) {
-      setEstimate($, savingsActive && !state.incompleteUsage && next !== null && now !== undefined && now < next.expiresAt ? next : null);
+      const kept = savingsActive && !state.incompleteUsage && next !== null && now !== undefined && now < next.expiresAt ? next : null;
+      if (kept === null) {
+        estimateReason = state.incompleteUsage ? 'usage incomplete'
+          : next !== null ? 'estimate expired'
+          : str(out?.reason) ?? 'estimate unavailable';
+      }
+      setEstimate($, kept);
     }
-  } catch {
-    if (current()) setEstimate($, null);
+  } catch (error) {
+    if (current()) {
+      estimateReason = `pricer failed: ${error instanceof Error ? error.message : String(error)}`;
+      setEstimate($, null);
+    }
   }
 }
 
@@ -2282,7 +2293,10 @@ function requestPrice($: EngineInterface, state: SessionUsage): void {
 function markUsageIncomplete($: EngineInterface, state: SessionUsage): void {
   state.incompleteUsage = true;
   state.dirty = true;
-  if (state === sessionUsage) setEstimate($, null);
+  if (state === sessionUsage) {
+    estimateReason = 'usage incomplete';
+    setEstimate($, null);
+  }
 }
 
 // Keep the session-bound feed for web consumers. compact:false also tells older
@@ -2324,6 +2338,7 @@ function setEstimate($: EngineInterface, next: Estimate | null): void {
   if (next === null && !usagePaneOpen) stopSavingsRefresh();
   if (JSON.stringify(next) !== JSON.stringify(estimate)) {
     estimate = next;
+    if (next !== null) estimateReason = null;
     // Module state changes need an explicit redraw of an open usage pane.
     $.ui.invalidate('ui.render');
   }
@@ -2481,9 +2496,12 @@ function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: st
           `Smart Routing   Est. ${current.saved ? 'saved' : 'extra cost'} ${current.amount} (${current.percent})`,
         ] }),
       ] }),
-    ] : [Text({ dimColor: true, children: [empty
-      ? 'No completed requests yet. Run a task to see costs and savings.'
-      : 'A usage estimate is not available yet.'] })]),
+    ] : [
+      Text({ dimColor: true, children: [empty
+        ? 'No completed requests yet. Run a task to see costs and savings.'
+        : 'A usage estimate is not available yet.'] }),
+      ...(empty || !estimateReason ? [] : [Text({ dimColor: true, children: [`Debug: ${estimateReason}`] })]),
+    ]),
   ];
 }
 
@@ -2586,7 +2604,7 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     const reason = attemptedPane
       ? 'The Smart Routing usage panel could not be opened.'
       : 'A Smart Routing usage estimate is not available yet.';
-    return { text: `${reason} Use /usage for Claude usage and limits.` };
+    return { text: `${reason}${estimateReason ? ` Debug: ${estimateReason}` : ''} Use /usage for Claude usage and limits.` };
   });
 
   // Native confirmations retain switches away and back between model requests.

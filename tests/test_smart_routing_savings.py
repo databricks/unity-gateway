@@ -90,7 +90,7 @@ def cost_more(amount: str, percent: str) -> dict:
 def decoded_savings(line: str | bytes) -> dict | None:
     output = json.loads(line)
     if output["savings"] is None:
-        assert output == {"savings": None}
+        assert set(output) <= {"savings", "reason"}
     else:
         assert isinstance(output["usage"], dict)
         assert type(output["valid_for_ms"]) is int
@@ -133,6 +133,38 @@ def test_usage_breakdown_matches_savings_and_groups_models(tmp_path, price_cache
     }
     assert sum(Decimal(row["cost"]) for row in models.values()) == Decimal(report["actual"])
     assert output["savings"] == saved("$0.18", "45%")
+
+
+def test_missing_price_reason_lists_the_models_without_a_cached_rate(tmp_path, price_cache):
+    usage = write_usage(tmp_path, [entry("child", OPUS_ID, "team.models.worker", SUBAGENT_USAGE)])
+    output = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert output["savings"] is None
+    assert output["reason"] == (
+        "no cached price for: team.models.worker (cached: claude-opus-4-8, claude-sonnet-5)"
+    )
+
+
+def test_missing_estimate_reasons_name_the_cause(tmp_path, price_cache):
+    usage = write_usage(tmp_path, [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
+    no_cache = tmp_path / "absent" / "model-prices.json"
+    output = json.loads(
+        savings.usage_output(usage, price_cache=no_cache, baseline_session_start=False)
+    )
+    assert output["reason"] == f"no price cache at {no_cache}"
+    document = json.loads(usage.read_text(encoding="utf-8"))
+    document["incomplete_usage"] = True
+    usage.write_text(json.dumps(document), encoding="utf-8")
+    output = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert output["reason"] == "usage incomplete"
+    empty = write_usage(tmp_path, [])
+    output = json.loads(
+        savings.usage_output(empty, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert output["reason"] == "no billable tokens yet"
 
 
 def test_request_log_uses_endpoint_rates_and_matches_grouped_totals(tmp_path, price_cache):
@@ -665,14 +697,19 @@ class TestPricerCommand:
         result = self.run(price_cache, tmp_path / "missing.json", first_prompt=True)
 
         assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout) == {"savings": None}
+        output = json.loads(result.stdout)
+        assert output["savings"] is None
+        assert output["reason"].startswith("usage unreadable at")
 
     @pytest.mark.parametrize("flag", [None, "", "0", "true"])
     def test_disabled_pricer_returns_no_estimate(self, tmp_path, price_cache, flag):
         usage = write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
         result = self.run(price_cache, usage, flag=flag)
         assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout) == {"savings": None}
+        assert json.loads(result.stdout) == {
+            "savings": None,
+            "reason": "savings estimate disabled (ENABLE_SMART_ROUTING_SAVINGS not set)",
+        }
 
     @pytest.mark.parametrize("persist", [False, True])
     def test_pricer_obeys_session_controls(self, tmp_path, price_cache, persist):
@@ -725,7 +762,7 @@ def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch,
     clock[0] = 200.0 + 24 * 60 * 60 - 1
     assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 1000}
     clock[0] += 1
-    assert output() == {"savings": None}
+    assert output() == {"savings": None, "reason": "cached prices expired"}
     assert usage.read_bytes() == original
 
     clock[0] += 1

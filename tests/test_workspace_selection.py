@@ -772,7 +772,7 @@ class TestEndpointRatesTransport:
     def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
         seen = []
 
-        def get(url, token, *, timeout):
+        def get(url, token, *, timeout, headers=None):
             seen.append(url)
             return {"model_service_rates": []}, None
 
@@ -1121,3 +1121,18 @@ class TestSkillsUsageReporter:
         )
         skills_usage.report_skill_usage_in_background(SHARED, "tok", [ref])
         assert captured["request"]["workspace_id"] == WSID
+
+
+def test_endpoint_rates_debug_traffic_id_header(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        db_mod,
+        "_http_post_json",
+        lambda url, token, body, *, timeout, headers=None: (
+            sent.append(headers) or ({"endpoint_rates": []}, None)
+        ),
+    )
+    db_mod.fetch_endpoint_rates("https://w.test", "t", ["system.ai.gpt-5-2"])
+    monkeypatch.setenv("UCODE_ENDPOINT_RATES_TRAFFIC_ID", "test-traffic-id")
+    db_mod.fetch_endpoint_rates("https://w.test", "t", ["system.ai.gpt-5-2"])
+    assert sent == [None, {"x-databricks-traffic-id": "test-traffic-id"}]

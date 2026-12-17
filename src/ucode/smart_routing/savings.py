@@ -24,6 +24,7 @@ from pathlib import Path
 
 from ucode.constants import AGENT_CLAUDE, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR
 from ucode.smart_routing.pricing import (
+    _PRICE_CACHE_MAX_AGE_SECONDS,
     ModelPrice,
     TokenUsage,
     model_key,
@@ -361,6 +362,93 @@ def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
     return {"saved": saved >= 0, "amount": amount, "percent": f"{percent}%"}
 
 
+def _cache_has_expired_rows(price_cache: Path) -> bool:
+    """Whether any cached row aged out, which drops its model from the usable prices."""
+    try:
+        payload = json.loads(price_cache.read_text(encoding="utf-8"))
+        models = payload.get("models") if isinstance(payload, dict) else None
+        return isinstance(models, dict) and any(
+            isinstance(row, dict)
+            and isinstance(row.get("fetched_at"), (int, float))
+            and time.time() - row["fetched_at"] >= _PRICE_CACHE_MAX_AGE_SECONDS
+            for row in models.values()
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _unusable_cache_reason(price_cache: Path) -> str:
+    """Why the price cache yielded nothing, distinguishing expiry from absence."""
+    if not price_cache.is_file():
+        return f"no price cache at {price_cache}"
+    if _cache_has_expired_rows(price_cache):
+        return "cached prices expired"
+    return f"no usable prices at {price_cache}"
+
+
+def _missing_estimate_reason(document: dict, price_cache: Path) -> str:
+    """Why `usage_summary` has no estimate; the mod shows it as a debug line."""
+    try:
+        entries, pending = _snapshot_fields(document)
+    except ValueError:
+        return "unsupported usage snapshot"
+    try:
+        if document.get("incomplete_usage") is True:
+            return "usage incomplete"
+        if pending:
+            return f"{pending} request(s) still pending"
+        cached = read_price_cache_with_expiry(price_cache)
+        if cached is None:
+            return _unusable_cache_reason(price_cache)
+        # Zero-token entries price at zero without cached rates, so only billable ones
+        # establish which keys the cache must hold.
+        missing: set[str] = set()
+        billable = False
+        native_cache_writes = False
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            usage, served = entry.get("usage"), entry.get("served")
+            if not isinstance(usage, dict) or not isinstance(served, str) or not served:
+                continue
+            tokens = TokenUsage.from_message_usage(usage, uncovered_writes_1h=True)
+            if not any(tokens):
+                continue
+            billable = True
+            keys = {model_key(served)}
+            baseline = entry.get("baseline")
+            if isinstance(baseline, str) and baseline:
+                keys.add(model_key(baseline))
+            missing |= keys - set(cached)
+            if entry.get("native_responses") is True and usage.get("cache_creation_input_tokens"):
+                price = cached.get(model_key(served))
+                if price is not None and not uses_base_cache_writes(
+                    price[0].billing_model or served, native_responses=True
+                ):
+                    native_cache_writes = True
+        if missing:
+            # A row that aged out drops its model from the usable prices, so expiry is the
+            # cause even though the key is simply absent here.
+            if _cache_has_expired_rows(price_cache):
+                return "cached prices expired"
+            known = sorted(cached)
+            return "no cached price for: {} (cached: {}{})".format(
+                ", ".join(sorted(missing)),
+                ", ".join(known[:10]),
+                ", …" if len(known) > 10 else "",
+            )
+        if native_cache_writes:
+            return (
+                "an entry could not be priced (native cache writes need a confirmed hosted GPT "
+                "billing model)"
+            )
+        if not billable:
+            return "no billable tokens yet"
+        return "an entry could not be priced"
+    except Exception:  # noqa: BLE001 - a debug reason must never break the estimate line
+        return "an entry could not be priced"
+
+
 def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
     """Price one accepted usage snapshot without refreshing endpoint prices."""
     output: dict[str, object] = {"savings": None}
@@ -369,7 +457,7 @@ def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
         if computed is not None:
             valid_for_ms = int((computed.expires_at - time.time()) * 1000)
             if valid_for_ms > 0:
-                output = {
+                return {
                     "savings": savings_segment(computed.saved, computed.baseline),
                     "valid_for_ms": valid_for_ms,
                     "usage": {
@@ -383,8 +471,11 @@ def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
                         "request_history_complete": computed.request_history_complete,
                     },
                 }
+            output["reason"] = "estimate expired"
+            return output
     except Exception:  # noqa: BLE001
         pass
+    output["reason"] = _missing_estimate_reason(document, price_cache)
     return output
 
 
@@ -396,7 +487,7 @@ def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start:
         document = json.loads(usage_path.read_text(encoding="utf-8"))
         return json.dumps(usage_summary(document, price_cache=price_cache))
     except (OSError, UnicodeError, ValueError):
-        return json.dumps({"savings": None})
+        return json.dumps({"savings": None, "reason": f"usage unreadable at {usage_path}"})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -442,7 +533,14 @@ def main(argv: list[str] | None = None) -> int:
             baseline_session_start=args.baseline_session_start,
         )
         if enabled
-        else json.dumps({"savings": None})
+        else json.dumps(
+            {
+                "savings": None,
+                "reason": (
+                    f"savings estimate disabled ({ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR} not set)"
+                ),
+            }
+        )
     )
     print(line)
     return 0

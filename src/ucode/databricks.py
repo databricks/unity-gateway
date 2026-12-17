@@ -3423,7 +3423,9 @@ def fetch_endpoint_rates(
         if remaining <= 0:
             return [], "endpoint rates lookup timed out"
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
-        payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=remaining)
+        payload, reason = _http_post_json(
+            url, token, {"model_sources": sources}, timeout=remaining, headers=_rates_debug_headers()
+        )
         if reason is not None:
             # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
             if not _is_not_found_reason(reason):
@@ -3440,6 +3442,12 @@ def fetch_endpoint_rates(
     return rates, None
 
 
+def _rates_debug_headers() -> dict[str, str] | None:
+    # shortcut: debug-only routing for price requests; remove once the query endpoint ships
+    traffic_id = os.environ.get("UCODE_ENDPOINT_RATES_TRAFFIC_ID")
+    return {"x-databricks-traffic-id": traffic_id} if traffic_id else None
+
+
 def _fetch_hosted_endpoint_rates(
     origin: str, token: str, names: list[str], *, timeout: float
 ) -> tuple[list[dict], str | None]:
@@ -3451,7 +3459,7 @@ def _fetch_hosted_endpoint_rates(
         return [], None
     query = urlencode([("databricks_hosted_model_services", name) for name in hosted])
     url = f"{origin}{_LEGACY_ENDPOINT_RATES_API_PATH}?{query}"
-    payload, reason = _http_get_json(url, token, timeout=timeout)
+    payload, reason = _http_get_json(url, token, timeout=timeout, headers=_rates_debug_headers())
     if reason is not None:
         return [], reason
     rates = _identified_rate_entries(payload, "model_service_rates", "model_service")
