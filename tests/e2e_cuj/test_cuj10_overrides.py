@@ -17,6 +17,7 @@ from databricks.sdk import WorkspaceClient
 from databricks.sdk.errors import DatabricksError, PermissionDenied
 
 from tests.integration.utils.evidence import FileTask, assert_completed_task_model, fresh_id
+from ucode.published_agent_config import EXIT_FETCH
 
 from .base import BaseCujTest, bearer, make_workspace_client
 from .helpers.constants import (
@@ -33,7 +34,7 @@ from .helpers.evidence import (
     claude_file_task,
 )
 from .helpers.session import MANAGED_STATE_FILES, UserSession
-from .helpers.workspace import Workspace
+from .helpers.workspace import Workspace, scrubbed_api_error
 
 CUJ_NAME = "CUJ 10 · Config overrides"
 
@@ -76,8 +77,6 @@ _MACHINE_STATE_PATHS = tuple(
     )
 )
 
-EXIT_FETCH = 4
-
 
 @dataclass(frozen=True)
 class PrincipalIdentity:
@@ -101,17 +100,13 @@ class FixtureContract:
     dev: PrincipalIdentity
 
 
-def _scrubbed(error: DatabricksError) -> RuntimeError:
-    return RuntimeError(f"Workspace API failed: {type(error).__name__}")
-
-
 def _scim_identity(client: WorkspaceClient, client_id_env: str) -> PrincipalIdentity:
     client_id = os.environ.get(client_id_env, "").strip()
     assert client_id, f"Set {client_id_env}."
     try:
         me = client.api_client.do("GET", SCIM_ME_PATH)
     except DatabricksError as error:
-        raise _scrubbed(error) from None
+        raise scrubbed_api_error(error) from None
     assert isinstance(me, dict), me
     numeric_id = str(me.get("id") or "").strip()
     user_name = str(me.get("userName") or me.get("applicationId") or client_id).strip()
@@ -352,7 +347,12 @@ def _clean_state(session: UserSession, *, strict: bool = True) -> None:
     sudo = session.which("sudo")
     if AGENTS_STATE_PATH.exists():
         # `--global` managed runs track machine-wide files in `/etc/unitygateway/agents-state.json`.
-        session.run("-n", str(session.binary), "revert", binary=sudo, ok=strict)
+        # `run` asserts on timeout even with ok=False; a non-strict teardown must still reach the backstop.
+        try:
+            session.run("-n", str(session.binary), "revert", binary=sudo, ok=strict)
+        except Exception:
+            if strict:
+                raise
     state_dir = session.home / ".ucode"
     if any((state_dir / name).is_file() for name in MANAGED_STATE_FILES):
         try:
@@ -823,7 +823,9 @@ class TestCujOverrides(BaseCujTest):
         before = _machine_snapshot()
         dry_run = self._configure_global(session, dev_client, "--mdm", "--dry-run")
         assert _machine_snapshot() == before
-        for expected_line in (
+        # Rich wraps (and may split tokens) at the terminal width; compare with all whitespace removed.
+        dry_run_compact = "".join(dry_run.stdout.split())
+        for expected in (
             "X-UG-Order: sp2",
             "X-UG-SP2: yes",
             "X-UG-Group: child",
@@ -831,8 +833,8 @@ class TestCujOverrides(BaseCujTest):
             "UG_E2E_ADDED_KEY",
             "mdm)",
         ):
-            assert expected_line in dry_run.stdout, dry_run.stdout
-        assert "UG_E2E_DROP_ME" not in dry_run.stdout, dry_run.stdout
+            assert "".join(expected.split()) in dry_run_compact, dry_run.stdout
+        assert "UG_E2E_DROP_ME" not in dry_run_compact, dry_run.stdout
 
         # --global --mdm self-resolves SP2 (telemetry-only) and persists mdm_os.
         self._configure_global(session, dev_client, "--mdm")
