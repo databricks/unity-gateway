@@ -8,8 +8,6 @@ import subprocess
 
 from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import hooks
-from ucode.smart_routing.codex_routing import catalog_is_bundled
-from ucode.state import get_model_location
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
 
@@ -96,28 +94,11 @@ def _routing_hook_argv(
     return [*argv, *route_args(state, models)]
 
 
-def codex_model_location(state: dict) -> str | None:
-    """The model location Codex's list comes from; this launch's choice beats the saved one."""
-    return state.get("_codex_launch_parent_schema") or get_model_location(state, "codex")
-
-
-def codex_catalog_is_bundled(state: dict) -> bool:
-    """Whether this launch's Codex list is the bundled catalog (see ``catalog_is_bundled``)."""
-    return catalog_is_bundled(
-        provider=state.get("_codex_launch_provider"), model_location=codex_model_location(state)
-    )
-
-
 def route_args(state: dict, models: list[str]) -> list[str]:
-    """The shared options builder, with this agent's launch provider spelling.
-
-    Codex's model-id translation needs the list's source, which the hook process cannot read.
-    """
-    args = hooks.route_args(
+    """The shared options builder, with this agent's launch provider spelling."""
+    return hooks.route_args(
         {**state, "launch_provider": state.get("_codex_launch_provider")}, models
     )
-    location = codex_model_location(state)
-    return [*args, "--model-location", location] if location else args
 
 
 def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:

@@ -120,7 +120,6 @@ from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
-    codex_catalog_is_bundled,
     remove_smart_routing_hooks,
     routing_models,
     sync_smart_routing_hooks,
@@ -3204,11 +3203,7 @@ def _launch_smart_routing(
         )
     start_model = (
         configured_model
-        or (
-            codex_model_id(models[0], bundled_catalog=codex_catalog_is_bundled(state))
-            if models
-            else None
-        )
+        or (codex_model_id(models[0]) if models else None)
         or APP_SERVER_SMART_ROUTING_STARTING_MODEL
     )
     smart_routing_v2.launch_codex(

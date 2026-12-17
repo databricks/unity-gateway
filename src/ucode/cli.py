@@ -3863,7 +3863,6 @@ def codex_router_hook_cmd(
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
-    model_location: Annotated[str | None, typer.Option("--model-location", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
@@ -3880,7 +3879,6 @@ def codex_router_hook_cmd(
     show_subagent_model = smart_routing_config.subagent_model_visible(environment)
 
     from ucode.smart_routing.codex_routing import (
-        catalog_is_bundled,
         is_spawn_agent_tool,
         record_session_start,
         record_subagent_start,
@@ -3939,9 +3937,6 @@ def codex_router_hook_cmd(
                 available_models=model or [],
                 audit_decision=True,
                 show_notice=show_subagent_model,
-                bundled_catalog=catalog_is_bundled(
-                    provider=provider, model_location=model_location
-                ),
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
@@ -3967,15 +3962,12 @@ def smart_router_first_prompt_route_cmd(
     use_pat: Annotated[bool, typer.Option("--use-pat")] = False,
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider")] = None,
-    model_location: Annotated[str | None, typer.Option("--model-location")] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Print the Codex model for the first prompt on stdin, or nothing to keep the current model.
 
     A Codex app-server launch writes this command for its client; see `codex_first_prompt_util`.
     """
-    from ucode.smart_routing.codex_routing import catalog_is_bundled
-
     if workspace_id:
         pin(host, workspace_id)
     routed = codex_first_prompt_util.route(
@@ -3984,7 +3976,6 @@ def smart_router_first_prompt_route_cmd(
         token=lambda: _router_hook_token(host, profile, use_pat),
         available_models=model or [],
         provider=provider,
-        bundled_catalog=catalog_is_bundled(provider=provider, model_location=model_location),
     )
     if routed:
         sys.stdout.write(routed + "\n")

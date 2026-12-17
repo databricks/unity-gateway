@@ -158,7 +158,6 @@ def route_pre_tool_use(
     audit_decision: bool = False,
     provider: str | None = None,
     show_notice: bool = True,
-    bundled_catalog: bool = True,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
@@ -252,7 +251,7 @@ def route_pre_tool_use(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
         decision_fn=decide,
-        model_id_mapper=lambda model: codex_model_id(model, bundled_catalog=bundled_catalog),
+        model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
@@ -284,23 +283,13 @@ def clear_routing_artifacts() -> None:
     routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
 
 
-def catalog_is_bundled(*, provider: str | None, model_location: str | None) -> bool:
-    """Whether Codex's model list is the bundled catalog, not a model location's or provider's."""
-    return not (provider or model_location)
-
-
-def codex_model_id(model: str, *, bundled_catalog: bool = True) -> str:
+def codex_model_id(model: str) -> str:
     """Map a UC GPT service ID to Codex's bundled catalog slug.
 
     Codex's bundled GPT catalog owns the model metadata for these aliases,
     while the Unity Gateway resolves them back to the matching ``system.ai`` service.
     Leave non-GPT models unchanged because their metadata comes from the gateway catalog.
-
-    A model location or provider replaces the list Codex offers, and the slug alias is
-    only a hidden entry there, which spawns and model switches reject. Those ids pass through.
     """
-    if not bundled_catalog:
-        return model
     tail = model.rsplit("/", 1)[-1]
     if tail in {"databricks-gpt-5-2-codex", "databricks-gpt-5-4-nano"}:
         return tail
