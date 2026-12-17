@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ucode import cli
-from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
+from ucode.constants import SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing import feedback, route_validation, session_env, session_log, v2
 from ucode.smart_routing.codex_feedback import (
     TOOL_NAME,
@@ -439,7 +439,7 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     controls, run, popen, calls = inline_feedback
     routing_context = {
         key: "router-policies-v1" if key == "ROUTER_POLICIES_VERSION" else "1"
-        for key in SMART_ROUTING_CONFIG_KEYS
+        for key in SMART_ROUTING_ENV_KEYS
     }
     controls.write_text(json.dumps(routing_context))
     start = popen.side_effect

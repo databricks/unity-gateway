@@ -5739,3 +5739,21 @@ def test_savings_refresh_prices_direct_hosted_alias(tmp_path, monkeypatch):
     )
     assert canonical in queried
     assert pricing.read_price_cache(path)[pricing.model_key(root)].input == Decimal("4")
+
+
+    # The delegate gate reads the root by the same key the cache now carries.
+    assert pricing.model_key(root) in prices
+
+
+def test_prompt_launch_uses_its_own_revision_before_its_session_exists(monkeypatch, tmp_path):
+    controls = tmp_path / "parent-controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    session_env.record_session_revision("subagent_orch_v0")
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v3")
+    with config.version_scope():
+        previous = config.apply_config(agent="claude")
+        try:
+            assert v2._prompt_route_launch("claude") is True
+        finally:
+            v2.restore_smart_routing_env(previous)
