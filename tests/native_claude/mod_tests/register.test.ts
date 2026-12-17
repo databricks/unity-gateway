@@ -341,6 +341,30 @@ for (const fails of [false, true]) {
   });
 }
 
+test('a stopped helper does not retain an unsettled tool when its id returns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];
+  const { tails, clock } = engine(on, env, agents);
+  let finish!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  on('tool.call', async () => {
+    entered();
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { result: 'done' };
+  });
+  const tool = $.tool.call({ tool: 'Bash', command: 'work', tool_use_id: 'work', agentId: 'a' });
+  await started;
+  await clock.advance(1000);
+  expect(String(await hintTail($, tails))).toContain('Bash');
+  agents[0].status = 'killed';
+  await hintTail($, tails);
+  agents[0].status = 'running';
+  expect(String(await hintTail($, tails))).not.toContain('Bash');
+  finish();
+  await tool;
+});
+
 test('finishing one parallel tool leaves the other helper activity visible', { options: ROUTED }, async ($, on) => {
   const { env } = setup(on);
   const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];

@@ -158,7 +158,12 @@ function routingWarning(): string | undefined {
 // The text after the hint's state: the count, then each running helper. Empty with none running.
 async function describeRunning($: any, showModel: boolean): Promise<string> {
   const running: AgentInfo[] = (await $.agent.list()).filter((agent: AgentInfo) => agent.status === 'running')
-  for (const id of [...firstSeen.keys()]) if (!running.some((agent) => agent.id === id)) firstSeen.delete(id)
+  for (const id of firstSeen.keys()) {
+    if (!running.some((agent) => agent.id === id)) {
+      firstSeen.delete(id)
+      activeTools.delete(id)
+    }
+  }
   if (!running.length) return ''
   let now: number | undefined
   try {
