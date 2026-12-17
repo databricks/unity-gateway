@@ -3139,7 +3139,7 @@ class TestV2HeadlessClaude:
         )
         prompts: list[str] = []
 
-        def fake_route(_state, _token, prompt, _model_ids):
+        def fake_route(_state, _token, prompt, _model_ids, *, deadline=None):
             prompts.append(prompt)
             if route is not None:
                 return route()
