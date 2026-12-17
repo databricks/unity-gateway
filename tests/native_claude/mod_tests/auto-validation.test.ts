@@ -682,9 +682,9 @@ function autoFeedbackSession(settings: {
       const form = await emit('ui.render', {component:'Pane', requestId:'smart-router-feedback', surface:'terminal'});
       await formElement(form, 'routing').onPress();
     },
-    async leaveAuto() {
-      selected = MANUAL;
-      await modelNotice(MANUAL, {kind:'engine'});
+    async leaveAuto(model = MANUAL) {
+      selected = model;
+      await modelNotice(model, {kind:'engine'});
       await drain();
     },
     async reselectAuto(command: 'auto' | 'model') {
@@ -736,6 +736,22 @@ test('leaving Auto starts a new report after a failed manual feedback form', asy
   expect(session.panes.has('auto-main')).toBe(true);
   await session.submit('auto-main');
   expect(session.targets).toEqual(['task-b']);
+});
+
+test('choosing a different manual model starts a new report after a failed Auto form', async () => {
+  let opens = 0;
+  const session = autoFeedbackSession({placePane:id => id !== 'auto-main' || ++opens > 1});
+  await session.start();
+  await session.prompt('task-a');
+  await session.leaveAuto();
+  expect(session.panes.has('auto-main')).toBe(false);
+  await session.prompt('task-b');
+  await session.leaveAuto(MAIN);
+  expect(session.panes.has('auto-main')).toBe(true);
+  await session.submit('auto-main');
+  expect(session.targets).toEqual(['task-b']);
+  expect(session.selected()).toBe(MAIN);
+  expect(session.offAttempts()).toBe(1);
 });
 
 for (const failure of ['unplaced', 'thrown'] as const) {

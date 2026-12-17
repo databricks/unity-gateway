@@ -1589,7 +1589,7 @@ export function register(on: On, options: PluginOptions): void {
             };
             feedback.paneId = 'auto-main';
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
-            const error = await feedback.openAutoRoutingOff();
+            const error = await feedback.openAutoRoutingOff(request.manualModel);
             if (error) {
               feedback.paneId = undefined;
               if (manualOffRequest === request) manualOffRequest = undefined;

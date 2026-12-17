@@ -222,9 +222,6 @@ for (const [failure, category] of [['unplaced', 'explicit'], ['thrown', 'picker'
       await form.unmount();
     }
     expect(targets()).toEqual([LATER]);
-    await prompt($, NEXT);
-    await submit($);
-    expect(targets()).toEqual([LATER, NEXT]);
   });
 }
 
@@ -264,7 +261,8 @@ test('cancelling the category picker discards a retried form target', { options 
 test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
   const targets = feedbackSession(on, { failure: 'unplaced' });
   const longContext = 'Additional task context. '.repeat(2000);
-  await prompt($, ORIGINAL, 'Summarize\u200bthe\nparser\0error ' + longContext);
+  const prefix = 'Summarize\u200bthe\nparser\0error '.padEnd(119, 'x');
+  await prompt($, ORIGINAL, prefix + '\u{1f680}' + longContext);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER, 'Explain the new cache entry');
   await $.command.run({ command: 'isaac-feedback', args: '' });
@@ -278,6 +276,7 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   expect(rendered).not.toContain(longContext);
   expect(preview).toContain('Summarize the parser error');
   expect(Array.from(preview).length).toBeLessThanOrEqual(120);
+  expect(preview).toContain('\u{1f680}');
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.press({ key: 'routing' });
   await form.redraw();

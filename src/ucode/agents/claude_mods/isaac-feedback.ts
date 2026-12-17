@@ -8,7 +8,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
-type FeedbackTarget = { promptId: string | null; origin: 'manual' | 'auto-off'; promptPreview?: string };
+type FeedbackTarget = { promptId: string | null; manualModel?: string; promptPreview?: string };
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
@@ -85,7 +85,7 @@ type FeedbackState = {
   cancelRoutingOff?: () => void;
   routingOffPending?: () => boolean;
   paneId?: 'auto-main';
-  openAutoRoutingOff?: () => Promise<string | undefined>;
+  openAutoRoutingOff?: (manualModel: string) => Promise<string | undefined>;
   pendingOff?: { command: SmartRouterCommand; result: Promise<{ text: string }> };
 };
 
@@ -141,12 +141,12 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 }
 
 async function prepareFeedbackTarget(
-  $: EngineInterface, state: FeedbackState, isaacExecutable: string,
+  $: EngineInterface, state: FeedbackState, isaacExecutable: string, manualModel?: string,
 ): Promise<FeedbackTarget> {
   if (state.pendingTarget) return state.pendingTarget;
   const sessionEpoch = state.sessionEpoch;
   const target: FeedbackTarget = { promptId: state.lastPromptId ?? null,
-    origin: state.turnOff ? 'auto-off' : 'manual', promptPreview: state.lastPromptPreview };
+    manualModel, promptPreview: state.lastPromptPreview };
   if (state.lastPromptId === undefined) {
     // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
     const result = await $.process.run(
@@ -240,11 +240,12 @@ async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Prom
 
 async function openFeedbackForm(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
+  manualModel?: string,
 ): Promise<boolean> {
   if (!isaacExecutable || !isaacFeedbackDirectory) return false;
   const sessionEpoch = state.sessionEpoch;
   const id = state.paneId ?? FEEDBACK_PANE;
-  if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable);
+  if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
   $.ui.invalidate('ui.render');
   state.formPlaced = false;
   const pane = await $.ui.open({
@@ -265,6 +266,7 @@ async function openFeedbackForm(
 
 async function openAutoRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
+  manualModel: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
   try {
@@ -272,13 +274,13 @@ async function openAutoRoutingOff(
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
-    // A manual report and an Auto turn-off are separate feedback attempts.
-    if (state.pendingTarget?.origin === 'manual') state.pendingTarget = undefined;
+    // Only the same model choice retries a failed Auto form.
+    if (state.pendingTarget?.manualModel !== manualModel) state.pendingTarget = undefined;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
     state.turnOff = true;
-    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return;
+    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel)) return;
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
@@ -367,7 +369,7 @@ export function registerIsaacFeedback(
 ): void {
   on('session.append', {door:'command'}, ($, e, next) => {
     // Keep the engine-bound callback in this module for the native mod compiler.
-    state.openAutoRoutingOff = () => openAutoRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory);
+    state.openAutoRoutingOff = (manualModel) => openAutoRoutingOff($, state, isaacExecutable, isaacFeedbackDirectory, manualModel);
     return next(e);
   });
   on('ui.close', ($, e, next) => {
