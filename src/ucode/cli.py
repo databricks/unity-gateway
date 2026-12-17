@@ -238,6 +238,7 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_FIRST_PROMPT_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
 )
+from ucode.smart_routing.demo.cli import app as smart_router_app
 from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
@@ -2600,6 +2601,13 @@ app.add_typer(
     agents_app,
     name="agents",
     help="Manage self-managed agents not covered by your workspace's managed config.",
+    rich_help_panel="Tools and Skills",
+)
+
+app.add_typer(
+    smart_router_app,
+    name="smart-router",
+    help="Smart Router demos and read-only model diagnostics.",
     rich_help_panel="Tools and Skills",
 )
 

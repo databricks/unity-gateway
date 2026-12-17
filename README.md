@@ -1208,6 +1208,112 @@ project trust. Smart routing selects subagent models; separate role-model
 preferences are ignored and their files are left untouched. See the bundled
 [Smart Router Orchestrator documentation](skills/smart-router-orchestrator/README.md) for details.
 
+### Smart Router demo and doctor
+
+```sh
+ug smart-router demo
+ug smart-router demo tasks
+ug smart-router demo preflight
+ug smart-router demo --tasks t3-fix-pagination --yes
+ug smart-router demo watch
+ug smart-router demo report
+ug smart-router doctor
+ug smart-router doctor --codex
+ug smart-router doctor --all-harnesses --json
+```
+
+The demo runs independent copies of the same tinyledger tasks with routing OFF
+and ON using Claude Code. `--codex` currently fails before authentication or spend:
+there is no routed headless JSON task shape with enforceable observed-usage caps.
+Codex doctor diagnostics remain available. Native startup is serialized until each
+session initializes, because ug's ordinary launches rewrite shared agent settings;
+after initialization the tasks execute in parallel. The main model is resolved
+once and pinned identically in both arms. `--all`, `--tasks a,b`, `--model`,
+`--concurrency` (default 3 per arm), `--max-cost-per-arm` (default $5),
+`--skip-missing` and `--json` control the comparison.
+
+This is demo code execution, not a sandbox. Preflight sends tiny billable model
+probes, separately from the comparison. Only Databricks-hosted gateway model services are supported, including UC
+namespaces outside `system.ai`. A genuinely external/custom provider, subscription
+relay, external base URL, or non-hosted main/family service blocks the demo.
+UC billing aliases are resolved through all active primary and fallback
+pay-per-token destinations, exactly as the existing savings pricer does. A service
+without one verified hosted billing identity remains unpriced; names never imply
+prices. Source overrides in
+ordinary agent launches rewrite native configuration, so the demo does not
+silently switch sources. An interactive run offers a separate, default-no
+reconfiguration prompt that changes future sessions. `--yes` confirms only the
+execution/cost notice; it never authorizes reconfiguration. Declining or running
+noninteractively prints the exact configure command instead. Doctor and demo
+preflight never change ug/agent settings or offer reconfiguration, and never start
+login or browser consent. They reuse existing credentials or refresh an existing
+grant silently; that may update OAuth token-cache and lock files, as disclosed in
+the output. Missing/expired credentials produce a sign-in instruction instead.
+
+Content lives under [`demo/smart-router/`](demo/smart-router/) but is excluded from
+both wheel and source distributions. A development checkout uses it in place,
+with an explicit development-mode note. Installed releases sparsely fetch content
+from this repository at their matching `v<version>` tag and verify the advertised
+commit. Unreleased installations or missing/unreachable release content fail
+before model probes. Verifiers are fetched only after all agent processes stop;
+reference solutions and validation scripts are never fetched by the runner.
+There are no repository or ref CLI options.
+
+Results, raw session streams, routing evidence and verifications are saved below
+`~/.ucode/smart-router/demo/<run-id>/`, including `report.json` and `report.md`.
+One gateway endpoint-rate snapshot prices both arms from the terminal result's
+per-model `modelUsage` counters, which include the main agent and subagents.
+Assistant messages supply a live preview and cache TTL splits, not authoritative
+output totals: their output counters are placeholders. Partial message deltas
+supply per-response output counts for live cost caps. The latest cumulative
+result supersedes earlier results. Stream/result input-cache mismatches, missing
+terminal usage, unknown cache TTLs or unpriced classes make accounting partial
+and suppress the delta. See the [Agent SDK usage contract](https://code.claude.com/docs/en/agent-sdk/cost-tracking).
+Positive ON-minus-OFF deltas are reported as increases. Observed-usage caps can
+still overshoot while requests are in flight.
+
+Before any billable probes, the ON arm's effective hook policy and routing
+activation flags are checked. Managed `disableAllHooks`, `allowManagedHooksOnly`,
+or routing flags forced off block the demo. Loaded plugins, accepted validation
+and an empty session override are not evidence that the routing hook ran.
+Positive proof must be a fresh routing decision for the session, or the fresh
+canary that UG's enabled SessionStart routing hook writes for that session. If
+neither exists after subagent spawns, the comparison is **INVALID**. With no
+spawns it is reported as "routing enabled but not exercised: no subagent
+spawns", with no delta or savings claim.
+
+The final result's `subagent_stats` must not report killed/stopped/unfinished
+children, and Agent/Task spawns need matching completion results. Otherwise
+accounting is partial. Both arm sessions must complete every task for a valid
+cost comparison; verification failures remain visible as quality outcomes rather
+than hiding the comparison. Claude project settings use the prepared task
+workdirs, not the invoking shell. Verifiers and candidate tests own process
+groups on POSIX; Windows descendant cleanup is best-effort without Job Objects.
+
+Request tags use launch-only `UG_HEADERS`, never persistent demo headers. Without
+Claude's installed header mod, tags are omitted and the report marks gateway
+reconciliation unavailable. No core Codex routing predicates or writers are
+changed by the demo.
+
+Doctor shares the recipe/model checks with demo preflight without loading demo
+content. One validation request per harness contains the union of the session's
+launch options, the enumerable workspace catalog, and demo manifest expectations.
+It preserves the full response, distinguishing eligible models offered by the
+session from eligible workspace models the session does not offer. Ineligible
+models retain the router's reasons. Synthetic fixtures exercise supported responses with eligible/ineligible lists
+but no available-options list; no real workspace inventory or rates are included.
+Recipe models missing from a workspace are unknowable without an explicit expected list. A union
+acceptance is diagnostic, not proof that the smaller native session list meets
+all recipe requirements; native startup revalidates that list. If a gateway omits
+recipe lists, the output says so rather than inferring them. Validation happens
+before billable probes. Only required main/family models and offered, explicitly
+eligible recipe models are probed; the planned probe count is printed first.
+Unprobed callability is UNKNOWN, never PASS. UNKNOWN required/offered models block
+the demo unless explicitly waived with `--skip-missing`. Above 25 billable probes,
+doctor/preflight require a count-bearing interactive confirmation or `--yes`;
+no probes are sent before that approval. These flags never authorize configuration
+changes.
+
 ## Managed Files
 
 `ug` backs up files before overwriting them. `ug revert` restores backups.

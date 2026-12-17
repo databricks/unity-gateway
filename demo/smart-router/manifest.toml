@@ -1,0 +1,39 @@
+schema_version = 1
+name = "tinyledger"
+project_dir = "project"
+python_min = "3.10"
+project_check = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
+default_tasks = ["t1-trace-setting", "t3-fix-pagination", "t5-add-dry-run"]
+
+[harness.claude]
+expected_route_models = []
+
+[harness.codex]
+expected_route_models = []
+
+[[tasks]]
+id = "t1-trace-setting"
+title = "Trace a setting"
+size = "S"
+kind = "read-only"
+timeout_seconds = 300
+max_turns = 40
+estimate_usd = 0.50
+
+[[tasks]]
+id = "t3-fix-pagination"
+title = "Fix invoice pagination"
+size = "S"
+kind = "fix"
+timeout_seconds = 300
+max_turns = 40
+estimate_usd = 0.65
+
+[[tasks]]
+id = "t5-add-dry-run"
+title = "Preview an export without writing it"
+size = "M"
+kind = "feature"
+timeout_seconds = 600
+max_turns = 60
+estimate_usd = 1.20

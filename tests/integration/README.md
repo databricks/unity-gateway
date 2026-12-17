@@ -1,5 +1,16 @@
 # Integration tests
 
+Smart Router demo/doctor coverage is component-only in
+`../test_smart_router_demo*.py`, with synthetic gateway responses and fake-agent
+subprocesses, plus workspace-selector checks in `../test_workspace_selection.py`.
+Native shared config writers are isolated to temporary paths. Review regressions
+also cover native predicate gating, terminal whole-tree usage, positive ON proof,
+noninteractive auth, context resolution, probe counts and verifier process groups.
+No live demo,
+workspace recipe inventory, or complete Codex accounting is established by those
+checks. The sample content under `demo/smart-router/` is excluded from package
+artifacts and has its own offline validator; it is not an integration-test lane.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic
