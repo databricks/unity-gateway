@@ -71,7 +71,7 @@ def test_stalled_auth_or_router_is_abandoned_at_the_budget(
     assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
 
 
-def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, release):
+def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, misses, release):
     monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.05)
     monkeypatch.setattr(v2, "routing_payload_within", lambda timeout, *a, **k: (None, timeout))
 
@@ -86,6 +86,7 @@ def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, r
         {"workspace": "https://routing.invalid"}, "token", "hello", catalog, str
     )
     assert result is None
+    assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
     assert time.monotonic() - start < 1
 
 
