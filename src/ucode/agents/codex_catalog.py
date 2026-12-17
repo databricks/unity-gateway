@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -347,6 +348,15 @@ def _model_service_model_ids(
     return model_ids
 
 
+def _catalog_build_error() -> RuntimeError:
+    return RuntimeError(
+        "Could not build the Codex model catalog locally. "
+        "Upgrade the active Codex installation and verify "
+        "`codex debug models --bundled` works, then retry. "
+        "Gateway discovery was not used."
+    )
+
+
 def prepare_codex_catalog(
     binary: str,
     names: list[str],
@@ -391,17 +401,17 @@ def prepare_codex_catalog(
                 catalog["models"] = [*bundled, *catalog["models"]]
             _validate_codex_catalog_in_home(binary, catalog, home)
     except FileNotFoundError as exc:
+        # Only a binary PATH can't resolve is "not installed". A `codex` that exists but
+        # fails to launch (e.g. an npm shim whose node is missing) is a real catalog failure,
+        # which configure must not silently degrade under --skip-installs.
+        if shutil.which(binary) is not None:
+            raise _catalog_build_error() from exc
         raise CodexNotInstalledError(
             "Codex is not installed (`codex` was not found). Install Codex (or put it on "
             "PATH) and retry `ug configure`."
         ) from exc
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
-        raise RuntimeError(
-            "Could not build the Codex model catalog locally. "
-            "Upgrade the active Codex installation and verify "
-            "`codex debug models --bundled` works, then retry. "
-            "Gateway discovery was not used."
-        ) from None
+        raise _catalog_build_error() from None
     for message in fallback_warnings:
         print_warning(message)
     return catalog
