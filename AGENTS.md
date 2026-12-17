@@ -168,7 +168,9 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 HTTP helpers annotate the enclosing operation with its final response status. Pass
 `http_status_code=None` after a network failure with no response to clear an earlier
 attempt's status. Use `http_attempt()` to number retries managed by an outer API helper;
-`http_result` reports only the final failure at that boundary.
+`http_result` reports only the final failure at that boundary. Use
+`http_failure_reported_by_caller()` when only the caller knows whether a fallback recovered a
+failed request: `http_result` skips it, and the caller reports it with `failure()`.
 
 Usage and routing instrumentation uses these constants (all in `metrics`):
 

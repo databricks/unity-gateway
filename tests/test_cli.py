@@ -9687,7 +9687,10 @@ class TestConfigureSharedStateUsePat:
                 "not enabled",
             ),
             (
-                [(None, "HTTP 403 Forbidden: Missing Unity Catalog grants")],
+                [
+                    (None, "HTTP 403 Forbidden: Missing Unity Catalog grants"),
+                    (None, "HTTP 403 Forbidden"),
+                ],
                 "model service access could not be verified",
             ),
             ([(None, "HTTP 401 Unauthorized")], "rejected the access token"),
@@ -9718,6 +9721,33 @@ class TestConfigureSharedStateUsePat:
         message = str(excinfo.value)
         assert "v2" not in message.lower()
         assert "v3" not in message.lower()
+
+    def test_gateway_scoped_token_connects_through_gateway_model_listing(self, monkeypatch, capsys):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+        monkeypatch.setattr(cli_mod, "_GATEWAY_LISTING_NOTED", set())
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
+
+        cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
+
+        output = " ".join(_strip_ansi(capsys.readouterr().out).split())
+        assert "Unity Gateway connected" in output
+        assert "Model service:" not in output
+        assert "listed through Unity Gateway" in output
+
+        cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
+
+        repeat = " ".join(_strip_ansi(capsys.readouterr().out).split())
+        assert "Unity Gateway connected" in repeat
+        assert "listed through Unity Gateway" not in repeat
 
     def test_second_configure_in_process_does_not_reprobe_the_gateway(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
