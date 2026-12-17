@@ -36,6 +36,7 @@ from ucode.ui import print_warning_err
 from ucode.workspace import state_workspace_key
 
 _DIRECTORY = re.compile(re.escape(session_env.SESSION_DIRECTORY_PREFIX) + r"[a-z0-9_]+")
+_DISCOVERY_TIMEOUT_SECONDS = 0.5
 _ATTACHMENT_ERRORS = (
     KeyError,
     AttributeError,
@@ -192,11 +193,11 @@ def _without_nulls(value: object) -> object:
 
 async def _discover(remote: Attachment, token: str | None, workspace: str) -> Session | None:
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
         async with connect(
             remote.url,
             additional_headers=headers,
-            open_timeout=1,
+            open_timeout=_DISCOVERY_TIMEOUT_SECONDS,
             close_timeout=0.1,
             max_size=1024 * 1024,
         ) as client:
@@ -251,7 +252,7 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
         # A daemon keeps discovery off native startup after the short wait.
         worker = threading.Thread(target=discover, daemon=True, name="ug-remote-savings")
         worker.start()
-        worker.join(timeout=2.5)
+        worker.join(timeout=_DISCOVERY_TIMEOUT_SECONDS)
         session = found[0] if found else None
         if session is None:
             return

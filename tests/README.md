@@ -3168,7 +3168,8 @@ disabled or unavailable discovery, recoverable interposer-startup failure metric
 app-server survival after terminal exit. Discovery consumes the real launch writer's
 publication, distinguishes workspace selectors on the same host, and rejects
 routing-off sessions. Fresh discovery succeeds after routing is enabled.
-An authenticated WebSocket scenario runs the real interposer and
+Authenticated discovery checks credentials and preservation of native feature settings.
+A separate WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then starts a second adapter
 and resumes the session. Recorded costs survive while incomplete savings stay hidden.
 The terminal handoff check passes discovered model names to background

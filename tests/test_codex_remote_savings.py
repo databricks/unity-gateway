@@ -5,7 +5,9 @@ import json
 import os
 import shutil
 import threading
+import time
 import tomllib
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -208,6 +210,115 @@ def test_unsafe_remote_publications_do_not_start_collectors(
     assert result is None
 
 
+@asynccontextmanager
+async def _remote_app_server(response):
+    """Serve only the native messages used by the component scenarios below."""
+    requests = []
+    threads = []
+    usage = {
+        "inputTokens": 1_000_000,
+        "cachedInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 100_000,
+        "reasoningOutputTokens": 0,
+        "totalTokens": 1_100_000,
+    }
+
+    async def handle(client):
+        assert client.request.headers["Authorization"] == "Bearer test-token"
+        async for raw in client:
+            message = json.loads(raw)
+            requests.append(message["method"])
+            if message["method"] == "initialize":
+                await client.send(json.dumps({"id": message["id"], "result": {}}))
+            elif message["method"] == "config/read":
+                await client.send(json.dumps({"method": "thread/status/changed", "params": {}}))
+                await client.send(json.dumps({"id": message["id"], **response}))
+            elif message["method"] == "thread/start":
+                assert message["params"]["experimentalRawEvents"] is True
+                threads.append({"id": "root"})
+                await client.send(
+                    json.dumps(
+                        {
+                            "id": message["id"],
+                            "result": {"thread": threads[0], "model": "gpt-6-sol"},
+                        }
+                    )
+                )
+            elif message["method"] == "thread/resume":
+                assert message["params"]["threadId"] == "root"
+                await client.send(
+                    json.dumps(
+                        {
+                            "id": message["id"],
+                            "result": {"thread": threads[0], "model": "gpt-6-sol"},
+                        }
+                    )
+                )
+            elif message["method"] == "turn/start":
+                await client.send(
+                    json.dumps({"id": message["id"], "result": {"turn": {"id": "main"}}})
+                )
+                activity = {
+                    "threadId": "root",
+                    "item": {
+                        "type": "subAgentActivity",
+                        "kind": "started",
+                        "id": "spawn",
+                        "agentThreadId": "child",
+                        "model": "gpt-6-luna",
+                    },
+                }
+                events = [
+                    ("turn/started", {"threadId": "root", "turn": {"id": "main"}}),
+                    (
+                        "thread/started",
+                        {
+                            "thread": {
+                                "id": "child",
+                                "parentThreadId": "root",
+                                "model": "gpt-6-luna",
+                            }
+                        },
+                    ),
+                    ("item/started", activity),
+                    ("item/completed", activity),
+                ]
+                for thread, turn in (("child", "child-turn"), ("root", "main")):
+                    if thread == "child":
+                        events.append(("turn/started", {"threadId": thread, "turn": {"id": turn}}))
+                    events.extend(
+                        [
+                            (
+                                "rawResponse/completed",
+                                {
+                                    "threadId": thread,
+                                    "turnId": turn,
+                                    "responseId": turn,
+                                    "usage": usage,
+                                },
+                            ),
+                            (
+                                "turn/completed",
+                                {
+                                    "threadId": thread,
+                                    "turn": {"id": turn, "status": "completed"},
+                                },
+                            ),
+                        ]
+                    )
+                for method, params in events:
+                    await client.send(json.dumps({"method": method, "params": params}))
+            elif message["method"] == "thread/list":
+                await client.send(json.dumps({"id": message["id"], "result": {"data": threads}}))
+
+    async with serve(handle, "127.0.0.1", 0) as server:
+        remote = codex_remote.Attachment(
+            f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", None, []
+        )
+        yield remote, requests
+
+
 def test_discovery_uses_native_authenticated_config_read(remote_session):
     controls, response = remote_session
     response["result"]["config"]["features"] = {
@@ -215,8 +326,25 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
         "multi_agent_v2": {"non_code_mode_only": False},
         "network_proxy": None,
     }
-    requests = []
-    threads = []
+
+    async def run():
+        async with _remote_app_server(response) as (remote, requests):
+            session = await codex_remote._discover(remote, "test-token", WS)
+            assert session is not None and session.controls == controls
+            features = {}
+            for value in session.tui_args[1::2]:
+                features.update(tomllib.loads(value).get("features", {}))
+            assert features["hooks"] is True
+            assert features["multi_agent_v2"]["non_code_mode_only"] is False
+            assert features["tui_extensions_statusline"] is True
+            assert "network_proxy" not in features
+            assert requests == ["initialize", "initialized", "config/read"]
+
+    asyncio.run(run())
+
+
+def test_remote_accounting_survives_reconnect_and_cold_resume(remote_session):
+    controls, response = remote_session
     config = json.loads(codex_savings.config_path(controls).read_text())
     prices = Path(config["price_cache"])
     pricing.write_price_cache(
@@ -231,122 +359,11 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
         {"hookSpecificOutput": {"updatedInput": {"model": "gpt-6-luna"}}},
         {session_env.SESSION_ENV_VAR: str(controls)},
     )
-    usage = {
-        "inputTokens": 1_000_000,
-        "cachedInputTokens": 0,
-        "cacheWriteInputTokens": 0,
-        "outputTokens": 100_000,
-        "reasoningOutputTokens": 0,
-        "totalTokens": 1_100_000,
-    }
 
     async def run():
-        async def handle(client):
-            assert client.request.headers["Authorization"] == "Bearer test-token"
-            async for raw in client:
-                message = json.loads(raw)
-                requests.append(message["method"])
-                if message["method"] == "initialize":
-                    await client.send(json.dumps({"id": message["id"], "result": {}}))
-                elif message["method"] == "config/read":
-                    await client.send(json.dumps({"method": "thread/status/changed", "params": {}}))
-                    await client.send(json.dumps({"id": message["id"], **response}))
-                elif message["method"] == "thread/start":
-                    assert message["params"]["experimentalRawEvents"] is True
-                    threads.append({"id": "root"})
-                    await client.send(
-                        json.dumps(
-                            {
-                                "id": message["id"],
-                                "result": {"thread": threads[0], "model": "gpt-6-sol"},
-                            }
-                        )
-                    )
-                elif message["method"] == "thread/resume":
-                    assert message["params"]["threadId"] == "root"
-                    await client.send(
-                        json.dumps(
-                            {
-                                "id": message["id"],
-                                "result": {"thread": threads[0], "model": "gpt-6-sol"},
-                            }
-                        )
-                    )
-                elif message["method"] == "turn/start":
-                    await client.send(
-                        json.dumps({"id": message["id"], "result": {"turn": {"id": "main"}}})
-                    )
-                    activity = {
-                        "threadId": "root",
-                        "item": {
-                            "type": "subAgentActivity",
-                            "kind": "started",
-                            "id": "spawn",
-                            "agentThreadId": "child",
-                            "model": "gpt-6-luna",
-                        },
-                    }
-                    events = [
-                        ("turn/started", {"threadId": "root", "turn": {"id": "main"}}),
-                        (
-                            "thread/started",
-                            {
-                                "thread": {
-                                    "id": "child",
-                                    "parentThreadId": "root",
-                                    "model": "gpt-6-luna",
-                                }
-                            },
-                        ),
-                        ("item/started", activity),
-                        ("item/completed", activity),
-                    ]
-                    for thread, turn in (("child", "child-turn"), ("root", "main")):
-                        if thread == "child":
-                            events.append(
-                                ("turn/started", {"threadId": thread, "turn": {"id": turn}})
-                            )
-                        events.extend(
-                            [
-                                (
-                                    "rawResponse/completed",
-                                    {
-                                        "threadId": thread,
-                                        "turnId": turn,
-                                        "responseId": turn,
-                                        "usage": usage,
-                                    },
-                                ),
-                                (
-                                    "turn/completed",
-                                    {
-                                        "threadId": thread,
-                                        "turn": {"id": turn, "status": "completed"},
-                                    },
-                                ),
-                            ]
-                        )
-                    for method, params in events:
-                        await client.send(json.dumps({"method": method, "params": params}))
-                elif message["method"] == "thread/list":
-                    await client.send(
-                        json.dumps({"id": message["id"], "result": {"data": threads}})
-                    )
-
-        async with serve(handle, "127.0.0.1", 0) as server:
-            remote = codex_remote.Attachment(
-                f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", None, []
-            )
+        async with _remote_app_server(response) as (remote, _requests):
             session = await codex_remote._discover(remote, "test-token", WS)
             assert session is not None and session.controls == controls
-            features = {}
-            for value in session.tui_args[1::2]:
-                features.update(tomllib.loads(value).get("features", {}))
-            assert features["hooks"] is True
-            assert features["multi_agent_v2"]["non_code_mode_only"] is False
-            assert features["tui_extensions_statusline"] is True
-            assert "network_proxy" not in features
-            assert requests == ["initialize", "initialized", "config/read"]
             port, stop = codex_interposer.start_interposer_thread(
                 "127.0.0.1", remote.url, session_controls=session.controls, ws_token="test-token"
             )
@@ -666,7 +683,10 @@ def test_stalled_optional_discovery_does_not_hold_native_launch(monkeypatch):
         lambda *_args, **_kwargs: pytest.fail("late collector"),
     )
     try:
+        started = time.monotonic()
         codex_remote.launch({"workspace": WS}, ["codex"], ["--remote", "ws://127.0.0.1:1234"])
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5, f"Optional savings discovery delayed native launch for {elapsed:.3f}s"
         assert entered.is_set() and not finished.is_set()
     finally:
         release.set()

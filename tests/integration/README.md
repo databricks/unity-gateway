@@ -3154,8 +3154,6 @@ they do not make live model calls.
 Component coverage for Codex local app-server attachment includes tracing-enabled
 launch, asynchronous pricing, connected accounting, handoff failure and disconnect;
 see the [detailed test index](../README.md#smart-routing-savings).
-Attachment after bare `ug configure`, `ug configure --global`, or
-`ug configure --user` has not been verified.
 These component tests use controlled native events; they do not establish live
 external app-server attachment. CUJ7 separately requires a
 completed native task with a custom main model, hosted children, correlated gateway
