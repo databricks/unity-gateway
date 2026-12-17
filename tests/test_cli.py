@@ -9235,6 +9235,67 @@ class TestConfigureScopeFlags:
         mock_single.assert_called_once()
         assert cli_mod.load_full_state()["config_scope"] == "user"
 
+    def test_user_scope_single_agent_rejection_prints_no_note(self):
+        # The note says it is applying, so a `--user` run the config rejects must not print it:
+        # `--agent codex` under a config enabling only Claude fails before the note.
+        with (
+            self._single_agent_env({"enabled_agents": {"claude": {}}}),
+            patch("ucode.cli.configure_single_tool") as mock_single,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--agent",
+                    "codex",
+                    "--workspace",
+                    "https://first.databricks.com",
+                    "--user",
+                ],
+            )
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == 1, output
+        assert "doesn't enable Codex" in output
+        assert "applying the managed config" not in output
+        mock_single.assert_not_called()
+
+    @pytest.mark.parametrize("exists", [True, False])
+    def test_user_scope_unenabled_agents_still_refuse_over_managed_files(self, tmp_path, exists):
+        # `--agents gemini` under a config enabling only Claude still syncs the config's MCP
+        # servers and skills for Claude, so an existing Claude managed file must refuse `--user`.
+        claude_managed = tmp_path / "managed-settings.json"
+        if exists:
+            claude_managed.write_text("{}", encoding="utf-8")
+        with (
+            self._single_agent_env({"enabled_agents": {"claude": {}}}),
+            patch("ucode.agents.claude._managed_settings_path", return_value=claude_managed),
+            patch("ucode.cli._configure_managed_mcp_servers") as mock_mcp,
+            patch("ucode.cli._configure_managed_skills") as mock_skills,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "configure",
+                    "--agents",
+                    "gemini",
+                    "--workspace",
+                    "https://first.databricks.com",
+                    "--user",
+                ],
+            )
+        output = " ".join(_strip_ansi(result.output).split())
+        if exists:
+            assert result.exit_code == 1, output
+            assert "managed settings exist" in output
+            assert "applying the managed config" not in output
+            mock_mcp.assert_not_called()
+            mock_skills.assert_not_called()
+        else:
+            assert result.exit_code == 0, output
+            assert "No coding agents selected — nothing to configure." in output
+            mock_mcp.assert_called_once()
+            mock_skills.assert_called_once()
+
     def test_global_scope_proceeds_with_managed_config(self):
         with (
             self._single_agent_env({"enabled_agents": {}}),
@@ -9305,7 +9366,7 @@ class TestConfigureScopeFlags:
         assert relayed_calls == [False]
 
     @pytest.mark.parametrize("managed", [True, False], ids=["managed_config", "picker"])
-    def test_workspace_paths_refuse_before_configuring(self, tmp_path, managed):
+    def test_workspace_paths_refuse_before_configuring(self, tmp_path, managed, capsys):
         claude_managed = tmp_path / "managed-settings.json"
         claude_managed.write_text("{}", encoding="utf-8")
         managed_files.set_config_scope("user")
@@ -9332,6 +9393,8 @@ class TestConfigureScopeFlags:
                 cli_mod._configure_workspace_command(
                     workspaces=[("https://first.databricks.com", None)]
                 )
+        # The note says it is applying, so a refused run must not have printed it.
+        assert "applying the managed config" not in " ".join(capsys.readouterr().out.split())
         mock_install.assert_not_called()
         mock_selected.assert_not_called()
 

@@ -1389,8 +1389,6 @@ def _setup_single_agent(
     elif apply_managed:
         # Other agents only read the policy; they never install it.
         managed, _ = _read_policy_for_other_agent(state, previous_workspace)
-    if apply_managed:
-        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
         _reject_disabled_agent(managed, tool)
         if managed is not None:
@@ -1404,6 +1402,9 @@ def _setup_single_agent(
         parent_schema = model_location
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
+    if apply_managed:
+        # After every check above that can still refuse the run: the note says it is applying.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
         tool, state, parent_schema=parent_schema, provider=provider, with_vscode=True
     )
@@ -1740,6 +1741,9 @@ def _configure_workspace_command(
                     f"{displays}."
                 )
             if not managed_tools:
+                # The sync below registers servers and skills for every enabled agent, Claude and
+                # Codex included, so their managed files refuse here as any other `--user` run.
+                refuse_user_scope_over_managed_files(managed_enabled_tools(managed))
                 if not is_dry_run():
                     _configure_managed_mcp_servers(
                         managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
@@ -6910,6 +6914,9 @@ def configure(
                 state = load_state()
                 if not model_agent_names:
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
+                    # The sync below registers servers and skills for every enabled agent, so
+                    # their managed files refuse here as any other `--user` run.
+                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed))
                     note_user_scope_over_managed_config(
                         state.get("workspace"), managed, tools=[AGENT_GENIE]
                     )

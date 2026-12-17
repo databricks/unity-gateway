@@ -345,6 +345,49 @@ def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
         assert not (genie_home / "config.toml").exists()
 
 
+@pytest.mark.parametrize("exists", [True, False])
+def test_user_scope_genie_refuses_over_managed_files(monkeypatch, genie_home, tmp_path, exists):
+    """Genie-only `--user` setup under a published config still checks the enabled agents' files.
+
+    The genie path syncs the config's MCP servers and skills for every enabled agent, so it
+    refuses like any other `--user` run when one of them has OS-managed settings, and proceeds
+    best effort when none exist.
+    """
+    state = {"workspace": "https://example.databricks.com", "profile": "work"}
+    manifest = {"enabled_agents": {"claude": {}}}
+    claude_managed = tmp_path / "managed-settings.json"
+    if exists:
+        claude_managed.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("ucode.agents.claude.managed_settings_path", lambda: claude_managed)
+    monkeypatch.setattr("ucode.cli.load_state", lambda: state)
+    monkeypatch.setattr("ucode.cli.save_state", lambda value: None)
+    monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
+    monkeypatch.setattr(
+        "ucode.cli._parse_profile_option", lambda *args, **kwargs: [(state["workspace"], "work")]
+    )
+    monkeypatch.setattr(
+        "ucode.cli._configure_shared_workspace_states", lambda *args, **kwargs: [state]
+    )
+    monkeypatch.setattr("ucode.cli._restore_mcp_after_workspace_switch", lambda *args: None)
+    monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (manifest, False))
+    monkeypatch.setattr("ucode.cli._configure_managed_mcp_servers", lambda *args, **kwargs: [])
+    monkeypatch.setattr("ucode.cli._configure_managed_skills", lambda *args: True)
+    monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
+    monkeypatch.setattr("ucode.cli.save_config_scope", lambda *args: None)
+    result = CliRunner().invoke(
+        app, ["configure", "--user", "--agents", "genie", "--profile", "work"]
+    )
+    output = " ".join(result.output.split())
+    if exists:
+        assert result.exit_code == 1
+        assert "managed settings exist" in output
+        assert "applying the managed config" not in output
+        assert not genie.setup_managed()
+    else:
+        assert result.exit_code == 0, result.output
+        assert genie.setup_managed()
+
+
 @pytest.mark.parametrize("selection", [["--agent", "genie"], ["--agents", "claude,genie"]])
 def test_pat_is_rejected_before_setup(monkeypatch, selection):
     monkeypatch.setattr(
