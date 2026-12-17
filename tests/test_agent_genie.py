@@ -388,6 +388,44 @@ def test_user_scope_genie_refuses_over_managed_files(monkeypatch, genie_home, tm
         assert genie.setup_managed()
 
 
+def test_user_scope_refused_genie_run_leaves_genie_unregistered(monkeypatch, genie_home, tmp_path):
+    """A refused `--user` run that includes Genie must not register Genie first.
+
+    Claude and Codex are enabled and only Claude's managed file exists, so
+    `--agents codex,genie` refuses before the Genie registration, leaving nothing behind.
+    """
+    state = {"workspace": "https://example.databricks.com", "profile": "work", "mcp_clients": []}
+    manifest = {"enabled_agents": {"claude": {}, "codex": {}}}
+    claude_managed = tmp_path / "managed-settings.json"
+    claude_managed.write_text("{}", encoding="utf-8")
+    saved: list[dict] = []
+    monkeypatch.setattr("ucode.agents.claude.managed_settings_path", lambda: claude_managed)
+    monkeypatch.setattr("ucode.cli.load_state", lambda: state)
+    monkeypatch.setattr("ucode.cli.save_state", lambda value: saved.append(value))
+    monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
+    monkeypatch.setattr(
+        "ucode.cli._parse_profile_option", lambda *args, **kwargs: [(state["workspace"], "work")]
+    )
+    monkeypatch.setattr(
+        "ucode.cli._configure_shared_workspace_states", lambda *args, **kwargs: [state]
+    )
+    monkeypatch.setattr("ucode.cli._restore_mcp_after_workspace_switch", lambda *args: None)
+    monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (manifest, False))
+    monkeypatch.setattr("ucode.cli.check_gateway_endpoint", lambda *args, **kwargs: True)
+    monkeypatch.setattr("ucode.cli.install_tool_binary", lambda *args, **kwargs: True)
+    monkeypatch.setattr("ucode.cli.configure_selected_tools", lambda state, tools, **kw: state)
+    monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
+    monkeypatch.setattr("ucode.cli.save_config_scope", lambda *args: None)
+    result = CliRunner().invoke(
+        app, ["configure", "--user", "--agents", "codex,genie", "--profile", "work"]
+    )
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "managed settings exist" in output
+    assert not genie.SETUP_STATE_PATH.exists()
+    assert all("genie" not in (saved_state.get("mcp_clients") or []) for saved_state in saved)
+
+
 @pytest.mark.parametrize("selection", [["--agent", "genie"], ["--agents", "claude,genie"]])
 def test_pat_is_rejected_before_setup(monkeypatch, selection):
     monkeypatch.setattr(

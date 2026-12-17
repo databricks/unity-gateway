@@ -1726,6 +1726,10 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    # Before the Genie registration and the requested subset: the MCP and skills syncs below run
+    # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
+    # refuses `--user` even when the run names only other agents — leaving nothing behind.
+    refuse_user_scope_over_managed_files(managed_tools)
     if genie_client:
         from ucode.agents import genie
 
@@ -1734,10 +1738,6 @@ def _configure_workspace_command(
         save_state(state)
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
-        # Before the requested subset is taken: the MCP and skills syncs below run for every
-        # enabled agent, Claude and Codex included, so an enabled agent's managed file refuses
-        # `--user` even when the run names only other agents.
-        refuse_user_scope_over_managed_files(managed_tools)
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
                 selected_tools, managed_tools
