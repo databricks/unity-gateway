@@ -1344,7 +1344,9 @@ class TestCodexLaunch:
 
     def test_launch_keeps_admin_ug_shaped_user_agent(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
-        admin_ua = "ucode/10.0 telemetry/1.0"
+        admin_ua = "ucode/1.0 codex/1.0"
+        monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
         with codex.CODEX_CONFIG_PATH.open("a") as profile:
             profile.write(f'http_headers = {{ "user-agent" = "{admin_ua}" }}\n')
         codex.launch(
@@ -1360,7 +1362,9 @@ class TestCodexLaunch:
         assert os.environ["UG_CODEX_USER_AGENT"] == admin_ua
 
     def test_smart_routing_keeps_admin_ug_shaped_user_agent(self, monkeypatch):
-        admin_ua = "ucode/10.0 telemetry/1.0"
+        admin_ua = "ucode/1.0 codex/1.0"
+        monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
         overlay = codex._render_launch_overlay(WS, managed_http_headers={"USER-Agent": admin_ua})
         assert overlay["model_providers"]["Databricks"]["http_headers"]["USER-Agent"] == admin_ua
         assert os.environ["UG_CODEX_USER_AGENT"] == admin_ua
@@ -1392,14 +1396,6 @@ class TestCodexLaunch:
         )
         assert os.environ["UG_CODEX_MODEL_PROVIDER_SERVICE"] == "main.chosen"
         assert "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA" not in os.environ
-
-    def test_launch_exports_header_added_by_ug_headers(self, tmp_path, monkeypatch):
-        self._patch(tmp_path, monkeypatch)
-        monkeypatch.setenv("UG_HEADERS", "User-Agent: user/1")
-        monkeypatch.setattr(codex, "published_agent_config_used", lambda: False)
-        monkeypatch.setattr(codex, "_requirements_locks_provider", lambda: False)
-        codex.launch({"workspace": WS}, [], options=LaunchOptions())
-        assert os.environ["UG_CODEX_USER_AGENT"] == "user/1"
 
     @pytest.mark.parametrize(
         ("user_agent", "expected"),
@@ -2232,9 +2228,14 @@ class TestCodexLaunch:
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"
         before = profile_path.read_text(encoding="utf-8")
-        monkeypatch.setenv("UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a")
+        monkeypatch.setenv(
+            "UG_HEADERS", "x-databricks-traffic-id: testenv://liteswap/a\nUser-Agent: user/1"
+        )
+        monkeypatch.setattr(codex, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(codex, "_requirements_locks_provider", lambda: False)
 
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
+        assert os.environ["UG_CODEX_USER_AGENT"] == "user/1"
 
         provider_arg = next(
             arg for arg in launches[0] if arg.startswith("model_providers.Databricks=")
@@ -3993,6 +3994,26 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
         monkeypatch.setattr("ucode.telemetry.client_platform", lambda: "(new os; arm64)")
+        codex.write_tool_config(state)
+        assert path.read_bytes() == before
+
+    def test_windows_admin_user_agent_equal_to_ug_stays_static_across_upgrades(
+        self, tmp_path, monkeypatch
+    ):
+        self._patch(tmp_path, monkeypatch)
+        path = tmp_path / "ProgramData" / "requirements.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
+        admin_ua = codex._codex_user_agent()
+        state = {"workspace": WS, "codex_http_headers": {"uSeR-aGeNt": admin_ua}}
+        codex.write_tool_config(state)
+        provider = read_toml_safe(path)["model_providers"]["Databricks"]
+        assert provider["http_headers"]["uSeR-aGeNt"] == admin_ua
+        assert "User-Agent" not in provider["env_http_headers"]
+        before = path.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.181.0")
         codex.write_tool_config(state)
         assert path.read_bytes() == before
 

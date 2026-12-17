@@ -930,21 +930,23 @@ def _user_agent_key(headers: dict | None) -> str | None:
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
 
 
-def set_requirements_headers(provider: dict, locked: dict) -> None:
+def set_requirements_headers(
+    provider: dict, locked: dict, managed_http_headers: dict[str, str] | None = None
+) -> None:
     """Move launch-scoped headers to the environment, preserving an equivalent older lock."""
+    admin_user_agent = _user_agent_key(managed_http_headers) is not None
     headers = provider.get("http_headers")
-    key = _user_agent_key(headers) if isinstance(headers, dict) else None
-    value = headers[key] if isinstance(headers, dict) and key is not None else None
-    own_user_agent = key is not None and value == _codex_user_agent()
     if isinstance(headers, dict):
         routing = {name.casefold() for name in _LAUNCH_ROUTING_HEADER_ENV_VARS}
         for header in list(headers):
-            if header.casefold() in routing or (header == key and own_user_agent):
+            if header.casefold() in routing or (
+                header.casefold() == "user-agent" and not admin_user_agent
+            ):
                 del headers[header]
         if not headers:
             provider.pop("http_headers")
     provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
-    if key is None or own_user_agent:
+    if not admin_user_agent:
         provider["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
 
     providers = locked.get("model_providers")
@@ -1521,7 +1523,7 @@ def _reconcile_managed_config(
     path = codex_managed_config_path()
     is_requirements_file = path is not None and path.name == CODEX_REQUIREMENTS_FILE
     if is_requirements_file:
-        compose = _as_requirements(compose)
+        compose = _as_requirements(compose, state.get("codex_http_headers"))
     if managed_settings_skipped():
         # Opted out: trust whatever OS-managed file exists and leave it untouched.
         return False
@@ -1854,7 +1856,9 @@ def _reconcile_system_catalog(catalog: dict | None) -> bool:
     return outcome in ("created", "written")
 
 
-def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
+def _as_requirements(
+    compose: Callable[[dict], dict], managed_http_headers: dict[str, str] | None = None
+) -> Callable[[dict], dict]:
     """Shape ug's managed config for ``requirements.toml``, which ignores ``model``."""
 
     def compose_requirements(base: dict) -> dict:
@@ -1862,7 +1866,7 @@ def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
         doc = compose(base)
         doc.pop("model", None)
         provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
-        set_requirements_headers(provider, locked)
+        set_requirements_headers(provider, locked, managed_http_headers)
         return doc
 
     return compose_requirements

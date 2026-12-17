@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -107,9 +108,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     selects the model used by completed native child work. The parent stays on its selected
     model, overriding the saved model when explicitly supplied. Requests use the configured
     Databricks provider through the recorder and preserve the user's config, without
-    user-supplied native feature flags. On Windows each Codex inference request carries ug's
-    Codex User-Agent. The observer sees the original task name; routed children carry the enabled
-    attribution suffix.
+    user-supplied native feature flags. On Windows each Codex inference request succeeds and carries
+    the installed ug and Codex versions in its User-Agent. The observer sees the original task name;
+    routed children carry the enabled attribution suffix.
     """
     session = live_session
     task = FileTask(session)
@@ -240,6 +241,10 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             assert contract.partition(":")[2].strip(), native_assignment
 
         if os.name == "nt":
+            ug_version = session.run("--version").stdout.strip()
+            codex_version_output = session.run("--version", binary=session.which("codex")).stdout
+            codex_version = re.search(r"\d+\.\d+\.\d+[-+0-9A-Za-z.]*", codex_version_output)
+            assert ug_version and codex_version, codex_version_output
             inference_requests = [
                 request
                 for request in recorder.requests_after(request_checkpoint)
@@ -247,8 +252,13 @@ def test_ug_codex_native_v2_plain_assignment_routing(
             ]
             assert inference_requests, "Codex made no inference request"
             for request in inference_requests:
-                user_agent = request.headers.get("user-agent", "")
-                assert user_agent.startswith("ucode/") and " codex/" in user_agent, request.sequence
+                tokens = request.headers.get("user-agent", "").split()
+                assert len(tokens) >= 2, request.sequence
+                assert tokens[0] == f"ucode/{ug_version}", request.sequence
+                assert re.match(r"^codex/[0-9]", tokens[1]), request.sequence
+                assert tokens[1] == f"codex/{codex_version.group()}", request.sequence
+                response = recorder.response_for(request, timeout=240)
+                assert response.status_code == 200, (request.sequence, response.status_code)
 
         routing_requests = [
             request

@@ -302,6 +302,7 @@ def codex_requirements_ug_values(
 ) -> dict:
     values: dict = {}
     if include_provider:
+        managed_http_headers = _http_headers(manifest, "codex")
         overlay = codex_agent.render_overlay(
             workspace,
             databricks_profile=databricks_profile,
@@ -309,10 +310,12 @@ def codex_requirements_ug_values(
             provider=provider,
             parent_schema=parent_schema,
             custom_oauth=custom_oauth,
-            managed_http_headers=_http_headers(manifest, "codex"),
+            managed_http_headers=managed_http_headers,
         )
         provider_block = overlay["model_providers"][codex_agent.CODEX_MODEL_PROVIDER_NAME]
-        codex_agent.set_requirements_headers(provider_block, _codex_requirements_on_disk())
+        codex_agent.set_requirements_headers(
+            provider_block, _codex_requirements_on_disk(), managed_http_headers
+        )
         values = {
             "model_provider": overlay["model_provider"],
             "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider_block},

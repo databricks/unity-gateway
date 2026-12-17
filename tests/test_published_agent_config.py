@@ -884,6 +884,22 @@ class TestRun:
         assert "User-Agent" not in provider["env_http_headers"]
         assert provider["env_http_headers"] == codex._LAUNCH_ROUTING_HEADER_ENV_VARS
 
+    def test_admin_user_agent_equal_to_ug_stays_static_across_upgrades(self, monkeypatch, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        monkeypatch.setattr(codex, "agent_version", lambda *_: "0.180.0")
+        admin_ua = codex._codex_user_agent()
+        raw = _raw_config(codex_config={"http_headers": {"uSeR-aGeNt": admin_ua}})
+        _run(raw, agents=["codex"])
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        assert provider["http_headers"]["uSeR-aGeNt"] == admin_ua
+        assert "User-Agent" not in provider["env_http_headers"]
+        before = req.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
+        monkeypatch.setattr(codex, "agent_version", lambda *_: "0.181.0")
+        _run(raw, agents=["codex"])
+        assert req.read_bytes() == before
+
     def test_changed_admin_user_agent_replaces_old_lock(self, writes):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
         _run(_raw_config(codex_config={"http_headers": {"User-Agent": "team/1"}}), agents=["codex"])
