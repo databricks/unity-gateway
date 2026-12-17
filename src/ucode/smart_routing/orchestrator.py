@@ -43,6 +43,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
 from ucode.smart_routing.config import (
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+    LEGACY_PROMPT_ROUTE_VERSION,
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
     SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
@@ -1471,7 +1472,7 @@ def _mark_session(payload: dict, flag: str) -> bool:
 # successors — as a revision set, like the routed-effort gate's. A reader
 # consults the session's selected revision name; a launch that selected no
 # revision routes no prompt — the launch mapping records one for a retired
-# prompt-route opt-in.
+# prompt-route opt-in, and that mapping target joins only this set.
 _PROMPT_ROUTE_REVISIONS = frozenset(
     {
         SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
@@ -1480,6 +1481,7 @@ _PROMPT_ROUTE_REVISIONS = frozenset(
         SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
         SUBAGENT_ORCH_V3,
         FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+        LEGACY_PROMPT_ROUTE_VERSION,
     }
 )
 

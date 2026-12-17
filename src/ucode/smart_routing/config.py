@@ -128,6 +128,12 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1"
 )
+# The retirement mapping's prompt-route target: the per-prompt route alone, a
+# revision-set name rather than a selectable preset, so a mapped launch
+# records exactly the capability its flag opted into. It joins the
+# prompt-route set only: a retired prompt-route opt-in never gains routed
+# effort.
+LEGACY_PROMPT_ROUTE_VERSION = "subagent_orch_savings_v0_blind_subagent_model_prompt_route_v0"
 # The one internal gate: the revisions whose routing selects accept an effort
 # level — the explicit routed-effort opt-ins and their full-capability
 # successors. A reader consults the session's selected revision name (the
@@ -536,20 +542,44 @@ def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
     return source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower() in FALSE_ENV_VALUES
 
 
+# The retirement mapping's both-flags target: routed effort plus the per-prompt
+# route, the savings v2 capability pair. Each single flag maps to the revision
+# whose capabilities are that flag's opt-in alone (see legacy_behavior_version).
 LEGACY_BEHAVIOR_VERSION = SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL
 
+RETIRED_EFFORT_FLAG = "ENABLE_SMART_ROUTING_EFFORT"
+RETIRED_PROMPT_ROUTE_FLAG = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
+
 RETIRED_BEHAVIOR_FLAGS = (
-    "ENABLE_SMART_ROUTING_EFFORT",
-    "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
+    RETIRED_EFFORT_FLAG,
+    RETIRED_PROMPT_ROUTE_FLAG,
 )
+
+
+def legacy_behavior_version(env: Mapping[str, str] | None = None) -> str:
+    """The revision whose capabilities are exactly the retired flags the shell exports.
+
+    The effort flag maps to the shipped routed-effort revision, the prompt-route
+    flag to the per-prompt route alone, and both together to the savings v2
+    capability pair. Attachment context stays opt-in: no retired flag maps to it.
+    """
+    source = os.environ if env is None else env
+    effort = source.get(RETIRED_EFFORT_FLAG, "").strip().lower() in TRUE_ENV_VALUES
+    prompt_route = source.get(RETIRED_PROMPT_ROUTE_FLAG, "").strip().lower() in TRUE_ENV_VALUES
+    if effort and prompt_route:
+        return LEGACY_BEHAVIOR_VERSION
+    if effort:
+        return SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0
+    return LEGACY_PROMPT_ROUTE_VERSION
 
 
 def legacy_behavior_requested(env: Mapping[str, str] | None = None) -> bool:
     """Whether an already-routed launch requests a retired behavior flag's "=1".
 
-    The deprecation window maps a no-selector routed launch onto the capable savings
-    revision's capabilities. Retired flags alone must never enable routing;
-    an explicit selector always wins.
+    The deprecation window maps a no-selector routed launch onto the revision
+    whose capabilities are exactly those opt-ins. Retired flags alone must
+    never enable routing; a known selector always wins, and an unknown one is
+    a no-op that launches like no selector at all.
     """
     source = os.environ if env is None else env
     return "1" in (
@@ -628,10 +658,11 @@ def warn_retired_routing_flags(env: MutableMapping[str, str] | None = None) -> N
         names = ", ".join(sorted(retired))
         verb = "no longer controls" if len(retired) == 1 else "no longer control"
         suffix = (
-            " This no-selector routed launch uses revision"
-            f" ({LEGACY_BEHAVIOR_VERSION}), which carries the behavior."
+            " This no-selector routed launch records the revision"
+            f" ({legacy_behavior_version(source)}), which carries the behavior the"
+            " exported flag opted into."
             if legacy_behavior_requested(source)
-            and not source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+            and source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip() not in _VERSIONS
             else ""
         )
         print(
@@ -667,42 +698,48 @@ def apply_config(
 ) -> dict[str, str | None]:
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
-    migration_preset = _VERSIONS[LEGACY_BEHAVIOR_VERSION].get(agent)
-    if migration_preset is not None:
+    # The savings v2 preset covers both agents, so its presence marks a
+    # smart-routing agent: only those draw the retirement notice or the mapping.
+    routing_agent = _VERSIONS[LEGACY_BEHAVIOR_VERSION].get(agent) is not None
+    if routing_agent:
         warn_retired_routing_flags(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
         # Only a preset may set the policy; drop a shell export unless this
-        # launch already consumed one (the wholesale clears' "0" stays).
-        # Unknown selectors stay a no-op per the contract, so a newer client's
-        # preset (or a typo) never mutates the env; only an absent selector
-        # drops. The consumed-version check applies to the launch's own env —
-        # a caller-owned dict carries no version scope.
+        # launch already consumed one (the wholesale clears' "0" stays). The
+        # consumed-version check applies to the launch's own env — a
+        # caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
-        if not version and not launch_consumed_preset:
+        # An unknown selector is a no-op per the contract — it launches like no
+        # selector at all — so both it and an absent selector take the
+        # no-selector paths below; only an unknown selector mutates the env,
+        # and only through the migration's consume.
+        if version not in _VERSIONS and not launch_consumed_preset:
             # The deprecation window: a no-selector launch that exports a
-            # retired behavior flag's "=1" maps onto the capable savings revision,
-            # which carries both behaviors. An explicit selector — known or
-            # not — always wins. Applied here at the CLI boundary, the
-            # mapping materializes the capable revision's flags like any selector and,
-            # like apply_enabled_version, records the mapped version in the
-            # scoped selection: without it the launch would expand the
-            # capable revision's flags but record no revision, and the capabilities
-            # the mapping promises would stay empty.
-            if migration_preset is not None and legacy_behavior_requested(target):
-                previous = {key: target.get(key) for key in _RESTORE_KEYS}
-                for key, value in migration_preset.items():
-                    if key == ROUTER_POLICIES_VERSION_ENV_VAR or key not in target:
-                        target[key] = value
-                target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
+            # retired behavior flag's "=1" records the revision whose capabilities
+            # are exactly those opt-ins. The mapping writes no preset key, so
+            # every routing key the user set or left unset keeps its value and
+            # the shell keeps its own routing mode, orchestrator and price
+            # wait; the recording lives in the launch's scoped selection,
+            # which the launch then persists as the session record its hooks
+            # read. A caller-owned dict carries no version scope, so it keeps
+            # only the no-op below.
+            if routing_agent and legacy_behavior_requested(target):
+                # The scoped selection answers once the selector is consumed,
+                # so an unknown name is popped like a preset's — and returns
+                # for the launch's restore, where an absent one has nothing
+                # to give back.
+                consumed = target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
                 if target is os.environ:
-                    _selected_version.set(LEGACY_BEHAVIOR_VERSION)
-                return previous
-            value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
-            if value not in ("", "0"):
-                target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
-                return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
+                    _selected_version.set(legacy_behavior_version(target))
+                if consumed:
+                    return {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: consumed}
+            if not version:
+                value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
+                if value not in ("", "0"):
+                    target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)
+                    return {ROUTER_POLICIES_VERSION_ENV_VAR: value}
         return {}
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     target.update(preset)
