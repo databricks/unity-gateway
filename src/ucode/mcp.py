@@ -192,14 +192,6 @@ def _is_missing_mcp_server_output(output: str) -> bool:
     )
 
 
-class AgentCliMissingError(RuntimeError):
-    """An agent CLI's MCP command couldn't launch because the binary was missing.
-
-    A distinct type for callers that need to tell a missing install from a broken one; raised
-    only when PATH can't resolve the binary, so it stays distinguishable from a launch failure.
-    """
-
-
 def _run_agent_mcp_cli(
     command: list[str],
     *,
@@ -216,11 +208,10 @@ def _run_agent_mcp_cli(
         )
     except FileNotFoundError as exc:
         # Only a binary PATH can't resolve is "not installed". One that resolves but cannot
-        # launch (e.g. a shim whose shebang names a missing interpreter) is a real failure,
-        # which must block the run instead of being skipped.
+        # launch (e.g. a shim whose shebang names a missing interpreter) is a real failure.
         if shutil.which(command[0]) is not None:
             raise RuntimeError(f"{action}: `{command[0]}` could not be launched.") from exc
-        raise AgentCliMissingError(f"{action}: `{command[0]}` was not found.") from exc
+        raise RuntimeError(f"{action}: `{command[0]}` was not found.") from exc
 
 
 def add_codex_mcp_server(name: str, argv: list[str]) -> None:

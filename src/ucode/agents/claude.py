@@ -1227,6 +1227,9 @@ def add_claude_mcp_server(
     # `add-json` can express — so a dict routes there. Finally, `always_load` (the
     # skills registry) needs `alwaysLoad: true`, which plain `mcp add` can't set, so
     # build a stdio entry dict and route it to add-json too.
+    # ucode.mcp imports this module at load time, so the shared CLI runner is imported lazily.
+    from ucode.mcp import _run_agent_mcp_cli
+
     if isinstance(server, dict):
         cmd = ["claude", "mcp", "add-json", name, json.dumps(server), "-s", scope]
     elif always_load:
@@ -1240,17 +1243,11 @@ def add_claude_mcp_server(
     else:
         cmd = ["claude", "mcp", "add", name, "-s", scope, "--", *server]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via claude CLI",
             timeout=30,
         )
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            f"Failed to add MCP server '{name}' via claude CLI: `claude` was not found."
-        ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"Timed out adding MCP server '{name}' via claude CLI. "
@@ -1280,6 +1277,8 @@ def add_claude_http_mcp_server(
     connection credential, ``/mcp`` shows "needs authentication" and Authenticate
     runs the login (``/oidc`` -> ``/mcp-service-login``). The callback port is
     arbitrary because ``/oidc`` ignores it for loopback redirects."""
+    from ucode.mcp import _run_agent_mcp_cli
+
     cmd = [
         "claude",
         "mcp",
@@ -1295,17 +1294,11 @@ def add_claude_http_mcp_server(
         url,
     ]
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             cmd,
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add HTTP MCP server '{name}' via claude CLI",
             timeout=30,
         )
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            f"Failed to add HTTP MCP server '{name}' via claude CLI: `claude` was not found."
-        ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"Timed out adding HTTP MCP server '{name}' via claude CLI. "
@@ -1322,21 +1315,15 @@ def remove_claude_mcp_server(name: str, scope: str) -> bool:
     # Imported lazily: `_is_missing_mcp_server_output` is a shared CLI-output matcher
     # in ucode.mcp (used by the codex/gemini removers too), and ucode.mcp imports
     # this module at load time — a function-level import avoids that cycle.
-    from ucode.mcp import _is_missing_mcp_server_output
+    from ucode.mcp import _is_missing_mcp_server_output, _run_agent_mcp_cli
 
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["claude", "mcp", "remove", name, "-s", scope],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via claude CLI",
             timeout=30,
         )
         return True
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            f"Failed to remove MCP server '{name}' via claude CLI: `claude` was not found."
-        ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"Timed out removing MCP server '{name}' from {scope} scope via claude CLI. "

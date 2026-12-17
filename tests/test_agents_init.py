@@ -1019,8 +1019,12 @@ class TestInstallToolBinary:
         commands = []
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
         monkeypatch.setattr("ucode.agents._minimum_version_error", lambda _: minimum_error)
+        # Record every launch through the compatibility runner, and drop cached version reads,
+        # so a subprocess that slips past the flag cannot hide behind a warm cache.
+        agents_mod.agent_version.cache_clear()
         monkeypatch.setattr(
-            "ucode.agents.subprocess.run",
+            agents_mod.subprocess_cross_os,
+            "run",
             lambda args, **kwargs: commands.append(args) or subprocess.CompletedProcess(args, 0),
         )
         for prompt in ("prompt_yes_no", "prompt_yes_no_default"):
