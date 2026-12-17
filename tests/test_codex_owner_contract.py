@@ -427,27 +427,11 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     assert instruction in additional
-    # Inline permission must not cost the routed owner: its pick and marker still publish.
-    assert orchestrator.INLINE_TASK_GUIDANCE in additional
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()
     task = orchestrator._session_file(payload, "task")
     assert task.read_text("utf-8") == "fix the parser"
-
-
-@pytest.mark.parametrize(
-    "instruction",
-    [
-        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
-        *orchestrator.PROMPT_FULL_BRIEF_CONTEXT.values(),
-        orchestrator.UNROUTED_DELEGATE_CONTEXT,
-    ],
-)
-def test_every_delegation_context_allows_inline_answers(instruction):
-    """Claude and Codex roots may answer bounded tasks with or without prompt routing."""
-    assert orchestrator.INLINE_TASK_GUIDANCE in instruction
-    assert "Otherwise, delegate this whole task now." in instruction
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -517,7 +501,7 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     # is chosen at spawn time, never "already picked" like the routed one.
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-    # The same bounded-task escape applies with or without prompt routing.
+    # With no route verdict, the root may still handle a bounded task inline.
     assert orchestrator.INLINE_TASK_GUIDANCE in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional

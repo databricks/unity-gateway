@@ -105,7 +105,7 @@ export function formatElapsed(seconds: number): string {
 export type HelperRow = { name: string; model?: string; seconds?: number; activity?: string }
 const activeTools = new Map<string, Map<object, string>>()
 
-export function startHelperTool(agentId: string | undefined, tool: string): (() => void) | undefined {
+function startHelperTool(agentId: string | undefined, tool: string): (() => void) | undefined {
   if (!agentId) return
   const tools = activeTools.get(agentId) ?? new Map<object, string>()
   activeTools.set(agentId, tools)
@@ -190,6 +190,12 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
   // A fresh registration starts the elapsed timers over, the way routedModels resets records.
   firstSeen.clear()
   activeTools.clear()
+
+  on('tool.call', { tool: /.*/ }, async ($, e, next) => {
+    const finish = startHelperTool(e.agentId, e.tool)
+    try { return await next(e) }
+    finally { finish?.() }
+  })
 
   // The prompt hint row always carries the state as a plain tail, so it stays visible after
   // the band hides and flips as soon as a toggle succeeds.

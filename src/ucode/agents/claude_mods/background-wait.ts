@@ -1,5 +1,4 @@
 import type { On } from 'claude-code';
-import { startHelperTool } from './smart-routing-status.ts';
 
 const TOOL_DELIVERY_MS = 10_000;
 // The wall-clock budget of one inspection turn; the step bound lives in register.ts.
@@ -93,8 +92,6 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
     const epoch = state.epoch;
     const id = e.agentId;
     const key = e.tool_use_id;
-    const finishActivity = startHelperTool(id, e.tool);
-    if (finishActivity) $.ui.invalidate('ui.render');
     state.progress(id);
     try {
       if (state.active && id && key && e.tool === 'Bash'
@@ -108,8 +105,6 @@ export function registerBackgroundWait(on: On, state: WaitState): void {
     }
     try { return await next(e); }
     finally {
-      finishActivity?.();
-      if (finishActivity) $.ui.invalidate('ui.render');
       if (epoch === state.epoch && id) {
         if (key) state.children.get(id)?.tools.delete(key);
         state.progress(id);

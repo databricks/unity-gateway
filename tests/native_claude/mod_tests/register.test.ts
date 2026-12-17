@@ -314,10 +314,13 @@ for (const fails of [false, true]) {
       return { result: 'done' };
     });
     const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+    const initialRenders = tails.length;
     const tool = $.tool.call({ tool: 'Bash', command: 'do not display this private command', tool_use_id: 'work', agentId: 'a' });
     // Attach the rejection handler before letting the controlled tool fail.
     const outcome = tool.then(() => 'completed', () => 'failed');
     await started;
+    await row.drawn();
+    expect(tails.length).toBe(initialRenders);
     await clock.advance(12_000);
     await row.drawn();
     const active = String(tails.at(-1));
@@ -325,8 +328,11 @@ for (const fails of [false, true]) {
     expect(active).toContain('Bash');
     expect(active).toContain('10s');
     expect(active).not.toContain('private command');
+    const activeRenders = tails.length;
     finish();
     expect(await outcome).toBe(fails ? 'failed' : 'completed');
+    await row.drawn();
+    expect(tails.length).toBe(activeRenders);
     await clock.advance(1000);
     await row.drawn();
     expect(String(tails.at(-1))).toContain('Alpha');

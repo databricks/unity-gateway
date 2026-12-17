@@ -180,8 +180,7 @@ PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
 # routing is skipped, so its root always writes the owner's full brief itself.
 PROMPT_DELEGATE_CONTEXT = {
     "claude": (
-        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
-        "Your first action for delegated work is one Agent call with "
+        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
         "verbatim and has already picked the owner's model. Do not read files first. When it "
@@ -196,8 +195,7 @@ PROMPT_DELEGATE_CONTEXT = {
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
     "claude": (
-        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
-        "Your first action for delegated work is one Agent call with "
+        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
         "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
@@ -206,8 +204,7 @@ PROMPT_FULL_BRIEF_CONTEXT = {
         "owner's result to the user faithfully and in full."
     ),
     "codex": (
-        f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
-        "Your first action for delegated work is one spawn_agent call "
+        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
         'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
         "already picked the owner's model, and this launch never edits a spawned brief, so "
         "write the owner's message yourself in full, starting from the user's request "
@@ -225,9 +222,9 @@ UNROUTED_DELEGATE_CONTEXT = (
     'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router chooses '
     "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
     "write the owner's message yourself in full, starting from the user's request "
-    "preserved in your own prompt. Do not read files first. When it returns, confirm any "
-    "required output file exists, then relay the owner's result to the user faithfully and "
-    "in full."
+    "preserved in your own prompt. For delegated work, do not read files first. "
+    "When it returns, confirm any required output file exists, then relay the owner's result "
+    "to the user faithfully and in full."
 )
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
