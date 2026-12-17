@@ -1013,7 +1013,8 @@ inherited model, an executed-model match, or a remote metrics export.
 routing decision and child ID. Claude's `resolvedModel`, or Codex's child-model
 start event, supplies the comparison independently of the requested model. Tests
 cover wrong models, concurrent same-model children, both event orders, Codex's
-child session ID, failed spawns and abandoned decisions. The generated result
+child session ID, failed spawns with missing or plain-text responses, and abandoned
+decisions. The generated result
 hooks exercise the recorder. A subprocess check covers Claude's direct Python
 entrypoint, session controls, unrelated tools, unknown call IDs, explicit failures
 and model-visibility settings without loading the CLI. A separate process test

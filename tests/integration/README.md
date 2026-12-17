@@ -543,17 +543,9 @@ The running count has no live TUI coverage.
 the original model selector, agent type and tool-call ID in local routing records,
 including null omitted selectors. They do not verify inherited model resolution,
 actual execution or a remote metrics export.
-The [component coverage notes](../README.md) describe audit correlation and its
-limits when start IDs or models are missing. Those tests do not run live agents
-or guarantee that every native start can be correlated.
-Component checks also cover debug-only lock failures and the installed Claude
-result hook's enabled, disabled, unrelated-tool, unknown-call and explicit-failure
-paths, plus overlapping recorder processes.
-Claude routing journeys require every observed result or failure for a selected
-call to match its routing decision, plus at least one result identifying a child.
-Pre-tool decisions can be abandoned before a spawn, and start-only evidence cannot
-establish success. Offline recovery cases cover these limits; they do not establish
-a live run. Journey task-completion assertions remain required.
+The [component coverage notes](../README.md) describe audit correlation, failure
+recovery and missing-identity limits. Those checks do not run live agents.
+Native journeys still require completed child tasks.
 Native spawn results provide call and child IDs independently of model selection;
 any reported child-model mismatch fails the check. A client that omits both a
 result model and a child-model start cannot establish model identity.

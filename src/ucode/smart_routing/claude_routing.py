@@ -302,7 +302,7 @@ def main(argv: list[str]) -> None:
 def clear_routing_artifacts() -> None:
     """Remove ucode-owned routing canary, audit, lock, decision, and session log files."""
     routing.clear_artifacts(
-        (CANARY_PATH, AUDIT_PATH, AUDIT_PATH.with_suffix(".lock"), DECISIONS_PATH)
+        (CANARY_PATH, AUDIT_PATH, routing.audit_lock_path(AUDIT_PATH), DECISIONS_PATH)
     )
     session_log.clear_logs()
 

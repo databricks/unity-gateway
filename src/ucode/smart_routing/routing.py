@@ -1108,7 +1108,9 @@ def record_subagent_result(
         try:
             response = json.loads(response)
         except ValueError:
-            return None
+            if not failed:
+                return None
+            response = {}
     if not failed and not isinstance(response, dict):
         return None
     response = response if isinstance(response, dict) else {}
@@ -1147,13 +1149,17 @@ def subagent_hook_output(
     return None
 
 
+def audit_lock_path(audit_path: Path) -> Path:
+    return audit_path.with_suffix(".lock")
+
+
 def _record_subagent_event(
     decisions_path: Path, audit_path: Path, record: dict[str, Any]
 ) -> dict[str, Any]:
     try:
         audit_path.parent.mkdir(parents=True, exist_ok=True)
         # Starts and results can arrive in either order, in different processes.
-        with audit_path.with_suffix(".lock").open("a+b") as lock:
+        with audit_lock_path(audit_path).open("a+b") as lock:
             acquire_exclusive_file_lock(lock, timeout=1.0)
             try:
                 _correlate_subagent_event(
