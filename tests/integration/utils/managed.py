@@ -67,12 +67,10 @@ def is_managed_config_control_plane_cache(home: Path, path: Path) -> bool:
     policy lives under ProgramData on Windows, read from the environment like the other Windows
     policy paths.
     """
-    program_data = os.environ.get("PROGRAMDATA", "").strip() or r"C:\ProgramData"
     return path in (
         home / ".ucode" / "refresh_ts.json",
         home / ".ucode" / "managed-config.json",
-        Path("/etc/unitygateway/managed-settings.json"),
-        Path(program_data) / "UnityGateway" / "managed-settings.json",
+        UNITY_GATEWAY_POLICY_PATH,
     )
 
 

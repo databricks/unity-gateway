@@ -10,7 +10,6 @@ model catalog). The expected model ids mirror that fixture; update both together
 
 import json
 import tomllib
-from pathlib import Path
 
 import pytest
 from utils.evidence import FileTask
@@ -134,7 +133,7 @@ def test_ug_managed_config_launch_replays_saved_config(live_session, workspace):
     """
     session = live_session
     use_managed_config_fixture(session, "managed_workspace_default")
-    policy = Path("/etc/unitygateway/managed-settings.json")
+    policy = UNITY_GATEWAY_POLICY_PATH
     refresh = session.home / ".ucode" / "refresh_ts.json"
     workspace_key = workspace.rstrip("/")
 
@@ -179,7 +178,7 @@ def test_ug_managed_machine_refuses_foreign_workspace_launch(live_session, works
     session = live_session
     use_managed_config_fixture(session, "managed_workspace_default")
     session.run("configure", "--workspace", workspace, "--skip-upgrade", timeout=240)
-    policy = Path("/etc/unitygateway/managed-settings.json")
+    policy = UNITY_GATEWAY_POLICY_PATH
     refresh = session.home / ".ucode" / "refresh_ts.json"
     state = session.home / ".ucode" / "state.json"
     before = {path: path.read_bytes() for path in (policy, refresh, state)}
