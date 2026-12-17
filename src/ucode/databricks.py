@@ -3424,7 +3424,11 @@ def fetch_endpoint_rates(
             return [], "endpoint rates lookup timed out"
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
         payload, reason = _http_post_json(
-            url, token, {"model_sources": sources}, timeout=remaining, headers=_rates_debug_headers()
+            url,
+            token,
+            {"model_sources": sources},
+            timeout=remaining,
+            headers=_rates_debug_headers(),
         )
         if reason is not None:
             # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
