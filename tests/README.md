@@ -3160,11 +3160,15 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_remote_savings.py` covers opted-in external app-server preparation and
-local terminal attachment across bare, global and user scopes. It checks native
+local terminal attachment, which does not depend on configuration scope. It checks native
 argument preservation, authentication, workspace and private-directory validation,
 disabled or unavailable discovery, bounded startup and app-server survival after
-terminal exit. The CLI boundary retains the remote savings opt-in while suppressing
-local routing, including resume and savings-off launches. These are component checks;
+terminal exit. An authenticated WebSocket scenario runs the real interposer and
+collector, checks actual/baseline costs and the footer, then reconnects to the
+original server. The CLI boundary retains the remote savings opt-in while suppressing
+local routing, including tracing, resume and savings-off launches. Session controls use the shared
+validation and process-liveness helpers. The foreign-path case uses an otherwise
+valid publication outside the owning root. These are component checks;
 live native attachment needs a separate
 recording. POSIX filesystem checks are excluded on Windows, which retains native
 attachment behavior.
@@ -3188,7 +3192,10 @@ make progress on missing prices before revalidating warm entries, within the sam
 `test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
 waiting still populate both price caches and clear the temporary failure stamp.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
-keeps the app-server wait bounded, including savings-only launches without orchestration.
+keeps the orchestration app-server wait bounded. Savings-only app-servers issue no
+price requests at startup; the attaching terminal refreshes missing rates in the
+background. The trickling-response case checks readiness before that refresh starts
+and terminal progress while its response remains incomplete.
 External app-server configuration points attached collectors at the persistent workspace
 price cache. Failed lookups and rate requests remain retryable.
 Cache-copy and prompt-route launch tests verify that a changed custom billing model

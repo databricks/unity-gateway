@@ -7,11 +7,10 @@ import json
 import os
 import re
 import secrets
-import signal
 import stat
 import threading
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,10 +21,10 @@ from ucode import metrics
 from ucode.codex_config import codex_config_args
 from ucode.config_io import APP_DIR
 from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, LOOPBACK_HOST
-from ucode.os_compatibility import subprocess_cross_os
+from ucode.launcher import run_child
 from ucode.smart_routing import codex_interposer, codex_statusline, pricing, savings, session_env
 from ucode.smart_routing.config import resolve_environment
-from ucode.smart_routing.v2 import CODEX_INTERPOSER_TOKEN_ENV_VAR
+from ucode.smart_routing.v2 import CODEX_INTERPOSER_TOKEN_ENV_VAR, start_attachment_price_refresh
 from ucode.ui import print_warning_err
 from ucode.workspace import state_workspace_key
 
@@ -43,6 +42,17 @@ class Attachment:
 class Session:
     controls: Path
     tui_args: list[str]
+    model_services: list[str] = field(default_factory=list)
+
+
+def has_remote_option(arguments: list[str]) -> bool:
+    """Check native options without interpreting the prompt after `--`."""
+    for arg in arguments:
+        if arg == "--":
+            return False
+        if arg == "--remote" or arg.startswith("--remote="):
+            return True
+    return False
 
 
 def attachment(arguments: list[str]) -> Attachment | None:
@@ -80,12 +90,12 @@ def attachment(arguments: list[str]) -> Attachment | None:
     return Attachment(url, values.get("--remote-auth-token-env"), remaining)
 
 
-def _controls(response: dict, workspace: str) -> Path | None:
+def _session(response: dict, workspace: str) -> Session | None:
     provider = response["result"]["config"]["mcp_servers"][codex_statusline.SERVER_NAME]
     if provider.get("enabled") is False:
         return None
     controls = Path(provider["env"][session_env.SESSION_ENV_VAR])
-    root = session_env._codex_app_server_root(create=False)
+    root = session_env.codex_app_server_root(create=False)
     if (
         root is None
         or controls.parent.parent != root
@@ -127,22 +137,34 @@ def _controls(response: dict, workspace: str) -> Path | None:
             or type(config.get("first_prompt")) is not bool
         ):
             return None
+        services = config.get("model_services", [])
+        if not isinstance(services, list) or any(
+            not isinstance(name, str) or not name for name in services
+        ):
+            return None
         if config.get("usage_directory") != str(
             savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
         ) or config.get("price_cache") != str(
             pricing.price_cache_path(APP_DIR / "price-cache", workspace)
         ):
             return None
-        values = session_env._validate(read("env.json"))
+        values = session_env.validate_overrides(read("env.json"))
         if (
-            not session_env._routing_enabled(values)
+            not session_env.routing_enabled_from_overrides(values)
             or values.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "0"
         ):
             return None
         pid = read(".codex-app-server.pid")
-        if type(pid) is not int or pid <= 1 or not session_env._process_alive(pid):
+        if type(pid) is not int or pid <= 1 or not session_env.process_alive(pid):
             return None
-    return controls
+    # Native remote terminals replace the app-server's features table. Carry
+    # its routing hooks and other choices forward before enabling the footer.
+    features = response["result"]["config"].get("features", {})
+    if not isinstance(features, dict):
+        return None
+    overlay = {"features": _without_nulls(features)}
+    overlay.update(codex_statusline.tui_config(codex_statusline.launch_config(controls)))
+    return Session(controls, codex_config_args(overlay), services)
 
 
 def _without_nulls(value: object) -> object:
@@ -182,17 +204,7 @@ async def _discover(remote: Attachment, token: str | None, workspace: str) -> Se
             )
             await client.send(json.dumps({"method": "initialized"}))
             response = await request(2, "config/read", {"includeLayers": False})
-    controls = _controls(response, workspace)
-    if controls is None:
-        return None
-    # Native remote terminals replace the app-server's features table. Carry
-    # its routing hooks and other choices forward before enabling the footer.
-    features = response["result"]["config"].get("features", {})
-    if not isinstance(features, dict):
-        return None
-    overlay = {"features": _without_nulls(features)}
-    overlay.update(codex_statusline.tui_config(codex_statusline.launch_config(controls)))
-    return Session(controls, codex_config_args(overlay))
+    return _session(response, workspace)
 
 
 def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
@@ -250,9 +262,11 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
             "Smart Routing savings could not attach; continuing with the native terminal."
         )
         return
+    writes = session_env.SessionFileWrites()
     try:
+        start_attachment_price_refresh(state, session.model_services, writes)
         metrics.agent_handoff()
-        terminal = subprocess_cross_os.popen(
+        code = run_child(
             [
                 *base_argv,
                 *session.tui_args,
@@ -264,11 +278,7 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
             ],
             env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: token},
         )
-        try:
-            code = terminal.wait()
-        except KeyboardInterrupt:
-            terminal.send_signal(signal.SIGINT)
-            code = terminal.wait()
     finally:
+        writes.close()
         stop()
     raise SystemExit(code)

@@ -10,6 +10,16 @@ from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 
 
+def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> int:
+    """Wait for a terminal child while its parent keeps session resources alive."""
+    proc = subprocess_cross_os.popen(argv, **({"env": env} if env is not None else {}))
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.send_signal(signal.SIGINT)
+        return proc.wait()
+
+
 def exec_or_spawn(argv: list[str]) -> None:
     """Hand the terminal to ``argv``, then exit with its status.
 
@@ -33,12 +43,4 @@ def exec_or_spawn(argv: list[str]) -> None:
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy
 
-    proc = subprocess_cross_os.popen(argv)
-    try:
-        returncode = proc.wait()
-    except KeyboardInterrupt:
-        # Ctrl-C is delivered to the whole console group; let the child handle
-        # it and report its own exit code rather than racing it.
-        proc.send_signal(signal.SIGINT)
-        returncode = proc.wait()
-    sys.exit(returncode)
+    sys.exit(run_child(argv))

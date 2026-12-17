@@ -6,4 +6,5 @@
 The test assumed external app-servers could never use savings prices and pinned
 the absence of configuration and refresh calls. Attachments now consume both.
 Replace those assertions with savings-only cases in the existing trickling-HTTP
-test, which verifies that slow metadata and rates cannot extend the launch wait.
+test. The server publishes configuration before any price request; the attached
+terminal starts the refresh without waiting for slow metadata or rates.

@@ -934,6 +934,9 @@ def _codex_savings_launch(
     )
     prepared: threading.Thread | None = None
     try:
+        services = list(
+            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
+        )
         if not interactive:
             price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if show_savings:
@@ -946,13 +949,11 @@ def _codex_savings_launch(
                         savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
                     ),
                     "price_cache": str(price_cache),
+                    "model_services": services,
                     "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
                 },
                 create_parent=False,
             )
-        services = list(
-            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
-        )
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
             codex_plan = _prepare_launch_price_refresh(
@@ -967,10 +968,9 @@ def _codex_savings_launch(
                 join_timeout=codex_plan.join_timeout,
                 persistent_cache=codex_plan.persistent_cache,
             )
-        else:
-            # The first app-server hook needs prices cached before the client can submit a
-            # prompt, and a POSIX launch execs this process away, so the fetch cannot
-            # outlive startup: refresh only what the fresh cache lacks, bounded in time.
+        elif orchestration_enabled:
+            # Orchestration needs rates for the first hook, before this process execs.
+            # Savings alone refreshes from the attaching terminal without holding startup.
             cached = pricing.read_price_cache_keys(price_cache)
             missing = [service for service in services if pricing.model_key(service) not in cached]
             if missing:
@@ -996,6 +996,40 @@ def _codex_savings_launch(
             workspace=workspace,
         )
     yield prepared
+
+
+def start_attachment_price_refresh(
+    state: dict, model_services: list[str], file_writes: SessionFileWrites
+) -> threading.Thread | None:
+    """Refresh an attached server's missing rates without holding the terminal."""
+    workspace = state_workspace_key(state)
+    if not workspace or not model_services:
+        return None
+    cache = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
+
+    def refresh() -> None:
+        try:
+            cached = pricing.read_price_cache_keys(cache)
+            missing = [name for name in model_services if pricing.model_key(name) not in cached]
+            if not missing:
+                return
+            token = launch_token(state, workspace)
+            cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _refresh_savings_prices(workspace, token, missing, cache, file_writes)
+        except Exception as exc:  # noqa: BLE001 - optional background pricing
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                exc,
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+
+    worker = threading.Thread(target=refresh, name="ug-attachment-prices", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        return None
+    return worker
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:

@@ -76,7 +76,8 @@ def start_session(
 _CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
 
 
-def _codex_app_server_root(*, create: bool) -> Path | None:
+def codex_app_server_root(*, create: bool) -> Path | None:
+    """Return the private app-server root, rejecting unsafe ownership or permissions."""
     if not hasattr(os, "getuid"):
         return None
     uid = os.getuid()
@@ -96,7 +97,7 @@ def _codex_app_server_root(*, create: bool) -> Path | None:
     return root
 
 
-def _process_alive(pid: int) -> bool:
+def process_alive(pid: int) -> bool:
     """True while the recorded process exists; a foreign live process also counts as alive."""
     try:
         os.kill(pid, 0)
@@ -122,7 +123,7 @@ def mark_codex_app_server_session(controls: Path) -> None:
 
 def codex_app_server_session_directory() -> Path | None:
     """Create one private app-server launch directory when POSIX ownership is available."""
-    root = _codex_app_server_root(create=True)
+    root = codex_app_server_root(create=True)
     if root is None:
         return None
     directory = Path(tempfile.mkdtemp(prefix=SESSION_DIRECTORY_PREFIX, dir=root))
@@ -139,7 +140,7 @@ def codex_app_server_session_directory() -> Path | None:
 
 def prune_stale_codex_app_server_sessions() -> None:
     """Remove only owned exec-session directories whose recorded process has exited."""
-    root = _codex_app_server_root(create=False)
+    root = codex_app_server_root(create=False)
     if root is None:
         return
     for directory in root.glob(f"{SESSION_DIRECTORY_PREFIX}*"):
@@ -151,7 +152,7 @@ def prune_stale_codex_app_server_sessions() -> None:
             if info.st_uid != os.getuid():
                 continue
             pid = int(marker.read_text(encoding="utf-8"))
-            if pid <= 1 or _process_alive(pid):
+            if pid <= 1 or process_alive(pid):
                 continue
         except (OSError, ValueError, OverflowError):
             continue
@@ -178,7 +179,8 @@ def auto_state_path(controls: Path) -> Path:
     return controls.with_suffix(".auto.json")
 
 
-def _validate(values: object) -> dict[str, str]:
+def validate_overrides(values: object) -> dict[str, str]:
+    """Validate decoded session controls before using their routing overrides."""
     if not isinstance(values, dict) or any(
         key not in _ALLOWED_KEYS or not isinstance(value, str) for key, value in values.items()
     ):
@@ -188,7 +190,7 @@ def _validate(values: object) -> dict[str, str]:
 
 def _read(path: Path) -> dict[str, str]:
     with open_text_read_shared(path) as handle:
-        return _validate(json.load(handle))
+        return validate_overrides(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
@@ -205,10 +207,11 @@ def _read_with_retry(path: Path) -> dict[str, str]:
 
 def session_routing_enabled(path: Path, *, retry: bool = True) -> bool:
     overrides = _read_with_retry(path) if retry else _read(path)
-    return _routing_enabled(overrides)
+    return routing_enabled_from_overrides(overrides)
 
 
-def _routing_enabled(overrides: Mapping[str, str]) -> bool:
+def routing_enabled_from_overrides(overrides: Mapping[str, str]) -> bool:
+    """Read routing state from overrides already validated by this module."""
     return not all(
         overrides.get(key) == "0"
         for key in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
@@ -309,7 +312,7 @@ def set_session_environment(
     values: Mapping[str, str], *, env: Mapping[str, str] | None = None
 ) -> bool:
     """Atomically replace changed session overrides."""
-    requested = _validate(dict(values))
+    requested = validate_overrides(dict(values))
     return _replace_session_environment(requested, env=env) != requested
 
 
@@ -318,7 +321,7 @@ def disable_session_routing(*, env: Mapping[str, str] | None = None) -> bool:
     previous = _replace_session_environment(
         dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env, only_if_routing_enabled=True
     )
-    return _routing_enabled(previous)
+    return routing_enabled_from_overrides(previous)
 
 
 def _replace_session_environment(
@@ -346,7 +349,9 @@ def _replace_session_environment(
 
     # A no-op needs only read access; writers recheck under the lock.
     current = read_current()
-    if current == requested or (only_if_routing_enabled and not _routing_enabled(current)):
+    if current == requested or (
+        only_if_routing_enabled and not routing_enabled_from_overrides(current)
+    ):
         return current
     # Lock a stable sibling: replacing the controls file must not release the lock.
     with ExitStack() as stack:
@@ -363,7 +368,9 @@ def _replace_session_environment(
             ) from exc
         stack.callback(release_file_lock, lock)
         current = read_current()
-        if current == requested or (only_if_routing_enabled and not _routing_enabled(current)):
+        if current == requested or (
+            only_if_routing_enabled and not routing_enabled_from_overrides(current)
+        ):
             return current
         try:
             atomic_write_json(path, requested, create_parent=False)

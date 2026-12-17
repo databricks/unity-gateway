@@ -1357,10 +1357,13 @@ def test_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, mo
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    refresh = None
+    workspace = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
     try:
         before = time.monotonic()
         with v2._codex_savings_launch(
-            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            {"workspace": workspace},
             controls,
             "token",
             [model],
@@ -1371,7 +1374,16 @@ def test_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, mo
             # Socket timeouts bound inactivity; the launch bound also covers
             # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
+            if selector is None:
+                # A savings-only server is ready before any price request. The
+                # attaching terminal owns the refresh and does not await its body.
+                assert not started.wait(0.2)
+                config = json.loads(codex_savings.config_path(controls).read_text())
+                refresh = v2.start_attachment_price_refresh(
+                    {"workspace": workspace}, config["model_services"], writes
+                )
             assert started.wait(1)
+            assert not finished.is_set()
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
@@ -1380,6 +1392,8 @@ def test_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, mo
         assert not refresh.is_alive()
     finally:
         stop.set()
+        if refresh is not None:
+            refresh.join(2)
         server.shutdown()
         server.server_close()
         server_thread.join()

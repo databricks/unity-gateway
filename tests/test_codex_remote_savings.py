@@ -3,21 +3,27 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import threading
 import tomllib
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode import cli
+from ucode import cli, gateway_proxy
 from ucode.agents import codex
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
 )
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import (
+    codex_interposer,
     codex_remote,
     codex_savings,
     codex_statusline,
@@ -120,10 +126,11 @@ def test_unsupported_remote_arguments_keep_native_behavior(args):
 
 def test_discovery_reads_only_own_live_workspace_publication(remote_session):
     controls, response = remote_session
-    assert codex_remote._controls(response, WS) == controls
-    assert codex_remote._controls(response, "https://other.databricks.com") is None
+    session = codex_remote._session(response, WS)
+    assert session is not None and session.controls == controls
+    assert codex_remote._session(response, "https://other.databricks.com") is None
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SAVINGS": "0"}))
-    assert codex_remote._controls(response, WS) is None
+    assert codex_remote._session(response, WS) is None
 
 
 @pytest.mark.parametrize(
@@ -142,8 +149,18 @@ def test_unsafe_remote_publications_do_not_start_collectors(
 ):
     controls, response = remote_session
     if damage == "path":
+        foreign_root = tmp_path / "foreign"
+        foreign_root.mkdir(mode=0o700)
+        foreign = foreign_root / controls.parent.name
+        shutil.copytree(controls.parent, foreign)
         provider = response["result"]["config"]["mcp_servers"][codex_statusline.SERVER_NAME]
-        provider["env"][session_env.SESSION_ENV_VAR] = str(tmp_path / "foreign" / "env.json")
+        provider["env"][session_env.SESSION_ENV_VAR] = str(foreign / "env.json")
+        # The copied publication is valid in its own root. Only its location
+        # should prevent the normal discovery path from accepting it.
+        with monkeypatch.context() as patch:
+            patch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: foreign_root)
+            session = codex_remote._session(response, WS)
+            assert session is not None and session.controls == foreign / "env.json"
     elif damage == "directory_permissions":
         controls.parent.chmod(0o755)
     elif damage == "directory_symlink":
@@ -157,14 +174,14 @@ def test_unsafe_remote_publications_do_not_start_collectors(
         path.rename(moved)
         path.symlink_to(moved)
     elif damage == "dead_owner":
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
     else:
         path = codex_savings.config_path(controls)
         config = json.loads(path.read_text())
         config["usage_directory"] = str(tmp_path / "foreign")
         path.write_text(json.dumps(config))
     try:
-        result = codex_remote._controls(response, WS)
+        result = codex_remote._session(response, WS)
     except OSError:
         result = None
     assert result is None
@@ -178,6 +195,30 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
         "network_proxy": None,
     }
     requests = []
+    threads = []
+    config = json.loads(codex_savings.config_path(controls).read_text())
+    prices = Path(config["price_cache"])
+    pricing.write_price_cache(
+        prices,
+        {
+            "gpt-6-sol": pricing.ModelPrice(input=Decimal(10), output=Decimal(20)),
+            "gpt-6-luna": pricing.ModelPrice(input=Decimal(1), output=Decimal(2)),
+        },
+    )
+    (controls.parent / "savings-spawns").mkdir()
+    codex_savings.record_spawn(
+        {"session_id": "root", "agent_id": "root", "tool_use_id": "spawn"},
+        {"hookSpecificOutput": {"updatedInput": {"model": "gpt-6-luna"}}},
+        {session_env.SESSION_ENV_VAR: str(controls)},
+    )
+    usage = {
+        "inputTokens": 1_000_000,
+        "cachedInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "outputTokens": 100_000,
+        "reasoningOutputTokens": 0,
+        "totalTokens": 1_100_000,
+    }
 
     async def run():
         async def server(client):
@@ -190,6 +231,77 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
                 elif message["method"] == "config/read":
                     await client.send(json.dumps({"method": "thread/status/changed", "params": {}}))
                     await client.send(json.dumps({"id": message["id"], **response}))
+                elif message["method"] == "thread/start":
+                    assert message["params"]["experimentalRawEvents"] is True
+                    threads.append({"id": "root"})
+                    await client.send(
+                        json.dumps(
+                            {
+                                "id": message["id"],
+                                "result": {"thread": threads[0], "model": "gpt-6-sol"},
+                            }
+                        )
+                    )
+                elif message["method"] == "turn/start":
+                    await client.send(
+                        json.dumps({"id": message["id"], "result": {"turn": {"id": "main"}}})
+                    )
+                    activity = {
+                        "threadId": "root",
+                        "item": {
+                            "type": "subAgentActivity",
+                            "kind": "started",
+                            "id": "spawn",
+                            "agentThreadId": "child",
+                            "model": "gpt-6-luna",
+                        },
+                    }
+                    events = [
+                        ("turn/started", {"threadId": "root", "turn": {"id": "main"}}),
+                        (
+                            "thread/started",
+                            {
+                                "thread": {
+                                    "id": "child",
+                                    "parentThreadId": "root",
+                                    "model": "gpt-6-luna",
+                                }
+                            },
+                        ),
+                        ("item/started", activity),
+                        ("item/completed", activity),
+                    ]
+                    for thread, turn in (("child", "child-turn"), ("root", "main")):
+                        if thread == "child":
+                            events.append(
+                                ("turn/started", {"threadId": thread, "turn": {"id": turn}})
+                            )
+                        events.extend(
+                            [
+                                (
+                                    "rawResponse/completed",
+                                    {
+                                        "threadId": thread,
+                                        "turnId": turn,
+                                        "responseId": turn,
+                                        "usage": usage,
+                                    },
+                                ),
+                                (
+                                    "turn/completed",
+                                    {
+                                        "threadId": thread,
+                                        "turn": {"id": turn, "status": "completed"},
+                                    },
+                                ),
+                            ]
+                        )
+                    for method, params in events:
+                        await client.send(json.dumps({"method": method, "params": params}))
+                elif message["method"] == "thread/list":
+                    await client.send(
+                        json.dumps({"id": message["id"], "result": {"data": threads}})
+                    )
 
         async with serve(server, "127.0.0.1", 0) as server:
             remote = codex_remote.Attachment(
@@ -204,15 +316,62 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
             assert features["multi_agent_v2"]["non_code_mode_only"] is False
             assert features["tui_extensions_statusline"] is True
             assert "network_proxy" not in features
+            assert requests == ["initialize", "initialized", "config/read"]
+            port, stop = codex_interposer.start_interposer_thread(
+                "127.0.0.1", remote.url, session_controls=session.controls, ws_token="test-token"
+            )
+            headers = {"Authorization": "Bearer test-token"}
+            try:
+                async with (
+                    asyncio.timeout(5),
+                    connect(f"ws://127.0.0.1:{port}", additional_headers=headers) as terminal,
+                ):
+                    await terminal.send(
+                        json.dumps({"id": 3, "method": "thread/start", "params": {}})
+                    )
+                    assert json.loads(await terminal.recv())["result"]["thread"]["id"] == "root"
+                    await terminal.send(
+                        json.dumps(
+                            {
+                                "id": 4,
+                                "method": "turn/start",
+                                "params": {"threadId": "root", "input": []},
+                            }
+                        )
+                    )
+                    async for raw in terminal:
+                        event = json.loads(raw)
+                        if (
+                            event.get("method") == "turn/completed"
+                            and event["params"]["threadId"] == "root"
+                        ):
+                            break
+                    footer = codex_savings.footer_path(controls)
+                    while not footer.exists() or not json.loads(footer.read_text()).get("savings"):
+                        await asyncio.sleep(0.01)
+                    assert json.loads(footer.read_text())["savings"] == {
+                        "saved": True,
+                        "amount": "$10.80",
+                        "percent": "45%",
+                    }
+                    (document,) = Path(config["usage_directory"]).glob("*.json")
+                    report = savings.usage_summary(
+                        json.loads(document.read_text()), price_cache=prices
+                    )
+                    assert Decimal(report["usage"]["actual"]) == Decimal("13.2")
+                    assert Decimal(report["usage"]["baseline"]) == Decimal("24")
+            finally:
+                await asyncio.to_thread(stop)
+            # Disconnecting and stopping the local adapter leaves the original
+            # app-server's session available to the next authenticated client.
+            async with connect(remote.url, additional_headers=headers) as terminal:
+                await terminal.send(json.dumps({"id": 5, "method": "thread/list", "params": {}}))
+                assert json.loads(await terminal.recv())["result"]["data"] == [{"id": "root"}]
 
     asyncio.run(run())
-    assert requests == ["initialize", "initialized", "config/read"]
 
 
-@pytest.mark.parametrize("scope", [None, "global", "user"])
-def test_remote_terminal_uses_existing_collector_and_preserves_exit(
-    remote_session, monkeypatch, scope
-):
+def test_remote_terminal_uses_existing_collector_and_preserves_exit(remote_session, monkeypatch):
     controls, _ = remote_session
     calls = []
 
@@ -230,10 +389,10 @@ def test_remote_terminal_uses_existing_collector_and_preserves_exit(
 
     monkeypatch.setattr(codex_remote, "_discover", discover)
     monkeypatch.setattr(codex_remote.codex_interposer, "start_interposer_thread", interposer)
-    monkeypatch.setattr(codex_remote.subprocess_cross_os, "popen", terminal)
+    monkeypatch.setattr(subprocess_cross_os, "popen", terminal)
     with pytest.raises(SystemExit, match="7"):
         codex_remote.launch(
-            {"workspace": WS, "config_scope": scope},
+            {"workspace": WS},
             ["codex", "-c", 'model="gpt-6-sol"'],
             ["--remote", "ws://127.0.0.1:1234", "--", "a prompt"],
         )
@@ -267,6 +426,7 @@ def test_unavailable_or_disabled_savings_preserve_native_launch(monkeypatch, dis
 
 
 @pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("tracing", [False, True])
 @pytest.mark.parametrize(
     "args",
     [
@@ -274,20 +434,40 @@ def test_unavailable_or_disabled_savings_preserve_native_launch(monkeypatch, dis
         ["resume", "thread", "--remote=ws://127.0.0.1:1234"],
     ],
 )
-def test_cli_remote_attachment_keeps_savings_opt_in(monkeypatch, enabled, args):
+def test_cli_remote_attachment_keeps_savings_opt_in(monkeypatch, enabled, tracing, args):
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if enabled else "0")
     attachments = []
     monkeypatch.setattr(codex_remote, "launch", lambda *_args: attachments.append(_args))
     monkeypatch.setattr(codex, "exec_or_spawn", lambda _args: None)
+    server, cache, client = Mock(), Mock(), Mock()
+    server.server_address = ("127.0.0.1", 54321)
+    monkeypatch.setattr(gateway_proxy, "start_otel_proxy", lambda *_args: (server, cache, client))
+    monkeypatch.setattr(
+        codex.subprocess_cross_os,
+        "popen",
+        lambda *_args, **_kwargs: SimpleNamespace(wait=lambda: 0),
+    )
     context = SimpleNamespace(args=args, meta={})
     with cli._disable_smart_routing_for_subcommand("codex", context):
         assert not v2.smart_routing_enabled(None, default=False, agent="codex")
-        codex._run_codex(
-            {"workspace": WS}, ["codex"], args, otel_tracing=False, workspace=WS, relay=None
-        )
+        if tracing:
+            with pytest.raises(SystemExit) as exit_status:
+                codex._run_codex(
+                    {"workspace": WS}, ["codex"], args, otel_tracing=True, workspace=WS, relay=None
+                )
+            assert exit_status.value.code == 0
+            cache.stop.assert_called_once_with()
+            server.shutdown.assert_called_once_with()
+            client.close.assert_called_once_with()
+        else:
+            codex._run_codex(
+                {"workspace": WS}, ["codex"], args, otel_tracing=False, workspace=WS, relay=None
+            )
     assert bool(attachments) is enabled
+    if tracing and enabled:
+        assert any("http://127.0.0.1:54321/v1/traces" in arg for arg in attachments[0][1])
     assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == ("1" if enabled else "0")
 
 

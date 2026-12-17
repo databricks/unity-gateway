@@ -4549,13 +4549,11 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
     try:
         # A remote Codex terminal may observe its app-server's savings without
         # enabling any routing in this CLI process.
-        native_args = ctx.args[: ctx.args.index("--")] if "--" in ctx.args else ctx.args
-        if (
-            tool == AGENT_CODEX
-            and previous.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
-            and any(arg == "--remote" or arg.startswith("--remote=") for arg in native_args)
-        ):
-            os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1"
+        if tool == AGENT_CODEX and previous.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1":
+            from ucode.smart_routing import codex_remote
+
+            if codex_remote.has_remote_option(ctx.args):
+                os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1"
         yield
     finally:
         smart_routing_v2.restore_smart_routing_env(previous)
