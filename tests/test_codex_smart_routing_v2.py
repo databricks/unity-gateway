@@ -17,6 +17,8 @@ from ucode.agents import LaunchOptions, codex, codex_catalog
 from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTING_ENV_VAR,
+    ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -2964,6 +2966,134 @@ class TestInterposerSession:
         restore = sess.on_engine_frame(self._turn_completed())
         assert sess.take_upstream_requests()[0]["params"]["effort"] == "low"
         assert restore[0]["params"]["threadSettings"]["effort"] == "low"
+
+
+@pytest.mark.parametrize("controls_state", ["enabled", "disabled", "invalid", "missing"])
+def test_interposer_audits_native_spawn_without_delaying_tui(monkeypatch, tmp_path, controls_state):
+    """Native call identity survives a slow audit write and terminal shutdown."""
+    import asyncio
+
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    controls = tmp_path / "controls.json"
+    if controls_state != "missing":
+        controls.write_text(
+            "invalid json"
+            if controls_state == "invalid"
+            else json.dumps(
+                {
+                    ENABLE_SMART_ROUTING_ENV_VAR: "0",
+                    ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if controls_state == "enabled" else "0",
+                }
+            )
+        )
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    decisions.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "session_id": "parent",
+                    "decision_id": call,
+                    "tool_use_id": call,
+                    "requested_model": "child-model",
+                    "router_model": "child-model",
+                }
+            )
+            + "\n"
+            for call in ("native-call", "other-call")
+        )
+    )
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(codex_routing, "AUDIT_PATH", audit)
+    writing, release = threading.Event(), threading.Event()
+    append = codex_interposer.routing._append_jsonl
+
+    def slow_append(path, row):
+        if path == audit:
+            writing.set()
+            assert release.wait(10)
+        append(path, row)
+
+    monkeypatch.setattr(codex_interposer.routing, "_append_jsonl", slow_append)
+    activity = json.dumps(
+        {
+            "method": "item/completed",
+            "params": {
+                "threadId": "parent",
+                "model": "parent-model",
+                "item": {
+                    "type": "subAgentActivity",
+                    "kind": "started",
+                    "id": "native-call",
+                    "agentThreadId": "child",
+                    "model": "child-model",
+                    "prompt": "private task text",
+                },
+            },
+        }
+    )
+
+    async def exercise():
+        finished = asyncio.Event()
+
+        async def engine(ws):
+            await ws.send(activity)
+            async for frame in ws:
+                await ws.send(frame)
+
+        async with serve(engine, "127.0.0.1", 0) as upstream:
+            upstream_port = upstream.sockets[0].getsockname()[1]
+
+            async def proxy(ws):
+                try:
+                    await codex_interposer._handle_tui(
+                        ws,
+                        f"ws://127.0.0.1:{upstream_port}",
+                        None,
+                        lambda _message: None,
+                        session_controls=controls,
+                    )
+                finally:
+                    finished.set()
+
+            async with serve(proxy, "127.0.0.1", 0) as server:
+                port = server.sockets[0].getsockname()[1]
+                try:
+                    async with connect(f"ws://127.0.0.1:{port}") as client:
+                        assert await asyncio.wait_for(client.recv(), 5) == activity
+                        if controls_state == "enabled":
+                            assert await asyncio.to_thread(writing.wait, 5)
+                        await client.send("terminal probe")
+                        assert await asyncio.wait_for(client.recv(), 5) == "terminal probe"
+                finally:
+                    release.set()
+                await asyncio.wait_for(finished.wait(), 5)
+
+    asyncio.run(exercise())
+    if controls_state != "enabled":
+        assert not audit.exists()
+        return
+    rows = [json.loads(line) for line in audit.read_text().splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["session_id"] == "parent"
+    assert rows[0]["tool_use_id"] == rows[0]["decision_id"] == "native-call"
+    assert rows[0]["agent_id"] == "child"
+    assert rows[0]["model"] == "child-model"
+    assert rows[0]["matches_router_decision"] is True
+    assert "private task text" not in audit.read_text()
+    # Native activity already displays its model; it must not consume a hook's notice.
+    result = codex_routing.record_subagent_result(
+        {
+            "tool_name": "functions.spawn_agent",
+            "session_id": "parent",
+            "tool_use_id": "native-call",
+            "tool_response": {"agent_id": "child", "resolvedModel": "child-model"},
+        }
+    )
+    assert codex_interposer.routing.subagent_hook_output(
+        result, agent_name="Codex", show_model=True
+    )
 
 
 def test_interposer_restores_routed_effort_when_completion_arrives_immediately(monkeypatch):

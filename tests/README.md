@@ -1009,29 +1009,15 @@ header at the gateway.
 original model selector, agent type and tool-call ID alongside the routed target.
 Omitted selectors stay null. These local audit checks do not establish a resolved
 inherited model, an executed-model match, or a remote metrics export.
-`test_subagent_audit.py` covers joining a native spawn result's tool-call ID to its
-routing decision and child ID. Claude's `resolvedModel`, or Codex's child-model
-start event, supplies the comparison independently of the requested model. Tests
-cover wrong models, concurrent same-model children, both event orders, Codex's
-child session ID, failed spawns with missing or plain-text responses, and abandoned
-decisions. The generated result
-hooks exercise the recorder. A subprocess check covers Claude's direct Python
-entrypoint, session controls, unrelated tools, unknown call IDs, explicit failures
-and model-visibility settings without loading the CLI. A separate process test
-starts a child-start recorder and spawn-result recorder together and requires both
-rows and their identified model comparison to survive. Verification notices appear
-once per decision across both event orders and duplicate results. Cleanup removes
-the audit lock for both agents while preserving unrelated files. A lock-timeout
-case requires a debug diagnostic without exception details or a false model
-verification. Failure text and task content are not copied into the audit.
-
-Starts without a known call ID remain unmatched until an identified result
-arrives. Neither model equality nor a sole pending decision establishes identity;
-legacy decisions without IDs remain unknown. Explicit Claude failures are recorded
-by call ID. No age cutoff discards slow starts, and abandoned decisions cannot
-interfere with later identified results. Missing child models remain unknown;
-the parent hook's model is never used as the child's model. These are component
-checks, not live agent coverage.
+`test_subagent_audit.py` checks the call-ID join between routing decisions and
+native child identity. Model comparison uses Claude's resolved model or Codex's
+child-model event, never the parent's model. Missing or ambiguous identity stays
+unknown; failed and abandoned spawns do not claim a later child's result.
+Generated-hook and concurrent-process checks preserve private task data and one
+verification notice per decision.
+`test_codex_smart_routing_v2.py` also drives native activity through the websocket
+interposer. It checks call-ID correlation, forwarding during audit I/O, shutdown
+draining, and disabled or unreadable controls. These are component checks.
 `test_integration_evidence.py` covers Claude routing evidence after a failed or
 interrupted attempt. Every observed result or failure for a selected call needs
 a matching decision, and at least one successful result must identify a child.

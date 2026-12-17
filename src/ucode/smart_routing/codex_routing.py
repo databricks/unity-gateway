@@ -273,9 +273,11 @@ def record_session_start(payload: dict[str, Any]) -> None:
     routing.record_session_start(CANARY_PATH, payload)
 
 
-def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
+def record_subagent_start(payload: dict[str, Any], *, claim_notice: bool = True) -> dict[str, Any]:
     """Append the model Codex actually selected for a routed subagent."""
-    return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
+    return routing.record_subagent_start(
+        DECISIONS_PATH, AUDIT_PATH, payload, claim_notice=claim_notice
+    )
 
 
 def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:

@@ -1083,7 +1083,11 @@ def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:
 
 
 def record_subagent_start(
-    decisions_path: Path, audit_path: Path, payload: dict[str, Any]
+    decisions_path: Path,
+    audit_path: Path,
+    payload: dict[str, Any],
+    *,
+    claim_notice: bool = True,
 ) -> dict[str, Any]:
     """Record a native start; model equality alone cannot identify its call."""
     record = {
@@ -1095,6 +1099,9 @@ def record_subagent_start(
         "session_id": payload.get("session_id"),
         "at": time.time(),
     }
+    if not claim_notice:
+        # Native activity already renders its model; leave hook notices available.
+        record["verification_notice_claimed"] = False
     return _record_subagent_event(decisions_path, audit_path, record)
 
 
@@ -1135,7 +1142,12 @@ def subagent_hook_output(
     if record is None:
         return None
     matched = record.get("matches_router_decision")
-    if matched is True and show_model and not record.get("verification_already_recorded"):
+    if (
+        matched is True
+        and show_model
+        and record.get("verification_notice_claimed", True)
+        and not record.get("verification_already_recorded")
+    ):
         return {
             "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
         }
@@ -1241,6 +1253,7 @@ def _correlate_subagent_event(
         record["verification_already_recorded"] = any(
             row.get("decision_id") == record["decision_id"]
             and row.get("matches_router_decision") is True
+            and row.get("verification_notice_claimed", True)
             for row in audit
         )
 

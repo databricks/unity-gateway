@@ -27,6 +27,7 @@ from ucode.constants import (
 )
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.smart_routing import savings
+from ucode.smart_routing.codex_metadata import native_subagent_start
 from ucode.smart_routing.pricing import model_key
 from ucode.smart_routing.session_env import SESSION_ENV_VAR, _read
 
@@ -468,10 +469,9 @@ class Accounting:
 
     def _spawn(self, params: dict, document: dict) -> None:
         item = _object(params.get("item"))
-        if item.get("type") == "subAgentActivity" and item.get("kind") == "started":
-            # Native v2 retains the hook call ID on the parent's activity item.
-            sender = _text(params.get("threadId"))
-            children = [item.get("agentThreadId")]
+        if (started := native_subagent_start(params)) is not None:
+            sender = started["session_id"]
+            children = [started["agent_id"]]
         elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
             sender = _text(item.get("senderThreadId"))
             children = item.get("receiverThreadIds")

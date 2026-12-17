@@ -25,7 +25,7 @@ from ucode.smart_routing.codex_feedback import (
     CodexSmartRouter,
     ValidateModelList,
 )
-from ucode.smart_routing.codex_metadata import RoutingMetadata
+from ucode.smart_routing.codex_metadata import RoutingMetadata, native_subagent_start
 
 SETTINGS_UPDATED = "thread/settings/updated"
 SETTINGS_UPDATE = "thread/settings/update"
@@ -782,6 +782,7 @@ async def _handle_tui(
             else None
         )
         tool_tasks: set[asyncio.Task] = set()
+        audit_tasks: set[asyncio.Task] = set()
         queued_frames: asyncio.Queue = asyncio.Queue()
 
         def parse(frame) -> dict | None:
@@ -923,9 +924,31 @@ async def _handle_tui(
             if not task.cancelled() and (exc := task.exception()) is not None:
                 log(f"[ERR] Smart Router tool: {type(exc).__name__}")
 
+        async def record_native_start(payload: dict):
+            assert controller is not None
+            if await controller.enabled() is True:
+                await asyncio.to_thread(
+                    codex_routing.record_subagent_start, payload, claim_notice=False
+                )
+
+        def audit_done(task: asyncio.Task):
+            audit_tasks.discard(task)
+            if not task.cancelled() and (exc := task.exception()) is not None:
+                log(f"[ERR] Subagent audit: {type(exc).__name__}")
+
         async def app_to_tui():
             async for frame in upstream:
                 message = parse(frame)
+                if controller is not None and message is not None:
+                    params = message.get("params")
+                    if message.get("method") in (ITEM_STARTED, ITEM_COMPLETED) and isinstance(
+                        params, dict
+                    ):
+                        # Capture native identity before any display-model rewriting.
+                        if (started := native_subagent_start(params)) is not None:
+                            task = asyncio.create_task(record_native_start(started))
+                            audit_tasks.add(task)
+                            task.add_done_callback(audit_done)
                 if savings is not None and message is not None:
                     # Snapshot native billing fields before Auto rewrites models for the TUI.
                     savings.submit("engine", message)
@@ -1027,6 +1050,8 @@ async def _handle_tui(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            # A terminal close must not discard activity already received from Codex.
+            await asyncio.gather(*audit_tasks, return_exceptions=True)
             if savings is not None:
                 await asyncio.to_thread(savings.stop)
     log("[CONN] TUI session closed")

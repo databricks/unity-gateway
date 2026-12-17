@@ -644,30 +644,56 @@ def test_claude_routing_recovery_validates_observed_spawn_outcomes(
         }
         for decision_id in decision_ids
     ]
+    outcomes = {
+        "missing": None,
+        "failure": {"event": "subagent_failure", "decision": True, "child": False, "match": None},
+        "unmatched-failure": {
+            "event": "subagent_failure",
+            "decision": False,
+            "child": False,
+            "match": None,
+        },
+        "start-only": {"event": "subagent_start", "decision": True, "child": True, "match": True},
+        "start-mismatch": {
+            "event": "subagent_start",
+            "decision": True,
+            "child": True,
+            "match": False,
+        },
+        "unmatched-result": {
+            "event": "subagent_result",
+            "decision": False,
+            "child": True,
+            "match": True,
+        },
+        "unidentified-child": {
+            "event": "subagent_result",
+            "decision": True,
+            "child": False,
+            "match": True,
+        },
+        "mismatch": {"event": "subagent_result", "decision": True, "child": True, "match": False},
+        "match": {"event": "subagent_result", "decision": True, "child": True, "match": True},
+        "unknown-model": {
+            "event": "subagent_result",
+            "decision": True,
+            "child": True,
+            "match": None,
+        },
+    }
     audit = []
     for decision_id, outcome in zip(decision_ids, (initial_outcome, recovery_outcome), strict=True):
-        if outcome == "missing":
+        fields = outcomes[outcome]
+        if fields is None:
             continue
-        failed = outcome in {"failure", "unmatched-failure"}
-        start_only = outcome in {"start-only", "start-mismatch"}
         audit.append(
             {
-                "event": "subagent_failure"
-                if failed
-                else "subagent_start"
-                if start_only
-                else "subagent_result",
+                "event": fields["event"],
                 "session_id": "parent",
                 "tool_use_id": decision_id + "-call",
-                "decision_id": None
-                if outcome in {"unmatched-failure", "unmatched-result"}
-                else decision_id,
-                "agent_id": None
-                if failed or outcome == "unidentified-child"
-                else f"{decision_id}-child",
-                "matches_router_decision": None
-                if failed or outcome == "unknown-model"
-                else outcome not in {"mismatch", "start-mismatch"},
+                "decision_id": decision_id if fields["decision"] else None,
+                "agent_id": f"{decision_id}-child" if fields["child"] else None,
+                "matches_router_decision": fields["match"],
             }
         )
     directory = tmp_path / ".ucode"
