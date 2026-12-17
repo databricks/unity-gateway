@@ -2105,6 +2105,13 @@ duplicate suppression, Omni's already-collected marker, actionable control error
 and frozen routing context. Missing launcher bindings prevent preparation and can be
 restored for a later off. Failed results and rejected control-process promises check the configured deadline,
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
+`native_claude/mod_tests/feedback-target.test.ts` checks that unavailable forms and
+form-opening exceptions retain the original task across a retry and a later prompt.
+It also checks empty-session retries, new reports after submission, both Cancel and
+external pane closure, and session clearing. The native engine runs the production
+mod; pane placement and the outgoing Isaac process are replaced at their boundaries.
+External pane closure uses the registered event handlers because the native test
+facade cannot dispatch that host event.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,

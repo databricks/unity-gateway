@@ -391,8 +391,10 @@ for a category when none was supplied, and for feedback text when the invocation
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
 reports pin the current session's most recent task by its native user-message ID.
 The `session.append` hook remembers that ID; a session with no observed prompt uses
-Isaac's existing target inspection before opening the form. Empty sessions use an
-unmatched `no-prior-task` selector so subsequent work cannot become their target.
+Isaac's existing target inspection before opening the form. The target stays fixed
+through form-opening failures and retries, even if another task starts. Submission,
+Cancel, Escape, or ending the session releases it for the next report. Empty sessions
+use an unmatched `no-prior-task` selector so subsequent work cannot become their target.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.

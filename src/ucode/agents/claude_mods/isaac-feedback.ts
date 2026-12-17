@@ -73,6 +73,8 @@ type FeedbackState = {
   submitted: boolean;
   reason: string;
   lastPromptId?: string | null;
+  pendingPromptId?: string | null;
+  formPlaced?: boolean;
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
@@ -134,14 +136,19 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<void> {
-  if (state.lastPromptId !== undefined) return;
+  if (state.pendingPromptId !== undefined) return;
+  if (state.lastPromptId !== undefined) {
+    state.pendingPromptId = state.lastPromptId;
+    return;
+  }
   // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
   const result = await $.process.run(
     [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
     { timeoutMs: 10000 },
   );
   if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-  if (state.lastPromptId === undefined) state.lastPromptId = JSON.parse(result.stdout).message_id ?? null;
+  state.pendingPromptId = JSON.parse(result.stdout).message_id ?? null;
+  if (state.lastPromptId === undefined) state.lastPromptId = state.pendingPromptId;
 }
 
 async function uploadFeedback(
@@ -183,7 +190,7 @@ async function submitFeedback(
   try {
     if (feedbackId) {
       await prepareFeedbackTarget($, state, isaacExecutable);
-      promptId = state.lastPromptId;
+      promptId = state.pendingPromptId;
       env = await feedbackEnvironment($);
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
@@ -194,7 +201,7 @@ async function submitFeedback(
     state.submitted = false;
     return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
   }
-  await $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }).catch(() => {});
+  await closeFeedbackForm($, state).catch(() => {});
   showSending($, feedbackId);
   if (feedbackId && promptId === null) {
     $.ui.log('No earlier task was found. This feedback can help diagnose setup or controls, but has no task or model request to analyze.');
@@ -212,16 +219,26 @@ async function submitFeedback(
   state.submitted = false;
 }
 
+async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
+  const id = state.paneId ?? FEEDBACK_PANE;
+  state.pendingPromptId = undefined;
+  state.formPlaced = false;
+  state.paneId = undefined;
+  await $.ui.close({ id });
+}
+
 async function openFeedbackForm(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<boolean> {
   if (!isaacExecutable || !isaacFeedbackDirectory) return false;
   if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable);
   $.ui.invalidate('ui.render');
+  state.formPlaced = false;
   const pane = await $.ui.open({
     id: state.paneId ?? FEEDBACK_PANE, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
     focus: true, closeOnEscape: true, rows: 6, columns: 56,
   });
+  state.formPlaced = pane.isPlaced;
   if (pane.isPlaced) return true;
   await $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
   return false;
@@ -333,7 +350,12 @@ export function registerIsaacFeedback(
     return next(e);
   });
   on('ui.close', ($, e, next) => {
-    if (e.id === (state.paneId ?? FEEDBACK_PANE)) state.paneId = undefined;
+    if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
+      // Closing an unplaced form must keep its target available for retry.
+      if (state.formPlaced) state.pendingPromptId = undefined;
+      state.formPlaced = false;
+      state.paneId = undefined;
+    }
     return next(e);
   });
   on('session.append', { door: 'prompt' }, ($, e, next) => {
@@ -342,6 +364,8 @@ export function registerIsaacFeedback(
   });
   on('session.end', ($, e, next) => {
     state.lastPromptId = undefined;
+    state.pendingPromptId = undefined;
+    state.formPlaced = false;
     state.paneId = undefined;
     state.openAutoRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
@@ -424,7 +448,7 @@ export function registerIsaacFeedback(
         Text({ children: ['What is your feedback about?'] }),
         Button({ key: 'routing', label: 'Smart routing (with session details)', autoFocus: true, onPress: () => choose('smart-routing') }),
         Button({ key: 'other', label: 'Other (text only)', onPress: () => choose('other') }),
-        Button({ key: 'cancel', label: 'Cancel', onPress: () => $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }) }),
+        Button({ key: 'cancel', label: 'Cancel', onPress: () => closeFeedbackForm($, state) }),
       ] });
     }
     return Box({
@@ -450,7 +474,7 @@ export function registerIsaacFeedback(
         }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
           if (state.paneId === 'auto-main') state.cancelRoutingOff?.();
-          return $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
+          return closeFeedbackForm($, state);
         } }),
       ],
     });

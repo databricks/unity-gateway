@@ -1,0 +1,152 @@
+import type { On } from 'claude-code';
+import { expect, test } from 'claude-code/testing';
+import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
+
+const ORIGINAL = '11111111-1111-4111-8111-111111111111';
+const LATER = '22222222-2222-4222-8222-222222222222';
+const NEXT = '33333333-3333-4333-8333-333333333333';
+const options = {
+  ENABLE_SMART_ROUTING_V2: '0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+  ENABLE_SMART_ROUTER_ORCHESTRATOR: '0', unset: [],
+  isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback',
+};
+const PANE = {
+  plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
+  props: { title: 'Isaac feedback', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
+} as const;
+
+function feedbackSession(on: On, failure?: 'unplaced' | 'thrown') {
+  // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
+  const uploads: (readonly string[])[] = [];
+  const env: Record<string, string | undefined> = {
+    ISAAC_SMART_ROUTER_FEEDBACK: '1', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+  };
+  let opens = 0;
+  on('session.id', () => ({ value: 'feedback-session' }));
+  on('env.get', ($, e) => ({ value: env[e.name] }));
+  on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
+  on('fs.exists', () => ({ value: false }));
+  on('ui.open', () => {
+    if (++opens === 1 && failure) {
+      if (failure === 'thrown') throw new Error('Pane unavailable');
+      return { value: { isPlaced: false, reason: 'No room for the pane' } };
+    }
+    return { value: { isPlaced: true } };
+  });
+  on('ui.close', () => ({ value: undefined }));
+  on('ui.invalidate', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  on('ui.toast', () => ({ value: undefined }));
+  on('process.run', ($, e) => {
+    if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
+    return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
+      ? '{"message_id":null}' : '', stderr: '' } };
+  });
+  return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
+}
+
+async function prompt($: any, uuid: string): Promise<void> {
+  try {
+    await $.session.append({ door: 'prompt', origin: { kind: 'person' }, uuid,
+      message: { type: 'user', content: [{ type: 'text', text: 'A task' }] } });
+  } catch (error) {
+    // Older native component runners stop after delivering the append hook.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+}
+
+async function submit($: any): Promise<void> {
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  const form = await $.ui.mount(PANE);
+  await form.input({ key: 'reason', text: 'The original task was too slow' });
+  await form.unmount();
+}
+
+for (const failure of ['unplaced', 'thrown'] as const) {
+  test(`feedback retry retains its task after the ${failure} form`, { options }, async ($, on) => {
+    const targets = feedbackSession(on, failure);
+    await prompt($, ORIGINAL);
+    const failed = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    expect(failed.text).toContain('Could not open');
+    await prompt($, LATER);
+    await submit($);
+    expect(targets()).toEqual([ORIGINAL]);
+
+    await prompt($, NEXT);
+    await submit($);
+    expect(targets()).toEqual([ORIGINAL, NEXT]);
+  });
+}
+
+test('cancelling feedback lets the next report select a new task', { options }, async ($, on) => {
+  const targets = feedbackSession(on);
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'cancel' });
+  await form.unmount();
+  expect(targets()).toEqual([]);
+
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+test('externally closing feedback lets the next report select a new task', async () => {
+  // The native test facade cannot dispatch a host pane close; use the registered event handlers.
+  const hooks = new Map<string, { filter: Record<string, unknown>; run: any }[]>();
+  registerIsaacFeedback(((event: string, ...args: any[]) => {
+    const entries = hooks.get(event) ?? [];
+    entries.push({ filter: args.length === 2 ? args[0] : {}, run: args.at(-1) });
+    hooks.set(event, entries);
+  }) as On, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+  const targets: string[] = [];
+  const emit = async (event: string, input: any): Promise<any> => {
+    const entries = (hooks.get(event) ?? []).filter(({ filter }) => Object.entries(filter)
+      .every(([key, value]) => value === input[key]));
+    const next = async (index: number, value: any): Promise<any> => index === entries.length
+      ? {} : entries[index].run(engine, value, (forwarded: any) => next(index + 1, forwarded));
+    return next(0, input);
+  };
+  const engine: any = {
+    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+    session: { id: async () => 'feedback-session' },
+    process: { run: async (argv: string[]) => {
+      if (argv.includes('--with-evidence')) targets.push(argv[argv.indexOf('--turn-id') + 1]);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
+    ui: {
+      open: async () => ({ isPlaced: true }), close: (input: any) => emit('ui.close', input),
+      invalidate: () => {}, log: () => {}, toast: () => {},
+    },
+  };
+  await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  await emit('ui.close', { id: PANE.requestId });
+  expect(targets).toEqual([]);
+  await emit('session.append', { door: 'prompt', uuid: LATER, message: {} });
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing A later task failed' });
+  expect(targets).toEqual([LATER]);
+});
+
+test('retrying feedback from an empty session cannot select a later task', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced');
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual(['no-prior-task']);
+
+  await submit($);
+  expect(targets()).toEqual(['no-prior-task', LATER]);
+});
+
+test('clearing the session discards an unsubmitted feedback target', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced');
+  on('session.end', () => ({ sessionId: 'feedback-session' }));
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await $.session.end({ reason: 'clear' });
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
