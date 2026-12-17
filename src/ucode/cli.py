@@ -46,6 +46,7 @@ from ucode.agents import (
     install_tool_binary,
     normalize_tool,
     opencode_family,
+    preserved_subcommand_env,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
@@ -75,7 +76,6 @@ from ucode.constants import (
     AGENT_GENIE,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
-    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
@@ -4547,13 +4547,9 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
         return
     previous = smart_routing_v2.disable_smart_routing()
     try:
-        # A remote Codex terminal may observe its app-server's savings without
-        # enabling any routing in this CLI process.
-        if tool == AGENT_CODEX and previous.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1":
-            from ucode.smart_routing import codex_remote
-
-            if codex_remote.has_remote_option(ctx.args):
-                os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1"
+        for key in preserved_subcommand_env(tool, ctx.args):
+            if (value := previous.get(key)) is not None:
+                os.environ[key] = value
         yield
     finally:
         smart_routing_v2.restore_smart_routing_env(previous)

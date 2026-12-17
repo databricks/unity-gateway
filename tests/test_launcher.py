@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 import os
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from ucode import launcher
+
+
+@pytest.mark.parametrize("explicit_environment", [False, True])
+def test_run_child_does_not_inherit_quiet_startup(monkeypatch, explicit_environment):
+    monkeypatch.setenv("UCODE_QUIET_STARTUP", "1")
+    monkeypatch.setenv("UG_HANDOFF_TEST_VALUE", "kept")
+    environment = dict(os.environ) if explicit_environment else None
+    command = [
+        sys.executable,
+        "-c",
+        "import os; assert 'UCODE_QUIET_STARTUP' not in os.environ; "
+        "assert os.environ['UG_HANDOFF_TEST_VALUE'] == 'kept'",
+    ]
+
+    assert launcher.run_child(command, env=environment) == 0
+    assert "UCODE_QUIET_STARTUP" not in os.environ
+    if environment is not None:
+        assert environment["UCODE_QUIET_STARTUP"] == "1"
 
 
 class TestExecOrSpawn:

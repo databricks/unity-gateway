@@ -74,19 +74,26 @@ def remote_session(tmp_path, monkeypatch):
         pytest.skip("Local app-server savings attachment uses POSIX-owned directories")
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "0")
     monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(codex_remote, "APP_DIR", tmp_path / "ug")
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
     directory = session_env.codex_app_server_session_directory()
     controls = session_env.start_session({}, directory=directory)
-    config = {
-        "workspace": WS,
-        "first_prompt": False,
-        "usage_directory": str(savings.usage_directory(tmp_path / "ug", WS, agent="codex")),
-        "price_cache": str(pricing.price_cache_path(tmp_path / "ug" / "price-cache", WS)),
-    }
-    codex_savings.config_path(controls).write_text(json.dumps(config))
-    response = {"result": {"config": codex_statusline.launch_config(controls)}}
-    return controls, response
+    writes = session_env.SessionFileWrites()
+    try:
+        with v2._codex_savings_launch(
+            {"workspace": WS},
+            controls,
+            "token",
+            ["system.ai.gpt-6-sol"],
+            interactive=False,
+            file_writes=writes,
+        ):
+            response = {"result": {"config": codex_statusline.launch_config(controls)}}
+            yield controls, response
+    finally:
+        writes.close()
 
 
 def test_remote_arguments_preserve_native_resume_and_prompt():
@@ -205,7 +212,6 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
             "gpt-6-luna": pricing.ModelPrice(input=Decimal(1), output=Decimal(2)),
         },
     )
-    (controls.parent / "savings-spawns").mkdir()
     codex_savings.record_spawn(
         {"session_id": "root", "agent_id": "root", "tool_use_id": "spawn"},
         {"hookSpecificOutput": {"updatedInput": {"model": "gpt-6-luna"}}},
@@ -425,13 +431,40 @@ def test_unavailable_or_disabled_savings_preserve_native_launch(monkeypatch, dis
     assert observed == [["codex", *args]]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("tracing", [False, True])
+def test_interposer_start_failure_preserves_native_launch(remote_session, monkeypatch):
+    controls, _ = remote_session
+    observed = []
+    warning = Mock()
+
+    async def discover(*_args):
+        return codex_remote.Session(controls, [])
+
+    monkeypatch.setattr(codex_remote, "_discover", discover)
+    monkeypatch.setattr(
+        codex_remote.codex_interposer,
+        "start_interposer_thread",
+        Mock(side_effect=OSError("bind failed")),
+    )
+    monkeypatch.setattr(codex_remote, "print_warning_err", warning)
+    monkeypatch.setattr(codex, "exec_or_spawn", observed.append)
+    args = ["--remote", "ws://127.0.0.1:1234", "--", "a prompt"]
+
+    codex._run_codex(
+        {"workspace": WS}, ["codex"], args, otel_tracing=False, workspace=WS, relay=None
+    )
+
+    warning.assert_called_once()
+    assert observed == [["codex", *args]]
+
+
 @pytest.mark.parametrize(
-    "args",
+    "enabled,tracing,args",
     [
-        ["--remote", "ws://127.0.0.1:1234"],
-        ["resume", "thread", "--remote=ws://127.0.0.1:1234"],
+        (False, False, ["--remote", "ws://127.0.0.1:1234"]),
+        (False, True, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, False, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, True, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
     ],
 )
 def test_cli_remote_attachment_keeps_savings_opt_in(monkeypatch, enabled, tracing, args):

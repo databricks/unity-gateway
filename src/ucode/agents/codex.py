@@ -2890,6 +2890,13 @@ def _ensure_chatgpt_login(binary: str) -> None:
     print_success("ChatGPT subscription authenticated")
 
 
+def preserved_subcommand_env(args: list[str]) -> tuple[str, ...]:
+    """Remote terminals can display server-owned savings without local routing."""
+    from ucode.smart_routing.codex_remote import has_remote_option
+
+    return (ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,) if has_remote_option(args) else ()
+
+
 def _launch_codex_terminal(
     state: dict, base_argv: list[str], tool_args: list[str], *, keep_parent: bool = False
 ) -> None:

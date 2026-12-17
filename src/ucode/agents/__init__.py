@@ -156,6 +156,12 @@ def normalize_tool(tool: str) -> str:
     return normalized
 
 
+def preserved_subcommand_env(tool: str, args: list[str]) -> tuple[str, ...]:
+    """Routing parameters still consumed by an agent's unrouted subcommands."""
+    preserve = getattr(_MODULES.get(tool), "preserved_subcommand_env", None)
+    return preserve(args) if preserve else ()
+
+
 def _update_installed_tool_binary(
     tool: str, version: str | None = None, *, continued_with_fallback: bool = True
 ) -> bool:

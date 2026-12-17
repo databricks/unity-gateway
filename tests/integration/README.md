@@ -3152,7 +3152,7 @@ mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
 Codex local app-server attachment does not depend on configuration scope. Its
-tracing-enabled launch, asynchronous pricing, connected accounting and disconnect
+tracing-enabled launch, asynchronous pricing, connected accounting, handoff failure and disconnect
 component coverage is described in the
 [detailed test index](../README.md#smart-routing-savings).
 These component tests use controlled native events; they do not establish live

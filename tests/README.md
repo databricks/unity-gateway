@@ -3162,13 +3162,16 @@ CUJ7 uses the existing native-retry reader for both parent and child inference.
 `test_codex_remote_savings.py` covers opted-in external app-server preparation and
 local terminal attachment, which does not depend on configuration scope. It checks native
 argument preservation, authentication, workspace and private-directory validation,
-disabled or unavailable discovery, bounded startup and app-server survival after
-terminal exit. An authenticated WebSocket scenario runs the real interposer and
+disabled or unavailable discovery, interposer-startup failure, bounded startup and
+app-server survival after terminal exit. Discovery consumes the real launch writer's
+publication. An authenticated WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then reconnects to the
 original server. The CLI boundary retains the remote savings opt-in while suppressing
 local routing, including tracing, resume and savings-off launches. Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
-valid publication outside the owning root. These are component checks;
+valid publication outside the owning root. `test_launcher.py` checks a real child
+receives inherited and explicit environments without UG's quiet-startup flag.
+These are component checks;
 live native attachment needs a separate
 recording. POSIX filesystem checks are excluded on Windows, which retains native
 attachment behavior.
