@@ -48,11 +48,13 @@ from ucode.agents import (
     opencode_family,
     refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
+    request_skip_agent_installs,
     request_vscode_code,
     request_vscode_with_copilot,
     resolve_gemini_provider_model,
     resolve_launch_model,
     resolve_provider_models,
+    skip_agent_installs,
 )
 from ucode.agents import antigravity as antigravity_agent
 from ucode.agents import claude as claude_agent
@@ -1792,7 +1794,9 @@ def _configure_workspace_command(
                 or parent_schema
                 or check_gateway_endpoint(resolved, tool_name)
             ):
-                if not install_tool_binary(tool_name, strict=False):
+                if not install_tool_binary(tool_name, strict=False) and not skip_agent_installs():
+                    # Under --skip-installs a missing binary already warned; the settings
+                    # files are still written so they're in place when the agent is installed.
                     failure_reasons[tool_name] = "agent installation failed"
                     continue
                 configured = configure_selected_tools(
@@ -6655,6 +6659,16 @@ def configure(
             "without it clears the mark. Ignored with --user.",
         ),
     ] = False,
+    skip_installs: Annotated[
+        bool,
+        typer.Option(
+            "--skip-installs",
+            help="Never install, update, or downgrade a coding agent, so a provisioning script "
+            "can write the settings files before the agents are installed. Configure still "
+            "writes every config it can and warns, per agent, about anything it couldn't set up "
+            "because the agent isn't installed.",
+        ),
+    ] = False,
     verbose: Annotated[
         str,
         typer.Option(
@@ -6720,6 +6734,7 @@ def configure(
             )
         raise typer.Exit(2)
     request_managed_config_target(principal, groups)
+    request_skip_agent_installs(skip_installs)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
         # merge below runs as before.
@@ -6744,6 +6759,7 @@ def configure(
             )
         except BaseException:
             request_managed_config_target()
+            request_skip_agent_installs(False)
             raise
     try:
         if global_scope and user_scope:
@@ -7010,6 +7026,7 @@ def configure(
         set_machine_wide_only(False)
         request_mdm_os(None)
         request_managed_config_target()
+        request_skip_agent_installs(False)
 
 
 def _validate_override_target(

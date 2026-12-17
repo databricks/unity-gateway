@@ -12,7 +12,8 @@ package is still named `ucode` for compatibility.
 
 - Python 3.12+
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/)
-- `npm`, when an agent CLI needs automatic installation
+- `npm`, when an agent CLI needs automatic installation (not required for
+  `ug configure --skip-installs`, which never installs agents)
 
 ## Install
 
@@ -249,6 +250,7 @@ ug configure --profile DEFAULT --agents claude,codex
 ug configure --user
 ug configure --agent claude --model-location main.models
 ug configure --agents claude,codex --provider main.default.anthropic
+ug configure --agents claude,codex --global --mdm --skip-installs
 ```
 
 With both flags, `--workspace` is the target UG saves and uses; `--profile` selects authentication.
@@ -306,6 +308,14 @@ neither writes nor checks the OS-managed files: ug trusts whatever is there and 
 their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
+`--skip-installs` never installs, updates, or downgrades a coding agent: configure writes every
+settings file it can (including the machine-wide ones) and warns, per agent, about anything it
+couldn't set up because the agent's CLI isn't installed — for example Codex's static model list,
+which needs the installed CLI, or Claude's plugins. Use it when provisioning installs the agents
+itself, so the settings are in place before they arrive; the first `ug configure` run after an
+agent is installed finishes those steps. An installed agent is never modified, and configure
+warns when its version is outside the supported range; without the flag `ug configure` installs a
+missing agent as before.
 
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave

@@ -864,14 +864,14 @@ def test_invalid_bundled_catalog_blocks_without_validation(monkeypatch, stdout):
 
 @pytest.mark.parametrize("fail_validation", [False, True])
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        FileNotFoundError(),
-        subprocess.TimeoutExpired("codex", 30),
-        subprocess.CalledProcessError(1, "codex"),
+        (FileNotFoundError(), "Codex is not installed"),
+        (subprocess.TimeoutExpired("codex", 30), "Upgrade the active Codex"),
+        (subprocess.CalledProcessError(1, "codex"), "Upgrade the active Codex"),
     ],
 )
-def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error):
+def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validation, error, reason):
     calls = []
 
     def run(argv, **kwargs):
@@ -881,9 +881,34 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match="Upgrade the active Codex"):
+    # A missing binary is only "not installed" when PATH can't resolve it either.
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: None)
+    with pytest.raises(RuntimeError, match=reason) as raised:
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+    # A missing binary is its own error type, so configure can degrade on it alone, and its
+    # message names the next step.
+    assert isinstance(raised.value, catalog.CodexNotInstalledError) is isinstance(
+        error, FileNotFoundError
+    )
+    if isinstance(error, FileNotFoundError):
+        assert "Install Codex (or put it on PATH) and retry `ug configure`." in str(raised.value)
     assert len(calls) == (2 if fail_validation else 1)
+
+
+def test_a_binary_that_resolves_but_fails_to_launch_is_not_reported_missing(monkeypatch):
+    # A shim whose shebang names a missing absolute interpreter raises ENOENT even though
+    # PATH resolves the binary: that is a real catalog failure, never the degrade-on-missing
+    # case.
+    def launch_fails(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(catalog.subprocess, "run", launch_fails)
+    monkeypatch.setattr(catalog.shutil, "which", lambda _binary: "/usr/bin/codex")
+
+    with pytest.raises(RuntimeError, match="Upgrade the active Codex") as raised:
+        catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+
+    assert not isinstance(raised.value, catalog.CodexNotInstalledError)
 
 
 class TestRunCatalogCommand:

@@ -23,6 +23,7 @@ import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from typer import Exit as TyperExit
 from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
@@ -326,6 +327,7 @@ class TestHelp:
         assert "--agents" in output
         assert "comma-separated list of agents" in flat
         assert "--workspace" in output
+        assert "--skip-installs" in output
         # The deprecated plural aliases are hidden from help.
         assert "--workspaces" not in output
         assert "--profiles" not in output
@@ -4772,11 +4774,27 @@ class TestConfigureAgentsForMcp:
             patch("ucode.cli.load_state", return_value={}),
             patch("ucode.cli.available_mcp_clients", return_value=[]),
             patch("ucode.cli._prompt_for_configuration") as prompt,
-            pytest.raises(RuntimeError, match="Not installed or not set up: Gemini CLI"),
+            pytest.raises(RuntimeError, match="Not installed or not set up: GitHub Copilot"),
         ):
-            cli_mod._configure_agents_for_mcp(["gemini"])
+            cli_mod._configure_agents_for_mcp(["copilot"])
 
         prompt.assert_not_called()
+
+    def test_config_writable_client_without_cli_is_accepted(self):
+        # Gemini joins Claude and Codex: its user MCP config is written directly, so naming it
+        # needs no CLI on PATH.
+        saved: dict = {}
+        with (
+            patch("ucode.cli.load_state", return_value={"workspace": "https://w.com"}),
+            patch("ucode.cli.load_full_state", return_value={"workspaces": {}}),
+            patch("ucode.cli.available_mcp_clients", return_value=[]),
+            patch("ucode.cli.save_state", lambda state: saved.update(state)),
+            patch("ucode.cli._prompt_for_configuration") as prompt,
+        ):
+            assert cli_mod._configure_agents_for_mcp(["gemini"]) == {"gemini"}
+
+        prompt.assert_not_called()
+        assert saved["mcp_clients"] == ["gemini"]
 
 
 class TestMcpAddWorkspace:
@@ -7842,6 +7860,39 @@ class TestConfigureAgentsSelection:
         assert installed == ["claude", "codex"]
         assert configured == ["claude", "codex"]
 
+    @pytest.mark.parametrize("skip", [True, False], ids=["skip_installs", "default"])
+    def test_managed_config_skip_installs_configures_a_missing_agent(self, monkeypatch, skip):
+        # Under --skip-installs a missing binary warns and the settings are still written;
+        # without the flag a failed install skips the agent and fails the run.
+        import ucode.agents as agents_mod
+
+        state = {**MINIMAL_STATE, "available_tools": []}
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        managed = {"enabled_agents": {"claude": {}}}
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda s, t: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda managed, s, tool: s)
+        monkeypatch.setattr(cli_mod, "_print_managed_summary", lambda *a, **k: None)
+        configured: list[str] = []
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_selected_tools",
+            lambda s, tools, **kwargs: (
+                configured.extend(tools)
+                or {**s, "available_tools": tools, "last_configured_tools": tools}
+            ),
+        )
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: False)
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", skip)
+
+        if skip:
+            assert cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)]) == 0
+            assert configured == ["claude"]
+        else:
+            with pytest.raises(RuntimeError, match="None of the coding agents"):
+                cli_mod.configure_workspace_command(workspaces=[("https://w.com", None)])
+            assert configured == []
+
     @pytest.mark.parametrize(
         ("agent_args", "expected", "unavailable", "failing_tool"),
         [
@@ -9337,6 +9388,49 @@ class TestConfigureScopeFlags:
             assert runner.invoke(app, self.ARGS).exit_code == 0
         assert seen == [True, False]
         assert managed_files.machine_wide_only() is False
+
+    @pytest.mark.parametrize(
+        "scope",
+        [[], ["--user"], ["--global"], ["--global", "--mdm"]],
+        ids=["bare", "user", "global", "global-mdm"],
+    )
+    def test_skip_installs_flag_scopes_to_the_run(self, scope):
+        seen: list[bool] = []
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch(
+                "ucode.cli.configure_workspace_command",
+                side_effect=lambda **_kw: seen.append(cli_mod.skip_agent_installs()),
+            ),
+        ):
+            assert runner.invoke(app, [*self.ARGS, *scope, "--skip-installs"]).exit_code == 0
+            assert runner.invoke(app, [*self.ARGS, *scope]).exit_code == 0
+        assert seen == [True, False]
+        assert managed_files.machine_wide_only() is False
+        assert cli_mod.skip_agent_installs() is False
+
+    @pytest.mark.parametrize(
+        ("failure", "exit_code"),
+        [(TyperExit(0), 0), (TyperExit(3), 3), (RuntimeError("boom"), 1)],
+        ids=["published-exit-ok", "published-exit-error", "published-failure"],
+    )
+    def test_skip_installs_resets_when_the_published_config_path_exits(self, failure, exit_code):
+        # The published path exits before configure's own finally, so the flag must reset on
+        # its way out — clean exit, documented error code, or failure alike.
+        seen: list[bool] = []
+
+        def exit_published(**_kw):
+            seen.append(cli_mod.skip_agent_installs())
+            raise failure
+
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli._configure_global_from_agent_config", side_effect=exit_published),
+        ):
+            result = runner.invoke(app, [*self.ARGS, "--global", "--skip-installs"])
+        assert result.exit_code == exit_code
+        assert seen == [True]
+        assert cli_mod.skip_agent_installs() is False
 
     @pytest.mark.parametrize(
         ("extra", "expected"),

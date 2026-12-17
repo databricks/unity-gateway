@@ -124,15 +124,22 @@ class TestBuildMcpProxyArgv:
 
 
 class TestConfigOnlyMcpClients:
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "gemini", "genie"])
     def test_detects_existing_config_without_cli(self, tmp_path, monkeypatch, client):
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
-        path = tmp_path / (".claude.json" if client == "claude" else "config.toml")
         if client == "claude":
+            path = tmp_path / ".claude.json"
             monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+        elif client == "gemini":
+            path = tmp_path / "settings.json"
+            monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
+        elif client == "genie":
+            path = tmp_path / "genie-config.toml"
+            monkeypatch.setattr(mcp.genie, "config_path", lambda: path)
         else:
+            path = tmp_path / "config.toml"
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
-        path.write_text("{}" if client == "claude" else "")
+        path.write_text("{}" if client in ("claude", "gemini") else "")
 
         assert client in mcp.available_mcp_clients()
         assert client in mcp.configured_mcp_clients(
@@ -142,7 +149,7 @@ class TestConfigOnlyMcpClients:
         path.unlink()
         assert client not in mcp.available_mcp_clients()
 
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "gemini"])
     def test_config_only_registration_creates_file_and_reports_no_live_health(
         self, tmp_path, monkeypatch, client
     ):
@@ -156,6 +163,9 @@ class TestConfigOnlyMcpClients:
         if client == "claude":
             path = tmp_path / ".claude.json"
             monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+        elif client == "gemini":
+            path = tmp_path / "settings.json"
+            monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
         else:
             path = tmp_path / "config.toml"
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
@@ -163,7 +173,9 @@ class TestConfigOnlyMcpClients:
         assert mcp.configure_client_mcp_server(client, "github", GH_URL, WS, "p") == []
         assert path.exists()
         status = mcp.query_live_mcp_status(client)
-        assert status["github"] == (mcp.LIVE_UNKNOWN if client == "claude" else mcp.LIVE_ENABLED)
+        assert status["github"] == (
+            mcp.LIVE_UNKNOWN if client in ("claude", "gemini") else mcp.LIVE_ENABLED
+        )
         if client == "codex":
             path.write_text(path.read_text() + "enabled = false\n")
             assert mcp.query_live_mcp_status(client)["github"] == mcp.LIVE_DISABLED
@@ -197,6 +209,16 @@ class TestConfigOnlyMcpClients:
                 mcp.remove_client_mcp_server(client, "github")
 
         assert path.read_text() == invalid
+
+    def test_config_only_genie_reports_its_own_servers(self, tmp_path, monkeypatch):
+        # Genie's config is TOML like Codex's, so without its CLI the status must read Genie's
+        # own file — not fall through to Codex's.
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        config = tmp_path / "genie-config.toml"
+        monkeypatch.setattr(mcp.genie, "config_path", lambda: config)
+        config.write_text('[mcp_servers.genie-own]\ncommand = "x"\n')
+
+        assert mcp.query_live_mcp_status("genie") == {"genie-own": mcp.LIVE_UNKNOWN}
 
     def test_saved_client_without_cli_or_config_needs_explicit_selection(self, monkeypatch):
         monkeypatch.setattr(mcp, "available_mcp_clients", lambda: [])
@@ -304,6 +326,36 @@ def test_agent_cli_timeout_is_reported_as_an_error(monkeypatch, call):
     assert "mcp-proxy" not in str(raised.value)
     assert GH_URL not in str(raised.value)
     assert _TIMEOUT_SECRET not in str(raised.value)
+
+
+_MISSING_CLI_HELPERS = {
+    "claude-add": _MCP_SERVER_CLI_HELPERS["claude"],
+    "claude-add-json": _MCP_SERVER_CLI_HELPERS["claude-add-json"],
+    "claude-http-add": _MCP_SERVER_CLI_HELPERS["claude-http"],
+    "codex-add": _MCP_SERVER_CLI_HELPERS["codex"],
+    "codex-remove": _MCP_SERVER_CLI_HELPERS["codex-remove"],
+    "gemini-add": _MCP_SERVER_CLI_HELPERS["gemini"],
+    "gemini-remove": _MCP_SERVER_CLI_HELPERS["gemini-remove"],
+    **{
+        f"claude-remove-{scope}": _MCP_SERVER_CLI_HELPERS[f"claude-remove-{scope}"]
+        for scope in mcp.MCP_CLEANUP_SCOPES
+    },
+}
+
+
+@pytest.mark.parametrize("call", _MISSING_CLI_HELPERS.values(), ids=_MISSING_CLI_HELPERS)
+def test_missing_agent_cli_is_reported_as_an_error(monkeypatch, call):
+    def missing(args, **kwargs):
+        raise FileNotFoundError(args[0])
+
+    monkeypatch.setattr(mcp.subprocess, "run", missing)
+    # The helper's own which() check must classify the binary as missing, whatever the host.
+    monkeypatch.setattr(mcp.shutil, "which", lambda _binary: None)
+
+    with pytest.raises(RuntimeError, match="was not found") as raised:
+        call()
+
+    assert "'exa'" in str(raised.value)
 
 
 def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
@@ -671,6 +723,7 @@ class TestConfigureClientMcpServer:
 
     def test_gemini_keeps_proxy(self, monkeypatch):
         proxy_calls: list[tuple[str, list[str]]] = []
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: "/usr/bin/gemini")
         monkeypatch.setattr(
             mcp, "add_gemini_mcp_server", lambda name, argv: proxy_calls.append((name, argv))
         )
@@ -921,6 +974,59 @@ class TestApplyMcpServerChanges:
 
         assert changed is True
         assert removed == [("claude", "gone")]
+
+    def test_a_missing_client_cli_writes_its_mcp_config_directly(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        # Gemini, like Claude and Codex, reads its user MCP file directly: a machine without
+        # the CLI — a provisioning run before the agents are installed — registers and removes
+        # servers through the file writer, with no CLI, no skip, and nothing left to retry.
+        from ucode.agents import gemini
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(gemini, "GEMINI_SETTINGS_PATH", settings)
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: None)
+
+        def missing_cli(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(mcp.subprocess_cross_os, "run", missing_cli)
+
+        slack = self._server("slack", ["gemini"])
+        changed = mcp.apply_mcp_server_changes([], [slack], ["gemini"], WS)
+
+        assert changed is True
+        entry = json.loads(settings.read_text(encoding="utf-8"))["mcpServers"]["slack"]
+        assert entry["command"].endswith("ug")
+        assert slack["url"] in entry["args"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "`gemini` was not found" not in out
+
+        # A later run removes it the same way, with the CLI still missing.
+        changed = mcp.apply_mcp_server_changes([slack], [], ["gemini"], WS)
+
+        assert changed is True
+        assert "slack" not in json.loads(settings.read_text(encoding="utf-8")).get("mcpServers", {})
+
+    def test_an_unlaunchable_client_cli_blocks_instead_of_skipping(self, monkeypatch, tmp_path):
+        # A CLI that resolves but cannot launch is a real failure: the run stops before any
+        # state is saved, so the next run retries the registration instead of recording it.
+        from ucode.agents import gemini
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(gemini, "GEMINI_SETTINGS_PATH", settings)
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: "/usr/bin/gemini")
+
+        def broken_launch(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(mcp.subprocess_cross_os, "run", broken_launch)
+
+        with pytest.raises(RuntimeError, match="could not be launched") as raised:
+            mcp.apply_mcp_server_changes([], [self._server("slack", ["gemini"])], ["gemini"], WS)
+
+        assert "`gemini` was not found" not in str(raised.value)
+        assert not settings.exists()
 
     def test_same_name_client_change_only_updates_selected_clients(self, monkeypatch):
         writes = {"claude": [], "codex": []}

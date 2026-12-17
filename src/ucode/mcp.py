@@ -163,6 +163,7 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "gemini": lambda: gemini.GEMINI_SETTINGS_PATH,
     "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
@@ -191,15 +192,35 @@ def _is_missing_mcp_server_output(output: str) -> bool:
     )
 
 
+def _run_agent_mcp_cli(
+    command: list[str],
+    *,
+    action: str,
+    timeout: float,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Launch one agent CLI MCP command, reporting a missing binary the way the caller's own
+    failures are reported, instead of a raw FileNotFoundError that aborts the whole run."""
+    try:
+        return subprocess_cross_os.run(
+            command, check=check, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except FileNotFoundError as exc:
+        # Only a binary PATH can't resolve is "not installed". One that resolves but cannot
+        # launch (e.g. a shim whose shebang names a missing interpreter) is a real failure.
+        if shutil.which(command[0]) is not None:
+            raise RuntimeError(f"{action}: `{command[0]}` could not be launched.") from exc
+        raise RuntimeError(f"{action}: `{command[0]}` was not found.") from exc
+
+
 def add_codex_mcp_server(name: str, argv: list[str]) -> None:
     # `--` fences the proxy argv off from codex's own flag parser, registering
     # it as a stdio server (codex spawns the command and speaks MCP over it).
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             ["codex", "mcp", "add", name, "--", *argv],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via codex CLI",
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
@@ -216,12 +237,11 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_codex_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["codex", "mcp", "remove", name],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via codex CLI",
             timeout=30,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -263,7 +283,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
     # Register the proxy as a stdio server: `gemini mcp add <name> <cmd> <args…>
     # --type stdio`. The scope/type flags trail the captured command + args.
     try:
-        subprocess_cross_os.run(
+        _run_agent_mcp_cli(
             [
                 "gemini",
                 "mcp",
@@ -275,9 +295,7 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
                 "--scope",
                 MCP_USER_SCOPE,
             ],
-            check=True,
-            capture_output=True,
-            text=True,
+            action=f"Failed to add MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
         )
@@ -295,13 +313,12 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
 
 def remove_gemini_mcp_server(name: str) -> bool:
     try:
-        result = subprocess_cross_os.run(
+        result = _run_agent_mcp_cli(
             ["gemini", "mcp", "remove", name, "--scope", MCP_USER_SCOPE],
-            check=False,
-            capture_output=True,
-            text=True,
+            action=f"Failed to remove MCP server '{name}' via gemini CLI",
             timeout=30,
             env=_gemini_cli_env(),
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -2281,6 +2298,7 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
     completed = _Counter()
 
     def run_client_ops(ops: list[Callable[[], object]]) -> None:
+        # Serial within one client: every op mutates that client's single shared config.
         for op in ops:
             op()
             completed.increment()
@@ -2593,7 +2611,7 @@ def setup_mcp_clients(
     if not installed_clients and not explicit_direct:
         raise RuntimeError(
             "No supported MCP clients are available. Install a client CLI or select "
-            "Claude Code or Codex with `ug mcp add --agents`."
+            "Claude Code, Codex, Gemini, or Genie Code with `ug mcp add --agents`."
         )
     clients = configured_mcp_clients(state, installed_clients)
     clients.extend(
@@ -3351,10 +3369,16 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     statuses = parse_mcp_list_output(client, output) if output is not None else {}
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
-        # health. Codex exposes a local enabled bit; Claude's connection remains unknown.
+        # health. Codex exposes a local enabled bit; the others remain unknown.
         if client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
+        elif client == "gemini":
+            servers = read_json_safe(gemini.GEMINI_SETTINGS_PATH).get("mcpServers")
+            managed = []
+        elif client == "genie":
+            servers = read_toml_safe(genie.config_path()).get("mcp_servers")
+            managed = []
         else:
             servers = read_toml_safe(codex.user_mcp_config_path()).get("mcp_servers")
             managed = codex.read_managed_mcp_urls()

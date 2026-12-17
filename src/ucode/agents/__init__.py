@@ -252,6 +252,18 @@ def _too_new_downgrade(tool: str) -> tuple[str, str] | None:
     return checker()
 
 
+def _too_new_installed_version(tool: str) -> str | None:
+    """The installed version when it exceeds its agent's safe ceiling, without any npm lookup.
+
+    Under --skip-installs the run must not need npm, so the too-new warning reads the installed
+    version alone instead of resolving a downgrade target. Agents opt in by defining
+    `too_new_version`."""
+    checker = getattr(_MODULES[tool], "too_new_version", None)
+    if not callable(checker):
+        return None
+    return checker()
+
+
 def _maybe_downgrade_too_new_tool(tool: str) -> bool:
     """Warn when the installed tool exceeds its supported version and offer to
     downgrade to the latest working release. Returns True when the tool was too
@@ -275,6 +287,24 @@ def _maybe_downgrade_too_new_tool(tool: str) -> bool:
     return True
 
 
+_skip_agent_installs = False
+
+
+def request_skip_agent_installs(requested: bool = True) -> None:
+    """Whether this run never installs, updates, or downgrades an agent CLI
+    (``ug configure --skip-installs``).
+
+    Configuration still writes every settings file it can, so machine provisioning can land
+    the configs before the agents are installed; each agent that is missing warns.
+    """
+    global _skip_agent_installs
+    _skip_agent_installs = requested
+
+
+def skip_agent_installs() -> bool:
+    return _skip_agent_installs
+
+
 def install_tool_binary(
     tool: str,
     *,
@@ -283,6 +313,33 @@ def install_tool_binary(
     spec = TOOL_SPECS[tool]
     binary = spec["binary"]
     package = spec["package"]
+
+    if skip_agent_installs():
+        # --skip-installs: an installed agent is used as it is (no upgrade or downgrade either),
+        # and a missing one is left missing; configure continues with the settings files only.
+        if shutil.which(binary) or _installed_off_path(tool):
+            # The version gates stay read-only under the flag: the agent is never modified here,
+            # so an out-of-range version warns for an administrator to fix instead.
+            too_new = _too_new_installed_version(tool)
+            if too_new is not None:
+                print_warning(
+                    f"{spec['display']} {too_new} is newer than the latest version known to "
+                    f"work with the Databricks Unity Gateway. --skip-installs leaves it "
+                    "unchanged; an administrator must update it."
+                )
+            version_error = _minimum_version_error(tool)
+            if version_error:
+                print_warning(
+                    f"{version_error} --skip-installs leaves {spec['display']} unchanged; "
+                    "an administrator must update it."
+                )
+            return True
+        print_warning(
+            f"`{binary}` was not found and --skip-installs skips installing {spec['display']}; "
+            f"writing its settings files only. Steps that need the {spec['display']} CLI (such as "
+            "plugin setup) are skipped until it is installed; run `ug configure` again afterwards."
+        )
+        return False
 
     if shutil.which(binary) or _installed_off_path(tool):
         # A too-new build is a correctness blocker (the tool runs but misbehaves
