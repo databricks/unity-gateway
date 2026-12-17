@@ -772,8 +772,9 @@ def test_codex_session_log_record_matches_claude_record_shape(tmp_path, monkeypa
         {"fork_context": True, "message": "Act as the sole implementation owner (worker)."},
         {"agent_type": "worker", "message": "implement"},
         {"agent_type": "reviewer", "message": "review"},
+        {"agent_type": "default", "message": "implement"},
     ],
-    ids=["no-role", "worker", "reviewer"],
+    ids=["no-role", "worker", "reviewer", "default"],
 )
 def test_owner_spawn_on_a_delegating_turn_reuses_the_prompt_pick(monkeypatch, tmp_path, tool_input):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")

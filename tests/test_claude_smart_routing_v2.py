@@ -5537,3 +5537,49 @@ def test_claude_reviewer_owner_reuses_the_prompt_pick_without_a_second_route(tmp
     )
 
     assert output["model"] == "prompt-pick"
+
+
+@pytest.mark.parametrize(
+    ("pick_rate", "declined"),
+    [(4, False), (10, True), (12, True)],
+    ids=["under-half-of-root", "at-root-cost", "above-root-cost"],
+)
+def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
+    tmp_path, monkeypatch, pick_rate, declined
+):
+    def price(value):
+        rate = Decimal(value)
+        return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "prompt-pick": price(pick_rate)}),
+    )
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("re-routed")
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."},
+    }
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "prompt-pick"}))
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["prompt-pick", "other"],
+    )
+
+    if declined:
+        assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
+    else:
+        assert output["model"] == "prompt-pick"
