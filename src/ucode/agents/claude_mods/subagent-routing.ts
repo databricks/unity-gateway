@@ -504,6 +504,29 @@ function refuseUnattachedBrief(id: string, owner: string): string {
 // a paraphrased re-spawn therefore cannot be refused in a loop. Marked only after a batch has
 // routed, so its parallel siblings are never the retry.
 const briefRetry = new Set<string>()
+// Model steps seen per owner, and each owner's retry snapshot for its current step. Every routed
+// call of one step shares that snapshot, so parallel siblings all see the same retry state.
+const stepCounts = new Map<string, number>()
+const stepRetries = new Map<string, { step: number; retry: boolean }>()
+function noteRoutingStep(owner: string): void {
+  stepCounts.set(owner, (stepCounts.get(owner) ?? 0) + 1)
+}
+function takeBriefRetry(owner: string): boolean {
+  const step = stepCounts.get(owner) ?? 0
+  const taken = stepRetries.get(owner)
+  if (taken?.step === step) return taken.retry
+  const retry = briefRetry.delete(owner)
+  stepRetries.set(owner, { step, retry })
+  return retry
+}
+// Only a call the mod routes as an owner spawn takes or uses the retry; explorers, forks and
+// resumed agents bypass the brief path and must not consume it.
+const EXPLORER_ROLES: readonly string[] = ['explorer', 'explore']
+function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
+  const explorer = [input.subagent_type, input.agent_type].some(role => typeof role === 'string'
+    && EXPLORER_ROLES.includes(role.split(':').pop()!.trim().toLowerCase()))
+  return !explorer && input.subagent_type !== 'fork' && !input.resume
+}
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -521,6 +544,7 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
   briefRetry.delete(owner)
+  stepRetries.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -567,7 +591,7 @@ export function routeIo($: any) {
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<string | undefined> {
+async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
@@ -625,7 +649,6 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     const session_id = await $.session.id()
     sessionId = session_id
     const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
-    const retry = briefRetry.delete(agentId ?? '')
     const result = await $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry }),
       timeoutMs: 35000,
@@ -681,6 +704,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
 
 // Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
+  noteRoutingStep(step?.agentId ?? '')
   let reviewable = false
   try {
     reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
@@ -704,12 +728,16 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     }
     const rewritten = new Map<number, string>()
     const refusedOwners = new Set<string>()
+    const owner = step.agentId ?? ''
+    // One snapshot of the owner's retry for the whole batch, taken before any call routes.
+    const batchRetry = [...inputs.values()].some(isRoutedOwnerSpawn) ? takeBriefRetry(owner) : false
     // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
       const input = inputs.get(index)
       if (!input) return
       try {
-        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const retry = isRoutedOwnerSpawn(input) && batchRetry
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
         if (!record) return
         const brief = record.prompt
@@ -784,11 +812,14 @@ export const registerSubagentRouting = (
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   briefRetry.clear()
+  stepCounts.clear()
+  stepRetries.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    const refusal = await routeCall(routeIo($), e)
+    const retry = isRoutedOwnerSpawn(e) ? takeBriefRetry(e.agentId ?? '') : false
+    const refusal = await routeCall(routeIo($), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.

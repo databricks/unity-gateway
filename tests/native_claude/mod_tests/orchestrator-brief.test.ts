@@ -4,7 +4,7 @@ import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
-const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
+const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'worker', model: 'sonnet' };
 let fixtureTask: string | undefined;
 let fixtureQueue: (string | undefined)[] = [];
 let fixtureActive = false;
@@ -1752,6 +1752,67 @@ test('parallel brief-less spawns are refused, and the next route of the owner ca
   const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
   expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
   expect(retryFlags.at(-1)).toBe(false);
+});
+
+test('every owner call of a retry batch is forwarded with the retry, explorers included', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = (note: string) => `Request: fix the parser\n\n${note}`;
+  const explorer = { description: 'scout', prompt: 'look around', subagent_type: 'Explore' };
+  const routed: { tool_use_id: string; retry: boolean }[] = [];
+  // The hook composes only for an owner call without the retry flag, as the real hook does.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    const retry = request._brief_retry === true;
+    routed.push({ tool_use_id: request.tool_use_id, retry });
+    const explorerCall = request.tool_input.subagent_type === 'Explore';
+    const prompt = retry || explorerCall ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['refused-a', originalInput]]),
+    spawnStep([['retry-a', { ...originalInput, prompt: paraphrase('inspect one') }], ['retry-b', { ...originalInput, prompt: paraphrase('inspect two') }]]),
+    spawnStep([['refused-c', originalInput]]),
+    spawnStep([['scout', explorer], ['retry-c', { ...originalInput, prompt: paraphrase('inspect three') }], ['retry-d', { ...originalInput, prompt: paraphrase('inspect four') }]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  const runBatch = async (turn: string, index: number) => {
+    const results: [string, unknown][] = [];
+    for (const [id, input] of releasedSpawns(await registeredStepChunks($, turn, index))) {
+      results.push([id, (await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny]);
+    }
+    return results;
+  };
+  // Two owner calls, both retried.
+  await $.prompt.submit({ text: 'fix the parser' });
+  expect(await runBatch('two-owner', 0)).toEqual([['refused-a', BRIEF_NOT_ATTACHED_DENY]]);
+  expect(await runBatch('two-owner', 1)).toEqual([['retry-a', undefined], ['retry-b', undefined]]);
+  expect(routed.filter((r) => ['retry-a', 'retry-b'].includes(r.tool_use_id)).every((r) => r.retry)).toBe(true);
+  expect(calls.map((c) => c.tool_use_id)).toEqual(['retry-a', 'retry-b']);
+  await $.turn.complete({ answer: '', isAborted: false });
+  // An explorer in the same batch neither takes the retry nor is refused, and the owner calls keep theirs.
+  await $.prompt.submit({ text: 'fix the parser' });
+  expect(await runBatch('with-explorer', 2)).toEqual([['refused-c', BRIEF_NOT_ATTACHED_DENY]]);
+  expect(await runBatch('with-explorer', 3)).toEqual([['scout', undefined], ['retry-c', undefined], ['retry-d', undefined]]);
+  const flags = Object.fromEntries(routed.map((r) => [r.tool_use_id, r.retry]));
+  expect(flags).toMatchObject({ 'retry-c': true, 'retry-d': true, scout: false });
+  expect(calls.map((c) => c.tool_use_id).slice(-3)).toEqual(['scout', 'retry-c', 'retry-d']);
 });
 
 test('a hidden main TUI never forwards a composed brief bare', {

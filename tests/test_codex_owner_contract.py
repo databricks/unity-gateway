@@ -1597,7 +1597,7 @@ def test_spawn_note_already_carrying_the_request_runs_as_written(monkeypatch, no
     )
 
 
-def _composing_spawn(monkeypatch, tmp_path, *, agent: str, task: str, note: str) -> dict:
+def _composing_spawn(monkeypatch, tmp_path, *, task: str, note: str) -> dict:
     """The owner spawn that composes against this turn's task, with its promise recorded."""
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
@@ -1625,27 +1625,23 @@ def test_respawn_carrying_the_request_runs_as_written(monkeypatch, tmp_path, tas
     Line endings, inner spacing and blank lines do not change what the note carries, so none
     of these spawns is composed again: a composed brief would only be refused once more.
     """
-    payload = _composing_spawn(monkeypatch, tmp_path, agent=AGENT_CLAUDE, task=task, note=note)
+    payload = _composing_spawn(monkeypatch, tmp_path, task=task, note=note)
     assert (
         orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
         == note
     )
 
 
-def test_codex_keeps_the_origin_request_check(monkeypatch, tmp_path):
-    """Codex keeps origin/main's exact check: only an exact or prefixed re-spawn runs as written."""
+def test_codex_keeps_the_exact_request_check(monkeypatch, tmp_path):
+    """Codex runs a re-spawn as written only when it is the exact request or request-prefixed."""
     prefixed = "fix the parser\n\nParent note: inspect"
-    payload = _composing_spawn(
-        monkeypatch, tmp_path, agent=AGENT_CODEX, task="fix the parser", note=prefixed
-    )
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=prefixed)
     assert (
         orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"]
         == prefixed
     )
     crlf = "fix the parser\r\n\r\nmy note"
-    payload = _composing_spawn(
-        monkeypatch, tmp_path, agent=AGENT_CODEX, task="fix the parser", note=crlf
-    )
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=crlf)
     assert orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"] == (
         f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} fix the parser\r\n\r\nmy note"
     )
@@ -1655,9 +1651,7 @@ def test_codex_keeps_the_origin_request_check(monkeypatch, tmp_path):
 def test_retry_flag_skips_composition_for_claude(monkeypatch, tmp_path, retry):
     """After a mod refusal the retry routes as written; without the flag the same note composes."""
     note = "Request: fix the parser\n\nmy note"
-    payload = _composing_spawn(
-        monkeypatch, tmp_path, agent=AGENT_CLAUDE, task="fix the parser", note=note
-    )
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=note)
     payload["_brief_retry"] = retry
     prompt = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
     assert prompt == (
@@ -1669,7 +1663,7 @@ def test_retry_flag_skips_composition_for_claude(monkeypatch, tmp_path, retry):
 def test_note_quoting_part_of_the_request_is_still_composed(monkeypatch, tmp_path, agent):
     """A note that only quotes part of the request inside a longer line is composed."""
     note = "Explain how to fix it later"
-    payload = _composing_spawn(monkeypatch, tmp_path, agent=agent, task="fix it", note=note)
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix it", note=note)
     composed = orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"]
     assert composed == f"fix it\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
 
@@ -1719,6 +1713,18 @@ def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
     }
     assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == (
         "Do the task."
+    )
+
+
+def test_unreadable_controls_leave_the_gate_on_the_process_environment(monkeypatch):
+    """With unreadable controls the gate's environment is the one a non-strict read returns."""
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    Path(os.environ[session_env.SESSION_ENV_VAR]).write_text("{not json", encoding="utf-8")
+    from ucode.smart_routing.config import resolve_environment
+
+    assert session_env.effective_environment(agent=AGENT_CLAUDE) == resolve_environment(
+        agent=AGENT_CLAUDE
     )
 
 

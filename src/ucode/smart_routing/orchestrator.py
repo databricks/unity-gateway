@@ -1734,13 +1734,10 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         environment = effective_environment(agent=agent, strict=True)
         brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # Unreadable controls: the gate reads them as it always has, and the brief attaches nothing.
+        # On a failed read the non-strict read returns exactly resolve_environment: the process
+        # environment without controls. The gate keeps that value and the brief attaches nothing.
+        environment = resolve_environment(agent=agent)
         brief_environment = None
-        try:
-            environment = effective_environment(agent=agent)
-        except (OSError, RuntimeError, UnicodeError, ValueError):
-            # An unreadable controls file closes the gate; the gate never re-reads it.
-            environment = {}
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
