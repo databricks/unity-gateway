@@ -222,7 +222,8 @@ def _assert_launch_options(session):
 
 def _assert_rates_request(transport):
     assert transport.validation_finished.wait(timeout=10)
-    assert transport.targets == ["rates.test:443", "rates.test:443"]
+    # Route validation, then the query POST (404 while its flag is off) and its fallback GET.
+    assert transport.targets == ["rates.test:443"] * 3
     assert len(transport.validation_requests) == 1
     validation = transport.validation_requests[0]
     assert validation["body"] == {
