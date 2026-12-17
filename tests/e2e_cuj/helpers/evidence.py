@@ -497,9 +497,21 @@ def task_inference_request(requests, agent, prompt, *, after=0):
     raise AssertionError("No tool-capable inference request contained the exact task prompt")
 
 
-def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
-    """Correlate every decision with its routing responses and served child requests."""
+def assert_subagent_routing_evidence(recorder, requests, agent, decisions, *, bundled_catalog):
+    """Correlate every decision with its routing responses and served child requests.
+
+    `bundled_catalog` is the launch's choice: a launch with no model location or provider lists
+    Codex's bundled catalog, which spawns a GPT pick under its slug (`gpt-6.1-terra` for
+    `system.ai.gpt-6-1-terra`), so models compare canonically. A model location or provider lists
+    the router's own ids, so the spawn and its inference must carry the router's id unchanged.
+    Claude's ids always compare canonically.
+    """
     assert agent in {CLAUDE, CODEX}, agent
+    exact = agent == CODEX and not bundled_catalog
+
+    def same_model(spawned, picked):
+        return spawned == picked if exact else canonical_model(spawned) == canonical_model(picked)
+
     matched = []
     for decision in decisions:
         routes = []
@@ -514,9 +526,7 @@ def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
             if key == decision["task_sha256" if agent == CODEX else "task_name"]:
                 routes.append(request)
         assert routes, decision
-        assert canonical_model(decision["requested_model"]) == canonical_model(
-            decision["router_model"]
-        ), decision
+        assert same_model(decision["requested_model"], decision["router_model"]), decision
         for route in routes:
             prompt = route.payload["task"]["prompt"]
             assert prompt.strip(), route.payload
@@ -529,8 +539,9 @@ def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
             assert selection["model"] == decision["router_model"], decision
             inference = task_inference_request(requests, agent, prompt, after=route.sequence)
             inference = served_inference_request(recorder, requests, inference, agent)
-            assert canonical_model(inference.payload["model"]) == canonical_model(
-                selection["model"]
+            assert same_model(inference.payload["model"], selection["model"]), (
+                inference.payload["model"],
+                selection["model"],
             )
             matched.append((decision, route, inference))
     return matched

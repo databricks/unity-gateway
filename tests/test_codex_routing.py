@@ -302,6 +302,75 @@ def test_codex_model_id_maps_uc_gpt_models_to_codex_slugs():
     assert codex_routing.codex_model_id("system.ai.glm-5-2") == "system.ai.glm-5-2"
 
 
+@pytest.mark.parametrize("model", ["system.ai.gpt-6-1-terra", "system.ai.gpt-5-6-luna"])
+def test_codex_model_id_passes_model_location_ids_through(model):
+    """A model location's list shows the UC ids, so its GPT ids are not Codex's bundled slugs."""
+    assert codex_routing.codex_model_id(model, bundled_catalog=False) == model
+    assert codex_routing.codex_model_id(model, bundled_catalog=True) != model
+
+
+def test_catalog_is_bundled_only_without_a_model_location_or_provider():
+    assert codex_routing.catalog_is_bundled(provider=None, model_location=None)
+    assert not codex_routing.catalog_is_bundled(provider=None, model_location="system.ai")
+    assert not codex_routing.catalog_is_bundled(provider="main.models.svc", model_location=None)
+
+
+@pytest.mark.parametrize(
+    ("bundled_catalog", "expected"),
+    [(True, "gpt-6.1-terra"), (False, "system.ai.gpt-6-1-terra")],
+    ids=["bundled", "model-location"],
+)
+def test_spawn_uses_the_id_the_codex_list_shows(monkeypatch, tmp_path, bundled_catalog, expected):
+    session_file = tmp_path / "env.json"
+    session_file.write_text("{}")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(session_file))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *args, **kwargs: (
+            codex_routing.RoutingDecision(model="system.ai.gpt-6-1-terra"),
+            None,
+        ),
+    )
+
+    output = codex_routing.route_pre_tool_use(
+        {
+            "tool_name": "multi_agent_v1__spawn_agent",
+            "tool_input": {"task_name": "reviewer", "message": "encrypted"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-6-1-terra"],
+        bundled_catalog=bundled_catalog,
+    )
+
+    assert output["hookSpecificOutput"]["updatedInput"]["model"] == expected
+
+
+def test_hook_argv_carries_the_model_location_only_when_launched_with_one():
+    from ucode.smart_routing import codex_hooks
+
+    base = {"workspace": WS}
+    with_location = codex_hooks.route_args(
+        {**base, "_codex_launch_parent_schema": "system.ai"}, ["system.ai.gpt-6-1-terra"]
+    )
+    saved_location = codex_hooks.route_args(
+        {**base, "model_locations": {"codex": "main.models"}}, ["main.models.gpt-6-1-terra"]
+    )
+    bundled = codex_hooks.route_args(base, ["system.ai.gpt-6-1-terra"])
+
+    assert with_location[-4:] == [
+        "--model",
+        "system.ai.gpt-6-1-terra",
+        "--model-location",
+        "system.ai",
+    ]
+    assert saved_location[-2:] == ["--model-location", "main.models"]
+    assert "--model-location" not in bundled
+
+
 def test_spawn_glm_decision_applies_glm_model(monkeypatch):
     # GLM is no longer skipped for Codex subagents: a GLM routing decision is
     # applied like any other arm.

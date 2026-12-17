@@ -87,6 +87,7 @@ def route(
     token: Callable[[], str | None],
     available_models: list[str],
     provider: str | None = None,
+    bundled_catalog: bool = True,
 ) -> str | None:
     """The Codex model for ``prompt``, or None to keep the thread's model.
 
@@ -126,7 +127,7 @@ def route(
     if decision is None:
         _log(f"[ROUTE] selection failed; keeping current model: {reason}")
         return None
-    model = codex_routing.codex_model_id(decision.model)
+    model = codex_routing.codex_model_id(decision.model, bundled_catalog=bundled_catalog)
     _log(f"[ROUTE] selected {model!r}; rationale={decision.rationale!r}")
     return model
 

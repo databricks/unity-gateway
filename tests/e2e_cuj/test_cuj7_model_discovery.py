@@ -26,6 +26,7 @@ from tests.integration.utils.terminal import TerminalProcess
 from ucode.smart_routing.config import (
     SUBAGENT_AUTO_V0_CLAUDE_ONLY,
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+    SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
 )
 
 from .base import BaseCujTest, bearer
@@ -62,7 +63,7 @@ from .helpers.session import (
     record_machine_wide_leak,
 )
 from .helpers.terminal import Terminal
-from .helpers.tui_request_recorder import TuiRequestRecorder
+from .helpers.tui_request_recorder import CODEX_MODELS_PATH, TuiRequestRecorder, gpt_models_only
 
 CUJ_NAME = "CUJ 7 · Unmanaged model discovery"
 
@@ -367,6 +368,71 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             )
             tui.exit_normally()
 
+    @pytest.mark.codex
+    @pytest.mark.tui
+    def test_ug_codex_model_location_spawn_keeps_the_routers_system_ai_id(
+        self, live_session, request_recorder, monkeypatch
+    ):
+        """Scenario: launch `--model-location system.ai` with smart routing and ask for a subagent.
+
+        The prompt names no model, and the router is offered only GPT `system.ai` models (the
+        recorder narrows the live Codex model listing; routing and inference stay live).
+        Expected: routes:select picks a GPT `system.ai.*` model, spawn_agent carries that id
+        unchanged rather than Codex's bundled slug (`gpt-6.1-terra`), and the native child
+        completes with its inference served on that same id.
+        """
+        session, recorder = live_session, request_recorder
+        recorder.response_rewrites[CODEX_MODELS_PATH] = gpt_models_only
+        monkeypatch.setitem(
+            session.env, "SMART_ROUTER_CONFIG_VERSION", SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL
+        )
+        recorder.configure_session(
+            session,
+            ["configure", "--agents", CODEX, "--skip-upgrade", "--disable-databricks-ai-tools"],
+        )
+        recorder.prepare_launch()
+        task = FileTask(session)
+        task.prompt = _codex_delegation_prompt(task.prompt)
+        decisions_path = session.home / ".ucode" / "codex-smart-routing-decisions.jsonl"
+        decision_count = len(read_jsonl(decisions_path))
+        checkpoint = recorder.checkpoint()
+        with Terminal(
+            session,
+            "cuj7-codex-model-location-spawn",
+            [CODEX, "--model-location", "system.ai", "--enable-smart-routing"],
+        ) as tui:
+            tui.boot(timeout=150)
+            tui.submit(task.prompt)
+            tui.wait_until(
+                lambda: read_jsonl(decisions_path)[decision_count:],
+                "the routed spawn's decision",
+                timeout=300,
+            )
+            # Fail on the rewritten id now: Codex rejects it, so no child would complete.
+            for decision in read_jsonl(decisions_path)[decision_count:]:
+                assert decision["requested_model"] == decision["router_model"], decision
+            tui.wait_until(
+                lambda: (
+                    task.completed(session, CODEX, child=True) and task.completed(session, CODEX)
+                ),
+                "the completed native child task and parent reply",
+            )
+            decisions = read_jsonl(decisions_path)[decision_count:]
+            requests = recorder.requests_after(checkpoint)
+            matched = assert_subagent_routing_evidence(
+                recorder, requests, CODEX, decisions, bundled_catalog=False
+            )
+            assert matched, "No routing decision matched a routes:select exchange"
+            for decision, route, inference in matched:
+                picked = recorder.response_for(route).payload["route_selection"][0]["route_option"]
+                assert picked["model"].startswith("system.ai.gpt-"), picked
+                assert decision["requested_model"] == picked["model"], decision
+                assert inference.payload["model"] == picked["model"], inference.payload["model"]
+            assert_subagent_routed(
+                session, CODEX, task, decision_ids={d["decision_id"] for d in decisions}
+            )
+            tui.exit_normally()
+
     @pytest.mark.claude
     @pytest.mark.parametrize("model_owner", ["ug", "claude"])
     def test_ug_claude_headless_fresh_model_location(
@@ -573,7 +639,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
                 parent_request = served_inference_request(recorder, requests, parent_request, CODEX)
                 assert_served(recorder, parent_request, main)
                 for decision, _route, inference in assert_subagent_routing_evidence(
-                    recorder, requests, CODEX, decisions
+                    recorder, requests, CODEX, decisions, bundled_catalog=True
                 ):
                     assert decision["router_model"].startswith("system.ai."), decision
                     assert_served(recorder, inference, decision["requested_model"])
@@ -657,10 +723,13 @@ def _assert_saved_provider_routing(session, recorder, checkpoint, agent, provide
             requests, agent, route.payload["task"]["prompt"], after=route.sequence
         )
         child = served_inference_request(recorder, requests, child, agent)
-        assert canonical_model(child.payload["model"]) == canonical_model(selected["model"]), (
-            child.payload["model"],
-            selected,
+        # A provider launch lists the router's own ids, so Codex's child carries the pick as is.
+        same = (
+            child.payload["model"] == selected["model"]
+            if agent == CODEX
+            else canonical_model(child.payload["model"]) == canonical_model(selected["model"])
         )
+        assert same, (child.payload["model"], selected)
     inference = [
         request
         for request in requests
