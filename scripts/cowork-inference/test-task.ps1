@@ -53,6 +53,7 @@ public static class CapabilityWindow {
 }
 '@
 . "$PSScriptRoot/diagnostics.ps1"
+if ($Capability -eq 'file') { Initialize-CoworkFolderActivation }
 . "$PSScriptRoot/prepare-task.ps1"
 . "$PSScriptRoot/model-picker.ps1"
 $evidence = $OutputDirectory
@@ -158,7 +159,10 @@ function Save-UI {
 function Select-Folder {
     $folderButton = Wait-Control -Names @('Project or folder', 'Work in a folder', 'Choose a folder', 'Select a folder', 'Add folder') -ControlType 'ControlType.Button'
     $folderButtonName = $folderButton.Current.Name
-    Invoke-Control $folderButton
+    $activationPath = Join-Path $evidence 'folder-activation.jsonl'
+    Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-before -Control $folderButton
+    try { Invoke-Control $folderButton }
+    finally { Save-CoworkFolderActivation -OutputPath $activationPath -Phase button-after -Control $folderButton }
     Start-Sleep -Seconds 1
     Save-UI 'folder-menu'
     $choices = $script:window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
@@ -168,7 +172,11 @@ function Select-Folder {
         $_.Current.Name -match '(?i)(choose|select|add|open|work in).{0,30}folder' -and
         $_.Current.ControlType.ProgrammaticName -in @('ControlType.MenuItem', 'ControlType.Button', 'ControlType.ListItem')
     } | Select-Object -First 1
-    if ($folderChoice) { Invoke-Control $folderChoice }
+    if ($folderChoice) {
+        Save-CoworkFolderActivation -OutputPath $activationPath -Phase choice-before -Control $folderChoice
+        try { Invoke-Control $folderChoice }
+        finally { Save-CoworkFolderActivation -OutputPath $activationPath -Phase choice-after -Control $folderChoice }
+    }
     $desktop = [Windows.Automation.AutomationElement]::RootElement
     Start-Sleep -Seconds 1
     Save-UI 'folder-dialog' -Root $desktop
@@ -247,7 +255,10 @@ try {
     $task = New-CoworkTask -Capability $Capability -EvidenceDirectory $evidence -RoutingEnabled (-not $RoutingDisabled) -RoutingParentModel $RoutingParentModel
     $task.startedAfter = $started.ToUniversalTime().ToString('o')
     $task | ConvertTo-Json | Set-Content -LiteralPath $taskPath
-    Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' | Out-Null
+    $launchStartedAt = [DateTime]::UtcNow
+    $launchedProcess = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru
+    try { $null = $launchedProcess.Handle }
+    catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         $process = Get-Process -Name Claude -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -286,7 +297,7 @@ try {
     $report.model = $targetModel
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     Save-UI 'new-task'
-    if ($task.capability -in @('file', 'routing')) { Select-Folder }
+    if ($task.capability -eq 'file') { Select-Folder }
     $editor = Wait-Control -Names @('Write your prompt to Claude')
     $valuePattern = $null
     if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
@@ -339,6 +350,9 @@ try {
         $timeoutAt = $taskDeadline
     }
 } finally {
+    if ($launchStartedAt) {
+        Set-CoworkLaunchEvidence -Report $report -Process $launchedProcess -StartedAt $launchStartedAt
+    }
     try {
         Save-UI 'final-ui'
         if ($script:window) {
@@ -352,6 +366,11 @@ try {
         }
     } catch { $report.captureError = $_.Exception.Message }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
+    if (-not $report.passed) {
+        $report.desktopProcessCount = $processes.Count
+        $report.desktopProcessState = if ($processes.Count) { 'present' } else { 'not-found' }
+        $report.desktopProcesses = @($processes | Select-Object -First 32 -Property Id, Responding, CPU, WorkingSet64 -ErrorAction SilentlyContinue)
+    }
     $processes | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($process in $processes) {
         try { [void]$process.WaitForExit(10000) } catch { }

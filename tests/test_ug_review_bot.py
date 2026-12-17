@@ -299,6 +299,7 @@ def _recommendation_environment(monkeypatch, tmp_path, result, model_output):
     monkeypatch.setenv("OCR_RESULT_PATH", str(result_path))
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_path))
     monkeypatch.setenv("BODY_PATH", str(body_path))
+    _set_changed_files(monkeypatch, tmp_path, [])
     monkeypatch.setenv("RECOMMENDATION_RUN", "run-1")
     monkeypatch.setenv("DATABRICKS_HOST", "https://example.databricks.com")
     monkeypatch.setenv("GATEWAY_TOKEN", "access-token")
@@ -312,6 +313,13 @@ def _recommendation_environment(monkeypatch, tmp_path, result, model_output):
 
     monkeypatch.setattr(recommendation, "request_recommendation", request)
     return output_path, body_path, calls
+
+
+def _set_changed_files(monkeypatch, tmp_path, files, truncated=False):
+    path = tmp_path / "pr-files.json"
+    path.write_text(json.dumps({"truncated": truncated, "files": files}))
+    monkeypatch.setenv("PR_FILES_PATH", str(path))
+    return path
 
 
 def test_zero_finding_complete_review_approves_without_a_model_call(monkeypatch, tmp_path):
@@ -416,3 +424,140 @@ def test_workflow_posts_recommendation_and_syncs_ready_to_approve_label():
     assert "createComment" in publish
     assert "addLabels({ ...args, labels: [label] })" in publish
     assert "removeLabel({ ...args, name: label })" in publish
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        '+@app.command("frobnicate")\n',
+        # A rename inside a multi-line decorator leaves the opener as context.
+        "@@ -5717,7 +5717,7 @@\n"
+        " @app.command(\n"
+        '-    "codex",\n'
+        '+    "codex2",\n'
+        "     cls=_PromptAwareCommand,\n"
+        " )\n",
+        # A hunk that starts inside the decorator never shows the opener.
+        "@@ -5719,7 +5719,8 @@\n"
+        '     "codex",\n'
+        "     cls=_PromptAwareCommand,\n"
+        "+    hidden=True,\n"
+        '     context_settings={"allow_extra_args": True},\n'
+        " )\n",
+        # A hunk that ends before the decorator's closing paren.
+        "@@ -5718,6 +5718,7 @@\n"
+        '     "codex",\n'
+        "     cls=_PromptAwareCommand,\n"
+        '-    rich_help_panel="Launch",\n',
+        # A change that only touches a function body still gates the file.
+        '+def status_cmd() -> None:\n+    """Show status."""\n',
+        "   \n",
+    ],
+)
+def test_any_cli_py_change_trips_the_command_surface_gate(patch):
+    files = [{"filename": "src/ucode/cli.py", "patch": patch}]
+    assert recommendation.cli_surface_changes(files) is True
+
+
+def test_cli_surface_gate_fails_closed_on_a_withheld_patch():
+    files = [{"filename": "src/ucode/cli.py", "patch": None}]
+    assert recommendation.cli_surface_changes(files) is True
+
+
+def test_cli_surface_gate_matches_a_renamed_surface_file():
+    files = [
+        {
+            "filename": "src/ucode/cli_impl.py",
+            "previous_filename": "src/ucode/cli.py",
+            "patch": "+import typer\n",
+        }
+    ]
+    assert recommendation.cli_surface_changes(files) is True
+
+
+def test_cli_surface_ignores_other_files():
+    files = [{"filename": "src/ucode/agents.py", "patch": '+@app.command("x")\n'}]
+    assert recommendation.cli_surface_changes(files) is False
+
+
+def test_command_surface_change_blocks_autoapproval_and_asks_for_human_review(
+    monkeypatch, tmp_path
+):
+    output_path, body_path, calls = _recommendation_environment(
+        monkeypatch,
+        tmp_path,
+        {"status": "complete", "summary": {"files_reviewed": 2}, "comments": []},
+        AssertionError("A command-surface change must not reach or trust the model verdict."),
+    )
+    _set_changed_files(
+        monkeypatch,
+        tmp_path,
+        [{"filename": "src/ucode/cli.py", "patch": '+@app.command("frobnicate")\n'}],
+    )
+
+    assert recommendation.main() == 0
+    assert "recommendation=none\n" in output_path.read_text()
+    body = body_path.read_text()
+    assert "**No recommendation**" in body
+    assert "needs human review" in body
+    assert "ready-to-approve` label is removed" in body
+    assert calls == []
+
+
+def test_missing_changed_file_list_fails_closed(monkeypatch, tmp_path):
+    output_path, body_path, calls = _recommendation_environment(
+        monkeypatch,
+        tmp_path,
+        {"status": "complete", "summary": {"files_reviewed": 2}, "comments": []},
+        AssertionError("A missing changed-file list must not reach the model."),
+    )
+    monkeypatch.setenv("PR_FILES_PATH", str(tmp_path / "missing.json"))
+
+    assert recommendation.main() == 0
+    assert "recommendation=none\n" in output_path.read_text()
+    assert "**No recommendation**" in body_path.read_text()
+    assert calls == []
+
+
+def test_truncated_changed_file_list_fails_closed(monkeypatch, tmp_path):
+    output_path, body_path, calls = _recommendation_environment(
+        monkeypatch,
+        tmp_path,
+        {"status": "complete", "summary": {"files_reviewed": 2}, "comments": []},
+        AssertionError("A truncated changed-file list must not reach the model."),
+    )
+    _set_changed_files(monkeypatch, tmp_path, [], truncated=True)
+
+    assert recommendation.main() == 0
+    assert "recommendation=none\n" in output_path.read_text()
+    assert "**No recommendation**" in body_path.read_text()
+    assert calls == []
+
+
+def test_workflow_collects_changed_files_for_the_command_surface_gate():
+    workflow = WORKFLOW_PATH.read_text()
+    collect = workflow.split("      - name: Collect the pull request changed files\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    # The diff must be the reviewed commit's, not the PR's current state.
+    assert "steps.pr.outputs.base" in collect
+    assert "steps.pr.outputs.head" in collect
+    assert "compareCommitsWithBasehead" in collect
+    assert "listFiles" not in collect
+    assert "previous_filename" in collect
+    assert "truncated" in collect
+    # A shared runner-host /tmp would let another PR's run overwrite the file.
+    assert "RUNNER_TEMP}/ug-pr-files.json" in collect
+    # A collection failure must not skip the review; the gate fails closed on
+    # the missing file instead.
+    assert "continue-on-error: true" in collect
+    derive = workflow.split("      - name: Derive the review recommendation\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert "PR_FILES_PATH: ${{ runner.temp }}/ug-pr-files.json" in derive
+    # The gate input exists before the recommendation runs, and both run on the
+    # resolved PR rather than the (sometimes default-branch) workspace checkout.
+    assert workflow.index("Collect the pull request changed files") < workflow.index(
+        "Derive the review recommendation"
+    )
+    assert "if: steps.pr.outputs.head != ''" in collect

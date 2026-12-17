@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, join as joinPath } from "node:path";
@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 import { RESTART_HINT } from "../src/ucode/agents/desktop/copilot_app_plugin/app-restart.mjs";
 import { DEBUG_LOG_FILE } from "../src/ucode/agents/desktop/copilot_app_plugin/app-debug.mjs";
+import { LOCK_FILE } from "../src/ucode/agents/desktop/copilot_app_plugin/app-rows.mjs";
+import { RUNTIME_STATE_FILE } from "../src/ucode/agents/desktop/copilot_app_plugin/app-runtime.mjs";
 import { SESSIONS_FILE } from "../src/ucode/agents/desktop/copilot_app_plugin/app-seat-redirect.mjs";
 import { FakeApp } from "./copilot_app_fake.mjs";
 
@@ -23,6 +25,7 @@ const PLUGIN_FILES = [
   "extension.mjs",
   "ug-plugin.mjs",
   "app-rows.mjs",
+  "app-runtime.mjs",
   "app-remove.mjs",
   "app-restart.mjs",
   "app-state.mjs",
@@ -36,7 +39,8 @@ const PLUGIN_FILES = [
 ];
 const CLAUDE = "11111111-1111-5111-8111-111111111111";
 const LOGIN_HINT = "Run `databricks auth login` and restart the app.";
-const PROXY_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED"];
+// Variables a Copilot CLI session running these tests would pass on, which change the extension's mode.
+const INHERITED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COPILOT_EXTENSION_SANDBOXED", "COPILOT_CLI_BINARY_VERSION"];
 
 const FAKE_SDK = `
 import { appendFileSync } from "node:fs";
@@ -47,6 +51,9 @@ export async function joinSession(options = {}) {
     providers: (options.providers ?? []).map((p) => ({ name: p.name, token: typeof p.bearerTokenProvider })),
     models: options.models ?? null,
   });
+  if (process.env.UG_FAKE_REFUSE_OPTIONS && (options.providers || options.models)) {
+    throw new Error("Request session.resume failed with message: Session option 'inference.models' is not available to extension connections.");
+  }
   const events = JSON.parse(process.env.UG_FAKE_EVENTS || "[]");
   return {
     on(handler) {
@@ -68,45 +75,56 @@ export async function joinSession(options = {}) {
     },
     rpc: {
       options: {
-        update: async (opts) => (record({ kind: "update", options: opts }), { success: true }),
+        update: async (opts) => {
+          record({ kind: "update", options: opts });
+          if (process.env.UG_FAKE_REFUSE_URL) throw new Error("Session option 'github.copilotUrl' is not available to extensions");
+          return { success: true };
+        },
+      },
+      provider: {
+        sync: async (request) => {
+          record({ kind: "sync", request });
+          if (process.env.UG_FAKE_REFUSE_SYNC) throw new Error("Session option 'inference.providers' is not available to extension connections.");
+          return { models: [], selectionIds: [] };
+        },
       },
       gitHubAuth: { getStatus: async () => ({ host: "github.com", copilotPlan: "business" }) },
     },
   };
 }
 `;
-// Slow host and proxy checks stand in for a Windows machine whose PowerShell takes seconds.
+// Hold the checks until released so overlap doesn't depend on timers or runner load.
 const REGISTER = `
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 const fake = pathToFileURL(process.env.UG_FAKE_SDK).href;
-const slow = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
+const checks = { "./app-host.mjs": process.env.UG_FAKE_HOST, "./app-proxy.mjs": process.env.UG_FAKE_PROXY };
 registerHooks({
   resolve: (specifier, context, next) => {
     if (specifier === "@github/copilot-sdk/extension") return { url: fake, shortCircuit: true };
-    if (slow[specifier]) return { url: pathToFileURL(slow[specifier]).href, shortCircuit: true };
+    if (checks[specifier]) return { url: pathToFileURL(checks[specifier]).href, shortCircuit: true };
     return next(specifier, context);
   },
 });
 `;
-const SLOW_HOST = `
-import { appendFileSync } from "node:fs";
+const HELD_HOST = `
+import { appendFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const record = (entry) => appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
 export async function runningUnderApp() {
   record({ kind: "host-start" });
-  await delay(Number(process.env.UG_FAKE_HOST_MS));
+  while (!existsSync(process.env.UG_FAKE_HOST_RELEASE)) await delay(10);
   record({ kind: "host-done" });
   return { app: true, via: "ancestry" };
 }
 `;
-const SLOW_PROXY = `
-import { appendFileSync } from "node:fs";
+const HELD_PROXY = `
+import { appendFileSync, existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 const record = (entry) => appendFileSync(process.env.UG_FAKE_LOG, JSON.stringify({ ...entry, at: Date.now() }) + "\\n");
 export async function detectLoopbackProxy() {
   record({ kind: "proxy-start" });
-  await delay(Number(process.env.UG_FAKE_PROXY_MS));
+  while (!existsSync(process.env.UG_FAKE_PROXY_RELEASE)) await delay(10);
   record({ kind: "proxy-done" });
   return { captured: false, reason: null };
 }
@@ -140,7 +158,7 @@ function startGateway(t) {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ ...gateway, base: `http://127.0.0.1:${server.address().port}` })));
 }
 
-async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, slowHostMs, slowProxyMs } = {}) {
+async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = false, appPid, holdChecks = false } = {}) {
   const app = new FakeApp();
   await app.listen();
   t.after(() => app.close());
@@ -152,8 +170,8 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   writeFileSync(join(dir, "fake-sdk.mjs"), FAKE_SDK);
   writeFileSync(join(dir, "register.mjs"), REGISTER);
   writeFileSync(join(dir, "token.mjs"), TOKEN_COMMAND);
-  writeFileSync(join(dir, "slow-host.mjs"), SLOW_HOST);
-  writeFileSync(join(dir, "slow-proxy.mjs"), SLOW_PROXY);
+  writeFileSync(join(dir, "held-host.mjs"), HELD_HOST);
+  writeFileSync(join(dir, "held-proxy.mjs"), HELD_PROXY);
   const gateway = await startGateway(t);
   writeFileSync(
     join(dir, "config.json"),
@@ -173,8 +191,9 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
   if (rawConfig !== undefined) writeFileSync(join(dir, "config.json"), rawConfig);
   const log = join(dir, "fake.log");
   writeFileSync(log, "");
-  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !PROXY_ENV.includes(key.toUpperCase())));
-  const child = spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_ENV.includes(key.toUpperCase())));
+  const spawnChild = ({ cwd } = {}) => spawn(process.execPath, ["--import", join(dir, "register.mjs"), join(dir, "extension.mjs")], {
+    cwd,
     env: {
       ...childEnv,
       COPILOT_HOME: home,
@@ -183,28 +202,40 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
       UG_FAKE_SDK: join(dir, "fake-sdk.mjs"),
       UG_FAKE_EVENTS: JSON.stringify(events),
       ...(mint ? { UG_FAKE_MINT: "1" } : {}),
-      ...(slowHostMs ? { UG_FAKE_HOST: join(dir, "slow-host.mjs"), UG_FAKE_HOST_MS: String(slowHostMs) } : {}),
-      ...(slowProxyMs ? { UG_FAKE_PROXY: join(dir, "slow-proxy.mjs"), UG_FAKE_PROXY_MS: String(slowProxyMs) } : {}),
+      ...(holdChecks ? {
+        UG_FAKE_HOST: join(dir, "held-host.mjs"),
+        UG_FAKE_HOST_RELEASE: join(dir, "host-release"),
+        UG_FAKE_PROXY: join(dir, "held-proxy.mjs"),
+        UG_FAKE_PROXY_RELEASE: join(dir, "proxy-release"),
+      } : {}),
       ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let stderr = "";
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
-  t.after(() => child.kill("SIGKILL"));
-  const timed = () =>
-    readFileSync(log, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
+  const timed = () => readCompleteJsonLines(log);
   const entries = () => timed().map(({ at, ...entry }) => entry);
+  const { child, exited, waitFor, stderr } = watch(t, spawnChild(), entries);
   const sessions = () => (existsSync(join(dir, SESSIONS_FILE)) ? JSON.parse(readFileSync(join(dir, SESSIONS_FILE), "utf8")) : []);
+  async function terminate() {
+    child.kill("SIGTERM");
+    return exited;
+  }
+  const runtime = () => JSON.parse(readFileSync(join(dir, RUNTIME_STATE_FILE), "utf8"));
+  return { app, dir, home, log, gateway, child, spawnChild, entries, timed, sessions, runtime, waitFor, terminate, exited, stderr };
+}
+
+// Reads the child's output so its pipes never fill, and waits on `entries`.
+function watch(t, child, entries) {
+  let stderr = "";
+  child.stdout.resume();
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  t.after(() => child.kill("SIGKILL"));
+  let done = false;
+  const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  exited.then(() => (done = true));
   // Resolves once the log satisfies `predicate` or the child has exited.
   async function waitFor(predicate, ms = 10_000) {
     const deadline = Date.now() + ms;
-    let done = false;
-    exited.then(() => (done = true));
     while (Date.now() < deadline) {
       if (predicate(entries())) return true;
       if (done) return false;
@@ -212,14 +243,38 @@ async function setup(t, { config = {}, rawConfig, env = {}, events = [], mint = 
     }
     throw new Error(`timed out waiting; log: ${JSON.stringify(entries())} stderr: ${stderr}`);
   }
-  async function terminate() {
-    child.kill("SIGTERM");
-    return exited;
-  }
-  return { app, dir, home, gateway, child, entries, timed, sessions, waitFor, terminate, exited, stderr: () => stderr };
+  return { child, exited, waitFor, stderr: () => stderr };
 }
 
+function readCompleteJsonLines(path) {
+  const lines = readFileSync(path, "utf8").split("\n");
+  lines.pop(); // The writer may not have finished the last record yet.
+  return lines.map((line) => JSON.parse(line));
+}
+
+nodeTest("live JSON line logs expose only complete records", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ug-copilot-jsonl-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, "events.log");
+  writeFileSync(log, "");
+  assert.deepEqual(readCompleteJsonLines(log), []);
+  appendFileSync(log, '{"event":"start');
+  assert.deepEqual(readCompleteJsonLines(log), []);
+  appendFileSync(log, '"}\n{"event":');
+  assert.deepEqual(readCompleteJsonLines(log), [{ event: "start" }]);
+  appendFileSync(log, '"done"}\n');
+  assert.deepEqual(readCompleteJsonLines(log), [{ event: "start" }, { event: "done" }]);
+  appendFileSync(log, '{invalid}\n');
+  assert.throws(() => readCompleteJsonLines(log), SyntaxError);
+});
+
 const kinds = (entries, kind) => entries.filter((entry) => entry.kind === kind);
+
+// Another start of the extension on the same plugin directory and app, as the next session's.
+function spawnAgain(t, run, options) {
+  writeFileSync(run.log, "");
+  return watch(t, run.spawnChild(options), run.entries);
+}
 const sawRestartHint = (entries) => kinds(entries, "log").some((entry) => entry.message === RESTART_HINT);
 
 test("under the app the extension serves its rows, redirects the session to the relay and reverts on SIGTERM", async (t) => {
@@ -352,25 +407,257 @@ test("an unreadable config ends the extension once, as an uncaught error would",
   assert.equal(events.at(-1).event, "exit");
 });
 
-test("slow host and proxy checks overlap with the relay's start, and the applied entry records their timing", async (t) => {
+test("host and proxy checks overlap with the relay's start, and the applied entry records their timing", async (t) => {
   const run = await setup(t, {
-    slowHostMs: 4_000,
-    slowProxyMs: 1_500,
+    holdChecks: true,
     events: [{ type: "model.call_start", data: { model: "gpt-5" } }, { type: "session.idle" }],
   });
-  await run.waitFor((entries) => run.sessions().length > 0, 15_000);
+  assert.ok(await run.waitFor((entries) => kinds(entries, "host-start").length && kinds(entries, "proxy-start").length), run.stderr());
+  assert.deepEqual(kinds(run.entries(), "join"), []);
+  writeFileSync(join(run.dir, "proxy-release"), "");
+  assert.ok(await run.waitFor((entries) => kinds(entries, "proxy-done").length), run.stderr());
+  assert.deepEqual(kinds(run.entries(), "join"), []);
+  writeFileSync(join(run.dir, "host-release"), "");
+  assert.ok(await run.waitFor(() => run.sessions().length > 0, 15_000), run.stderr());
   await run.terminate();
 
   const entries = run.timed();
   const at = (kind) => kinds(entries, kind)[0].at;
-  // The relay (and with it the proxy check) started before the host decision came back.
-  assert.ok(at("proxy-start") < at("host-done"), JSON.stringify(entries));
-  // The session is joined only once the host is known, and without the checks adding up.
-  assert.ok(at("join") >= at("host-done"));
-  assert.ok(at("join") - at("host-start") < 4_000 + 1_000, `join took ${at("join") - at("host-start")} ms`);
+  const index = (kind) => entries.findIndex((entry) => entry.kind === kind);
+  assert.ok(index("proxy-start") < index("host-done"), JSON.stringify(entries));
+  assert.ok(index("proxy-done") < index("host-done"));
+  assert.ok(index("host-done") < index("join"));
   const [entry] = run.sessions();
   assert.equal(entry.redirect, "applied");
-  assert.ok(entry.hostMs >= 4_000, `hostMs ${entry.hostMs}`);
-  assert.ok(entry.proxyMs >= 1_500 && entry.proxyMs < 4_000, `proxyMs ${entry.proxyMs}`);
+  assert.ok(entry.hostMs >= at("host-done") - at("host-start"), `hostMs ${entry.hostMs}`);
+  assert.ok(entry.proxyMs >= at("proxy-done") - at("proxy-start"), `proxyMs ${entry.proxyMs}`);
   assert.equal(entry.builtInCalls, 1);
+});
+
+const RUNTIME_119 = { COPILOT_CLI_BINARY_VERSION: "1.0.119-3", UG_FAKE_REFUSE_OPTIONS: "1", UG_FAKE_REFUSE_URL: "1" };
+
+test("on a runtime that refuses extension models, the session gets ug's providers by sync with a bearer token", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null }, env: RUNTIME_119 });
+  await run.waitFor(sawRestartHint);
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.deepEqual(kinds(entries, "join"), [{ kind: "join", providers: [], models: null }]);
+  const [sync] = kinds(entries, "sync");
+  assert.deepEqual(sync.request.models, [{ id: "m" }]);
+  assert.deepEqual(
+    sync.request.providers.map(({ name, bearerToken, bearerTokenProvider }) => ({ name, bearerToken, bearerTokenProvider })),
+    [{ name: CLAUDE, bearerToken: "dbx", bearerTokenProvider: undefined }],
+  );
+  assert.equal(sync.request.providers[0].headers["session-id"], "session-1");
+  assert.deepEqual([...run.app.providers.keys()], [CLAUDE]);
+  const state = run.runtime();
+  assert.equal(state.runtimeVersion, "1.0.119-3");
+  assert.equal(state.join, "sync");
+  assert.equal(state.models, "synced");
+  assert.deepEqual(state.refused, []);
+  assert.equal(existsSync(join(run.dir, LOCK_FILE)), false);
+});
+
+test("a 401 re-syncs the session with a freshly minted token and says so once", async (t) => {
+  const run = await setup(t, {
+    config: { seatRelay: null },
+    env: RUNTIME_119,
+    events: [{ type: "model.call_failure", data: { statusCode: 401 } }, { type: "session.error", data: { statusCode: 401 } }],
+  });
+  await run.waitFor((entries) => kinds(entries, "sync").length >= 2 && kinds(entries, "log").some((e) => /new one now/.test(e.message)));
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.equal(kinds(entries, "sync").length, 2);
+  assert.equal(kinds(entries, "log").filter((entry) => /new one now/.test(entry.message)).length, 1);
+  assert.deepEqual(kinds(entries, "token-command").at(-1).args, ["--force-refresh"]);
+  assert.ok(!kinds(entries, "log").some((entry) => entry.message === LOGIN_HINT));
+});
+
+const FAILING_TOKEN = [process.execPath, "-e", "process.exit(1)"];
+const isLoginHint = (entry) => entry.message === LOGIN_HINT && entry.level === "error";
+
+test("a first sync without a Databricks token shows the sign-in hint once the session is joined", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null, tokenCommand: FAILING_TOKEN }, env: RUNTIME_119 });
+  await run.waitFor((entries) => kinds(entries, "log").some(isLoginHint) && sawRestartHint(entries));
+  await run.terminate();
+
+  assert.equal(kinds(run.entries(), "log").filter(isLoginHint).length, 1);
+  assert.equal(kinds(run.entries(), "sync").length, 0);
+  assert.equal(run.runtime().models, "no_token");
+});
+
+test("a token that fails after a joinSession with models shows the sign-in hint once", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null, tokenCommand: FAILING_TOKEN }, mint: true });
+  await run.waitFor((entries) => kinds(entries, "ready").length > 0);
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.deepEqual(kinds(entries, "join")[0].providers, [{ name: CLAUDE, token: "function" }]);
+  assert.equal(kinds(entries, "log").filter(isLoginHint).length, 1);
+});
+
+test("a later sync that gets a token records the session's models as synced", async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "ug-copilot-token-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const script = join(scratch, "fail-once.mjs");
+  writeFileSync(
+    script,
+    `import { existsSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(join(scratch, "failed"))};
+if (!existsSync(marker)) { writeFileSync(marker, ""); process.exit(1); }
+process.stdout.write("dbx");
+`,
+  );
+  const run = await setup(t, {
+    config: { seatRelay: null, tokenCommand: [process.execPath, script] },
+    env: RUNTIME_119,
+    events: [{ type: "model.call_failure", data: { statusCode: 401 } }],
+  });
+  const synced = () => existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.runtime().models === "synced";
+  await run.waitFor(synced);
+  await run.terminate();
+
+  assert.ok(synced(), JSON.stringify(run.runtime()));
+  const state = run.runtime();
+  assert.equal(state.join, "sync");
+  assert.equal(state.error, undefined);
+  assert.equal(kinds(run.entries(), "sync").at(-1).request.providers[0].bearerToken, "dbx");
+});
+
+// The token fails once; the next mint first leaves `foreign` as another start's record.
+async function syncAfterForeignRecord(t, foreign, until = () => true) {
+  const scratch = mkdtempSync(join(tmpdir(), "ug-copilot-token-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const script = join(scratch, "fail-once.mjs");
+  writeFileSync(
+    script,
+    `import { existsSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+const marker = ${JSON.stringify(join(scratch, "failed"))};
+if (!existsSync(marker)) { writeFileSync(marker, ""); process.exit(1); }
+writeFileSync(join(dirname(process.env.UG_FAKE_LOG), ${JSON.stringify(RUNTIME_STATE_FILE)}), ${JSON.stringify(JSON.stringify(foreign))});
+process.stdout.write("dbx");
+`,
+  );
+  const run = await setup(t, {
+    config: { seatRelay: null, tokenCommand: [process.execPath, script] },
+    env: RUNTIME_119,
+    events: [{ type: "model.call_failure", data: { statusCode: 401 } }],
+  });
+  const debugEvents = () =>
+    existsSync(join(run.dir, DEBUG_LOG_FILE))
+      ? readCompleteJsonLines(join(run.dir, DEBUG_LOG_FILE))
+      : [];
+  assert.ok(
+    await run.waitFor(
+      () => debugEvents().some((event) => event.event === "models.sync" && event.ok === true) && until(run.runtime()),
+    ),
+  );
+  await run.terminate();
+  return run.runtime();
+}
+
+test("a later sync that works replaces a pending record another start left", async (t) => {
+  const foreign = { time: "probe", join: "sync", models: "no_token", error: "probe" };
+  const state = await syncAfterForeignRecord(t, foreign, (current) => current.models === "synced");
+  assert.equal(state.models, "synced");
+  assert.notEqual(state.time, "probe");
+  assert.equal(state.error, undefined);
+});
+
+test("a later sync leaves another start's settled record alone", async (t) => {
+  const foreign = { time: "newer", join: "sync", models: "refused", refused: ["session.rpc.provider.sync"] };
+  assert.deepEqual(await syncAfterForeignRecord(t, foreign), foreign);
+});
+
+test("the app's catalog probe session leaves the chat's runtime record alone", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null }, env: RUNTIME_119 });
+  await run.waitFor(() => existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.runtime().models === "synced");
+  const chat = run.runtime();
+  const configPath = join(run.dir, "config.json");
+  writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, "utf8")), tokenCommand: FAILING_TOKEN }));
+  const probeDir = join(run.home, "canvas-catalog-probe");
+  mkdirSync(probeDir, { recursive: true });
+
+  const probe = spawnAgain(t, run, { cwd: probeDir });
+  assert.ok(await probe.waitFor((entries) => kinds(entries, "log").some(isLoginHint)));
+  await run.terminate();
+
+  assert.deepEqual(run.runtime(), chat);
+});
+
+test("an unknown runtime that refuses the models in joinSession doesn't crash, writes no rows, and the next start syncs", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null }, env: { UG_FAKE_REFUSE_OPTIONS: "1" } });
+  const { code } = await run.exited;
+
+  assert.equal(code, 0);
+  assert.equal(run.app.providers.size, 0);
+  assert.equal(existsSync(join(run.dir, LOCK_FILE)), false);
+  const state = run.runtime();
+  assert.equal(state.join, "options");
+  assert.equal(state.models, "refused");
+  assert.deepEqual(state.refused, ["inference.models"]);
+  assert.equal(state.optionsRefused, true);
+
+  const again = spawnAgain(t, run);
+  await again.waitFor(() => run.runtime().join === "sync");
+  again.child.kill("SIGTERM");
+  await again.exited;
+  assert.equal(kinds(run.entries(), "sync").length, 1);
+  assert.equal(run.runtime().models, "synced");
+});
+
+test("a runtime that refuses the sync as well gets ug's rows taken out of the picker", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null }, env: { ...RUNTIME_119, UG_FAKE_REFUSE_SYNC: "1" } });
+  run.app.providers.set(CLAUDE, { id: CLAUDE, name: "claude" });
+  await run.waitFor(() => existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.app.providers.size === 0);
+  await run.terminate();
+
+  assert.equal(run.app.providers.size, 0);
+  const state = run.runtime();
+  assert.equal(state.models, "refused");
+  assert.deepEqual(state.refused, ["inference.providers"]);
+  assert.ok(!sawRestartHint(run.entries()));
+});
+
+test("a runtime that refuses the seat relay's redirect is recorded and the session warned, with nothing left to clear", async (t) => {
+  const run = await setup(t, { config: { providers: [], models: [], app: { providers: [], ownedProviderIds: [CLAUDE] } }, env: RUNTIME_119 });
+  const warned = (entries) => kinds(entries, "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message));
+  await run.waitFor((entries) => warned(entries) && existsSync(join(run.dir, RUNTIME_STATE_FILE)) && run.sessions().length > 0);
+  await run.terminate();
+
+  const entries = run.entries();
+  assert.deepEqual(kinds(entries, "join"), [{ kind: "join", providers: [], models: null }]);
+  assert.equal(kinds(entries, "update").length, 1);
+  assert.equal(kinds(entries, "log").filter((entry) => entry.level === "error" && /doesn't let ug's plugin redirect/.test(entry.message)).length, 1);
+  const state = run.runtime();
+  assert.equal(state.models, "none");
+  assert.deepEqual(state.refused, ["github.copilotUrl"]);
+  assert.equal(run.sessions().at(-1).redirect, "refused");
+
+  // The next turn of the same chat starts a new extension, which doesn't tell the chat again.
+  const again = spawnAgain(t, run);
+  await again.waitFor(() => run.sessions().length > 1);
+  again.child.kill("SIGTERM");
+  await again.exited;
+  assert.ok(!kinds(run.entries(), "log").some((entry) => /doesn't let ug's plugin redirect/.test(entry.message)));
+});
+
+test("an extension that dies holding the sync lock doesn't stop the next one's sync", async (t) => {
+  const run = await setup(t, { config: { seatRelay: null } });
+  await run.waitFor(sawRestartHint);
+  await run.terminate();
+  const dead = spawn(process.execPath, ["-e", ""]);
+  await new Promise((resolve) => dead.on("exit", resolve));
+  writeFileSync(join(run.dir, LOCK_FILE), `${dead.pid}-crashed`);
+  rmSync(join(run.dir, "app-sync.json"));
+  run.app.providers.clear();
+
+  const again = spawnAgain(t, run);
+  await again.waitFor(() => run.app.providers.size === 1);
+  again.child.kill("SIGTERM");
+  await again.exited;
+  assert.equal(existsSync(join(run.dir, LOCK_FILE)), false);
 });

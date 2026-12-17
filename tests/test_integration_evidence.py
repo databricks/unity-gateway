@@ -293,6 +293,80 @@ def test_codex_session_footer_accepts_the_warning_badge(change, shown):
     assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
 
 
+# Prompt/footer excerpt captured with Codex 0.174.0 in harness job 145450350822.
+_CODEX_0_174_READY = (
+    "› Ask Codex to do anything\n"
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n"
+    "  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n"
+    "  ← for agents · ? for shortcuts                                                                                   ⚠ 1 warning · f2 to view"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        (None, True),
+        (("project with spaces", "other project"), False),
+        (("  smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces\n", ""), False),
+        (("─", "-"), True),
+        (("─", "━"), True),
+        (("  smart router ON", "Waiting for startup\n  smart router ON"), False),
+        (("\n  smart router ON", "\n──\n  smart router ON"), True),
+        (("project with spaces", "other project with spaces"), False),
+        (("› Ask Codex to do anything", "› 1. Trust and continue"), False),
+        (("› Ask Codex to do anything", "Ask Codex to do anything"), False),
+        (("  smart router ON", "Approve filesystem access?\n  smart router ON"), False),
+        (("  smart router ON", "Warning: hooks need review\n  smart router ON"), False),
+    ],
+)
+def test_codex_session_footer_accepts_the_captured_prompt_separator(change, shown):
+    screen = _CODEX_0_174_READY.replace(*change) if change else _CODEX_0_174_READY
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
+    ("decoration", "shown"),
+    [
+        ("", True),
+        ("\n", True),
+        ("---\n", True),
+        ("  ===\n\n+---+\n|   |\n+---+\n\n", True),
+        ("\n┌──┐\n│  │\n└──┘\n\n", True),
+        ("\n" * 7, False),
+        ("──\n" * 7, False),
+        ("--- warning ---\n", False),
+        ("---\n1. Allow\n", False),
+    ],
+)
+def test_codex_session_footer_requires_nearby_status_across_only_decoration(decoration, shown):
+    screen = (
+        f"› Ask Codex to do anything\n{decoration}  GPT-6-Sol default · /tmp/project with spaces\n"
+    )
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
+@pytest.mark.parametrize(
+    ("footer", "shown"),
+    [
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · project with spaces", True),
+        ("gpt-6.1-sol · project with spaces", True),
+        ("smart router ON · Auto (system.ai.gpt-6-1-sol) · other project", False),
+        ("← for agents · ? for shortcuts", False),
+        ("", False),
+    ],
+)
+def test_codex_session_footer_accepts_0_174_input_dividers(footer, shown):
+    screen = (
+        ">_ OpenAI Codex (v0.174.0)\n\n"
+        "────────────────────────────────────────────────────────────\n"
+        "› Ask Codex to do anything\n"
+        "────────────────────────────────────────────────────────────\n"
+        f"  {footer}\n"
+        "  ← for agents · ? for shortcuts                 ⚠ 1 warning · f2 to view"
+    )
+    assert codex_session_footer_shown(screen, _FOOTER_CWD) is shown
+
+
 @pytest.mark.parametrize(
     "missing_message",
     ['"SMART_ROUTER_ENV_UNSET"', "'MISSING_SMART_ROUTER_ENV'", '"$(Remove-Item important.txt)"'],
@@ -1607,3 +1681,10 @@ def test_wrong_final_answer_ignores_a_child_session(monkeypatch):
     ]
     monkeypatch.setattr(evidence, "agent_sessions", lambda *_: {"child.jsonl": child})
     assert task.wrong_final_answer(None, "codex") is None
+
+
+def test_codex_routing_slugs_follow_the_mapper_contract():
+    offered = ["system.ai.gpt-6-sol", "system.ai.gpt-6-1-sol", "system.ai.gpt-6-luna"]
+    assert codex.routing_native_slugs(offered) == {"gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna"}
+    # Non-GPT gateway models keep their id: ug's mapper leaves them unchanged.
+    assert codex.routing_native_slugs(["system.ai.glm-5-2"]) == {"system.ai.glm-5-2"}

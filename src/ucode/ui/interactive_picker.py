@@ -8,6 +8,7 @@ Databricks-specific logic, so any caller can supply its own choices and discover
 from __future__ import annotations
 
 import string
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from questionary.prompts.common import InquirerControl
 from questionary.question import Question
 from questionary.styles import merge_styles_default
 
+from ucode import metrics
 from ucode.time_utils import parse_update_time
 
 PICKER_VISIBLE_ROWS = 10
@@ -657,4 +659,7 @@ def scrolling_checkbox(
 
         threading.Thread(target=worker, name="picker-loader", daemon=True).start()
 
+    app.pre_run_callables.append(
+        lambda: metrics.mark_interactive_wait() if sys.stdin.isatty() else None
+    )
     return Question(app)

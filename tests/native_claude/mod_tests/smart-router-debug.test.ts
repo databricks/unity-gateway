@@ -50,6 +50,8 @@ function signal() {
 function engine(on: On, model = 'sonnet') {
   const saved: Record<string, any> = {};
   const captures: any[] = [];
+  const targets: any[] = [];
+  const acknowledged = new Set<number>();
   const results: any[] = [];
   const resultEnvironments: unknown[] = [];
   const deleted: string[] = [];
@@ -58,6 +60,8 @@ function engine(on: On, model = 'sonnet') {
   let captureGate: Promise<void> | undefined;
   let targetGate: Promise<void> | undefined;
   let targetReturned = false;
+  let rejectTarget = false;
+  let targetId: string | null = "original-task";
   let checkpointGate: Promise<void> | undefined;
   let rejectResult = false;
   let rejectAcknowledgment = false;
@@ -79,7 +83,11 @@ function engine(on: On, model = 'sonnet') {
   on('session.end', () => ({ sessionId }));
   on('session.model', () => ({ value: model }));
   on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? routing : undefined }));
-  on('env.set', ($, e) => { forbidden.push(e.name); return { value: undefined }; });
+  on('env.set', ($, e) => {
+    // Session end expires orchestrator context without changing routing controls.
+    if (e.name !== 'UCODE_CLAUDE_ORCHESTRATOR_EPOCH') forbidden.push(e.name);
+    return { value: undefined };
+  });
   on('prompt.submit', () => { forbidden.push('prompt.submit'); return { text: '' }; });
   on('command.run', ($, e) => { forbidden.push(e.command); return {}; });
   on('store.get', ($, e) => ({ value: saved[e.key] }));
@@ -101,10 +109,9 @@ function engine(on: On, model = 'sonnet') {
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.close', () => ({ value: undefined }));
   on('ui.invalidate', () => {
-    const s = saved['smart-router-debug:session-1'];
-    if (s?.revision && !s.pending && !s.executing) finished[s.revision - 1]?.resolve();
-    if (s?.pending && results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
-    if (rejectCapture && captures.length && !s?.executing) failedCapture.resolve();
+    if (!rejectAcknowledgment) for (const revision of acknowledged) finished[revision - 1]?.resolve();
+    if (results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
+    if (rejectCapture && captures.length) failedCapture.resolve();
     if (pendingCheckpointRejected) failedPendingSave.resolve();
     if (targetReturned && captures.length === 0) selectionStopped.resolve();
     return { value: undefined };
@@ -112,10 +119,12 @@ function engine(on: On, model = 'sonnet') {
   on('process.run', async ($, e) => {
     let value: unknown;
     if (e.argv.includes('--inspect-target')) {
+      targets.push(e);
       targetStarted.resolve();
       await targetGate;
       targetReturned = true;
-      value = { message_id: 'original-task' };
+      if (rejectTarget) return { value: { exitCode: 1, stdout: '', stderr: 'unavailable' } };
+      value = { message_id: targetId };
     }
     else if (e.argv.includes('--debug-start')) {
       captures.push(e);
@@ -130,11 +139,14 @@ function engine(on: On, model = 'sonnet') {
       const body = JSON.parse(e.init?.stdin ?? 'null');
       results.push({ id: e.argv[e.argv.indexOf('--debug-result') + 1], ...body });
       if (rejectResult) return { value: { exitCode: 1, stdout: '', stderr: 'offline' } };
+      acknowledged.add(body.revision);
       value = { schema_version: 1, feedback_id: results.at(-1).id, revision: body.revision, status: 'queued' };
     } else throw new Error('Unexpected process');
     return { value: { exitCode: 0, stdout: JSON.stringify(value), stderr: '' } };
   });
-  return { saved, captures, results, resultEnvironments, deleted, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+  return { saved, captures, targets, results, resultEnvironments, deleted, forbidden, finished, captureStarted, targetStarted, selectionStopped, checkpointStarted, failedSave, failedCapture, failedPendingSave,
+    rejectTarget: (value: boolean) => { rejectTarget = value; },
+    selectTarget: (value: string | null) => { targetId = value; },
     changeSession: (value: string) => { sessionId = value; },
     changeRouting: (value: string) => { routing = value; },
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
@@ -198,7 +210,9 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
 });
 
 for (const failure of ['exit', 'receipt', 'unsupported'] as const) {
-test(`capture ${failure} failure runs no inference until a same-ID retry succeeds`, { options: OPTIONS }, async ($, on) => {
+test(failure === 'unsupported'
+  ? 'an unsupported Isaac build offers a new investigation without a capture retry'
+  : `capture ${failure} failure runs no inference until a same-ID retry succeeds`, { options: OPTIONS }, async ($, on) => {
   const host = engine(on);
   host.rejectCapture(failure);
   let calls = 0;
@@ -207,7 +221,17 @@ test(`capture ${failure} failure runs no inference until a same-ID retry succeed
   await host.failedCapture.ready;
   expect(calls).toBe(0);
   const form = await $.ui.mount(PANE);
-  if (failure === 'unsupported') expect(JSON.stringify(await form.drawn())).toContain('Isaac build does not support Smart Router debug');
+  if (failure === 'unsupported') {
+    const drawn = JSON.stringify(await form.drawn());
+    expect(drawn).toContain('Isaac build does not support Smart Router debug');
+    expect(drawn).not.toContain('Retry capture');
+    expect(drawn).toContain('New investigation');
+    await form.press({ key: 'new' });
+    expect(host.captures.length).toBe(1);
+    expect(calls).toBe(0);
+    await form.unmount();
+    return;
+  }
   host.rejectCapture();
   await form.press({ key: 'retry-capture' });
   await host.finished[0].ready;
@@ -466,4 +490,102 @@ test('retry checkpoints an unsaved result before delivery and recovers the same 
   expect(calls).toBe(1);
   expect(host.captures.length).toBe(1);
   await resumed.unmount();
+});
+
+
+test('debug selects the latest parent prompt and ignores child and meta messages', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'Inspect the latest parent task.', usage: USAGE } }));
+  for (const [uuid, extra, message] of [
+    ['earlier-task', {}, {}], ['latest-task', {}, {}],
+    ['child-task', { agentId: 'child-1' }, {}], ['meta-message', {}, { isMeta: true }],
+  ] as const) {
+    try {
+      await $.session.append({ door: 'prompt', origin: { kind: 'person' }, uuid, ...extra,
+        message: { type: 'user', content: [{ type: 'text', text: uuid }], ...message } });
+    } catch (error) {
+      // The native runner executes append hooks but has no transcript sink.
+      if (!String(error).includes('no implementation for session.append')) throw error;
+    }
+  }
+  await $.command.run({ command: 'smart-router', args: 'debug Which task is selected?' });
+  await host.finished[0].ready;
+  expect(host.targets).toEqual([]);
+  expect(host.captures[0].argv[host.captures[0].argv.indexOf('--turn-id') + 1]).toBe('latest-task');
+});
+
+test('failed target inspection keeps the question and runs no capture or model until retry', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.rejectTarget(true);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'The target is now available.', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Which task is selected?' });
+  await host.selectionStopped.ready;
+  const form = await $.ui.mount(PANE);
+  expect(JSON.stringify(await form.drawn())).toContain('Which task is selected?');
+  expect(host.captures).toEqual([]);
+  expect(calls).toBe(0);
+  host.rejectTarget(false);
+  await form.input({ key: 'question', text: 'Which task is selected?' });
+  await host.finished[0].ready;
+  expect(host.results[0].status).toBe('completed');
+  await form.unmount();
+});
+
+test('an empty session uses the Isaac metadata-only capture contract', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.selectTarget(null);
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'No earlier task is available.', usage: USAGE } }));
+  await $.command.run({ command: 'smart-router', args: 'debug Check setup' });
+  await host.finished[0].ready;
+  expect(host.captures[0].argv).not.toContain('--turn-id');
+  expect(host.captures[0].argv[host.captures[0].argv.indexOf('--session-id') + 1]).toBe('session-1');
+  expect(host.results[0].status).toBe('completed');
+});
+
+test('bounded history drops whole exchanges while feedback keeps every complete answer', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  const first = 'First answer ' + 'a'.repeat(3100) + ' FIRST_EXCHANGE_END';
+  const second = 'Second answer ' + 'b'.repeat(3100) + ' SECOND_EXCHANGE_END';
+  const prompts: string[] = [];
+  on('model.complete', ($, e) => {
+    prompts.push(e.prompt);
+    return { value: { isAnswered: true, text: [first, second, 'Follow-up answer'][prompts.length - 1], usage: USAGE } };
+  });
+  await $.command.run({ command: 'smart-router', args: 'debug First question' });
+  await host.finished[0].ready;
+  await $.command.run({ command: 'smart-router', args: 'debug Second question' });
+  await host.finished[1].ready;
+  await $.command.run({ command: 'smart-router', args: 'debug Third question' });
+  await host.finished[2].ready;
+  expect(prompts[2]).not.toContain('FIRST_EXCHANGE_END');
+  expect(prompts[2]).toContain('User: Second question\nInvestigator: ' + second);
+  expect(host.results.map(result => result.result)).toEqual([first, second, 'Follow-up answer']);
+});
+
+test('closing during inference records one cancelled revision and keeps a busy follow-up', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  const started = signal();
+  const release = signal();
+  let calls = 0;
+  on('model.complete', async () => {
+    calls++;
+    started.resolve();
+    await release.ready;
+    return { value: { isAnswered: true, text: 'A late answer must not replace cancellation.', usage: USAGE } };
+  });
+  await $.command.run({ command: 'smart-router', args: 'debug Why was this slow?' });
+  await started.ready;
+  await $.command.run({ command: 'smart-router', args: 'debug Check the next step' });
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'close' });
+  release.resolve();
+  await host.finished[0].ready;
+  expect(calls).toBe(1);
+  expect(host.results.map(result => [result.revision, result.status])).toEqual([[1, 'cancelled']]);
+  expect(host.results[0].result).not.toContain('A late answer');
+  await $.command.run({ command: 'smart-router', args: 'debug' });
+  await form.redraw();
+  expect(JSON.stringify(await form.drawn())).toContain('Check the next step');
+  await form.unmount();
 });

@@ -122,6 +122,7 @@ class TestConfigure:
                     "api": "anthropic",
                     "maxInputTokens": 872_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
                 {
                     "id": "system.ai.gpt-6-luna",
@@ -130,6 +131,7 @@ class TestConfigure:
                     "api": "responses",
                     "maxInputTokens": 794_000,
                     "maxOutputTokens": 128_000,
+                    "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
                 },
             ],
         }
@@ -207,6 +209,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 872_000,
                 "maxOutputTokens": 128_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -242,7 +245,13 @@ class TestConfigure:
         assert vscode.configure(STATE, provider="main.default.openai")
 
         assert code.config["models"] == [
-            {"id": "gpt-5.5", "name": "gpt-5.5", "family": "gpt-5.5", "api": "responses"},
+            {
+                "id": "gpt-5.5",
+                "name": "gpt-5.5",
+                "family": "gpt-5.5",
+                "api": "responses",
+                "reasoningEfforts": ["none", "low", "medium", "high", "xhigh"],
+            },
             {"id": "gpt-4.1", "name": "gpt-4.1", "family": "gpt-4.1", "api": "completions"},
         ]
 
@@ -300,6 +309,7 @@ class TestConfigure:
                 "api": "anthropic",
                 "maxInputTokens": 136_000,
                 "maxOutputTokens": 64_000,
+                "reasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
             },
             {
                 "id": "main.models.team-assistant",
@@ -630,6 +640,7 @@ class TestSeatRelay:
 
 
 class TestBundledRuntime:
+    @pytest.mark.parametrize("scope", ["@microsoft", "@github"])
     @pytest.mark.parametrize(
         ("system", "machine", "layout", "target"),
         [
@@ -645,14 +656,14 @@ class TestBundledRuntime:
         ],
     )
     def test_finds_the_runtime_next_to_the_code_command(
-        self, tmp_path, monkeypatch, system, machine, layout, target
+        self, tmp_path, monkeypatch, system, machine, layout, target, scope
     ):
         monkeypatch.setattr(vscode, "current_os", lambda: getattr(vscode.OS, system))
         monkeypatch.setattr(vscode.platform, "machine", lambda: machine)
         app = tmp_path / layout
         runtime = (
             app
-            / "node_modules.asar.unpacked/@github"
+            / f"node_modules.asar.unpacked/{scope}"
             / f"copilot-sdk-{target}/prebuilds/{target}/copilot-runtime"
         )
         runtime.parent.mkdir(parents=True)
@@ -674,12 +685,25 @@ class TestBundledRuntime:
 
         assert vscode.bundled_runtime(tmp_path / "bin" / "code") is None
 
+    def test_an_sdk_folder_without_the_runtime_is_skipped(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.LINUX)
+        monkeypatch.setattr(vscode.platform, "machine", lambda: "x86_64")
+        sdks = tmp_path / "code/resources/app/node_modules.asar.unpacked"
+        (sdks / "@microsoft/copilot-sdk-linux-x64/copilot-sdk").mkdir(parents=True)
+        runtime = sdks / "@github/copilot-sdk-linux-x64/prebuilds/linux-x64/copilot-runtime"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_text("")
+        (tmp_path / "code/bin").mkdir()
+        (tmp_path / "code/bin/code").write_text("")
+
+        assert vscode.bundled_runtime(tmp_path / "code/bin/code") == runtime
+
     @staticmethod
-    def _windows_install(root: Path, version: str, target: str) -> Path:
+    def _windows_install(root: Path, version: str, target: str, scope: str = "@microsoft") -> Path:
         runtime = (
             root
             / version
-            / "resources/app/node_modules.asar.unpacked/@github"
+            / f"resources/app/node_modules.asar.unpacked/{scope}"
             / f"copilot-sdk-{target}/prebuilds/{target}/copilot-runtime.exe"
         )
         runtime.parent.mkdir(parents=True)
@@ -697,17 +721,18 @@ class TestBundledRuntime:
         )
         return cmd
 
+    @pytest.mark.parametrize("scope", ["@microsoft", "@github"])
     @pytest.mark.parametrize(
         ("machine", "target"), [("AMD64", "win32-x64"), ("ARM64", "win32-arm64")]
     )
     def test_windows_finds_the_runtime_of_the_version_code_cmd_runs(
-        self, tmp_path, monkeypatch, machine, target
+        self, tmp_path, monkeypatch, machine, target, scope
     ):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: machine)
         # An update can leave the previous version's folder behind.
-        self._windows_install(tmp_path, "0ld0ld0ld0", target)
-        runtime = self._windows_install(tmp_path, "8a14f0cc1b", target)
+        self._windows_install(tmp_path, "0ld0ld0ld0", target, scope)
+        runtime = self._windows_install(tmp_path, "8a14f0cc1b", target, scope)
         cmd = self._code_cmd(tmp_path, "8a14f0cc1b")
 
         assert vscode.bundled_runtime(cmd) == runtime
@@ -741,12 +766,13 @@ class TestBundledRuntime:
     def test_each_start_runs_the_runtime_of_the_version_vscode_now_has(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vscode, "current_os", lambda: vscode.OS.WINDOWS)
         monkeypatch.setattr(vscode.platform, "machine", lambda: "AMD64")
-        configured = self._windows_install(tmp_path, "0ld0ld0ld0", "win32-x64")
+        configured = self._windows_install(tmp_path, "0ld0ld0ld0", "win32-x64", "@github")
         cmd = self._code_cmd(tmp_path, "0ld0ld0ld0")
         assert vscode.resolve_runtime(str(configured), str(cmd)) == str(configured)
 
-        # A VS Code update: code.cmd names the new version folder, the old one may be gone.
-        updated = self._windows_install(tmp_path, "n3wn3wn3w0", "win32-x64")
+        # A VS Code update: code.cmd names the new version folder, the old one may be gone, and
+        # the SDK may have moved to another scope.
+        updated = self._windows_install(tmp_path, "n3wn3wn3w0", "win32-x64", "@microsoft")
         self._code_cmd(tmp_path, "n3wn3wn3w0")
         shutil.rmtree(tmp_path / "0ld0ld0ld0")
         assert vscode.resolve_runtime(str(configured), str(cmd)) == str(updated)
@@ -1036,8 +1062,9 @@ def _desktop(
     *,
     layout: str = "code",
     name: str = "Code",
-    version: str = "1.147.0",
+    version: str = "1.148.0",
     targets: tuple[str, ...] = (),
+    scope: str = "@microsoft",
     command: str = "code",
 ) -> Path:
     """A fake VS Code install under ``root``: `bin/<command>`, `resources/app/product.json` and a
@@ -1048,7 +1075,7 @@ def _desktop(
     for target in targets:
         runtime = (
             app
-            / "node_modules.asar.unpacked/@github"
+            / f"node_modules.asar.unpacked/{scope}"
             / f"copilot-sdk-{target}/prebuilds/{target}"
             / "copilot-runtime"
         )
@@ -1180,7 +1207,7 @@ class TestFindCode:
 
     def test_prefers_the_install_with_a_runtime_for_the_seat_relay(self, monkeypatch, tmp_path):
         old = _desktop(tmp_path / "old", version="1.140.0")
-        new = _desktop(tmp_path / "new", targets=("linux-x64",))
+        new = _desktop(tmp_path / "new", version="1.147.0", targets=("linux-x64",), scope="@github")
         _on_path(monkeypatch, old.parent, new.parent)
 
         assert vscode.find_install().code == old
@@ -1394,6 +1421,24 @@ def test_configuring_copilot_alone_sets_up_vscode_only_from_configure(monkeypatc
     agents_mod.configure_single_tool("copilot", dict(STATE), with_vscode=True)
 
     assert configured == [{"provider": None, "location": None}]
+
+
+def test_a_launch_that_configures_copilot_sets_up_the_seat_relay(monkeypatch):
+    from ucode import copilot_seat_relay
+    from ucode.agents import copilot
+
+    configured = _stub_copilot_setup(monkeypatch)
+    relays = []
+    monkeypatch.setattr(copilot, "uses_seat_relay", lambda state, provider: True)
+    monkeypatch.setattr(
+        copilot_seat_relay, "configure", lambda state, provider: relays.append(provider)
+    )
+
+    # The first-run auto-configure of `ug copilot`, which leaves VS Code alone.
+    agents_mod.configure_single_tool("copilot", dict(STATE), provider="main.ai.copilot_seats")
+
+    assert relays == ["main.ai.copilot_seats"]
+    assert configured == []
 
 
 @pytest.mark.parametrize("skip", ["no_vscode", "dry_run"])

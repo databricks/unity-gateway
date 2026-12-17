@@ -9,6 +9,13 @@ findings approves without a model call. A missing or unparseable marker, a
 failed model request, or an incomplete review becomes ``recommendation=none``:
 the posted note says why and any stale ``ready-to-approve`` label is removed.
 The recommendation is advisory; the workflow keeps the label in sync with it.
+
+A deterministic gate runs before the model call: when the pull request's
+changed files (written by the workflow from the compare API, pinned to the
+reviewed head) touch ``src/ucode/cli.py`` — the file that defines the
+user-visible ``ug`` command surface — the recommendation is ``none`` with a
+needs-human-review note. A truncated changed-file list or an unreadable list
+fails closed the same way, so the command surface is never auto-approved.
 """
 
 from __future__ import annotations
@@ -23,11 +30,23 @@ from typing import Any, Callable
 
 RESULT_PATH = "/tmp/ocr-result.json"
 BODY_PATH = "/tmp/ug-recommendation-body.md"
+PR_FILES_PATH = "/tmp/ug-pr-files.json"
 DEFAULT_MODEL = "system.ai.claude-opus-5-5"
 MAX_PROMPT_FINDINGS = 8
 MAX_FINDING_CHARS = 500
 MAX_REASON_CHARS = 300
 MAX_REASONS = 8
+
+# Every `ug` command and command group is registered in the Typer app in cli.py
+# (pyproject.toml maps `ug` to ucode.entrypoint, which dispatches there), so any
+# change to that file can change the user-visible command surface and is gated
+# whole rather than parsed out of diff hunks.
+CLI_SURFACE_FILES = ("src/ucode/cli.py",)
+HUMAN_REVIEW_NOTE = (
+    "this pull request changes src/ucode/cli.py, the file that defines the "
+    "user-visible `ug` command surface (commands, groups, flags, and help), "
+    "which needs human review before it can be auto-approved"
+)
 
 # The marker must sit on its own line so prose mentioning the word cannot parse.
 MARKER_RE = re.compile(r"(?mi)^\s*RECOMMENDATION:[ \t]+(APPROVE|REJECT)\s*$")
@@ -84,6 +103,42 @@ def extract_reasons(text: str | None, marker: str | None) -> list[str]:
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
 
 
+def changed_files() -> list[Any]:
+    """Read the pull request's changed-file entries the workflow wrote, failing closed."""
+    path = Path(os.environ.get("PR_FILES_PATH", PR_FILES_PATH))
+    payload = json.loads(path.read_text(encoding="utf-8") or "{}")
+    if not isinstance(payload, dict):
+        raise RecommendationError("changed-file list is not a JSON object")
+    if payload.get("truncated"):
+        raise RecommendationError("changed-file list is truncated, so the gate fails closed")
+    files = payload.get("files")
+    if not isinstance(files, list):
+        raise RecommendationError("changed-file list has no files array")
+    return files
+
+
+def cli_surface_changes(files: list[Any]) -> bool:
+    """Return True when the diff touches the ``ug`` command-surface file.
+
+    The gate is deliberately file-level: every command registration and nearly
+    all of the CLI's user-visible surface lives in ``src/ucode/cli.py``, and
+    diff-content scanning cannot see past hunk context — a change to a later
+    argument of a multi-line decorator, or a hunk that starts or ends inside a
+    registration call, hides it from any patch regex. Any change to that file,
+    including a rename of it, therefore needs human review; a withheld patch
+    fails closed the same way.
+    """
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        if (
+            entry.get("filename") in CLI_SURFACE_FILES
+            or entry.get("previous_filename") in CLI_SURFACE_FILES
+        ):
+            return True
+    return False
+
+
 def finding_briefs(comments: list[Any]) -> list[dict[str, Any]]:
     """Shape OCR comments into compact, bounded briefs for the model prompt.
 
@@ -127,10 +182,12 @@ def build_prompt(briefs: list[dict[str, Any]]) -> str:
         "Decide whether the pull request should be approved or rejected. Reject when "
         "any finding is a blocker or a major issue: data loss, credential or "
         "cross-workspace leakage, broken existing workflows, incorrect configuration "
-        "ownership, a reproducible behavioral bug, an unsafe rollout assumption, or "
-        "missing necessary regression coverage. Critical or high severities usually "
-        "indicate this. Approve when the remaining findings are minor, optional "
-        "follow-ups, or style notes. Respond with exactly:\n\n"
+        "ownership, a reproducible behavioral bug, an unsafe rollout assumption, "
+        "missing necessary regression coverage, or a change to the user-visible "
+        "command surface of the `ug` CLI (a user-facing command added, removed, or "
+        "renamed, or one whose visible flags or help changed). Critical or high "
+        "severities usually indicate this. Approve when the remaining findings are "
+        "minor, optional follow-ups, or style notes. Respond with exactly:\n\n"
         "RECOMMENDATION: APPROVE\n"
         "REASONS:\n"
         "- <one concise reason per line>\n\n"
@@ -295,9 +352,14 @@ def main() -> int:
         if result.get("status") == "complete" and (not host or not token):
             raise RecommendationError("DATABRICKS_HOST or GATEWAY_TOKEN is missing")
 
-        recommendation, reasons, briefs, note = derive(
-            result, request_recommendation, host, token, model
-        )
+        # The deterministic gate runs first: a user-visible command-surface change
+        # needs human review even when the review itself found nothing.
+        if cli_surface_changes(changed_files()):
+            note = HUMAN_REVIEW_NOTE
+        else:
+            recommendation, reasons, briefs, note = derive(
+                result, request_recommendation, host, token, model
+            )
     except (RecommendationError, OSError, ValueError) as exc:
         note = f"the recommendation could not be derived ({exc})"
         recommendation = None

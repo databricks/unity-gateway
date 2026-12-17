@@ -34,10 +34,6 @@ def test_mcp_listing_retains_metadata_without_extra_requests(monkeypatch):
                         "create_time": "2026-09-01T00:00:00Z",
                     },
                     {"name": "mcp-services/other.schema.hidden", "comment": "Wrong parent"},
-                    {
-                        "name": "mcp-services/system.ai.inactive",
-                        "config": {"connection": {"status": "FAILED"}},
-                    },
                 ],
                 "next_page_token": "next",
             },

@@ -7,6 +7,10 @@ notice, and the artifact paths. :mod:`ucode.smart_routing.v2` builds the request
 
 from __future__ import annotations
 
+import json
+import os
+import re
+from pathlib import Path
 from typing import Any
 
 from ucode.config_io import APP_DIR
@@ -71,6 +75,171 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
     return tool_name.strip().lower() in SPAWN_AGENT_TOOL_NAMES
 
 
+# Hooks run on every spawn and transcripts grow unbounded, so only the tail is read.
+TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024
+_SYSTEM_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+# Human actions whose newest turn carries no model instruction: the backward
+# scan stops here instead of replaying an older message.
+_STOP_PREFIXES = (
+    "<command-name>",
+    "<command-message>",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+)
+# Harness-generated output that arrives as user-type entries or queued
+# commands; the human's own message before them is still their latest
+# instruction, so these only skip.
+_HARNESS_PREFIXES = (
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<task-notification>",
+    "<agent-message",
+    "[Request interrupted",
+)
+
+
+# session_id arrives from outside this module; only a UUID-like run of hex digits
+# and dashes may become a path, so separators and glob metacharacters never do.
+_SESSION_ID_RE = re.compile(r"[0-9a-fA-F-]{1,128}")
+
+
+def _session_transcript_path(session_id: Any) -> str | None:
+    """The session transcript derived from its id, or None.
+
+    The native mod's spawn payload carries no ``transcript_path``, but Claude
+    stores transcripts at ``<config dir>/projects/<munged cwd>/<session id>.jsonl``.
+    The munged cwd is unknown, so the projects tree is globbed; session ids are
+    unique, so at most one file matches.
+    """
+    if not isinstance(session_id, str):
+        return None
+    session_id = session_id.strip()
+    if not _SESSION_ID_RE.fullmatch(session_id):
+        return None
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    try:
+        for match in (Path(config_dir) / "projects").glob(f"*/{session_id}.jsonl"):
+            return str(match)
+    except OSError:
+        return None
+    return None
+
+
+def latest_user_instruction(payload: dict[str, Any]) -> str | None:
+    """The human's most recent message in the hook's session transcript, or None.
+
+    Reads only the transcript tail and keeps only the user's own words: tool
+    results, meta and compact summaries, subagent (sidechain) turns, and harness
+    wrappers are skipped, and system-reminder blocks are stripped. A queued
+    mid-turn message (an ``attachment/queued_command`` entry) counts as the
+    newest words. When the newest human turn itself carries no usable text — a
+    slash command or an image-only turn — the scan stops instead of falling back
+    to an older message, so a stale model preference is never replayed. Nested
+    subagent transcripts hold only sidechain entries, so they yield None. Any
+    failure omits the field; routing must never break on this.
+    """
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        path = _session_transcript_path(payload.get("session_id"))
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            end = handle.tell()
+            handle.seek(max(0, end - TRANSCRIPT_TAIL_BYTES))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        text = _user_message_text(line)
+        if text is _STOP_SCAN:
+            return None
+        if isinstance(text, str) and text:
+            return routing.capped_user_instruction(text)
+    return None
+
+
+class _StopScan:
+    """Sentinel: the newest human turn exists but carries no usable instruction."""
+
+
+_STOP_SCAN = _StopScan()
+
+
+def _classify_text(text: str) -> str | None | _StopScan:
+    """Classify one human-authored raw text for the backward scan.
+
+    Shared by user entries and queued commands so the wrapper treatment
+    cannot drift: harness output skips, stop wrappers (slash commands, bash
+    lines) stop the scan, anything else is the instruction.
+    """
+    text = _SYSTEM_REMINDER_RE.sub("", text).strip()
+    if any(text.startswith(prefix) for prefix in _HARNESS_PREFIXES):
+        # Harness-generated output (task notifications, command output, interrupt
+        # markers): not a human turn, so the user's message before it stands.
+        return None
+    if not text or any(text.startswith(prefix) for prefix in _STOP_PREFIXES):
+        return _STOP_SCAN
+    return text
+
+
+def _content_text(content: object) -> str | None:
+    """The plain text of one message content, or None when it is not text-bearing.
+
+    A tool_result block marks the turn as a tool reply, not user words.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        blocks = [block for block in content if isinstance(block, dict)]
+        if any(block.get("type") == "tool_result" for block in blocks):
+            return None
+        return "\n".join(block["text"] for block in blocks if isinstance(block.get("text"), str))
+    return None
+
+
+def _user_message_text(line: str) -> str | None | _StopScan:
+    """The user-authored text of one transcript entry.
+
+    Returns the text, None for entries that are not a human turn (harness
+    noise, tool replies, subagent turns, other entry types), or ``_STOP_SCAN``
+    for a genuine human turn whose text is unusable, so the caller stops
+    instead of replaying an older message.
+    """
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isSidechain"):
+        return None
+    if entry.get("type") == "attachment":
+        # A message typed mid-turn is recorded as a queued_command attachment
+        # rather than a user entry; its prompt is the human's newest words.
+        # Task notifications and agent hand-backs also queue as queued_command
+        # attachments (their prompts are wrapper text), so the same wrapper
+        # treatment as user entries applies. A pasted block list (image + text)
+        # is handled like user content.
+        attachment = entry.get("attachment")
+        if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            prompt = _content_text(attachment.get("prompt"))
+            if prompt is not None:
+                return _classify_text(prompt)
+        return None
+    if entry.get("type") != "user":
+        return None
+    message = entry.get("message")
+    if not isinstance(message, dict):
+        return None
+    text = _content_text(message.get("content"))
+    if text is None:
+        return None
+    return _classify_text(text)
+
+
 def record_session_start(payload: dict[str, Any]) -> None:
     """Write a canary proving Claude Code trusted and ran the routing hooks."""
     routing.record_session_start(CANARY_PATH, payload)
@@ -78,6 +247,11 @@ def record_session_start(payload: dict[str, Any]) -> None:
 
 def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
     """Append the model Claude Code actually selected for a routed subagent."""
+    from ucode.smart_routing import orchestrator
+
+    # The child's <agent-message> hand-back names this agent_id; recording it here lets
+    # the prompt hooks treat that hand-back as the current turn, not a new request.
+    orchestrator.note_subagent_start(payload, agent=orchestrator.AGENT_CLAUDE)
     return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
 
 

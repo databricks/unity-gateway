@@ -71,7 +71,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         env: *budget-secret-free
         run: echo "BUDGET_RUN_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      - run: python -m pytest tests -q
+      - run: python -m pytest tests -q --junitxml="${{ runner.temp }}/publisher-junit.xml"
       - run: ruff check . && ruff format --check .
       - run: zizmor --offline action.yml ../../.github/workflows/publish-skills-test.yml
       - run: python -m pip_audit -r requirements.txt --strict --vulnerability-service osv --timeout 20
@@ -100,10 +100,14 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- uv.lock pyproject.toml)
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          reports=()
+          if [ -f "$RUNNER_TEMP/publisher-junit.xml" ]; then
+            reports+=(--retry-junit "$RUNNER_TEMP/publisher-junit.xml")
+          fi
           "$python" scripts/ci_time_budget.py --budgets .github/ci-time-budgets.json \
             --workflow "$BUDGET_WORKFLOW" --job "$GITHUB_JOB" --name "$BUDGET_JOB_NAME" \
             --started "$BUDGET_JOB_STARTED" --run-started "${BUDGET_RUN_STARTED:-$BUDGET_JOB_STARTED}" \
-            --ended "$(date +%s)" --changed-files "$changed"
+            --ended "$(date +%s)" --changed-files "$changed" "${reports[@]}"
 
   smoke:
     name: Publisher composite action

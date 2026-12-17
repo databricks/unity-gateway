@@ -10,6 +10,7 @@ import pytest
 
 from tests.e2e_cuj import test_cuj2_mps_mcp as cuj2
 from tests.e2e_cuj import test_cuj3_mcp as mcp_registration
+from tests.e2e_cuj import test_cuj9_model_sources as cuj9
 from tests.e2e_cuj.base import bearer
 from tests.e2e_cuj.helpers import constants
 from tests.e2e_cuj.helpers import poll as poll_module
@@ -21,6 +22,7 @@ from tests.e2e_cuj.helpers.constants import (
     INFERENCE_PATHS,
     CodingAgent,
 )
+from tests.e2e_cuj.helpers.desktop import PERSONAL_DESKTOP_FILES, enable_claude_desktop
 from tests.e2e_cuj.helpers.evidence import (
     assert_inference_evidence,
     assert_models,
@@ -74,6 +76,36 @@ def test_redact_scrubs_bearers_replaced_by_a_refresh_or_phase_switch(tmp_path):
     session.install_bearer("phase-b-token")
     redacted = session.redact("first-token second-token phase-b-token")
     assert redacted == "<redacted> <redacted> <redacted>"
+
+
+def test_desktop_setup_can_repeat_in_a_shared_cuj_home(tmp_path):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    workspace = "https://workspace.example.com"
+    config_library = enable_claude_desktop(session, workspace)
+    unrelated = config_library / "other-profile.json"
+    unrelated.write_bytes(b'{"userSetting":"keep"}')
+
+    assert enable_claude_desktop(session, workspace) == config_library
+
+    assert unrelated.read_bytes() == b'{"userSetting":"keep"}'
+    for name, contents in PERSONAL_DESKTOP_FILES.items():
+        assert (config_library / name).read_bytes() == contents
+    assert Path(session.env["DATABRICKS_CONFIG_FILE"]).read_text() == (
+        f"[cuj-managed]\nhost = {workspace}\nauth_type = databricks-cli\n"
+    )
+
+
+@pytest.mark.parametrize("conflict", ["Claude-3p", "Claude-3p/configLibrary"])
+def test_desktop_setup_rejects_a_file_where_a_directory_is_needed(tmp_path, conflict):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "token")
+    path = Path(session.env["XDG_CONFIG_HOME"]) / conflict
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"keep")
+
+    with pytest.raises(FileExistsError):
+        enable_claude_desktop(session, "https://workspace.example.com")
+
+    assert path.read_bytes() == b"keep"
 
 
 def _leak_fixture(tmp_path, monkeypatch, leaked_names):
@@ -134,7 +166,13 @@ def _fake_ug(tmp_path, body):
 @requires_pty
 @pytest.mark.parametrize(
     ("version", "review_hooks"),
-    [("0.154.0", False), ("0.165.0", False), ("0.165.0", True)],
+    [
+        ("0.154.0", False),
+        ("0.165.0", False),
+        ("0.165.0", True),
+        ("0.174.0", False),
+        ("0.174.0", True),
+    ],
 )
 def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, review_hooks):
     """Replay startup screens offline; the draft can precede native hook review."""
@@ -145,6 +183,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         draft = draft.replace(str(cwd), "loading")
     status = f"  GPT-6-Sol default · {cwd}"
     ready = header + f"\n\n› Ask Codex to do anything\n\n{status}\n  ? for shortcuts"
+    if version == "0.174.0":
+        ready = ready.replace(f"\n\n{status}", f"\n───\n\n===\n{status}")
     review = (
         "  Hooks need review\n  2 hooks are new or changed.\n"
         "  Hooks can run outside the sandbox after you trust them.\n\n"
@@ -152,6 +192,8 @@ def test_codex_boot_waits_for_session_after_startup_draft(tmp_path, version, rev
         "  3. Continue without trusting (hooks won't run)\n\n"
         "  enter confirm · esc skip"
     )
+    if version == "0.174.0":
+        review = ready + "\n\n" + review
     selected = review.replace("› 1.", "  1.").replace("  2.", "› 2.")
     session = _fake_ug(
         tmp_path,
@@ -194,11 +236,13 @@ def test_terminal_rejects_a_missing_unsupported_or_mismatched_agent(tmp_path, ar
         Terminal(session, "rejected", args, agent=agent)
 
 
-def test_wait_until_rejects_a_permission_prompt(tmp_path):
-    session = _fake_ug(
-        tmp_path, "import time\nprint('Do you want to proceed?', flush=True)\ntime.sleep(30)\n"
-    )
-    with Terminal(session, "rejects", [], agent=CLAUDE) as tui:
+@pytest.mark.parametrize(
+    ("agent", "prompt"),
+    [(CLAUDE, "Do you want to proceed?"), (CODEX, "Would you like to run the following command?")],
+)
+def test_wait_until_rejects_a_permission_prompt(tmp_path, agent, prompt):
+    session = _fake_ug(tmp_path, f"import time\nprint({prompt!r}, flush=True)\ntime.sleep(30)\n")
+    with Terminal(session, "rejects", [], agent=agent) as tui:
         with pytest.raises(AssertionError, match="Unexpected permission request"):
             tui.wait_until(lambda: False, "never", timeout=10)
 
@@ -286,13 +330,16 @@ time.sleep(30)
         "completed",
         "completed_empty_history",
         "completed_latest",
+        "completed_latest_lowercase",
         "running_latest",
+        "mixed_latest_lowercase",
         "mixed_latest",
         "scheduled_latest",
         "partial_latest",
         "empty_latest",
         "transcript_latest",
         "detail",
+        "detail_lowercase",
         "routed_detail",
         "resumed",
         "running",
@@ -377,14 +424,23 @@ def test_claude_waits_for_background_task_completion_before_exit(tmp_path, view)
     views["empty_latest"] = (
         "Background\n\nCompleted\n\n↑/↓ to navigate · Enter to view · Esc to close"
     )
+    # 2.1.341 lowercases the footer key names; running rows must still keep the wait open.
+    for name in ("completed_latest", "mixed_latest", "detail"):
+        views[f"{name}_lowercase"] = (
+            views[name]
+            .replace("Enter to view · Esc", "enter to view · esc")
+            .replace("Esc/Enter/Space", "esc/enter/space")
+        )
     views["resumed"] = views["mixed"]
     complete = view in (
         "empty",
         "completed",
         "completed_empty_history",
         "completed_latest",
+        "completed_latest_lowercase",
         "nonempty_history",
         "detail",
+        "detail_lowercase",
         "routed_detail",
         "resumed",
     )
@@ -660,6 +716,120 @@ def test_served_inference_request_keeps_successful_first_attempt(thinking_displa
     assert served_inference_request(recorder, requests, requests[0], agent) is requests[0]
 
 
+@pytest.mark.parametrize(
+    "error_envelope",
+    ["json_message", "plain_message", "contextual_plain_message", "multiline_plain_message"],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "unrelated_error",
+        "unrelated_validation_class",
+        "different_binding_field",
+        "unrelated_clause",
+        "wrong_error_code",
+        "missing_retry",
+        "failed_retry",
+        "empty_retry",
+        "changed_model",
+        "changed_effort",
+        "changed_budget",
+        "changed_prompt",
+        "changed_tools",
+        "changed_display",
+        "binding_retained",
+        "wrong_binding",
+        "wrong_context",
+        "interleaved_system",
+        "interleaved_metadata",
+        "claude",
+    ],
+)
+def test_copilot_block_binding_recovery(thinking_display_exchange, failure, error_envelope):
+    recorder, requests, responses, task, model = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "display": "summarized",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+    message = "thinking.adaptive.block_binding: Extra inputs are not permitted"
+    if error_envelope == "json_message":
+        message = json.dumps({"message": message})
+    elif error_envelope == "contextual_plain_message":
+        message = f"Validation error: {message} (request rejected)"
+    elif error_envelope == "multiline_plain_message":
+        message = "Validation error\n" + message.replace(": ", "\n  ")
+    responses[0].body = json.dumps(
+        {
+            "error_code": "BAD_REQUEST",
+            "message": message,
+        }
+    ).encode()
+    agent = COPILOT
+    if failure == "unrelated_error":
+        responses[0].body = responses[0].body.replace(b"block_binding", b"unrelated")
+    elif failure == "unrelated_validation_class":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted", b"Invalid value"
+        )
+    elif failure == "different_binding_field":
+        responses[0].body = responses[0].body.replace(b"block_binding", b"block_binding_other")
+    elif failure == "unrelated_clause":
+        responses[0].body = responses[0].body.replace(
+            b"Extra inputs are not permitted",
+            b"Invalid value; other_field: Extra inputs are not permitted",
+        )
+    elif failure == "wrong_error_code":
+        responses[0].body = responses[0].body.replace(b"BAD_REQUEST", b"OTHER_ERROR")
+    elif failure == "missing_retry":
+        requests.pop()
+    elif failure == "failed_retry":
+        responses[1].status_code = 400
+    elif failure == "empty_retry":
+        responses[1].body = b""
+    elif failure == "changed_model":
+        retry.payload["model"] = "other-model"
+    elif failure == "changed_effort":
+        retry.payload["output_config"] = {}
+    elif failure == "changed_budget":
+        retry.payload["max_tokens"] = 1
+    elif failure == "changed_prompt":
+        retry.payload["messages"] = [{"role": "user", "content": "different task"}]
+    elif failure == "changed_tools":
+        retry.payload["tools"] = []
+    elif failure == "changed_display":
+        retry.payload["thinking"].pop("display")
+    elif failure == "binding_retained":
+        retry.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+    elif failure == "wrong_binding":
+        rejected.payload["thinking"]["block_binding"] = {"prefix_mismatch_behavior": "other"}
+    elif failure == "wrong_context":
+        retry.payload["metadata"] = {"session_id": "other-session"}
+    elif failure in {"interleaved_system", "interleaved_metadata"}:
+        unrelated = SimpleNamespace(
+            sequence=2,
+            method=rejected.method,
+            path=rejected.path,
+            payload={**retry.payload, failure.removeprefix("interleaved_"): "other context"},
+        )
+        requests.insert(1, unrelated)
+        responses.insert(1, SimpleNamespace(status_code=200, headers={}, body=b"other stream"))
+    elif failure == "claude":
+        agent = CLAUDE
+    if failure in {None, "interleaved_system", "interleaved_metadata"}:
+        assert served_inference_request(recorder, requests, rejected, agent) is retry
+        cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
+    else:
+        with pytest.raises(AssertionError):
+            served_inference_request(recorder, requests, rejected, agent)
+        if agent == COPILOT:
+            with pytest.raises(AssertionError):
+                cuj9._assert_copilot_inference(recorder, 0, task, model, {model: "databricks"})
+
+
 @pytest.mark.parametrize("context", ["system", "metadata"])
 @pytest.mark.parametrize("changed_model", [False, True])
 def test_served_inference_matches_retry_despite_interleaved_traffic(
@@ -681,6 +851,36 @@ def test_served_inference_matches_retry_despite_interleaved_traffic(
             served_inference_request(recorder, requests, rejected, CLAUDE)
     else:
         assert served_inference_request(recorder, requests, rejected, CLAUDE) is retry
+
+
+@pytest.mark.parametrize("delta", ["binding_only", "model", "other_field", "missing_retry"])
+def test_copilot_unrecognized_error_reports_only_safe_retry_categories(
+    thinking_display_exchange, delta
+):
+    recorder, requests, responses, _, _ = thinking_display_exchange
+    rejected, retry = requests
+    rejected.payload["thinking"] = {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    retry.payload["thinking"] = {"type": "adaptive"}
+    rejected.payload["system"] = retry.payload["system"] = "private-system"
+    responses[0].body = b'{"error_code":"BAD_REQUEST","message":"Bearer private-token"}'
+    if delta == "model":
+        retry.payload["model"] = "private-model"
+    elif delta == "other_field":
+        retry.payload["private-key"] = "private-value"
+    elif delta == "missing_retry":
+        requests.pop()
+    with pytest.raises(AssertionError) as failure:
+        served_inference_request(recorder, requests, rejected, COPILOT)
+    notes = str(failure.value.__notes__)
+    assert "private" not in notes and "Bearer" not in notes
+    assert f"'same_context_retry': {delta != 'missing_retry'}" in notes
+    if delta != "missing_retry":
+        assert f"'only_block_binding_removed': {delta == 'binding_only'}" in notes
+        assert f"'other_fields_changed': {delta == 'other_field'}" in notes
+        assert "'changed_thinking_fields': ['block_binding']" in notes
 
 
 @pytest.fixture
@@ -787,6 +987,98 @@ def test_cuj_inference_rejects_unverified_safeguards_recovery(
         else:
             inference = task_inference_request(requests, agent, task.prompt)
             served_inference_request(recorder, requests, inference, agent)
+
+
+def _codex_5xx_exchange(*statuses):
+    """One Codex request per status, each resending the same request to the same model."""
+    payload = {
+        "model": "system.ai.gpt-6-luna",
+        "instructions": "base instructions",
+        "input": [{"role": "user"}],
+        "tools": [{"name": "exec_command"}],
+        "reasoning": {"effort": "medium"},
+    }
+    requests = [
+        SimpleNamespace(
+            sequence=number, method="POST", path=INFERENCE_PATHS[CODEX], payload=dict(payload)
+        )
+        for number, _ in enumerate(statuses, 1)
+    ]
+    responses = [
+        SimpleNamespace(
+            status_code=status,
+            headers={},
+            body=b'{"code": "INTERNAL_ERROR"}' if status >= 500 else b"successful stream",
+        )
+        for status in statuses
+    ]
+    recorder = SimpleNamespace(
+        requests_after=lambda checkpoint: requests,
+        response_for=lambda request, timeout: responses[requests.index(request)],
+        recorded_response=lambda request, timeout: responses[requests.index(request)],
+    )
+    return recorder, requests, responses
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_served_inference_accepts_codex_retry_after_gateway_5xx(status):
+    recorder, requests, _ = _codex_5xx_exchange(status, 200)
+    assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[1]
+
+
+def test_served_inference_accepts_codex_retry_after_repeated_5xx_and_interleaved_traffic():
+    recorder, requests, _ = _codex_5xx_exchange(502, 200, 502, 200)
+    # Parent traffic on the same endpoint between the attempts is not the retry.
+    requests[1].payload["input"] = [{"role": "user", "content": "parent turn"}]
+    assert served_inference_request(recorder, requests, requests[0], CODEX) is requests[3]
+    assert served_inference_request(recorder, requests, requests[2], CODEX) is requests[3]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "no_retry",
+        "earlier_success",
+        "retry_still_5xx",
+        "empty_retry",
+        "retry_in_flight",
+        "changed_input",
+        "changed_effort",
+        "other_path",
+        "not_a_5xx",
+        "claude",
+    ],
+)
+def test_served_inference_rejects_unverified_codex_5xx_recovery(failure):
+    recorder, requests, responses = _codex_5xx_exchange(502, 200)
+    agent = CODEX
+    failed = 0
+    if failure == "no_retry":
+        requests.pop()
+    elif failure == "earlier_success":
+        # Only a later request can be the retry.
+        recorder, requests, responses = _codex_5xx_exchange(200, 502)
+        failed = 1
+    elif failure == "retry_still_5xx":
+        responses[1].status_code = 502
+    elif failure == "empty_retry":
+        responses[1].body = b""
+    elif failure == "retry_in_flight":
+        recorder.recorded_response = lambda request, timeout: None
+    elif failure == "changed_input":
+        requests[1].payload["input"] = [{"role": "user", "content": "different task"}]
+    elif failure == "changed_effort":
+        # Any field counts, not only the conversation: the whole request must match.
+        requests[1].payload["reasoning"] = {"effort": "low"}
+    elif failure == "other_path":
+        requests[1].path = "/other"
+    elif failure == "not_a_5xx":
+        responses[0].status_code = 429
+    elif failure == "claude":
+        # Only Codex's native retry is evidenced; another agent's 5xx still fails.
+        agent = CLAUDE
+    with pytest.raises(AssertionError, match="status"):
+        served_inference_request(recorder, requests, requests[failed], agent)
 
 
 def test_assert_models_maps_native_aliases():
@@ -996,15 +1288,28 @@ def test_mcp_completion_does_not_pool_results_from_different_sessions(monkeypatc
 )
 def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_target_apis):
     accepted = accepted and second_target_apis in (None, "same")
+    claude_mps = constants.MODEL_PROVIDER_SERVICE_FIXTURES[CLAUDE]
+    workspace, _ = _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis)
+    if accepted:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        with pytest.raises(AssertionError):
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+def _cuj2_catalog_workspace(claude_mps, native_apis, second_target_apis):
     services = {}
-    for agent, (name, model) in constants.MODEL_PROVIDER_SERVICE_FIXTURES.items():
+    for agent, (name, model) in {
+        **constants.MODEL_PROVIDER_SERVICE_FIXTURES,
+        CLAUDE: claude_mps,
+    }.items():
         name = f"model-provider-services/{name}"
         services[name] = SimpleNamespace(
             name=name,
             config=SimpleNamespace(
                 allow_all_targets=False,
                 provider_type=(
-                    "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"
+                    constants.CLAUDE_PROVIDER_FIXTURES[claude_mps[0]][1]
                     if agent == CLAUDE
                     else "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
                 ),
@@ -1026,11 +1331,96 @@ def test_cuj2_mps_catalog_requires_fixture_apis(native_apis, accepted, second_ta
         get_model_provider_service=services.__getitem__,
     )
     workspace = SimpleNamespace(client=SimpleNamespace(ai_gateway=gateway))
-    if accepted:
-        cuj2._assert_mps_catalog(workspace)
-    else:
+    return workspace, services
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("wrong_type", [False, True])
+def test_cuj2_catalog_checks_selected_provider_type(provider, wrong_type):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    claude_mps = (provider, model)
+    workspace, services = _cuj2_catalog_workspace(
+        claude_mps, ["openai/v1/chat/completions", "openai/v1/responses"], None
+    )
+    if wrong_type:
+        services[
+            f"model-provider-services/{provider}"
+        ].config.provider_type = "EXTERNAL_MODEL_PROVIDER_TYPE_OPENAI"
+    if wrong_type:
         with pytest.raises(AssertionError):
-            cuj2._assert_mps_catalog(workspace)
+            cuj2._assert_mps_catalog(workspace, claude_mps)
+    else:
+        cuj2._assert_mps_catalog(workspace, claude_mps)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize(
+    "mismatch", [None, "copilot_provider", "copilot_model", "claude_model", "unknown"]
+)
+def test_cuj2_accepts_only_matching_published_provider_configs(provider, mismatch):
+    model, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    pair = (provider, model)
+    config = {
+        "spec_version": 1,
+        "default_agent": constants.CODING_AGENT_BY_CLI_NAME[CODEX],
+        "enabled_agents": [
+            cuj2.expected_agent_config(agent, pair) for agent in (CLAUDE, CODEX, COPILOT)
+        ],
+        "mcp_servers": {"names": [constants.SANDBOX_MCP_SERVICE_NAME]},
+        "skills": {"names": [constants.FIXTURE_SUMMARY_SKILL_NAME]},
+    }
+    claude, _, copilot = [entry["config"] for entry in config["enabled_agents"]]
+    if mismatch == "copilot_provider":
+        copilot["models"]["model_provider_service"] = next(
+            other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider
+        )
+    elif mismatch == "copilot_model":
+        copilot["default_models"]["default_model"] = "other-model"
+    elif mismatch == "claude_model":
+        claude["default_models"]["default_model"] = "other-model"
+    elif mismatch == "unknown":
+        claude["models"]["model_provider_service"] = "other.provider"
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj2._assert_cuj2_config(config)
+    else:
+        assert cuj2._assert_cuj2_config(config) == pair
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+@pytest.mark.parametrize("mismatch", [None, "copilot", "claude_unknown"])
+def test_cuj9_accepts_only_matching_published_provider_sources(provider, mismatch):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    other = next(other for other in constants.CLAUDE_PROVIDER_FIXTURES if other != provider)
+    other_source = f"{other}.{constants.CLAUDE_PROVIDER_FIXTURES[other][0]}"
+    configs = {
+        "CODING_AGENT_CLAUDE_CODE": {
+            "models": {
+                "sources": ["other.provider.model" if mismatch == "claude_unknown" else source]
+            }
+        },
+        "CODING_AGENT_GITHUB_COPILOT": {
+            "models": {"sources": [other_source if mismatch == "copilot" else source]}
+        },
+    }
+    if mismatch:
+        with pytest.raises(AssertionError):
+            cuj9._selected_claude_source(configs)
+    else:
+        assert cuj9._selected_claude_source(configs) == (source, provider, target)
+
+
+@pytest.mark.parametrize("provider", list(constants.CLAUDE_PROVIDER_FIXTURES))
+def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
+    target, _ = constants.CLAUDE_PROVIDER_FIXTURES[provider]
+    source = f"{provider}.{target}"
+    contract = (source, {})
+    assert cuj9._resolved_model(cuj9.CLAUDE_PROVIDER_CASE, contract) == source
+    for models in (cuj9.CLAUDE_MODELS, cuj9.COPILOT_MODELS):
+        expected = dict(models)
+        expected[source] = expected.pop(cuj9.CLAUDE_PROVIDER_CASE)
+        assert cuj9._resolved_models(models, contract) == expected
 
 
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
@@ -1076,3 +1466,57 @@ def test_codex_exec_final_answer_is_empty_without_a_completed_turn():
         {"type": "turn.failed", "error": {"message": "boom"}},
     )
     assert codex_exec_final_answer(stdout) == ""
+
+
+@pytest.mark.parametrize("title_first", [True, False])
+def test_cuj2_marker_request_ignores_title_generation(title_first):
+    from tests.integration.utils.request_recorder import RecordedRequest, RecordedResponse
+
+    marker = "CUJ2-CLAUDE-ROUTER-e11989dde085"
+    prompt = cuj2._agent_prompt(marker)
+    title = {
+        "model": "claude-haiku-5-5",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"<session>\n{prompt}\n</session>\n\n"
+                            "Write the title in the predominant language of the session — a stray word or "
+                            "code token in another language doesn't change it, and neither does the English "
+                            "of these instructions."
+                        ),
+                    }
+                ],
+            }
+        ],
+        "output_config": {
+            "effort": "high",
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": {"title": {"type": "string"}},
+                    "required": ["title"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    }
+    primary = {
+        "model": "claude-sonnet-5-5[1m]",
+        "tools": [{"name": "read_file"}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}]}],
+    }
+    requests = [
+        RecordedRequest(i, "POST", INFERENCE_PATHS[CLAUDE], {}, json.dumps(payload).encode())
+        for i, payload in enumerate([title, primary] if title_first else [primary, title], 1)
+    ]
+    recorder = SimpleNamespace(
+        requests_after=lambda checkpoint: requests,
+        response_for=lambda request, timeout: RecordedResponse(200, {}, b"response"),
+    )
+    request = cuj2._served_marker_request(recorder, 0, CLAUDE, marker)
+    assert request.payload["model"] == "claude-sonnet-5-5[1m]"

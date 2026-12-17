@@ -1,0 +1,134 @@
+name: Remove ready-to-approve on push
+run-name: 'Remove ready-to-approve for PR push run ${{ github.event.workflow_run.id }}'
+
+# A new commit invalidates the recommendation the label records and any
+# factory approvals on it; the next review re-adds the label if still
+# warranted. Reacts to the synchronize-only PR Push Signal workflow instead of
+# pull_request directly: fork PR events carry a read-only token, while a
+# workflow_run-triggered run always gets the repository token. workflow_run
+# loads this entire workflow from the default branch; it makes API calls only
+# and never checks out or runs PR code.
+on: # zizmor: ignore[dangerous-triggers] API-only reactions to the synchronize-only PR Push Signal run; never checks out or runs PR code
+  workflow_run:
+    workflows: [PR Push Signal]
+    types: [requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remove-ready-to-approve-${{ github.event.workflow_run.id }}
+  cancel-in-progress: true
+
+jobs:
+  invalidate:
+    name: Invalidate stale approvals
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    permissions:
+      contents: read
+      issues: write
+      # Removing labels and dismissing reviews needs pull-requests: write.
+      pull-requests: write
+    # API calls from GitHub-hosted runners hit the org IP allow list; the
+    # protected group is the repo's sanctioned path (see fork-integration.yml).
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Fork PRs leave workflow_run.pull_requests empty, so resolve the PR from
+      # the run's head repository, branch and SHA, as security-scan does.
+      - name: Resolve the pushed pull request
+        id: pr
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SIGNAL_PATH: .github/workflows/pr-push-signal.yml
+        with:
+          script: |
+            const runId = Number(process.env.RUN_ID);
+            const { data: run } = await github.rest.actions.getWorkflowRun(
+              { ...context.repo, run_id: runId });
+            if (run.id !== runId || run.event !== 'pull_request' ||
+                run.path !== process.env.SIGNAL_PATH) {
+              core.notice('The triggering run is no longer a PR Push Signal run; skipping.');
+              return;
+            }
+            const headRepo = run.head_repository || {};
+            const owner = (headRepo.owner || {}).login || '';
+            if (!(headRepo.id && owner && run.head_branch)) {
+              core.notice('The signal run is missing its head repository or branch; skipping.');
+              return;
+            }
+            const head = `${owner}:${run.head_branch}`;
+            const { data: candidates } = await github.rest.pulls.list(
+              { ...context.repo, state: 'open', head, per_page: 100 });
+            const matches = candidates.filter((pr) =>
+              pr.head.sha === run.head_sha && pr.head.repo &&
+              pr.head.repo.id === headRepo.id);
+            if (matches.length !== 1) {
+              core.notice(`Expected exactly one open PR for ${head}@${run.head_sha}, found ${matches.length}; skipping.`);
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.get(
+              { ...context.repo, pull_number: matches[0].number });
+            const baseRepo = `${context.repo.owner}/${context.repo.repo}`;
+            if (pr.state !== 'open' || !pr.head.repo ||
+                pr.base.repo.full_name !== baseRepo || pr.head.sha !== run.head_sha ||
+                pr.head.repo.id !== headRepo.id || pr.head.ref !== run.head_branch) {
+              core.notice('The push no longer matches the open PR head; skipping.');
+              return;
+            }
+            core.setOutput('number', String(pr.number));
+
+      - name: Remove the stale recommendation label
+        if: ${{ steps.pr.outputs.number != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          LABEL_NAME: ready-to-approve
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        with:
+          script: |
+            const label = process.env.LABEL_NAME;
+            const args = { ...context.repo, issue_number: Number(process.env.PR_NUMBER) };
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue(
+              { ...args, per_page: 100 });
+            if (labels.some((item) => item.name === label)) {
+              await github.rest.issues.removeLabel({ ...args, name: label });
+            }
+
+      # Separate step, run even if the label removal fails, so neither blocks the other.
+      - name: Dismiss factory approvals on a ci-factory-approval PR
+        if: ${{ !cancelled() && steps.pr.outputs.number != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        env:
+          FACTORY_LABEL: ci-factory-approval
+          APPROVER_LOGINS: lilly-luo rohita5l
+          DISMISS_MESSAGE: New commits pushed to a ci-factory-approval PR; re-approval required.
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        with:
+          script: |
+            const label = process.env.FACTORY_LABEL;
+            const logins = new Set(process.env.APPROVER_LOGINS.split(/\s+/).filter(Boolean));
+            const args = { ...context.repo, pull_number: Number(process.env.PR_NUMBER) };
+            // Read the label live: the payload snapshot can predate a just-applied label.
+            const { data: labels } = await github.rest.issues.listLabelsOnIssue(
+              { ...context.repo, issue_number: args.pull_number, per_page: 100 });
+            if (!labels.some((item) => item.name === label)) return;
+            const reviews = await github.paginate(github.rest.pulls.listReviews,
+              { ...args, per_page: 100 });
+            // A reviewer's effective verdict is their latest non-comment review;
+            // COMMENTED reviews do not supersede an approval on GitHub.
+            const latest = new Map();
+            for (const review of reviews) {
+              if (review.user && logins.has(review.user.login) &&
+                  review.state !== 'COMMENTED' && review.state !== 'PENDING') {
+                latest.set(review.user.login, review);
+              }
+            }
+            for (const review of latest.values()) {
+              if (review.state === 'APPROVED') {
+                await github.rest.pulls.dismissReview(
+                  { ...args, review_id: review.id, message: process.env.DISMISS_MESSAGE });
+              }
+            }

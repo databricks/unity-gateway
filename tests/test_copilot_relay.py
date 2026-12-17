@@ -6,9 +6,13 @@ import contextlib
 import http.client
 import json
 import socket
+import ssl
+import subprocess
+import sys
 import threading
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -554,12 +558,13 @@ class TestDirectCalls:
         assert DATABRICKS_TOKEN not in json.dumps(sent["headers"])
         assert direct == [(method, path.split("?", 1)[0])]
 
-    def test_github_mcp_goes_direct_without_the_secret(self, gateway, github):
+    def test_github_mcp_goes_direct_below_its_own_path(self, gateway, github):
         with _relay(gateway, github) as (http, _port, direct):
-            resp = http.post("/mcp/readonly", headers=_auth(), content=b"{}")
+            resp = http.post(f"/{SECRET}/github-mcp/readonly", headers=_auth(), content=b"{}")
 
         assert resp.status_code == 200
         assert [r["path"] for r in github.requests] == ["/mcp/readonly"]
+        assert not [name for name in github.requests[0]["names"] if "databricks" in name]
         assert gateway.requests == []
         assert direct == [("POST", "/mcp/readonly")]
 
@@ -601,6 +606,7 @@ class TestGate:
             f"/{SECRET}%2fchat/completions",
             f"/{SECRET}/chat%5ccompletions",
             f"/{SECRET}/%63hat/completions",
+            "/mcp/readonly",
             "/mcp/readonly/extra",
         ],
     )
@@ -1012,3 +1018,391 @@ class TestCopilotHostResolver:
         )
 
         assert resolver(f"Bearer {GITHUB_TOKEN}") is None
+
+
+class TestCopilotCacheDir:
+    @pytest.mark.parametrize(
+        ("platform", "env", "expected"),
+        [
+            ("linux", {}, "/home/u/.cache/copilot"),
+            ("linux", {"XDG_CACHE_HOME": "/xdg"}, "/xdg/copilot"),
+            ("linux", {"XDG_CACHE_HOME": ""}, "/home/u/.cache/copilot"),
+            ("linux", {"LOCALAPPDATA": "/loc"}, "/home/u/.cache/copilot"),
+            ("darwin", {}, "/home/u/Library/Caches/copilot"),
+            ("darwin", {"XDG_CACHE_HOME": "/xdg"}, "/home/u/Library/Caches/copilot"),
+            (
+                "win32",
+                {"LOCALAPPDATA": r"C:\Users\u\AppData\Local"},
+                r"C:\Users\u\AppData\Local/copilot",
+            ),
+            (
+                "win32",
+                {"LOCALAPPDATA": r"C:\Users\u\AppData\Local", "XDG_CACHE_HOME": "/xdg"},
+                r"C:\Users\u\AppData\Local/copilot",
+            ),
+            ("win32", {"LOCALAPPDATA": ""}, "/home/u/.cache/copilot"),
+            ("win32", {}, "/home/u/.cache/copilot"),
+            ("win32", {"XDG_CACHE_HOME": "/xdg"}, "/home/u/.cache/copilot"),
+        ],
+    )
+    def test_follows_copilot_cli_resolution_order(self, platform, env, expected):
+        assert copilot_relay._copilot_cache_dir(platform, env, Path("/home/u")) == Path(expected)
+
+    @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+    def test_copilot_cache_home_overrides_every_platform(self, platform):
+        env = {"COPILOT_CACHE_HOME": "/custom", "LOCALAPPDATA": "/loc", "XDG_CACHE_HOME": "/xdg"}
+        assert copilot_relay._copilot_cache_dir(platform, env, Path("/home/u")) == Path("/custom")
+
+    def test_the_user_cache_is_found_under_localappdata_on_windows(self, tmp_path, monkeypatch):
+        local = tmp_path / "local"
+        decoy_home = tmp_path / "home"
+        (local / "copilot").mkdir(parents=True)
+        (decoy_home / ".cache" / "copilot").mkdir(parents=True)
+        entry = {"endpoints": {"api": f"https://{COPILOT_HOST}"}, "retrievedAt": 1}
+        (local / "copilot" / "copilot-user-cache.json").write_text(json.dumps({"a": entry}))
+        (decoy_home / ".cache" / "copilot" / "copilot-user-cache.json").write_text(
+            json.dumps(
+                {"a": {**entry, "endpoints": {"api": "https://api.business.githubcopilot.com"}}}
+            )
+        )
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", str(local))
+        monkeypatch.delenv("COPILOT_CACHE_HOME", raising=False)
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(decoy_home))
+        monkeypatch.setenv("USERPROFILE", str(decoy_home))
+
+        assert copilot_relay.cached_copilot_api_host() == COPILOT_HOST
+
+
+class TestGitHubProxy:
+    @pytest.fixture
+    def proxies(self, monkeypatch):
+        state = {"proxies": {}, "bypass": False}
+        monkeypatch.setattr(copilot_relay.urllib_request, "getproxies", lambda: state["proxies"])
+        monkeypatch.setattr(
+            copilot_relay.urllib_request, "proxy_bypass", lambda host: state["bypass"]
+        )
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(copilot_relay, "_windows_proxy_memo", None)
+        yield state
+
+    def test_a_scheme_less_proxy_is_http(self, proxies):
+        proxies["proxies"] = {"https": "proxy.corp:8080"}
+
+        assert copilot_relay._github_proxy() == "http://proxy.corp:8080"
+
+    def test_all_proxy_is_used_when_there_is_no_https_proxy(self, proxies):
+        proxies["proxies"] = {"all": "http://proxy.corp:8080/"}
+
+        assert copilot_relay._github_proxy() == "http://proxy.corp:8080"
+
+    def test_uses_the_https_proxy_urllib_reads(self, proxies):
+        proxies["proxies"] = {"https": "http://proxy.corp:8080"}
+
+        assert copilot_relay._github_proxy() == "http://proxy.corp:8080"
+
+    def test_a_bypassed_host_connects_directly(self, proxies):
+        proxies["proxies"] = {"https": "http://proxy.corp:8080"}
+        proxies["bypass"] = True
+
+        assert copilot_relay._github_proxy() is None
+
+    def test_no_proxy_means_direct(self, proxies):
+        assert copilot_relay._github_proxy() is None
+
+    def test_a_non_http_proxy_is_not_used(self, proxies):
+        proxies["proxies"] = {"https": "socks5://proxy.corp:1080"}
+
+        assert copilot_relay._github_proxy() is None
+
+    def test_windows_asks_the_system_proxy_when_urllib_finds_none(self, proxies, monkeypatch):
+        proxies["proxies"] = {}
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("SystemRoot", r"C:\Windows")
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append((args, kwargs))
+            return subprocess.CompletedProcess(
+                args, 0, stdout='{"Proxy":"http://zscaler.corp:9400/","Bypassed":false}\n'
+            )
+
+        monkeypatch.setattr(copilot_relay.subprocess_cross_os, "run", run)
+
+        assert copilot_relay._github_proxy() == "http://zscaler.corp:9400"
+        args, _kwargs = calls[0]
+        assert "System32" in args[0] and args[0].endswith("powershell.exe")
+        assert "GetSystemWebProxy" in args[-1]
+
+    @pytest.mark.parametrize(
+        "stdout",
+        [
+            '{"Proxy":"https://api.github.com/","Bypassed":false}',
+            '{"Proxy":"http://zscaler.corp:9400/","Bypassed":true}',
+            '{"Proxy":"socks5://zscaler.corp:9400/","Bypassed":false}',
+            "not json",
+            "[]",
+        ],
+    )
+    def test_windows_system_proxy_answers_that_mean_direct(self, proxies, monkeypatch, stdout):
+        proxies["proxies"] = {}
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            copilot_relay.subprocess_cross_os,
+            "run",
+            lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=stdout),
+        )
+
+        assert copilot_relay._github_proxy() is None
+
+    def test_a_failed_system_proxy_lookup_means_direct(self, proxies, monkeypatch):
+        proxies["proxies"] = {}
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        def run(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, 10)
+
+        monkeypatch.setattr(copilot_relay.subprocess_cross_os, "run", run)
+
+        assert copilot_relay._github_proxy() is None
+
+    def test_a_failed_system_proxy_lookup_is_asked_again_after_a_while(self, proxies, monkeypatch):
+        proxies["proxies"] = {}
+        monkeypatch.setattr(sys, "platform", "win32")
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        replies = [
+            subprocess.TimeoutExpired(["powershell"], 10),
+            subprocess.CompletedProcess(
+                ["powershell"], 0, stdout='{"Proxy":"http://zscaler.corp:9400/","Bypassed":false}'
+            ),
+        ]
+
+        def run(args, **kwargs):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(copilot_relay.subprocess_cross_os, "run", run)
+
+        assert copilot_relay._github_proxy() is None
+        clock[0] += copilot_relay._WINDOWS_PROXY_RETRY_S - 1
+        assert copilot_relay._github_proxy() is None
+        clock[0] += 2
+        assert copilot_relay._github_proxy() == "http://zscaler.corp:9400"
+        assert replies == []
+
+    def test_a_definite_system_proxy_answer_is_not_asked_again(self, proxies, monkeypatch):
+        proxies["proxies"] = {}
+        monkeypatch.setattr(sys, "platform", "win32")
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        calls: list = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout='{"Proxy":"","Bypassed":false}')
+
+        monkeypatch.setattr(copilot_relay.subprocess_cross_os, "run", run)
+
+        for _ in range(2):
+            assert copilot_relay._github_proxy() is None
+            clock[0] += 10 * copilot_relay._WINDOWS_PROXY_RETRY_S
+        assert len(calls) == 1
+
+    def test_the_lookup_client_takes_the_proxy_and_keeps_the_ca_settings(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(copilot_relay, "_github_proxy", lambda: "http://proxy.corp:8080")
+        transports: list[dict] = []
+        real_transport = httpx.HTTPTransport
+
+        def transport(**kwargs):
+            transports.append(kwargs)
+            return real_transport(**kwargs)
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"endpoints": {"api": f"https://{COPILOT_HOST}"}})
+
+        real_client = httpx.Client
+
+        def client(**kwargs):
+            return real_client(
+                transport=httpx.MockTransport(handle),
+                timeout=kwargs["timeout"],
+                follow_redirects=False,
+            )
+
+        monkeypatch.setattr(copilot_relay.httpx, "HTTPTransport", transport)
+        monkeypatch.setattr(copilot_relay.httpx, "Client", client)
+        resolver = copilot_relay.CopilotHostResolver(cache_file=tmp_path / "missing.json")
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
+        assert transports == [{"proxy": "http://proxy.corp:8080"}]
+
+
+class TestGitHubUnreachable:
+    def _resolver(self, tmp_path, handler):
+        return copilot_relay.CopilotHostResolver(
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            cache_file=tmp_path / "missing.json",
+        )
+
+    def test_a_network_failure_with_no_cache_is_unreachable(self, tmp_path):
+        def handle(request):
+            raise httpx.ConnectError("refused")
+
+        resolver = self._resolver(tmp_path, handle)
+
+        with pytest.raises(copilot_relay.GitHubUnreachableError):
+            resolver(f"Bearer {GITHUB_TOKEN}")
+
+    def test_a_proxy_refusal_is_unreachable(self, tmp_path):
+        resolver = self._resolver(tmp_path, lambda request: httpx.Response(407))
+
+        with pytest.raises(copilot_relay.GitHubUnreachableError):
+            resolver(f"Bearer {GITHUB_TOKEN}")
+
+    def test_a_proxy_refusal_says_the_proxy_needs_credentials(self, tmp_path):
+        resolver = self._resolver(tmp_path, lambda request: httpx.Response(407))
+
+        with pytest.raises(copilot_relay.GitHubUnreachableError) as caught:
+            resolver(f"Bearer {GITHUB_TOKEN}")
+
+        assert caught.value.proxy_auth is True
+
+    def test_a_connect_refused_with_407_says_the_proxy_needs_credentials(self, tmp_path):
+        def handle(request):
+            raise httpx.ProxyError("407 Proxy Authentication Required")
+
+        resolver = self._resolver(tmp_path, handle)
+
+        with pytest.raises(copilot_relay.GitHubUnreachableError) as caught:
+            resolver(f"Bearer {GITHUB_TOKEN}")
+
+        assert caught.value.proxy_auth is True
+
+    def test_a_tls_failure_is_not_reported_as_unreachable(self, tmp_path):
+        def handle(request):
+            try:
+                raise ssl.SSLError("CERTIFICATE_VERIFY_FAILED")
+            except ssl.SSLError as exc:
+                raise httpx.ConnectError("certificate verify failed") from exc
+
+        resolver = self._resolver(tmp_path, handle)
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") is None
+
+    def test_a_github_answer_without_a_host_is_not_unreachable(self, tmp_path):
+        resolver = self._resolver(tmp_path, lambda request: httpx.Response(401))
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") is None
+
+    def test_a_cache_entry_answers_an_unreachable_github(self, tmp_path):
+        cache = tmp_path / "copilot-user-cache.json"
+        cache.write_text(
+            json.dumps({"a": {"endpoints": {"api": f"https://{COPILOT_HOST}"}, "retrievedAt": 1}})
+        )
+
+        def handle(request):
+            raise httpx.ConnectError("refused")
+
+        resolver = copilot_relay.CopilotHostResolver(
+            client=httpx.Client(transport=httpx.MockTransport(handle)), cache_file=cache
+        )
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
+
+    def test_a_recent_unreachable_miss_is_still_unreachable_without_asking_again(
+        self, tmp_path, monkeypatch
+    ):
+        calls: list = []
+
+        def handle(request):
+            calls.append(request)
+            raise httpx.ConnectError("refused")
+
+        resolver = self._resolver(tmp_path, handle)
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+
+        for _ in range(2):
+            with pytest.raises(copilot_relay.GitHubUnreachableError):
+                resolver(f"Bearer {GITHUB_TOKEN}")
+        assert len(calls) == 1
+
+    def test_an_unreachable_miss_is_asked_again_after_its_short_ttl(self, tmp_path, monkeypatch):
+        calls: list = []
+
+        def handle(request):
+            calls.append(request)
+            raise httpx.ConnectError("refused")
+
+        resolver = self._resolver(tmp_path, handle)
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        for _ in range(2):
+            with pytest.raises(copilot_relay.GitHubUnreachableError):
+                resolver(f"Bearer {GITHUB_TOKEN}")
+            clock[0] += copilot_relay._GITHUB_UNREACHABLE_MISS_TTL_S + 1
+
+        assert len(calls) == 2
+
+    def test_an_unreachable_miss_the_cache_answers_keeps_the_long_ttl(self, tmp_path, monkeypatch):
+        cache = tmp_path / "copilot-user-cache.json"
+        cache.write_text(
+            json.dumps({"a": {"endpoints": {"api": f"https://{COPILOT_HOST}"}, "retrievedAt": 1}})
+        )
+        calls: list = []
+
+        def handle(request):
+            calls.append(request)
+            raise httpx.ConnectError("refused")
+
+        resolver = copilot_relay.CopilotHostResolver(
+            client=httpx.Client(transport=httpx.MockTransport(handle)), cache_file=cache
+        )
+        clock = [1000.0]
+        monkeypatch.setattr(
+            copilot_relay, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
+        clock[0] += copilot_relay._GITHUB_UNREACHABLE_MISS_TTL_S + 1
+
+        assert resolver(f"Bearer {GITHUB_TOKEN}") == COPILOT_HOST
+        assert len(calls) == 1
+
+    def test_the_relay_answers_with_the_proxy_advice(self, gateway, github):
+        def unreachable(authorization):
+            raise copilot_relay.GitHubUnreachableError()
+
+        with _relay(gateway, github, copilot_host=unreachable) as (http, _port, _direct):
+            resp = http.post(f"/{SECRET}/chat/completions", headers=_auth(), content=b"{}")
+
+        assert resp.status_code == 400
+        message = resp.json()["error"]["message"]
+        assert "couldn't reach GitHub" in message
+        assert "HTTPS_PROXY" in message and "NO_PROXY" in message
+        assert "Sign in" not in message
+        assert gateway.requests == [] and github.requests == []
+
+    def test_the_relay_keeps_the_sign_in_advice_for_a_missing_host(self, gateway, github):
+        with _relay(gateway, github, copilot_host=lambda authorization: None) as (
+            http,
+            _port,
+            _direct,
+        ):
+            resp = http.post(f"/{SECRET}/chat/completions", headers=_auth(), content=b"{}")
+
+        assert resp.status_code == 400
+        assert "Sign in to GitHub Copilot again" in resp.json()["error"]["message"]

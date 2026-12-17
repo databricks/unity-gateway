@@ -1,0 +1,1084 @@
+# The recovery lane for the flaky-test quarantine: every 30 minutes on main it fetches the
+# active quarantine list and runs ONLY those tests, unsoftened, so the automation reads real
+# PASS/FAIL outcomes to decide when to un-quarantine (docs/flaky-test-quarantine.md).
+# Pytest suites run exactly the quarantined node ids through the inverted plugin mode
+# (UG_QUARANTINE_ONLY, tests/quarantine.py); the Cowork desktop lanes run the legs with a
+# quarantined check (scripts/flaky_plan.py) with no continue-on-error, so a failure is a
+# real step failure. An empty list skips every lane cheaply and stays green; a failed list
+# fetch fails the run (`--required`), because an empty run must never look like a pass.
+name: Scheduled Flaky Test Runs
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cowork legs can outlast the 30-minute cadence; queue the next run instead of cancelling
+# one mid-leg (a cancelled run counts as no evidence, and a mid-leg cancel can strand a
+# Desktop PAT).
+concurrency:
+  group: scheduled-flaky-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: 1
+  UG_VERSION: checkout
+  ENTRY_POINT: ug
+  CLAUDE_VERSION: '2.1.290'
+  CODEX_VERSION: '0.156.0'
+  OPENCODE_VERSION: '1.18.31'
+  COPILOT_VERSION: '1.0.91'
+  ANTIGRAVITY_BUILD: 1.5.4-5037094733742080
+  VSCODE_VERSION: '1.148.0'
+  PACKAGE_INDEX: https://pypi.org/simple
+  NPM_REGISTRY: https://registry.npmjs.org
+
+jobs:
+  # Same fetch as ci.yml's `quarantine-list` job, but `--required`: a failed fetch must
+  # fail the run loudly instead of quietly running nothing.
+  quarantine-list:
+    name: Quarantine list
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - name: Fetch the quarantine list
+        shell: bash
+        env:
+          LAKEBASE_WORKSPACE_HOST: eng-ml-inference-team-us-east-1.cloud.databricks.com
+          LAKEBASE_ENDPOINT: projects/ug-ci/branches/production/endpoints/primary
+          LAKEBASE_PG_HOST: ep-jolly-lab-d2fu17n9-pooler.database.us-east-1.cloud.databricks.com
+          LAKEBASE_PG_DATABASE: databricks_postgres
+          QUARANTINE_TABLE: quarantined_tests
+          QUARANTINE_REPO: ${{ github.repository }}
+          QUARANTINE_BRANCH: main
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          mkdir -p "$RUNNER_TEMP/quarantine"
+          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json" --required
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine/quarantine.json
+
+  # Turns the list into per-lane inputs: pytest node id files and the Cowork leg matrices.
+  # Every downstream job keys on its counts, so an empty list skips all lanes and the run
+  # stays green without touching a test runner.
+  flaky-plan:
+    name: Plan flaky runs
+    needs: quarantine-list
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      unit_matrix: ${{ steps.plan.outputs.unit_matrix }}
+      unit_count: ${{ steps.plan.outputs.unit_count }}
+      e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
+      e2e_count: ${{ steps.plan.outputs.e2e_count }}
+      claude_mod_count: ${{ steps.plan.outputs.claude_mod_count }}
+      cowork_windows_matrix: ${{ steps.plan.outputs.cowork_windows_matrix }}
+      cowork_windows_count: ${{ steps.plan.outputs.cowork_windows_count }}
+      cowork_macos_matrix: ${{ steps.plan.outputs.cowork_macos_matrix }}
+      cowork_macos_count: ${{ steps.plan.outputs.cowork_macos_count }}
+      cowork_staging_matrix: ${{ steps.plan.outputs.cowork_staging_matrix }}
+      cowork_staging_count: ${{ steps.plan.outputs.cowork_staging_count }}
+      integration_matrix: ${{ steps.plan.outputs.integration_matrix }}
+      integration_count: ${{ steps.plan.outputs.integration_count }}
+      managed_matrix: ${{ steps.plan.outputs.managed_matrix }}
+      managed_count: ${{ steps.plan.outputs.managed_count }}
+      managed_opencode_count: ${{ steps.plan.outputs.managed_opencode_count }}
+      codex_desktop_matrix: ${{ steps.plan.outputs.codex_desktop_matrix }}
+      codex_desktop_count: ${{ steps.plan.outputs.codex_desktop_count }}
+      headless_count: ${{ steps.plan.outputs.headless_count }}
+      installation_count: ${{ steps.plan.outputs.installation_count }}
+      installation_windows_count: ${{ steps.plan.outputs.installation_windows_count }}
+      cuj_matrix: ${{ steps.plan.outputs.cuj_matrix }}
+      cuj_count: ${{ steps.plan.outputs.cuj_count }}
+      unrouted_count: ${{ steps.plan.outputs.unrouted_count }}
+      unrouted: ${{ steps.plan.outputs.unrouted }}
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UV_PYTHON: '3.12'
+      VENV_BIN: .venv/bin
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: python-cache
+        with:
+          path: |
+            .venv
+            ${{ runner.temp }}/uv-python-dir
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+      - uses: ./.github/actions/setup-test-tools
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        with:
+          uv: 'true'
+      - name: Install dependencies
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          uv lock
+          uv sync
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      # The planner routes tests/integration and tests/e2e_cuj ids by collecting every
+      # node's markers with pytest (scripts/marker_dump.py), under the same ini and
+      # confcutdir the lanes collect with, so it needs the same venv as the unit lanes.
+      - name: Plan the lanes from the quarantine list
+        id: plan
+        shell: bash
+        run: '"$VENV_BIN/python" scripts/flaky_plan.py "$RUNNER_TEMP/quarantine/quarantine.json" --plan-dir "$RUNNER_TEMP/flaky-plan"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan/
+
+  # The unit lanes of ci.yml run every shard on both OSes; a quarantined unit test runs
+  # here on the same two, straight from the checkout venv.
+  flaky-unit:
+    name: Flaky unit tests · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.unit_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.flaky-plan.outputs.unit_matrix) }}
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UV_PYTHON: '3.12'
+      VENV_BIN: ${{ matrix.os == 'windows-latest' && '.venv/Scripts' || '.venv/bin' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        id: python-cache
+        with:
+          path: |
+            .venv
+            ${{ runner.temp }}/uv-python-dir
+          key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+      - uses: ./.github/actions/setup-test-tools
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        with:
+          uv: 'true'
+      - name: Install dependencies
+        if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          uv lock
+          uv sync
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined unit tests
+        shell: bash
+        run: |
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/unit-ids.txt"
+          test ${#ids[@]} -gt 0
+          # Inverted quarantine mode (tests/quarantine.py): run exactly the quarantined
+          # cases for real, deselecting everything else. The native-mod diagnostics
+          # timeout test only runs where the feature is enabled, so enable it here too.
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          export UCODE_NATIVE_MOD_DIAGNOSTICS="$RUNNER_TEMP/native-mod-diagnostics"
+          "$VENV_BIN/python" -m pytest "${ids[@]}" --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-unit-${{ runner.os }}
+          path: ${{ runner.temp }}/junit.xml
+
+  # The e2e launch lanes of ci.yml run every agent group on Linux and Windows; a
+  # quarantined launch test runs here on the same two OSes with the same agent install,
+  # driven by the group its class belongs to (scripts/flaky_plan.py).
+  flaky-e2e:
+    name: Flaky agent launch tests · ${{ matrix.group }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.e2e_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.e2e_matrix) }}
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_HOST: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      AGENT_PACKAGE: ${{ matrix.package }}
+      AGENT_BINARY: ${{ matrix.agent }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          uv: 'true'
+          databricks-cli-version: 1.17.0
+      - name: Install the lane's agent CLI
+        id: agent-cli
+        # The Gemini lane installs its pinned release below, once ucode can resolve it.
+        if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
+        run: |
+          npm install -g "$AGENT_PACKAGE"
+          if [ "$RUNNER_OS" = Windows ] && [ "$AGENT_BINARY" = codex ]; then
+            # npm can succeed without Codex's optional native binary; require the matching payload.
+            native_package=$(node -e '
+              const path = require("node:path");
+              const metadata = require(path.join(process.argv[1], "@openai/codex/package.json"));
+              const name = "@openai/codex-win32-" + process.arch;
+              const spec = metadata.optionalDependencies[name];
+              if (!spec) throw new Error("Missing Codex native dependency: " + name);
+              console.log(name + "@" + spec);
+            ' "$(npm root -g)")
+            npm install -g "$native_package"
+          fi
+          version=$("$AGENT_BINARY" --version)
+          printf '%s\n' "$version"
+          if [ "$AGENT_BINARY" = opencode ]; then
+            printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          elif [ "$AGENT_BINARY" = pi ]; then
+            printf 'pi-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Prepare OpenCode plugin dependencies
+        if: ${{ matrix.group == 'opencode' }}
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.github/actions/opencode-dependencies
+        with:
+          version: ${{ steps.agent-cli.outputs.opencode-version }}
+      - name: Install ug and test dependencies
+        run: |
+          uv lock
+          uv tool install .
+          uv sync
+      # Gemini CLI >= MAX_GEMINI_VERSION makes every launch skip, so pin below it.
+      - name: Pin the Gemini CLI to the newest supported release
+        if: ${{ matrix.group == 'gemini' }}
+        run: |
+          ceiling="$(uv run --no-sync python -c 'from ucode.agents.gemini import MAX_GEMINI_VERSION_TEXT; print(MAX_GEMINI_VERSION_TEXT)' | tr -d '\r')"
+          target="$(uv run --no-sync python -c 'from ucode.agents.gemini import latest_working_version; print(latest_working_version() or "")' | tr -d '\r')"
+          if [ -z "$target" ]; then
+            echo "::error::Could not resolve a @google/gemini-cli release below the supported ceiling (<$ceiling). Refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          npm install -g "@google/gemini-cli@$target"
+          installed="$(gemini --version | tr -d '\r')"
+          if [ "$installed" != "$target" ]; then
+            echo "::error::Installed Gemini CLI '$installed' does not match pinned $target (<$ceiling); refusing to run a lane that would skip every launch."
+            exit 1
+          fi
+          echo "Gemini CLI $target is below the supported ceiling (<$ceiling); per-model launch tests will run."
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      # Redirect stdin so any interactive `databricks auth login --no-browser` fallback EOFs
+      # instead of hanging the runner. With DATABRICKS_BEARER set, the auth code path
+      # doesn't shell out at all — this is a safety net for any code path we may have missed.
+      - name: Run the quarantined launch tests
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
+          # Passed through env, never interpolated into the script below.
+          LANE_GROUP: ${{ matrix.group }}
+        run: |
+          if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
+            export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
+          fi
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/e2e-$LANE_GROUP-ids.txt"
+          test ${#ids[@]} -gt 0
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          uv run --no-sync python -m pytest "${ids[@]}" -v -rfER \
+            --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml" \
+            < /dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-e2e-${{ matrix.group }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/junit.xml
+      - name: Upload Pi launch diagnostics
+        if: ${{ always() && matrix.group == 'pi' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-pi-launch-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/pi-launch-diagnostics.jsonl
+          if-no-files-found: warn
+          retention-days: 3
+
+  # The Claude mod lanes of ci.yml run the native suite on both legs; a quarantined
+  # native test runs here the same way (test_cowork_display.py only runs managed).
+  flaky-claude-mod:
+    name: Flaky Claude mod tests · ${{ matrix.claude-version }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.claude_mod_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - claude-version: '2.1.290'
+            os: ubuntu-latest
+            managed-policy: false
+            run-diagnostics: true
+          # The managed-policy test needs unprivileged user namespaces.
+          - claude-version: '2.1.325'
+            os: ubuntu-22.04
+            managed-policy: true
+            run-diagnostics: false
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+      UCODE_TEST_CLAUDE_VERSION: ${{ matrix.claude-version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22
+          uv: 'true'
+      - name: Install Claude and prepare native tests
+        env:
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
+        run: |
+          npm install -g "@anthropic-ai/claude-code@$UCODE_TEST_CLAUDE_VERSION" &
+          npm_pid=$!
+          uv lock &
+          uv_pid=$!
+          if [ "$MANAGED_POLICY" = true ]; then
+            sudo apt-get update -o Acquire::Languages=none
+            sudo apt-get install -y bubblewrap
+            sudo install -d -m 755 /etc/claude-code
+            bwrap --die-with-parent --unshare-user --unshare-pid --bind / / --dev /dev --ro-bind /etc/claude-code /etc/claude-code -- python3 -c 'import secrets; secrets.token_bytes(1)'
+          fi
+          wait "$npm_pid"
+          wait "$uv_pid"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined native Claude tests
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
+        run: |
+          export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
+          # Managed-only ids (test_cowork_display.py) leave the unmanaged leg empty; the
+          # managed list is a superset, so it is never empty when this job runs.
+          if [ ${#ids[@]} -eq 0 ] && [ "${{ matrix.managed-policy }}" != true ]; then
+            echo "::notice::No quarantined native test runs on the unmanaged leg"
+            exit 0
+          fi
+          test ${#ids[@]} -gt 0
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          uv run pytest "${ids[@]}" -q --reruns 0 --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flaky-claude-mod-${{ matrix.claude-version }}
+          path: ${{ runner.temp }}/junit.xml
+
+  # The integration lanes of .github/workflows/integration.yml that run through the
+  # shared live-steps action, one matrix leg per (lane, OS) whose marker selects a
+  # quarantined id (scripts/flaky_plan.py). Each leg runs exactly those ids in the
+  # lane's own environment: same runner, versions, marker (shown for the log; the ids
+  # file overrides the selection) and secrets.
+  flaky-integration:
+    name: Flaky integration · ${{ matrix.lane }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.integration_count != '0' }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.integration_matrix) }}
+    env:
+      DEPENDENCY: ''
+      AGENT: ${{ matrix.agent }}
+      TEST_MARKER: ${{ matrix.marker }}
+      ARTIFACT_NAME: ${{ matrix.artifact }}
+      CODEX_VERSION: ${{ matrix.codex_version || '0.156.0' }}
+      UG_MODEL_LEDGER: ${{ matrix.model_ledger }}
+      # The staging MPS lanes authenticate as a service principal against the staging
+      # workspace; every other lane uses the CI workspace bearer.
+      UCODE_TEST_WORKSPACE: ${{ matrix.workspace == 'staging' && 'https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com' || secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ matrix.workspace != 'staging' && secrets.DATABRICKS_BEARER || '' }}
+      DATABRICKS_CLIENT_ID: ${{ matrix.workspace == 'staging' && '39206fba-a07b-4954-b8f9-4a1c9c069bba' || '' }}
+      DATABRICKS_CLIENT_SECRET: ${{ matrix.workspace == 'staging' && secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET || '' }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.oauth && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+      CODEX_ACCESS_TOKEN: ${{ matrix.lane == 'codex-relay' && secrets.CODEX_OAUTH_TOKEN || '' }}
+      PACKAGE_INDEX: ${{ matrix.proxy && 'https://pypi-proxy.cloud.databricks.com/simple' || 'https://pypi.org/simple' }}
+      NPM_REGISTRY: ${{ matrix.proxy && 'https://npm-proxy.cloud.databricks.com' || 'https://registry.npmjs.org' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        with:
+          ids_file: ${{ runner.temp }}/flaky-plan/${{ matrix.ids_file }}
+
+  # The managed lanes install both agent CLIs against the managed e2e workspace, so they
+  # keep their own step list (as in integration.yml) instead of the live-steps action.
+  flaky-managed:
+    name: Flaky managed · ${{ matrix.lane }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.managed_count != '0' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.managed_matrix) }}
+    env:
+      DEPENDENCY: ''
+      AGENT: ${{ matrix.agent }}
+      LANE: ${{ matrix.lane }}
+      CODEX_VERSION: ${{ matrix.codex_version || '0.156.0' }}
+      ARTIFACT_NAME: flaky-managed-${{ matrix.lane }}
+      UG_MODEL_LEDGER: ${{ matrix.smart && 'smart' || format('basic-{0}', matrix.agent) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      # The smart lane drives old and new Codex side by side.
+      - name: Cache Codex 0.156.0
+        if: ${{ matrix.smart }}
+        id: old-codex-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/codex-0.156.0
+          key: codex-old-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-0.156.0
+      - name: Install Codex 0.156.0
+        if: ${{ matrix.smart && steps.old-codex-cache.outputs.cache-hit != 'true' }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex-0.156.0" --save-exact --no-audit --no-fund \
+            --registry "$NPM_REGISTRY" '@openai/codex@0.156.0'
+      - name: Verify isolated Codex 0.156.0
+        if: ${{ matrix.smart }}
+        run: |
+          old_bin="$RUNNER_TEMP/codex-0.156.0/node_modules/.bin"
+          "$old_bin/codex" --version | grep -Eq '(^|[^0-9.])0\.156\.0([^0-9.]|$)'
+          echo "UG_INTEGRATION_OLD_CODEX_BIN_DIR=$old_bin" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined managed cases against the managed e2e workspace
+        shell: bash
+        env:
+          # The managed workspace authenticates as a service principal; the runner mints a
+          # short-lived token from these standard Databricks client-credential variables.
+          UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+          UCODE_TEST_SECOND_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_SECOND_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          # A managed config enables both agents and `ug configure` applies it to every
+          # enabled agent, so both CLIs must be installed even for one agent's cases.
+          args=(--claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" \
+                --tests-file "$RUNNER_TEMP/flaky-plan/$LANE-ids.txt")
+          uv run --no-project --python 3.12 python scripts/run_integration.py \
+            --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
+            --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
+            "${args[@]}"
+      - name: Build and validate observed model ledger
+        if: ${{ !cancelled() }}
+        run: |
+          uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
+            "$RUNNER_TEMP/ug-integration" --lane "$UG_MODEL_LEDGER"
+      - name: Upload managed test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+            ${{ runner.temp }}/ug-integration/wheels/
+
+  flaky-managed-opencode:
+    name: Flaky managed OpenCode
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.managed_opencode_count != '0' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    env:
+      UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+      DEPENDENCY: ''
+      ARTIFACT_NAME: flaky-managed-opencode
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      - name: Prepare OpenCode plugin dependencies
+        id: opencode-dependencies
+        continue-on-error: true
+        uses: ./.ug-ci-trusted/.github/actions/opencode-dependencies
+        with:
+          version: ${{ env.OPENCODE_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined self-managed OpenCode journey against the managed workspace
+        shell: bash
+        env:
+          UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+        run: |
+          # Bare `ug configure` applies the admin's Claude/Codex agents, and the journey launches
+          # OpenCode, so all three CLIs must be installed.
+          args=(--claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" \
+                --opencode-version "$OPENCODE_VERSION" --npm-registry "$NPM_REGISTRY" \
+                --tests-file "$RUNNER_TEMP/flaky-plan/managed-opencode-ids.txt")
+          uv run --no-project --python 3.12 python scripts/run_integration.py \
+            --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
+            --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
+            "${args[@]}"
+      - name: Upload managed OpenCode evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-managed-opencode
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+            ${{ runner.temp }}/ug-integration/wheels/
+      - name: Save public OpenCode npm downloads
+        if: ${{ github.ref == 'refs/heads/main' && !cancelled() && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/opencode-npm-cache/_cacache
+          key: ${{ steps.opencode-dependencies.outputs.key }}
+
+  # The desktop-app lanes drive the installed ChatGPT app with --desktop-app; each leg
+  # mirrors its integration.yml lane (pinned app build, UIA probe on Windows) and runs
+  # only the quarantined ids the planner routed to it.
+  flaky-codex-desktop:
+    name: Flaky Codex desktop · ${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.codex_desktop_count != '0' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.codex_desktop_matrix) }}
+    env:
+      DEPENDENCY: ''
+      LANE: ${{ matrix.lane }}
+      IDS_FILE: ${{ matrix.ids_file }}
+      CHATGPT_APP_VERSION: ${{ matrix.os == 'windows-latest' && '26.1103.7773.0' || '26.1103.31037' }}
+      CHATGPT_APP_SHA256: ${{ matrix.os == 'windows-latest' && 'c043c8032b7a1e6ab383252a910176405265ac3edbc909218d875fb284dea672' || '7bad147d40446192757dbfdd71e26529146823ade2bcc52b3d6e6525de816613' }}
+      UG_MODEL_LEDGER: desktop
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      # The pinned build is a few hundred megabytes; cache it so only the hash check runs.
+      - name: Cache the pinned ChatGPT app
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/${{ matrix.os == 'windows-latest' && 'ChatGPT.msix' || 'ChatGPT.zip' }}
+          key: chatgpt-app-${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}-${{ env.CHATGPT_APP_VERSION }}-${{ env.CHATGPT_APP_SHA256 }}
+      - name: Install the pinned ChatGPT desktop app
+        if: ${{ matrix.os != 'windows-latest' }}
+        run: |
+          zip="$RUNNER_TEMP/ChatGPT.zip"
+          if [ ! -f "$zip" ]; then
+            curl -fsSL --retry 3 -o "$zip" "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-${CHATGPT_APP_VERSION}.zip"
+          fi
+          echo "$CHATGPT_APP_SHA256  $zip" | shasum -a 256 -c
+          ditto -x -k "$zip" /Applications
+      - name: Install the pinned ChatGPT desktop app
+        if: ${{ matrix.os == 'windows-latest' }}
+        shell: pwsh
+        run: |
+          $msix = Join-Path $env:RUNNER_TEMP 'ChatGPT.msix'
+          if (-not (Test-Path -LiteralPath $msix)) {
+            curl.exe -fsSL --retry 3 -o $msix "https://persistent.oaistatic.com/codex-app-prod/releases/$env:CHATGPT_APP_VERSION/ChatGPT-x64.msix"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ((Get-FileHash -LiteralPath $msix -Algorithm SHA256).Hash -ne $env:CHATGPT_APP_SHA256) {
+            throw 'The ChatGPT MSIX does not match the pinned SHA256'
+          }
+          Add-AppxPackage -Path $msix
+      - name: Compile UIA diagnostic observer
+        if: ${{ matrix.os == 'windows-latest' }}
+        shell: powershell
+        run: |
+          $observer = Join-Path $env:RUNNER_TEMP 'windows-uia-probe.dll'
+          try {
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $references = @([Windows.Automation.AutomationElement].Assembly.Location, [Windows.Automation.AutomationProperty].Assembly.Location)
+            Add-Type -Path tests/integration/utils/windows_uia_probe.cs -ReferencedAssemblies $references -OutputAssembly $observer
+          } catch {
+            Write-Output "UIA diagnostic observer unavailable: $($_.Exception.GetType().Name)"
+          }
+          if (Test-Path -LiteralPath $observer) {
+            "UG_UIA_PROBE_ASSEMBLY=$observer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Complete the quarantined Codex turns in the desktop app
+        shell: bash
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.E2E_ADMIN_WORKSPACE }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
+        run: |
+          args=(--codex-version "$CODEX_VERSION" --tests-file "$RUNNER_TEMP/flaky-plan/$IDS_FILE")
+          uv run --no-project --python 3.12 python scripts/run_integration.py \
+            --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
+            --default-index "$PACKAGE_INDEX" --output "$RUNNER_TEMP/ug-integration" \
+            --desktop-app "${args[@]}"
+      - name: Build and validate observed desktop model ledger
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
+            "$RUNNER_TEMP/ug-integration" --lane desktop
+      - name: Upload desktop evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-codex-desktop-${{ matrix.os == 'windows-latest' && 'windows' || 'macos' }}
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+
+  flaky-headless-windows:
+    name: Flaky Windows headless journey · Claude
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.headless_count != '0' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      DEPENDENCY: ''
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      - name: Expose the Databricks CLI to native PowerShell
+        shell: pwsh
+        run: |
+          $databricks = Join-Path $env:RUNNER_TEMP ".bin/databricks.exe"
+          if (-not (Test-Path -LiteralPath $databricks -PathType Leaf)) {
+            throw "setup-cli did not install the expected executable: $databricks"
+          }
+          Split-Path -Parent $databricks |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $databricks version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Complete the quarantined real headless gateway task
+        shell: pwsh
+        env:
+          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "ug-integration"
+          $runnerArgs = @(
+            "--python", "3.12",
+            "--ug-version", $env:UG_VERSION,
+            "--entry-point", $env:ENTRY_POINT,
+            "--claude-version", $env:CLAUDE_VERSION,
+            "--default-index", $env:PACKAGE_INDEX,
+            "--headless-only",
+            "--tests-file", (Join-Path $env:RUNNER_TEMP "flaky-plan/headless-windows-ids.txt"),
+            "--output", $output
+          )
+          if ($env:DEPENDENCY) { $runnerArgs += @("--dependency", $env:DEPENDENCY) }
+          uv run --no-project --python 3.12 python scripts/run_integration.py @runnerArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload headless evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-headless-windows
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+            ${{ runner.temp }}/ug-integration/wheels/
+
+  # The installation lanes test a fresh installed package without credentials.
+  flaky-installation:
+    name: Flaky installation tests
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.installation_count != '0' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      UV_INDEX_URL: https://pypi.org/simple
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Test the quarantined cases on a fresh installed package
+        run: |
+          uv run --no-project --python 3.12 python scripts/run_integration.py \
+            --python 3.12 --ug-version "$UG_VERSION" --entry-point "$ENTRY_POINT" \
+            --claude-version "$CLAUDE_VERSION" --codex-version "$CODEX_VERSION" \
+            --default-index "$PACKAGE_INDEX" --installation-only \
+            --tests-file "$RUNNER_TEMP/flaky-plan/installation-ids.txt" \
+            --output "$RUNNER_TEMP/ug-integration"
+      - name: Upload installation evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-installation
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+            ${{ runner.temp }}/ug-integration/wheels/
+
+  flaky-installation-windows:
+    name: Flaky Windows installation tests
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.installation_windows_count != '0' }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Test the quarantined cases on a fresh installed package
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "ug-integration"
+          $runnerArgs = @(
+            "--python", "3.12",
+            "--ug-version", $env:UG_VERSION,
+            "--entry-point", $env:ENTRY_POINT,
+            "--claude-version", $env:CLAUDE_VERSION,
+            "--codex-version", $env:CODEX_VERSION,
+            "--default-index", $env:PACKAGE_INDEX,
+            "--installation-only",
+            "--tests-file", (Join-Path $env:RUNNER_TEMP "flaky-plan/installation-windows-ids.txt"),
+            "--output", $output
+          )
+          uv run --no-project --python 3.12 python scripts/run_integration.py @runnerArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows installation evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: flaky-installation-windows
+          include-hidden-files: true
+          path: |
+            ${{ runner.temp }}/ug-integration/*.json
+            ${{ runner.temp }}/ug-integration/*.txt
+            ${{ runner.temp }}/ug-integration/*.xml
+            ${{ runner.temp }}/ug-integration/*.log
+            ${{ runner.temp }}/ug-integration/artifacts/
+            ${{ runner.temp }}/ug-integration/wheels/
+
+  # One runner per CUJ file, as integration.yml's dedicated-cuj: the cases own separate
+  # workspaces but share machine-wide /etc agent settings.
+  flaky-cuj:
+    name: Flaky E2E CUJs · ${{ matrix.name }}
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.cuj_count != '0' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.flaky-plan.outputs.cuj_matrix) }}
+    env:
+      CODEX_VERSION: ${{ matrix.codex_version || '0.156.0' }}
+      UV_INDEX_URL: https://pypi.org/simple
+      # Every CUJ runner installs from PyPI at once; ride out slow responses instead of
+      # failing a shard.
+      UV_HTTP_TIMEOUT: "120"
+      UV_HTTP_RETRIES: "6"
+      CUJ_TEST: ${{ matrix.test }}
+      UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}
+      UG_CUJ_SP_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
+      UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
+      UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
+      UG_BUDGET_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
+      - name: Install ug and agent CLIs
+        run: |
+          uv lock
+          uv tool install .
+          npm install -g \
+            "@anthropic-ai/claude-code@$CLAUDE_VERSION" \
+            "@openai/codex@$CODEX_VERSION" \
+            "@github/copilot@$COPILOT_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: quarantine-list
+          path: ${{ runner.temp }}/quarantine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/flaky-plan
+      - name: Run the quarantined CUJ cases of ${{ matrix.test }}
+        run: |
+          mapfile -t ids < "$RUNNER_TEMP/flaky-plan/cuj-$CUJ_TEST-ids.txt"
+          test ${#ids[@]} -gt 0
+          # Inverted quarantine mode (tests/quarantine.py): the quarantined cases run
+          # for real and everything else is deselected.
+          export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
+          export UG_QUARANTINE_ONLY=1
+          uv run --with pexpect==4.9.0 --with pyte==0.8.2 \
+            pytest --confcutdir=tests/e2e_cuj "${ids[@]}" -v --reruns 0 \
+            --basetemp "$RUNNER_TEMP/cuj" --junitxml="$RUNNER_TEMP/cuj-junit.xml"
+      - name: Upload CUJ evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/cuj/*/artifacts/
+            ${{ runner.temp }}/cuj-junit.xml
+
+  # A quarantined id no lane runs fails the run here rather than in the plan step, so one
+  # stale row does not skip the recovery lanes of every other quarantined test.
+  flaky-unrouted:
+    name: Unrouted quarantined tests
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.unrouted_count != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail for quarantined tests no lane runs
+        shell: bash
+        env:
+          UNROUTED: ${{ needs.flaky-plan.outputs.unrouted }}
+        run: |
+          echo "::error::No lane runs these quarantined tests; fix or un-quarantine the rows: $UNROUTED"
+          exit 1
+
+  # The Cowork legs run in the shared cowork.yml workflow (the same jobs, steps and
+  # names as required CI) with strict: true: quarantined checks run unsoftened, and a
+  # leg runs only the quarantined checks plus the journeys they depend on.
+  flaky-cowork:
+    name: Flaky Cowork
+    needs: flaky-plan
+    if: ${{ needs.flaky-plan.outputs.cowork_windows_count != '0' || needs.flaky-plan.outputs.cowork_macos_count != '0' || needs.flaky-plan.outputs.cowork_staging_count != '0' }}
+    uses: ./.github/workflows/cowork.yml
+    with:
+      strict: true
+      windows_sources: ${{ needs.flaky-plan.outputs.cowork_windows_matrix }}
+      macos_sources: ${{ needs.flaky-plan.outputs.cowork_macos_matrix }}
+      staging_checks: ${{ needs.flaky-plan.outputs.cowork_staging_matrix }}
+    secrets: inherit  # zizmor: ignore[secrets-inherit] same-repo workflow; the Cowork legs need the workspace, OAuth and MPS credentials

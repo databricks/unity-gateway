@@ -1,3 +1,34 @@
+function Set-CoworkLaunchEvidence {
+    param([Collections.IDictionary]$Report, [Diagnostics.Process]$Process, [DateTime]$StartedAt)
+    $evidence = [ordered]@{
+        startedAt = $StartedAt.ToUniversalTime().ToString('o')
+        observedAt = [DateTime]::UtcNow.ToString('o')
+        runId = $env:GITHUB_RUN_ID
+        runAttempt = $env:GITHUB_RUN_ATTEMPT
+        job = $env:GITHUB_JOB
+        commit = $env:GITHUB_SHA
+        processReturned = $null -ne $Process
+    }
+    if ($Process) {
+        try { $evidence.processId = $Process.Id }
+        catch { $evidence.processIdError = $_.Exception.GetType().Name }
+        try {
+            $Process.Refresh()
+            $evidence.exited = $Process.HasExited
+        } catch { $evidence.exitStateError = $_.Exception.GetType().Name }
+        if ($evidence.exited) {
+            try {
+                $evidence.exitCode = $Process.ExitCode
+                $evidence.exitCodeAvailable = $true
+            } catch {
+                $evidence.exitCodeAvailable = $false
+                $evidence.exitCodeError = $_.Exception.GetType().Name
+            }
+        }
+    }
+    $Report.launch = $evidence
+}
+
 function Protect-DiagnosticText {
     param([string]$Text)
     $secrets = @($env:DATABRICKS_BEARER, $env:CLAUDE_CODE_OAUTH_TOKEN, $env:DATABRICKS_CLIENT_SECRET, $env:UG_COWORK_PAT) |
@@ -68,28 +99,38 @@ function Get-CoworkLogCheckpoint {
     finally { $stream.Dispose() }
 }
 
-function Test-CoworkVmReady {
+function Get-CoworkVmLogSince {
     param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
-    if (-not (Test-Path -LiteralPath $LogPath)) { return $false }
+    if (-not (Test-Path -LiteralPath $LogPath)) { return $null }
     try {
         $stream = [IO.File]::Open($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
     } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
-        return $false
+        return $null
     } catch [IO.IOException] {
         # EAGAIN and Windows sharing/lock violations mean another process temporarily owns the file.
-        if ($_.Exception.HResult -in @(11, -2147024864, -2147024863)) { return $false }
+        if ($_.Exception.HResult -in @(11, -2147024864, -2147024863)) { return $null }
         throw
     }
     try {
         if ($stream.Length -lt $Offset -or ($Offset -gt 0 -and (Get-CoworkLogPrefixHash $stream $Offset) -ne $PrefixHash)) { $Offset = 0 }
         [void]$stream.Seek($Offset, [IO.SeekOrigin]::Begin)
         $reader = [IO.StreamReader]::new($stream)
-        try {
-            $text = $reader.ReadToEnd()
-            return $text.Contains('[VM:start] Startup complete') -or $text.Contains('[startVM] VM already connected')
-        }
+        try { return $reader.ReadToEnd() }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+function Test-CoworkVmReady {
+    param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
+    $text = Get-CoworkVmLogSince -LogPath $LogPath -Offset $Offset -PrefixHash $PrefixHash
+    return $null -ne $text -and ($text.Contains('[VM:start] Startup complete') -or $text.Contains('[startVM] VM already connected'))
+}
+
+# Desktop's native startup recovery deletes part of the VM bundle and quits after this marker.
+function Test-CoworkVmStartupFailed {
+    param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
+    $text = Get-CoworkVmLogSince -LogPath $LogPath -Offset $Offset -PrefixHash $PrefixHash
+    return $null -ne $text -and $text.Contains('[VM:start] Startup failed')
 }
 
 function Wait-CoworkVmReady {
@@ -122,6 +163,68 @@ function Convert-CoworkUiControl {
         }
     }
     return $row
+}
+
+function Initialize-CoworkFolderActivation {
+    $script:CoworkCheckoutCommit = $null
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $checkoutCommit = & $git -C $PSScriptRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $checkoutCommit -notmatch '^[0-9a-f]{40}$') { throw 'Checkout revision unavailable' }
+            $script:CoworkCheckoutCommit = $checkoutCommit
+        } catch { Write-Warning "Folder activation checkout identity unavailable: $($_.Exception.GetType().FullName)" }
+    }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not ('CoworkForegroundWindow' -as [type])) {
+        try {
+            # Compile before UI interaction so first-capture latency cannot settle a race.
+            Add-Type -ErrorAction Stop @'
+using System;
+using System.Runtime.InteropServices;
+public static class CoworkForegroundWindow {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+}
+'@
+        } catch { Write-Warning "Folder activation initialization failed: $($_.Exception.GetType().FullName)" }
+    }
+}
+
+function Save-CoworkFolderActivation {
+    param([string]$OutputPath, [ValidateSet('button-before', 'button-after', 'choice-before', 'choice-after')][string]$Phase, $Control)
+    try {
+        $row = [ordered]@{
+            at = [DateTime]::UtcNow.ToString('o')
+            phase = $Phase
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            job = $env:GITHUB_JOB
+            commit = $script:CoworkCheckoutCommit
+            eventCommit = $env:GITHUB_SHA
+        }
+        try {
+            $foreground = [CoworkForegroundWindow]::GetForegroundWindow()
+            $foregroundProcess = [uint32]0
+            [void][CoworkForegroundWindow]::GetWindowThreadProcessId($foreground, [ref]$foregroundProcess)
+            $row.foregroundHandle = $foreground.ToInt64()
+            $row.foregroundProcess = $foregroundProcess
+        } catch { $row.foregroundReadError = $_.Exception.GetType().FullName }
+        try {
+            $current = $Control.Current
+            $row.controlProcess = $current.ProcessId
+            $row.controlType = $current.ControlType.ProgrammaticName
+            $row.enabled = $current.IsEnabled
+            $row.offscreen = $current.IsOffscreen
+            $row.focused = $current.HasKeyboardFocus
+            $row.patterns = @($Control.GetSupportedPatterns() | ForEach-Object ProgrammaticName)
+        } catch { $row.controlReadError = $_.Exception.GetType().FullName }
+        $row | ConvertTo-Json -Compress -Depth 3 | Add-Content -LiteralPath $OutputPath -Encoding utf8 -ErrorAction Stop
+    } catch {
+        # Capture must not replace the original native UI failure.
+        Write-Warning "Folder activation capture failed: $($_.Exception.GetType().FullName)"
+    }
 }
 
 function Set-CoworkFolderInput {
@@ -170,4 +273,16 @@ function Get-CoworkResponseError {
         }
     }
     return $null
+}
+
+function Save-CoworkPackageProbeEvidence {
+    param([string]$Line, [Collections.IDictionary]$Report, [string]$OutputPath)
+    if ($Line -notmatch 'Desktop package probe phase: (not-observed|query-packages|query-manifest|check-executable)(?:\s|$)') { return }
+    $Report.desktopPackageProbePhase = $Matches[1]
+    $Report.probeObservedAt = [DateTime]::UtcNow.ToString('o')
+    $Report.runId = $env:GITHUB_RUN_ID
+    $Report.runAttempt = $env:GITHUB_RUN_ATTEMPT
+    $Report.job = $env:GITHUB_JOB
+    $Report.commit = $env:GITHUB_SHA
+    $Report | ConvertTo-Json | Set-Content -LiteralPath $OutputPath
 }

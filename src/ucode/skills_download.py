@@ -15,6 +15,7 @@ from pathlib import Path
 import questionary
 
 from ucode import metrics
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import get_databricks_token, workspace_org_id
 from ucode.mcp import register_schemaless_skills_connection, setup_mcp_clients
 from ucode.skills_api import (
@@ -82,7 +83,83 @@ def skill_dir_roots(project_dir: str | None) -> list[Path]:
             raise ValueError(f"--path must be an absolute path, got `{project_dir}`.")
         if not base.is_dir():
             raise ValueError(f"--path directory does not exist: `{project_dir}`.")
-    return [base / name for name in SKILL_BASE_DIR_NAMES]
+    roots = [base / name for name in SKILL_BASE_DIR_NAMES]
+    if project_dir is None:
+        from ucode.agents import genie
+
+        try:
+            managed = genie.setup_managed()
+        except RuntimeError as exc:
+            from ucode.ui import print_warning
+
+            print_warning(f"Skipping Genie skills directory: {exc}")
+            managed = False
+        if managed:
+            roots.append(genie.config_path().parent / "skills")
+    return roots
+
+
+def sync_genie_downloaded_skills(state: dict) -> None:
+    """Copy tracked home downloads to Genie without replacing existing native skills."""
+    from ucode.agents import genie
+
+    if not genie.setup_managed():
+        return
+    target_root = genie.config_path().parent / "skills"
+    home = Path.home()
+    for record in list_downloaded():
+        name = record.get("bundle_name")
+        fqn = record.get("fqn")
+        workspace = record.get("workspace")
+        dirs = record.get("dirs")
+        if (
+            record.get("scope") not in {"managed", "user"}
+            or record.get("base") != str(home)
+            or workspace != state.get("workspace")
+            or not isinstance(workspace, str)
+            or not isinstance(name, str)
+            or not name
+            or name in {".", ".."}
+            or Path(name).name != name
+            or not isinstance(fqn, str)
+            or not isinstance(dirs, list)
+            or any(not isinstance(directory, str) for directory in dirs)
+        ):
+            continue
+        if state.get("workspace_id") and record.get("workspace_id") != state["workspace_id"]:
+            continue
+        target = target_root / name
+        if target.exists() or target.is_symlink():
+            continue
+        source = home / ".agents" / "skills" / name
+        if not source.is_dir() or source.is_symlink() or str(source) not in dirs:
+            continue
+        target_root.mkdir(parents=True, exist_ok=True)
+        try:
+            target.mkdir()
+        except FileExistsError:
+            continue
+        try:
+            shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+            record_downloads(
+                [
+                    SkillInstall(
+                        fqn=fqn,
+                        bundle_name=name,
+                        workspace=workspace,
+                        scope=record["scope"],
+                        base=str(home),
+                        dirs=(*dirs, str(target)),
+                        metastore_id=record.get("metastore_id"),
+                        workspace_id=record.get("workspace_id"),
+                        skill_id=record.get("skill_id"),
+                        uc_update_time=record.get("uc_update_time"),
+                    )
+                ]
+            )
+        except (OSError, RuntimeError):
+            shutil.rmtree(target, ignore_errors=True)
+            raise
 
 
 def _safe_relative_path(relative_path: str) -> Path | None:
@@ -442,7 +519,7 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
     roots = skill_dir_roots(None)
     base = str(Path.home())
     with spinner("Loading workspace skills..."):
-        token = get_databricks_token(workspace, state.get("profile")) if selector else ""
+        token = get_databricks_token(workspace, state_cli_profile(state)) if selector else ""
         refs, desired = _resolve_managed_skills(workspace, token, selector)
     refs = _reject_bundle_name_collisions(refs)
 
@@ -554,16 +631,32 @@ def _update_stale_skills(
     untouched, never interrupted mid-write.
     """
     home = os.path.normpath(str(Path.home()))
-    pairs_by_base: dict[str, list[tuple[dict, SkillRef]]] = {}
+    pairs_by_destination: dict[tuple[str, tuple[Path, ...]], list[tuple[dict, SkillRef]]] = {}
     for record, ref in pairs:
-        pairs_by_base.setdefault(os.path.normpath(record["base"]), []).append((record, ref))
+        dirs = record.get("dirs")
+        name = record.get("bundle_name")
+        if dirs is None:
+            roots = tuple(Path(record["base"]) / name for name in SKILL_BASE_DIR_NAMES)
+            pairs_by_destination.setdefault((os.path.normpath(record["base"]), roots), []).append(
+                (record, ref)
+            )
+            continue
+        if not isinstance(dirs, list) or not dirs or not isinstance(name, str):
+            continue
+        paths = [Path(directory) for directory in dirs if isinstance(directory, str)]
+        if len(paths) != len(dirs) or any(path.name != name for path in paths):
+            continue
+        roots = tuple(path.parent for path in paths)
+        pairs_by_destination.setdefault((os.path.normpath(record["base"]), roots), []).append(
+            (record, ref)
+        )
 
     updated = 0
-    for base, base_pairs in pairs_by_base.items():
+    for (base, tracked_roots), base_pairs in pairs_by_destination.items():
         if time.monotonic() >= deadline:
             break
         path = None if base == home else base
-        roots = skill_dir_roots(path)
+        roots = list(tracked_roots)
         refs = _reject_bundle_name_collisions(
             _reject_renames_onto_existing_skills(base_pairs, roots)
         )
@@ -607,7 +700,7 @@ def refresh_downloaded_skills_on_launch(state: dict) -> None:
                 continued_with_fallback=True,
             ):
                 print_note("Checking Unity Catalog for downloaded skill updates...")
-                token = get_databricks_token(workspace, state.get("profile"))
+                token = get_databricks_token(workspace, state_cli_profile(state))
                 deadline = time.monotonic() + SKILL_UPDATE_BUDGET_SECONDS
                 pairs = _refs_needing_refresh(workspace, token, present, deadline)
                 updated = _update_stale_skills(workspace, token, pairs, deadline)

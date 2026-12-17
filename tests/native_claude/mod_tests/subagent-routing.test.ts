@@ -1,4 +1,6 @@
-import { expect, test } from 'claude-code/testing';
+import { expect, mock, test } from 'claude-code/testing';
+import { ANIMALS, routeIo, savedRoutedDisplay } from '../hooks/subagent-routing.ts';
+import { streamRouteIo } from '../hooks/register.ts';
 
 const command = ['/bin/ug', 'claude-router-hook', 'route-subagent-mod'];
 const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
@@ -139,6 +141,51 @@ for (const [show, auto] of [['0', false], ['1', true], ['1', false]] as const) {
   });
 }
 
+for (const show of ['1', '0'] as const) {
+  test(`the hint row names a routed helper, and its model only when the display flag is 1 (${show})`, {
+    options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: show, ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' },
+  }, async ($, on) => {
+    const tails: string[] = [];
+    on('session.id', () => ({ value: 'session-1' }));
+    on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI' ? show
+      : e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+    on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.glm-5-3-flash', rationale: 'r',
+    }) } }));
+    on('tool.call', () => ({ result: 'ok' }));
+    // The launch receipt names a different model than the selection: the row reports
+    // what actually runs, not the selection the router made.
+    on('agent.spawn', () => ({ agentId: 'child-1', model: 'claude-sonnet-5' }));
+    on('fs.write', () => ({ value: undefined }));
+    on('clock.now', () => ({ value: 10_000 }));
+    on('clock.every', () => ({ value: { cancel: () => {} } }));
+    on('agent.list', () => ({ value: [
+      { id: 'child-1', description: 'x', type: 'Explore', status: 'running' },
+      { id: 'plain', description: 'Explore \u001b[31mdocs\nnow', type: 'Explore', status: 'running' },
+      { id: 'blank', description: '', type: 'Explore', status: 'running' },
+    ] }));
+    on('ui.render', { component: 'PromptHint' }, ($, e) => {
+      tails.push(e.props.tail);
+      return $.ui.resolve(e).Text({ children: ['hint'] });
+    });
+    await $.tool.call({ tool: 'Agent', tool_use_id: 'hint-call', ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: 'hint-call', prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: false, fork: false, name: 'hint-call', permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+    await $.ui.mount({ ...panel, component: 'PromptHint', props: { tail: '' } });
+    const tail = String(tails.at(-1));
+    // The unrouted helper lists by its description with no model in either mode; the
+    // description is stripped to one line and a blank one falls back to a bare label.
+    // The routed helper names the launched model, never the selected one.
+    expect(tail).toMatch(show === '1'
+      ? /3 subagents running: [A-Z][a-z]+(?: 2)? claude-sonnet-5 0s, Explore docs now 0s, helper 0s$/
+      : /3 subagents running: [A-Z][a-z]+(?: 2)? 0s, Explore docs now 0s, helper 0s$/);
+    expect(tail).not.toContain('glm-5-3-flash');
+  });
+}
+
 test('selected model displays the model name without a gateway alias', async ($, on) => {
   const models = [
     ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', 'glm-5-3-flash'],
@@ -207,6 +254,16 @@ test('animal names stay distinct and stable without changing routed calls or row
   expect(new Set(names).size).toBe(101);
   expect(names.slice(0, 100).every((name) => !name.includes(' '))).toBe(true);
   expect(names[100]).toMatch(/ 2$/);
+});
+
+test('the animal list is alphabetical, unique and free of person-like names', () => {
+  // Labels sit next to real collaborators in a transcript, so names that read as
+  // human first names or common surnames must stay out of the list.
+  const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
+  expect(ANIMALS).toHaveLength(100);
+  expect(new Set(ANIMALS).size).toBe(100);
+  expect([...ANIMALS].sort()).toEqual(ANIMALS);
+  for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });
 
 test('routing changes the matching spawn model while preserving the task and its address', async ($, on) => {
@@ -293,6 +350,73 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(result).toEqual({ model: 'claude-sonnet-5', agentId: 'child-call-b' });
   expect(writes.length).toBe(4);
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
+});
+
+test('a bare catalog launch matches its [1m] selection unless that route requires an exact launch', async ($, on) => {
+  const opus = 'catalog.schema.claude-opus-5-5';
+  // An exact route comes first, so the later cases also show the flag stays on its own route.
+  const cases = [
+    // A literal [1m] service beside the bare one: the bare launch reached the other service.
+    [`${opus}[1m]`, opus, true, true],
+    ['main.default.claude-sonnet-4.5[1m]', 'main.default.claude-sonnet-4.5', true, true],
+    [`${opus}[1m]`, opus, false, false],
+    [opus, `${opus}[1m]`, false, true],
+  ] as const;
+  let index = 0;
+  on('env.get', ($, e) => ({ value: e.name === 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY' ? '1' : undefined }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: cases[index][0], rationale: 'Selected for the task',
+    ...(cases[index][2] ? { requires_exact_launch: true } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: cases[index][1], agentId: `child-1m-${index}` }));
+  on('fs.write', () => ({ value: undefined }));
+  let stepModel = '';
+  on('turn.step', async function* ($, e) {
+    stepModel = e.model;
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null };
+  });
+  const labels = new Map<string, string>();
+  on('ui.render', ($, e) => {
+    if (typeof e.props.label === 'string') labels.set(e.requestId, e.props.label);
+    return { type: 'Text', props: {}, children: [e.props.tool] };
+  });
+  for (index = 0; index < cases.length; index++) {
+    const warns = cases[index][3];
+    const id = `call-1m-${index}`;
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await (await $.ui.mount(row(id))).unmount();
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' },
+      background: true, fork: false, permissionMode: 'default', cwd: '/workspace',
+    });
+    const card = await $.ui.mount(row(id));
+    expect(Boolean(await card.find({ type: 'Text', text: /^Launched Model: / }))).toBe(!warns);
+    expect(Boolean(await card.find({ type: 'Text', text: /\(differs from the selected model\)$/ }))).toBe(warns);
+    await card.unmount();
+    const agent = `child-1m-${index}`;
+    // Child requests keep the selected model in every case, including its [1m] tag.
+    for await (const _ of $.turn.step({ turnId: `child-step-${index}`, index: 1, model: 'parent', messageCount: 1, agentId: agent })) {}
+    expect(stepModel).toBe(cases[index][0]);
+    // The live agent-list row carries the same verdict; Claude before 2.1.328 has no such row.
+    const agentRow = await $.ui.mount({ ...panel, component: 'AgentRow' as const, requestId: agent, props: { id: agent } })
+      .catch((error: unknown) => { if (String(error).includes('is not a component')) return undefined; throw error; });
+    if (agentRow) {
+      expect(labels.get(agent)?.includes('⚠ selected')).toBe(warns);
+      await agentRow.unmount();
+    }
+  }
+});
+
+test('a restored label keeps only a true exact-launch verdict', () => {
+  const saved = { session_id: 's', agent_id: 'a', name: 'n', description: 'd', animal: 'Otter', title: 't',
+    selected: 'catalog.schema.claude-opus-5-5[1m]', launched: 'catalog.schema.claude-opus-5-5' };
+  expect(savedRoutedDisplay(JSON.parse(JSON.stringify({ ...saved, exact: true })), 's')?.exact).toBe(true);
+  expect(savedRoutedDisplay({ ...saved, exact: 'yes' }, 's')).not.toHaveProperty('exact');
+  expect(savedRoutedDisplay(saved, 's')).not.toHaveProperty('exact');
 });
 
 test('a lone call ignores extra updatedInput and keeps its decision under its own row', async ($, on) => {
@@ -540,6 +664,7 @@ test('the router hears which subagent made the call, and nothing for the main lo
 
 for (const [name, result, warningCount] of [
   ['disabled', { value: { exitCode: 0, stdout: '', stderr: '' } }, 0],
+  ['router 503', { value: { exitCode: 0, stdout: '', stderr: 'Smart Router could not route subagent: router returned HTTP 503; using the original model\nprivate server detail' } }, 1],
   ['command failure', { value: { exitCode: 1, stdout: '', stderr: 'failure' } }, 1],
   ['invalid JSON', { value: { exitCode: 0, stdout: 'invalid', stderr: '' } }, 1],
   ['missing model', { value: { exitCode: 0, stdout: JSON.stringify({ rationale: 'Selected' }), stderr: '' } }, 1],
@@ -562,6 +687,10 @@ for (const [name, result, warningCount] of [
     expect(calls[0].subagent_type).toBe(originalInput.subagent_type);
     expect(calls[0].model).toBe(originalInput.model);
     expect(warnings.length).toBe(warningCount);
+    if (name === 'router 503') {
+      expect(warnings[0]).toContain('router returned HTTP 503');
+      expect(warnings[0]).not.toContain('private server detail');
+    }
     for (const mount of [row('call-a'), reply('after')]) {
       const ui = await $.ui.mount(mount);
       expect(await ui.find({ type: 'Text', text: 'original Agent row' })).toBeDefined();
@@ -977,8 +1106,8 @@ test('hidden model display does not restore saved native labels', {
   on('fs.exists', () => ({ value: true }));
   on('fs.list', () => ({ value: [{ name: 'agent-child.json', kind: 'file', size: 100, mtimeMs: 0, isLink: false }] }));
   on('fs.read', () => ({ value: JSON.stringify({
-    session_id: 'session-1', agent_id: 'child', name: 'Fox · model-b', description: 'Inspect parser',
-    animal: 'Fox', title: 'Inspect parser', selected: 'system.ai.model-b', launched: 'system.ai.model-b',
+    session_id: 'session-1', agent_id: 'child', name: 'Panda · model-b', description: 'Inspect parser',
+    animal: 'Panda', title: 'Inspect parser', selected: 'system.ai.model-b', launched: 'system.ai.model-b',
   }) }));
   on('fs.write', ($, e) => { writes.push(e.path); return { value: undefined }; });
   on('ui.render', ($, e) => {
@@ -1401,3 +1530,393 @@ test('a consumer that stops reading closes the reply stream beneath', async ($, 
   await stream.return(undefined);
   expect(closed).toBe(true);
 });
+
+test('the routed effort rides the spawn unless the caller already set one', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
+  const spawns: any[] = [];
+  const receipts: any[] = [];
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  let routedEffort: string | undefined = 'high';
+  on('session.id', () => ({ value: 'session-effort' }));
+  on('process.run', async () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    ...(routedEffort ? { effort: routedEffort } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: 'claude-sonnet-5', agentId: `child-${e.tool_use_id}` }; });
+  on('fs.write', ($, e) => { receipts.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  const spawnEvent = (tool_use_id: string, effort?: string) => ({
+    tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
+    name: 'caller-address', permissionMode: 'default' as const,
+    parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+  });
+  // The router sent an effort: the spawn carries it alongside the routed model.
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('effort-call', 'medium'));
+  expect(spawns[0].model).toBe('system.ai.claude-sonnet-5');
+  expect(spawns[0].effort).toBe('high');
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-effort-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
+  // The router sent none: the spawn event is untouched, exactly as before.
+  routedEffort = undefined;
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'no-effort-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('no-effort-call'));
+  expect('effort' in spawns[1]).toBe(false);
+  // An inherited spawn effort yields to the routed choice and its receipt.
+  routedEffort = 'high';
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-call', ...originalInput });
+  await $.agent.spawn(spawnEvent('explicit-call', 'low'));
+  expect(spawns[2].effort).toBe('high');
+  expect(receipts.some(r => r.path === '/labels/session-effort/effort-explicit-call.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
+  // The receipt lives in the mod's runtime; the card shows what it recorded.
+  const card = await $.ui.mount(row('explicit-call'));
+  const cardTree = JSON.stringify(await card.drawn());
+  expect(cardTree).toContain('Effort:');
+  expect(cardTree).toContain('high');
+  await card.unmount();
+});
+
+test('parent effort does not override a routed effort', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'parent-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'parent-effort', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'parent-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('high');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'parent-effort-untyped', ...originalInput, subagent_type: undefined });
+  await $.agent.spawn({
+    tool_use_id: 'parent-effort-untyped', prompt: originalInput.prompt, description: originalInput.description,
+    parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  // The routed level replaces the inherited effort with no subagent_type at all.
+  expect(spawned.effort).toBe('high');
+});
+
+test('a record outside the proven levels puts no effort on the spawn', async ($, on) => {
+  mock.clock(on);
+  const spawns: any[] = [];
+  let proposed: string | undefined = 'max';
+  on('session.id', () => ({ value: 'unproven-level' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'claude-haiku-5-5', rationale: 'Task', ...(proposed ? { effort: proposed } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  const spawn = async (id: string) => {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({ tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'claude-haiku-5-5',
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low' });
+  };
+  // The Python gate emits only low, medium and high; a record from any other
+  // source leaves the spawn's own effort untouched.
+  await spawn('unproven-max');
+  proposed = 'xhigh';
+  await spawn('unproven-xhigh');
+  expect(spawns[0].effort).toBe('low');
+  expect(spawns[1].effort).toBe('low');
+});
+
+test('the stream path and the tool.call path route through the same io', async () => {
+  const recording = () => {
+    const calls: string[] = [];
+    return {
+      calls,
+      $: {
+        env: { get: async (name: string) => (name === 'ENABLE_SMART_ROUTING_V2' ? '1' : '0') },
+        session: {
+          id: async () => { calls.push('session.id'); return 's1' },
+          model: async () => { calls.push('session.model'); return 'claude-opus-5-5' },
+        },
+        settings: { read: async () => { calls.push('settings.read'); return {} } },
+        fs: { read: async (path: string) => { calls.push(`fs.read:${path}`); return '' } },
+        process: { run: async (command: readonly string[]) => { calls.push(`process.run:${command}`); return { exitCode: 0 } } },
+        clock: {
+          now: async () => { calls.push('clock.now'); return 0 },
+          every: (ms: number) => { calls.push('clock.every'); return { cancel: () => {} } },
+          after: (ms: number) => { calls.push('clock.after'); return { cancel: () => {} } },
+        },
+        ui: {
+          invalidate: (name: string) => { calls.push(`ui.invalidate:${name}`) },
+          log: (text: string) => { calls.push(`ui.log:${text}`) },
+        },
+      },
+    };
+  };
+  const runDelegates = async (make: ($: any) => any) => {
+    const recorder = recording();
+    const io = make(recorder.$);
+    await io.session.id();
+    await io.session.model();
+    await io.settings.read();
+    await io.readTask();
+    await io.routingEnabled();
+    await io.process.run(['/bin/ug'], { stdin: '', timeoutMs: 1 });
+    await io.clock.now();
+    io.clock.every(100, () => {});
+    io.clock.after(100, () => {});
+    io.ui.invalidate('ui.render');
+    io.ui.log('note');
+    return recorder.calls;
+  };
+  const stream = await runDelegates(streamRouteIo);
+  const toolCall = await runDelegates(routeIo);
+  expect(stream).toEqual(toolCall);
+  expect(stream.length).toBeGreaterThan(0);
+});
+
+test('a gated GPT target gets its routed level on the spawn', async ($, on) => {
+  mock.clock(on);
+  let spawned: any;
+  on('session.id', () => ({ value: 'gpt-target-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'gpt-6-2-sol', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'gpt-target', ...originalInput });
+  await $.agent.spawn({ tool_use_id: 'gpt-target', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'gpt-6-2-sol',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low' });
+  expect(spawned.effort).toBe('high');
+});
+
+test('a record without an effort, as for a custom service, leaves the spawn untouched', async ($, on) => {
+  mock.clock(on);
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'no-record-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'custom.schema.my-model', rationale: 'Task',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'no-record-effort', ...originalInput });
+  await $.agent.spawn({ tool_use_id: 'no-record-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'custom.schema.my-model',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low' });
+  expect(spawns[0].effort).toBe('low');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'no-record-effort-unset', ...originalInput });
+  await $.agent.spawn({ tool_use_id: 'no-record-effort-unset', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'custom.schema.my-model',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace' });
+  expect('effort' in spawns[1]).toBe(false);
+});
+
+test('routed effort only replaces a native level for the same model', async ($, on) => {
+  const spawns: any[] = [];
+  let routed: string | undefined = 'high';
+  on('session.id', () => ({ value: 'native-capability' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', ...(routed ? { effort: routed } : {}),
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  const spawn = async (id: string, parentModel: string, effort?: string) => {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel,
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
+    });
+  };
+  // A same-model spawn carries the routed level, with or without one of its own.
+  await spawn('same-model', 'system.ai.claude-sonnet-5', 'low');
+  await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
+  // A different model keeps its own effort, and a router that sent none leaves the
+  // spawn untouched.
+  await spawn('different-model', 'system.ai.claude-opus-5', 'low');
+  routed = undefined;
+  await spawn('no-effort', 'system.ai.claude-sonnet-5');
+  expect(spawns[2].effort).toBe('low');
+  expect('effort' in spawns[3]).toBe(false);
+});
+
+test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+  const spawns: any[] = [];
+  on('session.id', () => ({ value: 'invalid-parent' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { model: e.model, agentId: 'child' }; });
+  on('ui.log', () => ({ value: undefined }));
+  for (const [id, parentModel] of [['missing-parent', undefined], ['invalid-parent', 42]] as const) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel,
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+    } as any);
+  }
+  expect(spawns.length).toBe(2);
+  expect(spawns[0].effort).toBe('low');
+  expect(spawns[1].effort).toBe('low');
+});
+
+test('the stream applies routed effort for each distinct tool use', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  const spawns: any[] = [];
+  let requested = 'high';
+  let routeCalls = 0;
+  on('session.id', () => ({ value: 'stream-levels' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => { routeCalls++; return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'gpt-6-1-terra', rationale: 'Small task', effort: requested,
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawns.push(e); return { agentId: 'child-1', model: e.model }; });
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'tool', index: 0, id: e.turnId, name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify({ ...originalInput, model: undefined }) };
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null };
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  const streamed = async (id: string) => {
+    const before = routeCalls;
+    const stream = $.turn.step({ turnId: id, index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+    let step = await stream.next();
+    while (!step.done) step = await stream.next();
+    expect(routeCalls).toBe(before + 1);
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'gpt-6-1-terra',
+      provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+      name: 'caller-address', permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+    return spawns.at(-1)!;
+  };
+  expect((await streamed('stream-high')).effort).toBe('high');
+  requested = 'invalid';
+  expect('effort' in (await streamed('stream-none'))).toBe(false);
+});
+
+test('explicit reasoning_effort prevents a routed override', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'explicit-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'explicit-reasoning', ...originalInput, reasoning_effort: 'low' });
+  await $.agent.spawn({
+    tool_use_id: 'explicit-reasoning', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+});
+
+test('effort is shown only after a successful spawn', async ($, on) => {
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
+  on('session.id', () => ({ value: 'effort-pending' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ deny: 'Denied' }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-effort', ...originalInput });
+  const ui = await $.ui.mount(row('denied-effort'));
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  await $.agent.spawn({
+    tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  await ui.unmount();
+});
+
+test('unknown router effort never reaches the spawn', async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'unknown-effort' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'turbo',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { model: 'claude-sonnet-5', agentId: 'child' }; });
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'unknown-effort', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'unknown-effort-unset', ...originalInput });
+  await $.agent.spawn({
+    tool_use_id: 'unknown-effort-unset', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect('effort' in spawned).toBe(false);
+});
+
+test('the spawn receipt belongs to the session that made the decision', async ($, on) => {
+  let sessionId = 'session-one';
+  const writes: any[] = [];
+  on('session.id', () => ({ value: sessionId }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'gpt-6-2-sol[1m]', rationale: 'Task', effort: 'high',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ model: 'gpt-6-2-sol[1m]', agentId: 'child' }));
+  on('fs.write', ($, e) => { writes.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-session', ...originalInput });
+  sessionId = 'session-two';
+  await $.agent.spawn({
+    tool_use_id: 'call-session', prompt: originalInput.prompt, description: originalInput.description,
+    subagentType: originalInput.subagent_type, parentModel: 'gpt-6-2-sol[1m]',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+  });
+  expect(writes.some(w => w.path === '/labels/session-one/effort-call-session.json' && JSON.parse(w.text).session_id === 'session-one')).toBe(true);
+});
+

@@ -7,10 +7,12 @@ workspace. The relay, shared backend, MCP SDK and socket lifecycle stay real.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
 import queue
+import runpy
 import shlex
 import signal
 import socket
@@ -28,6 +30,13 @@ import anyio
 import pytest
 
 from ucode import mcp_proxy, mcp_proxy_daemon, mcp_proxy_runtime
+
+GATEWAY_SIGN_IN_URL = "https://component.example/mcp-service-login?name=main.default.exa&o=1"
+GATEWAY_SIGN_IN_MESSAGE = (
+    "You're not signed in to the MCP service 'main.default.exa'. "
+    f"Sign in at {GATEWAY_SIGN_IN_URL}, then retry your request."
+)
+GATEWAY_DENIAL_MESSAGE = "The connection for MCP service 'main.default.exa' no longer exists."
 
 
 class _Client:
@@ -168,8 +177,71 @@ def peer():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             method = request.get("method", "")
+            if self.path.endswith("/modern"):
+                meta = request["params"]["_meta"]
+                expected = {
+                    "MCP-Protocol-Version": meta["io.modelcontextprotocol/protocolVersion"],
+                    "Mcp-Method": method,
+                }
+                name = request["params"].get("name", request["params"].get("uri"))
+                name_matches = self.headers.get("Mcp-Name") is None
+                if name is not None:
+                    value = self.headers.get("Mcp-Name", "")
+                    if value.startswith("=?base64?") and value.endswith("?="):
+                        value = base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+                    name_matches = value == name and len(self.headers.get_all("Mcp-Name", [])) == 1
+                if not name_matches or any(
+                    self.headers.get_all(key) != [value] for key, value in expected.items()
+                ):
+                    self.reply(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "error": {"code": -32020, "message": "Modern MCP header mismatch"},
+                        },
+                    )
+                    return
+                self.reply(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": {"request": request, "headers": dict(self.headers)},
+                    },
+                )
+                return
+            if self.path.endswith("/connection-deleted") and method != "initialize":
+                # The gateway's authorization denial: in-band for requests, HTTP 403 for
+                # notifications, which may not carry a 200 body.
+                denial = {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+                if "id" in request:
+                    self.reply(200, {"jsonrpc": "2.0", "id": request["id"], "error": denial})
+                else:
+                    self.reply(403, {"jsonrpc": "2.0", "id": None, "error": denial})
+                return
             if "id" not in request:
                 self.reply(202)
+                return
+            if self.path.endswith("/needs-sign-in"):
+                # The gateway's answer when the caller has no credential for the service's
+                # connection: an RFC 9728 challenge plus a JSON-RPC body naming the sign-in page.
+                body = {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "error": {"code": -32006, "message": GATEWAY_SIGN_IN_MESSAGE},
+                }
+                encoded = json.dumps(body).encode()
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header(
+                    "WWW-Authenticate",
+                    'Bearer resource_metadata="https://component.example/.well-known/'
+                    'oauth-protected-resource/ai-gateway/mcp-services/main.default.exa"',
+                )
+                self.end_headers()
+                self.wfile.write(encoded)
                 return
             session = self.headers.get("Mcp-Session-Id")
             if method == "initialize":
@@ -277,6 +349,51 @@ def clients(tmp_path):
             # Windows reports an already-exited PID as ERROR_INVALID_PARAMETER.
             if not isinstance(exc, ProcessLookupError) and getattr(exc, "winerror", None) != 87:
                 raise
+
+
+@pytest.mark.parametrize(
+    "name", ["search", " search ", "検索\r\nInjected: value", "=?base64?c2VhcmNo?="]
+)
+def test_modern_stdio_discovery_and_named_requests_keep_wire_metadata(clients, peer, name):
+    url, _ = peer
+    client = clients(
+        url + "/modern",
+        header=(
+            "X-Agent: preserved\nMCP-Protocol-Version: stale\nMCP-METHOD: stale\nmcp-name: stale"
+        ),
+    )
+    for request_id, (method, name_key) in enumerate(
+        [
+            ("server/discover", None),
+            ("tools/call", "name"),
+            ("resources/read", "uri"),
+            ("prompts/get", "name"),
+        ],
+        1,
+    ):
+        request = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": (
+                        "2026-07-28" if request_id % 2 else "2027-01-01"
+                    ),
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "foreign": {"preserved": True},
+                },
+                **({name_key: name} if name_key else {}),
+            },
+        }
+        client.send(request)
+        response = client.receive()
+        assert "error" not in response, response
+        assert response["result"]["request"] == request
+        headers = {key.lower(): value for key, value in response["result"]["headers"].items()}
+        assert headers["x-agent"] == "preserved"
+        assert "injected" not in headers
+    client.close()
 
 
 def _endpoints(tmp_path):
@@ -562,6 +679,7 @@ def test_diagnostic_readiness_waits_for_both_concurrent_requests(tmp_path):
 
 
 def test_backend_logs_session_scoped_transport_events_without_secrets(clients, peer, tmp_path):
+    started_ms = int(time.time() * 1000) - 1
     good = clients(peer[0] + "/mcp")
     good.initialize()
     assert good.call("sensitive-query")["value"] == "sensitive-query"
@@ -587,6 +705,16 @@ def test_backend_logs_session_scoped_transport_events_without_secrets(clients, p
     backend_text = (endpoint.parent / "backend.log").read_text(encoding="utf-8")
     assert "component-bearer" not in text + backend_text
     assert "sensitive-query" not in text + backend_text
+    diagnostics = runpy.run_path(
+        str(Path(__file__).parents[1] / "scripts/cowork-inference/macos/diagnostics.py")
+    )
+    diagnostics["capture_connector_trace"](tmp_path / ".ucode/mcp-proxy", tmp_path, started_ms)
+    artifact = (tmp_path / "connector-trace.json").read_text()
+    captured = json.loads(artifact)["events"]
+    assert any(event.get("phase", "").endswith("connect_tcp.failed") for event in captured)
+    assert any(event["event"] == "session_end" for event in captured)
+    assert "component-bearer" not in artifact
+    assert "sensitive-query" not in artifact
 
 
 def test_backend_fetches_external_bearer_for_each_request(clients, peer, bearer_helper):
@@ -788,6 +916,43 @@ def test_backend_disconnect_reports_reconnect(reset):
                 finally:
                     # Unblock the relay's reader before closing its fd on Windows.
                     os.close(write_fd)
+
+
+def test_gateway_sign_in_challenge_reaches_the_agent(clients, peer):
+    client = clients(peer[0] + "/needs-sign-in")
+    client.send(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "component", "version": "1"},
+            },
+        }
+    )
+    reply = client.receive()
+    assert reply["id"] == 1
+    assert reply["error"]["code"] == -32006
+    assert GATEWAY_SIGN_IN_URL in reply["error"]["message"]
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
+    # The session that saw the challenge must not take the shared backend down with it.
+    other = clients(peer[0] + "/mcp")
+    other.initialize()
+    assert other.call("still-serving")["value"] == "still-serving"
+
+
+def test_gateway_denial_of_a_notification_keeps_the_session(clients, peer):
+    client = clients(peer[0] + "/connection-deleted")
+    client.initialize()
+    client.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    reply = client.receive()
+    assert reply["id"] == 2
+    assert reply["error"] == {"code": -32007, "message": GATEWAY_DENIAL_MESSAGE}
+    client.close()
+    assert client.process.returncode == 0, client.process.stderr.read()
 
 
 def test_backend_crash_fails_session_and_next_agent_restarts(clients, peer, tmp_path):

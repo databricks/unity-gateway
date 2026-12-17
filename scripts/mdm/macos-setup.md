@@ -9,6 +9,9 @@ your workspace's coding-agent policy machine-wide. Users then run `ug claude` an
 Unity Gateway with no sudo, signing in with their own Databricks account.
 
 A service principal is used only while the Jamf policy runs, to download the workspace policy.
+The script installs the latest Unity Gateway release from PyPI. **For production fleets, pin a version**: releases ship daily and the script installs as root. To pin, edit the script's `UG_VERSION` line
+before uploading `macos-provision.sh` to Jamf; Jamf policy parameters do not set script environment
+variables.
 
 ## How it works
 
@@ -76,7 +79,8 @@ A service principal is used only while the Jamf policy runs, to download the wor
    `pbcopy < macos-provision.sh`) rather than from a browser or chat, which can drop text from long
    lines.
 3. On the **Options** tab, label **Parameter 4** `Workspace URL`, **Parameter 5** `Client ID` and
-   **Parameter 6** `Client secret`.
+   **Parameter 6** `Client secret`. To provision a specific override, also label **Parameter 7**
+   `Override user` and **Parameter 8** `Override groups`.
 4. Save.
 
 The script reinstalls `ug` on each run and installs the Databricks CLI only when it's missing.
@@ -90,6 +94,15 @@ when the workspace enables only that agent. There are no separate native agent d
 Mode helper symlinks. A nonzero configure exit fails the policy.
 Existing agent versions are subject to Unity Gateway's compatibility checks; the script does not
 otherwise update Node.js, the agents or the Databricks CLI.
+
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed. Overlapping launches by the
+same user, workspace and provider share one on-demand relay. Closing or killing the first
+launcher leaves other sessions running; the last launcher disconnect stops the relay and
+frees the port. Each request keeps its own subscription credentials and request tags.
+UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
+Close existing sessions before switching workspace, profile or provider.
 
 Macs provisioned by the older script keep their native agent installations; this is not an automatic
 migration to npm. Before moving those Macs to npm, remove the old native installations through your
@@ -112,6 +125,12 @@ Go to **Computers → Policies → New**:
 | 4 | Workspace URL, starting with `https://` |
 | 5 | The service principal's client id |
 | 6 | The service principal's secret |
+| 7 | Optional: a user email or username whose workspace configuration overrides apply |
+| 8 | Optional: comma-separated group names whose overrides apply. Leave 7 empty when using 8 |
+
+Parameters 7 and 8 are mutually exclusive; the script exits 2 when both are set. With both empty,
+the Mac gets the base configuration. All matching overrides compose onto the base configuration in top-down priority order, and earlier entries win conflicts. If the gateway can't
+resolve the overrides, the policy fails rather than installing the base configuration.
 
 ## 4. Verify on a test Mac
 

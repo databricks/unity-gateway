@@ -32,13 +32,24 @@ plain footer.
 
 ## Savings estimate
 
-`--enable-smart-routing` and managed routing default to `subagent_auto_savings_v0`,
-which enables Auto and adds `est. saved $… (…% vs main model)` to the footer in green, or
+`--enable-smart-routing` and managed routing default to
+`subagent_orch_savings_v1_blind_subagent_model`, with savings on and Auto off.
+Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
 `est. extra cost $… (…% vs main model)` in yellow.
-`subagent_orch_savings_v0_blind_subagent_model` also enables savings without Auto.
+Select `subagent_auto_savings_v0` explicitly to enable Auto with savings.
 Savings remain off in other Codex presets. Without a preset, set
 `ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
 The row wraps at the terminal width and gives routing warnings priority.
+
+Use `$smart-router usage` to see actual and baseline estimated costs, savings or
+extra cost, the latest 200 response costs, and token usage by model. The report
+uses the same accepted usage and cached endpoint prices as the footer. It covers
+completed turns and excludes the current command, which starts its own Codex
+turn. Other pending or incomplete work still makes the estimate unavailable.
+Before the first task, it explains that no requests have completed yet, without
+requiring cached prices or displaying dollar amounts.
+The command leaves routing settings unchanged. Older request rows can be omitted
+without reducing cumulative totals; the report labels missing history.
 
 The adapter prices `rawResponse/completed` usage with the shared endpoint-price cache.
 It subtracts cached input from ordinary input and does not count reasoning output twice.
@@ -50,17 +61,27 @@ Turning routing off hides the estimate immediately.
 If the adapter cannot establish whether earlier work ran with routing enabled,
 it keeps that session's estimate hidden. A new conversation starts fresh accounting.
 
-Prices refresh asynchronously using the launch's existing workspace token. Pricing and
-snapshot writes run outside native request forwarding and make no model calls.
+Prices refresh asynchronously using the launch's existing workspace token, including
+the model selected with `--model` or `-m`. Pricing and snapshot writes run outside
+native request forwarding and make no model calls.
+Custom UC model services use their backing model's endpoint rates only when every
+active primary, error fallback and budget fallback has the same Databricks-hosted
+pay-per-token model. External, mixed or unreadable service configurations remain unpriced.
+The report retains the custom service name. Native usage received before these
+background lookups finish can be priced once the rates arrive.
 Prices expire after 24 hours. Missing prices, incomplete responses, unknown child routing,
 conflicting models, in-flight turns, and ambiguous compaction usage hide the estimate.
 Interrupted turns, native errors and automatic compaction leave that conversation's
 accounting incomplete. Its estimate stays hidden; start a new conversation for a fresh one.
 Known hosted GPT Responses models use the shared base cache-write rate, with writes
-subtracted from ordinary input. Other models' positive cache-write counts hide the
-estimate because Codex does not retain their billing TTL.
+subtracted from ordinary input, including verified custom services backed by those models.
+Other models' positive cache-write counts hide the estimate because Codex does not retain
+their billing TTL.
 Children whose native turn and response events are unavailable, including the legacy
 v1 collaboration path, keep the estimate hidden instead of leaving their cost out.
+Child events that arrive before their parent is identified wait for native parentage
+and the routing receipt, retaining the original baseline and routing state. Missing
+events or an overflowing event buffer keep the estimate hidden.
 
 Usage is saved separately from Claude's under `~/.ucode/codex-savings/`, scoped to the
 fully selected workspace and native root thread. Snapshots with no writes for 30 days

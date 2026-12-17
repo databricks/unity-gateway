@@ -1,4 +1,4 @@
-"""Tests for the code OpenCode and Kilo share (the auth plugin and the provider ids)."""
+"""Tests for the code OpenCode and Kilo share: the auth plugin, the provider ids and the overlay."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import re
 
 import pytest
 
-from ucode.agents import kilo, opencode
+from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
+from ucode.agents import kilo, opencode, opencode_family
 
 WS = "https://example.databricks.com"
 
@@ -17,7 +18,12 @@ STATES = [
     pytest.param({"workspace": WS, "profile": "my profile", "use_pat": True}, id="profile-pat"),
 ]
 
-MANAGED_PROVIDER_IDS = ["databricks-anthropic", "databricks-google", "databricks-oss"]
+MANAGED_PROVIDER_IDS = [
+    "databricks-anthropic",
+    "databricks-google",
+    "databricks-oss",
+    "databricks-openai",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +51,11 @@ class TestSharedAuthPlugin:
                 {"workspace": WS, "profile": "my profile", "use_pat": True},
                 ["--profile", "my profile", "--use-pat"],
                 id="profile-pat",
+            ),
+            pytest.param(
+                custom_oauth_launch_state(WS),
+                ["--profile", CUSTOM_OAUTH_PROFILE],
+                id="custom-oauth-profile",
             ),
         ],
     )
@@ -111,3 +122,77 @@ class TestSharedAuthPlugin:
         assert written == kilo.render_auth_plugin(state)
         assert "export const UcodeDatabricksAuth" in written
         assert "export default" not in written
+
+
+URLS = {
+    "anthropic": f"{WS}/ai-gateway/anthropic/v1",
+    "gemini": f"{WS}/ai-gateway/gemini/v1beta",
+    "oss": f"{WS}/ai-gateway/mlflow/v1",
+    "openai": f"{WS}/ai-gateway/codex/v1",
+}
+MODELS = {
+    "anthropic": ["claude-a", "claude-b"],
+    "gemini": ["gemini-a"],
+    "oss": ["oss-a", "oss-b"],
+    "openai": ["gpt-a"],
+}
+UA = "ucode/1 tool/2 test"
+
+
+class TestSharedModelOverlay:
+    def test_without_a_lookup_there_is_no_limit(self):
+        assert opencode_family.model_overlay("m", {"h": "1"}, None) == {"headers": {"h": "1"}}
+
+    def test_a_lookup_that_returns_none_adds_no_limit(self):
+        assert opencode_family.model_overlay("m", {"h": "1"}, lambda model: None) == {
+            "headers": {"h": "1"}
+        }
+
+    def test_the_limit_the_lookup_returns_is_added_as_is(self):
+        seen = []
+
+        def lookup(model):
+            seen.append(model)
+            return {"context": 10, "output": 5}
+
+        overlay = opencode_family.model_overlay("m", {"h": "1"}, lookup)
+
+        assert overlay == {"headers": {"h": "1"}, "limit": {"context": 10, "output": 5}}
+        assert seen == ["m"]
+
+
+class TestSharedRenderOverlay:
+    @staticmethod
+    def _render(limits, models=MODELS):
+        return opencode_family.render_overlay(
+            "claude-a", "tok", URLS, models, user_agent=UA, limits=limits
+        )[0]["provider"]
+
+    def test_each_bucket_reads_only_its_own_lookup(self):
+        limits = {
+            "anthropic": {"context": 1, "output": 2},
+            "gemini": {"context": 3, "output": 4},
+            "oss": {"context": 5, "output": 6},
+            "openai": {"context": 7, "output": 8},
+        }
+
+        providers = self._render({b: (lambda model, b=b: limits[b]) for b in limits})
+
+        for bucket, name in [
+            ("anthropic", "databricks-anthropic"),
+            ("gemini", "databricks-google"),
+            ("oss", "databricks-oss"),
+            ("openai", "databricks-openai"),
+        ]:
+            for entry in providers[name]["models"].values():
+                assert entry["limit"] == limits[bucket]
+        # The anthropic models keep their per-model option next to the limit.
+        for entry in providers["databricks-anthropic"]["models"].values():
+            assert entry["options"] == {"toolStreaming": False}
+
+    def test_no_lookups_means_no_limits(self):
+        providers = self._render({})
+
+        assert all(
+            "limit" not in entry for p in providers.values() for entry in p["models"].values()
+        )

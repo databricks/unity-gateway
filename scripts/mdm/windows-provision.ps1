@@ -5,7 +5,10 @@ param(
   [string]$Workspace = $env:DATABRICKS_HOST,
   [string]$ClientId = $env:DATABRICKS_CLIENT_ID,
   [string]$ClientSecret = $env:DATABRICKS_CLIENT_SECRET,
-  [string]$UgRef = '4504ca99115801f033149dc92d936ed80a2246f9',
+  [string]$Principal = $env:UG_PRINCIPAL,
+  [string]$Group = $env:UG_GROUPS,
+  [string]$UgVersion = $env:UG_VERSION,
+  [string]$UgRef = $env:UG_REF,
   [switch]$Uninstall
 )
 
@@ -14,10 +17,29 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 if (-not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
-$principal = New-Object Security.Principal.WindowsPrincipal(
+$windowsPrincipal = New-Object Security.Principal.WindowsPrincipal(
   [Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+if (-not $windowsPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Run this script as administrator or SYSTEM.'
+}
+function Get-OverrideArgs([string]$Principal, [string]$Group) {
+  # Trim and validate the optional --principal / --group override target before installing
+  # or running ug configure. Mutually exclusive; group segments must be non-empty after
+  # trimming; spaces inside group names are preserved. Returns the ug configure flags.
+  # (Locals use distinct names: PowerShell variables are case-insensitive.)
+  $trimmedPrincipal = $Principal.Trim()
+  $trimmedGroup = $Group.Trim()
+  if ($Principal -and -not $trimmedPrincipal) { throw 'Principal must be a user email or username, not only whitespace.' }
+  if ($Group -and -not $trimmedGroup) { throw 'Group must be a comma-separated list of group names, not only whitespace.' }
+  if ($trimmedPrincipal -and $trimmedGroup) { throw 'Set either Principal or Group, not both.' }
+  if ($trimmedGroup) {
+    $names = @($trimmedGroup -split ',' | ForEach-Object { $_.Trim() })
+    if ($names -contains '') { throw 'Group must be a comma-separated list of non-empty group names.' }
+    $trimmedGroup = $names -join ','
+  }
+  if ($trimmedPrincipal) { return @('--principal', $trimmedPrincipal) }
+  if ($trimmedGroup) { return @('--group', $trimmedGroup) }
+  return @()
 }
 if (-not $Uninstall) {
   if (-not $Workspace -or -not $ClientId -or -not $ClientSecret) {
@@ -27,7 +49,13 @@ if (-not $Uninstall) {
   if (-not [Uri]::TryCreate($Workspace, [UriKind]::Absolute, [ref]$uri) -or
       $uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
       $uri.AbsolutePath -ne '/') { throw 'Workspace must be an https:// workspace origin.' }
-  if (-not $UgRef) { throw 'Supply a ug release tag or commit with -UgRef.' }
+  $null = Get-OverrideArgs $Principal $Group
+  $UgVersion = $UgVersion.Trim()
+  $UgRef = $UgRef.Trim()
+  if ($UgVersion -and $UgRef) { throw 'Set either UgVersion or UgRef, not both.' }
+  if ($UgVersion -and $UgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$') {
+    throw "UgVersion '$UgVersion' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."
+  }
   $Workspace = $Workspace.TrimEnd('/')
 }
 $nativeArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -160,8 +188,8 @@ Set-MachinePath $NpmDir
 $Tmp = Join-Path $Prefix ".tmp-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 try {
-  # Install Git
-  if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+  # Install Git: only the git override path (-UgRef) needs it.
+  if ($UgRef -and -not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
     $suffix = if ($Arm) { 'arm64' } else { '64-bit' }
     $name = "Git-2.56.0.4-$suffix.exe"
     $setup = Join-Path $Tmp $name
@@ -183,8 +211,25 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'uv')
     Copy-Item (Join-Path $Tmp 'uv\uv.exe') $BinDir
   }
-  & $uv tool install --force --python cpython-3.13-windows-x86_64-none "git+$UgRepo@$UgRef"
+  # Latest PyPI release by default. Production fleets should pin a version with
+  # -UgVersion (releases ship daily and this installs as SYSTEM); -UgRef installs a
+  # git ref (tag or commit) instead.
+  $ugPackage = 'unity-gateway'
+  if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }
+  elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }
+  & $uv tool install --force --reinstall --python cpython-3.13-windows-x86_64-none $ugPackage
   if ($LASTEXITCODE -ne 0) { throw "uv tool install failed: $LASTEXITCODE" }
+
+  # Record the resolved installed version for later audits. A parse problem must
+  # not fail provisioning, so a null value is recorded instead.
+  $installedVersion = $null
+  $ugExe = Join-Path $BinDir 'ug.exe'
+  if (Test-Path -LiteralPath $ugExe) {
+    $versionOutput = & $ugExe --version 2>$null
+    if ($LASTEXITCODE -eq 0 -and $versionOutput) {
+      $installedVersion = ($versionOutput | Select-Object -First 1).ToString().Trim()
+    }
+  }
 
   # Install the Databricks CLI
   if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'databricks.exe'))) {
@@ -229,7 +274,8 @@ try {
   if (-not $resp.access_token) { throw 'Token request returned no access_token.' }
   $env:DATABRICKS_BEARER = $resp.access_token
   $env:UG_SKIP_OS_SETTINGS = $null
-  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex
+  $override = Get-OverrideArgs $Principal $Group
+  $null | & (Join-Path $BinDir 'ug.exe') configure --global --mdm --workspace $Workspace --agents claude,codex @override
   if ($LASTEXITCODE -ne 0) { throw "ug configure failed: $LASTEXITCODE" }
 } finally {
   $env:DATABRICKS_BEARER = $previousBearer
@@ -271,6 +317,8 @@ if ([IO.Path]::GetFullPath($PSCommandPath) -ne [IO.Path]::GetFullPath($installed
 }
 @{
   workspace = $Workspace
+  installedVersion = $installedVersion
+  ugVersion = $UgVersion
   ugRef = $UgRef
   scriptSha256 = $scriptHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Prefix 'provisioned.json') -Encoding UTF8

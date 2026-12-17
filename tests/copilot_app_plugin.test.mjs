@@ -144,6 +144,30 @@ test("withLoginHint shows the hint once per run of failures", async () => {
   assert.equal(hints, 2);
 });
 
+test("withLoginHint's replay shows the hint for a failure that came before it could be shown", async () => {
+  let fail = true;
+  let ready = false;
+  let hints = 0;
+  const bearer = withLoginHint(
+    async () => {
+      if (fail) throw new Error("no login");
+      return "t";
+    },
+    () => ready && (hints++, true),
+  );
+  await bearer.replay();
+  await assert.rejects(bearer(), /no login/);
+  ready = true;
+  await bearer.replay();
+  await bearer.replay();
+  await assert.rejects(bearer(), /no login/);
+  assert.equal(hints, 1);
+  fail = false;
+  assert.equal(await bearer(), "t");
+  await bearer.replay();
+  assert.equal(hints, 1);
+});
+
 test("withLoginHint still throws the token error when the hint fails", async () => {
   const bearer = withLoginHint(
     async () => {

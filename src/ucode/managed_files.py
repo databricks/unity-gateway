@@ -30,10 +30,11 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
+from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
-from ucode.ui import console, print_note, print_success, print_warning
+from ucode.ui import console, print_important, print_success, print_warning
 
 # Absolute path so a stripped PATH (desktop/GUI launchers) still finds it.
 _SUDO = "/usr/bin/sudo"
@@ -54,6 +55,9 @@ MANAGED_FINGERPRINT_VERSION = 1
 _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
+# ug's machine-wide Codex catalog file name, the one constant every OS derives its catalog path
+# from (``codex.MANAGED_MODEL_CATALOG_NAME`` aliases it).
+CODEX_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 _MISSING = object()
 _managed_write_batch: tuple[str, ...] = ()
 _managed_write_notice_shown = False
@@ -119,6 +123,17 @@ def current_os() -> OS:
 
 
 _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH = Path("/etc/unitygateway/managed-settings.json")
+COPILOT_MANAGED_SETTINGS_PATHS = {
+    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
+    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
+}
+
+
+def copilot_managed_settings_path() -> Path | None:
+    """GitHub Copilot's device managed settings, which every Copilot client on the machine reads."""
+    if current_os() is OS.WINDOWS:
+        return _windows_copilot_managed_settings_path()
+    return COPILOT_MANAGED_SETTINGS_PATHS.get(current_os())
 
 
 def unity_gateway_managed_settings_path() -> Path:
@@ -152,6 +167,7 @@ _SUDO_REPLACE_TARGETS = {
             _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -167,6 +183,7 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_POLICY_PATH,
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -246,6 +263,17 @@ def published_agent_config_marker() -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def published_agent_config_agent_state(marker: dict | None, agent: str) -> dict:
+    """Per-agent state dictionary from a published-agent-config marker, or ``{}``."""
+    if not isinstance(marker, dict):
+        return {}
+    agents = marker.get("agents")
+    if not isinstance(agents, dict):
+        return {}
+    entry = agents.get(agent)
+    return entry if isinstance(entry, dict) else {}
+
+
 def published_agent_config_used() -> bool:
     """Whether this machine's machine-wide agent settings come from a published agent configuration."""
     return published_agent_config_marker() is not None
@@ -254,9 +282,10 @@ def published_agent_config_used() -> bool:
 def managed_settings_skipped() -> bool:
     """Whether OS-managed settings are opted out via ``UG_SKIP_OS_SETTINGS`` or the ``user`` scope.
 
-    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode neither read nor update the
+    Set the variable to ``1``/``true``/``yes``/``on`` to make ucode skip updating the
     root-owned managed files (Claude Code ``managed-settings.json``, Codex ``managed_config.toml``
-    or, on Windows, ``requirements.toml``).
+    or, on Windows, ``requirements.toml``). Read-only checks such as Claude's external
+    ``modelPicker`` still inspect an existing file because Claude Code always loads it.
     ucode then relies solely on its per-user settings, which is enough for a single-user setup that
     always launches through ``ug`` and never needs a bare ``claude``/``codex`` to reach the gateway.
     Skips the privileged ``sudo`` step entirely, so an interactive run is never prompted for a
@@ -455,9 +484,35 @@ CODEX_REQUIREMENTS_FILE = "requirements.toml"
 
 
 def windows_codex_managed_settings_path() -> Path:
-    """Codex's machine-wide settings on Windows: ``requirements.toml``, its admin-enforced file that
-    outranks the user's config and ``-c``. Codex has no admin-only config layer there."""
+    """Codex's admin-enforced settings on Windows: ``requirements.toml``, which outranks the
+    user's config and ``-c``."""
     return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / CODEX_REQUIREMENTS_FILE
+
+
+def windows_codex_system_config_path() -> Path:
+    """Codex's machine-wide defaults on Windows: ``%ProgramData%\\OpenAI\\Codex\\config.toml``."""
+    return system_cross_os.windows_program_data_dir() / "OpenAI" / "Codex" / "config.toml"
+
+
+def codex_system_config_path() -> Path | None:
+    """Codex's machine-wide ``config.toml`` path on the current OS, if supported."""
+    os_kind = current_os()
+    if os_kind in (OS.LINUX, OS.MACOS):
+        return CODEX_SYSTEM_CONFIG_PATH
+    if os_kind is OS.WINDOWS:
+        return windows_codex_system_config_path()
+    return None
+
+
+def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
+    """ug's machine-wide Codex model catalog beside the system ``config.toml`` that names it."""
+    path = codex_system_config_path() if system_config is None else system_config
+    return path.with_name(CODEX_MODEL_CATALOG_NAME) if path is not None else None
+
+
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
 
 
 def read_managed_file(path: Path) -> str | None:
@@ -469,6 +524,19 @@ def read_managed_file(path: Path) -> str | None:
         return None
     except OSError as exc:
         raise RuntimeError(f"Cannot read managed settings at {path}: {exc}") from exc
+
+
+def machine_managed_file_is_trusted(path: Path) -> bool:
+    """Whether an OS-managed file is owned by root or an administrator, not a developer."""
+    if current_os() is OS.WINDOWS:
+        from ucode.os_compatibility import windows_machine_paths
+
+        return windows_machine_paths.is_admin_owned(path)
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
 
 
 def managed_file_fingerprint(path: Path) -> dict[str, int | bool]:
@@ -545,8 +613,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -563,7 +631,8 @@ def _sudo_needs_password() -> bool:
 
 def _print_password_note(message: str) -> None:
     if _sudo_needs_password():
-        print_note(message)
+        # print_important, not print_note: a headless Sandbox run must still see the prompt.
+        print_important(message)
 
 
 def request_explicit_managed_writes(command: str | None = "ug configure") -> None:
@@ -706,6 +775,8 @@ class ManagedFileSnapshots:
     ug_picker: dict | None = None
     # ``[path, value]`` leaves ug last delivered here from the admin's agent_native_settings.
     settings_passthrough: list | None = None
+    # ``[path, value]`` trace leaves ug last wrote here; None when never recorded (older manifest).
+    ug_tracing: list | None = None
 
 
 def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnapshots:
@@ -733,11 +804,13 @@ def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnaps
             return ManagedFileSnapshots(None, None)
         ug_picker = entry.get("ug_picker")
         passthrough = entry.get("settings_passthrough")
+        ug_tracing = entry.get("ug_tracing")
         return ManagedFileSnapshots(
             _parse(_snapshot_text(entry, "backup_file")),
             _parse(_snapshot_text(entry, "last_applied_file")),
             ug_picker if isinstance(ug_picker, dict) else None,
             passthrough if isinstance(passthrough, list) else None,
+            ug_tracing if isinstance(ug_tracing, list) else None,
         )
     except RuntimeError:
         return ManagedFileSnapshots(None, None)
@@ -761,6 +834,24 @@ def record_ug_picker(tool: str, picker: dict) -> None:
         entry["ug_picker"] = picker
     else:
         entry.pop("ug_picker", None)
+    _write_manifest(manifest)
+
+
+def record_ug_tracing(tool: str, leaves: list) -> None:
+    """Record the ``[path, value]`` trace leaves ug just wrote to ``tool``'s managed file.
+
+    Unlike the picker record, an empty list is kept: it tells a later run that ug wrote no trace
+    values, as opposed to an older manifest that never recorded them."""
+    if is_dry_run():
+        return
+    try:
+        manifest = _load_manifest()
+    except RuntimeError:
+        return
+    entry = _manifest_files(manifest).get(tool)
+    if not isinstance(entry, dict) or entry.get("ug_tracing") == leaves:
+        return
+    entry["ug_tracing"] = leaves
     _write_manifest(manifest)
 
 
@@ -831,6 +922,25 @@ def ug_agent_token(user_agent: str, agent: str) -> str | None:
 
 
 _UG_USER_AGENT = re.compile(rf"ucode/{_VERSION} ([a-z][a-z0-9-]*)/{_VERSION}( \([^()]*\))?")
+
+
+def same_ug_user_agent(first: str, second: str) -> bool:
+    """Whether two ug User-Agents name the same agent and platform; their versions may differ."""
+    a, b = _UG_USER_AGENT.fullmatch(first.strip()), _UG_USER_AGENT.fullmatch(second.strip())
+    return a is not None and b is not None and a.groups() == b.groups()
+
+
+# Stands in for both versions where a ug User-Agent must stay the same across upgrades.
+UNVERSIONED_TOKEN = "managed"
+
+
+def unversioned_ug_user_agent(user_agent: str) -> str:
+    """``user_agent`` with both versions replaced by ``UNVERSIONED_TOKEN`` if it is ug's, else as is."""
+    match = _UG_USER_AGENT.fullmatch(user_agent.strip())
+    if match is None:
+        return user_agent
+    agent, platform = match.group(1), match.group(2) or ""
+    return f"ucode/{UNVERSIONED_TOKEN} {agent}/{UNVERSIONED_TOKEN}{platform}"
 
 
 def mask_user_agent_versions(value: object, key: object = None) -> object:
@@ -1043,6 +1153,31 @@ def reconcile_managed_file(
     the last-applied snapshot used for drift-safe three-way restoration. A difference only in ug's
     User-Agent versions counts as unchanged (see ``mask_user_agent_versions``).
     """
+    return _reconcile_managed_file(
+        path,
+        desired_text,
+        tool=tool,
+        display=display,
+        owned_paths=owned_paths,
+        parser=parser,
+        dumper=None,
+        expected_current_text=None,
+        quiet=quiet,
+    )
+
+
+def _reconcile_managed_file(
+    path: Path,
+    desired_text: str,
+    *,
+    tool: str,
+    display: str,
+    owned_paths: list[list[str]],
+    parser: ManagedParser,
+    dumper: ManagedDumper | None,
+    expected_current_text: str | None,
+    quiet: bool,
+) -> str:
     if not managed_files_supported():
         print_warning(
             f"{display}: OS-managed settings aren't supported on this platform; skipped {path}."
@@ -1054,13 +1189,20 @@ def reconcile_managed_file(
             "Replace it with a regular file or contact your administrator."
         )
     current_text = read_managed_file(path)
+    if expected_current_text is not None and current_text != expected_current_text:
+        raise RuntimeError(
+            f"{display} managed settings changed while preparing the update at {path}. "
+            "Run the command again."
+        )
     if not managed_writes_allowed(repair_existing=current_text is not None) and not is_dry_run():
         if current_os() is not OS.WINDOWS:
             raise RuntimeError(
                 f"Refusing to update {display} managed settings at {path} non-interactively. "
                 "Run the command from an interactive terminal."
             )
-        raise RuntimeError(_windows_admin_required_message(display, path, "ug configure"))
+        raise ManagedFileWriteUnavailable(
+            _windows_admin_required_message(display, path, "ug configure")
+        )
     if current_text == desired_text:
         return "unchanged"
     if current_text is not None:
@@ -1080,6 +1222,24 @@ def reconcile_managed_file(
 
     created = current_text is None
     _ensure_backup(tool, path, current_text)
+    snapshot_text = desired_text
+    if dumper is not None and current_text is not None:
+        entry = _manifest_files(_load_manifest())[tool]
+        last_text = _snapshot_text(entry, "last_applied_file")
+        if last_text is not None:
+            last = parser(last_text)
+            before = {tuple(key): value for key, value in _leaf_paths(parser(current_text), [])}
+            desired = parser(desired_text)
+            after = {tuple(key): value for key, value in _leaf_paths(desired, [])}
+            # Retained external edits are not ug writes and must stay out of its revert snapshot.
+            for key in dict.fromkeys([*before, *after]):
+                if before.get(key, _MISSING) != after.get(key, _MISSING):
+                    if key in after:
+                        _set_path_value(last, list(key), after[key])
+                    else:
+                        _delete_path_value(last, list(key))
+            if not is_semantically_equal(last, desired):
+                snapshot_text = dumper(last)
     if _sudo_may_prompt():
         _print_managed_write_permission(display)
     if read_managed_file(path) != current_text:
@@ -1135,10 +1295,65 @@ def reconcile_managed_file(
             f"{display} managed settings changed concurrently at {path}. ucode will not overwrite "
             "the newer policy; run the command again or contact your administrator."
         )
-    _record_last_applied(tool, path, desired_text, owned_paths)
+    _record_last_applied(tool, path, snapshot_text, owned_paths)
     if not _managed_write_batch and not quiet:
         print_success(f"Settings configured for {display}")
     return "created" if created else "written"
+
+
+def withdraw_ug_managed_paths(
+    tool: str,
+    path: Path,
+    paths: list[list[str]],
+    *,
+    display: str,
+    parser: ManagedParser,
+    dumper: ManagedDumper,
+    apply: bool,
+) -> bool:
+    """Withdraw unchanged settings introduced by ug, retaining its baseline for later revert."""
+    if not paths or not managed_files_supported():
+        return False
+    entry = _manifest_files(_load_manifest()).get(tool)
+    if (
+        not isinstance(entry, dict)
+        or entry.get("path") != str(path)
+        or not isinstance(entry.get("original_existed"), bool)
+        or not isinstance(entry.get("owned_paths"), list)
+    ):
+        return False
+    current_text = read_managed_file(path)
+    last_text = _snapshot_text(entry, "last_applied_file")
+    if current_text is None or last_text is None:
+        return False
+    current, last = parser(current_text), parser(last_text)
+    original_text = _original_text(entry)
+    if entry.get("original_existed") and original_text is None:
+        return False
+    original = parser(original_text) if original_text is not None else {}
+    owned = [owner for raw in entry.get("owned_paths", []) if (owner := _owned_path(raw))]
+    for key in paths:
+        if (
+            not any(key[: len(owner)] == owner for owner in owned)
+            or _path_value(original, key) is not _MISSING
+            or _path_value(current, key) != _path_value(last, key)
+        ):
+            return False
+    if not apply:
+        return True
+    desired = _three_way_revert(current, original, last, paths)
+    _reconcile_managed_file(
+        path,
+        dumper(desired),
+        tool=tool,
+        display=display,
+        owned_paths=paths,
+        parser=parser,
+        dumper=dumper,
+        expected_current_text=current_text,
+        quiet=False,
+    )
+    return True
 
 
 def revert_managed_file(
@@ -1148,6 +1363,7 @@ def revert_managed_file(
     parser: ManagedParser,
     dumper: ManagedDumper,
     companion_reference: tuple[str, Path] | None = None,
+    companion_referenced_elsewhere: bool = False,
 ) -> str:
     """Restore one managed file from its baseline while preserving later external edits."""
     manifest = _load_manifest()
@@ -1208,7 +1424,7 @@ def revert_managed_file(
             # Preserve a later writer's catalog, just as we preserve their TOML edits.
             if fingerprint == snapshot.get("last_applied_sha256"):
                 desired_doc = parser(desired_text) if desired_text is not None else {}
-                if desired_doc.get(key) == str(companion_path):
+                if desired_doc.get(key) == str(companion_path) or companion_referenced_elsewhere:
                     original = _original_text(snapshot)
                     if original is not None:
                         companion = (companion_path, original)
@@ -1476,6 +1692,25 @@ def _three_way_revert(current: dict, original: dict, last: dict, paths: list) ->
     return reverted
 
 
+def withdraw_ug_written_paths(doc: dict, snapshots: ManagedFileSnapshots, written: list) -> dict:
+    """Withdraw the ``[path, value]`` leaves in ``written`` that ``doc`` still holds unchanged,
+    restoring the pre-ug baseline value; edited or foreign values pass through untouched."""
+    withdrawn = deepcopy(doc)
+    original = snapshots.original_before_ug or {}
+    for leaf in written:
+        if not isinstance(leaf, list) or len(leaf) != 2:
+            continue
+        path = _owned_path(leaf[0])
+        if path is None or _path_value(withdrawn, path) != leaf[1]:
+            continue
+        original_value = _path_value(original, path)
+        if original_value is _MISSING:
+            _delete_path_value(withdrawn, path)
+        else:
+            _set_path_value(withdrawn, path, original_value)
+    return withdrawn
+
+
 @dataclass
 class SettingsPassthrough:
     """An admin's harness-native settings, split into the leaves to deliver and those skipped."""
@@ -1565,6 +1800,7 @@ def apply_settings_passthrough(
     snapshots: ManagedFileSnapshots,
     is_shared_list: Callable[[list[str]], bool] = lambda path: False,
     restore_baseline: bool = True,
+    owned_paths: list[list[str]] | None = None,
 ) -> dict:
     """Write ``passthrough``'s leaves into ``doc`` and withdraw ones the admin has since dropped.
 
@@ -1575,7 +1811,10 @@ def apply_settings_passthrough(
 
     ``previous_leaves`` is the ``[path, value]`` list :meth:`SettingsPassthrough.record` saved last
     time. When ``restore_baseline`` is True, a dropped scalar path is withdrawn by the three-way
-    rule ``ucode revert`` uses; when False, dropped paths are deleted directly.
+    rule ``ucode revert`` uses; when False, dropped paths are deleted directly. ``owned_paths``
+    are paths the caller renders itself this run: a dropped leaf overlapping one is left for the
+    caller's fresh value instead of withdrawn, so the withdrawal can't delete keys the caller
+    just wrote (e.g. ug's overlay re-owning a picker key the admin stopped delivering).
     """
     previous = _recorded_leaves(previous_leaves)
     applied = passthrough.paths
@@ -1587,7 +1826,14 @@ def apply_settings_passthrough(
         for path, value in previous
         if path not in shared_paths and _is_shared(path, value, is_shared_list)
     ]
-    stale = [path for path, _ in previous if path not in applied and path not in shared_paths]
+    owned = owned_paths or []
+    stale = [
+        path
+        for path, _ in previous
+        if path not in applied
+        and path not in shared_paths
+        and not any(_overlaps(path, candidate) for candidate in owned)
+    ]
     if stale:
         if restore_baseline:
             if snapshots.last_applied_by_ug is not None:
@@ -1931,13 +2177,26 @@ def _privileged_remove(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+def _windows_codex_targets() -> tuple[Path, ...]:
+    return (
+        windows_codex_managed_settings_path(),
+        windows_codex_system_config_path(),
+        windows_codex_model_catalog_path(),
+    )
+
+
 def _windows_managed_targets() -> tuple[Path, ...]:
     return (
         windows_claude_managed_settings_path(),
-        windows_codex_managed_settings_path(),
+        *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
     )
+
+
+def _windows_copilot_managed_settings_path() -> Path:
+    return system_cross_os.windows_program_files_dir() / "GitHubCopilot" / "managed-settings.json"
 
 
 def _validate_windows_target(path: Path) -> None:
@@ -1952,12 +2211,16 @@ def _validate_windows_target(path: Path) -> None:
         windows_machine_paths.validate(path)
     if path.is_symlink():
         raise RuntimeError(f"Refusing to replace symlinked managed settings: {path}")
-    if path == windows_codex_managed_settings_path():
+    if path in _windows_codex_targets():
         # Standard users can create folders under ProgramData; a linked one would redirect us.
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+    elif path in (
+        UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
+    ):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
@@ -2017,7 +2280,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     if not system_cross_os.is_admin():
         raise PermissionError("administrator rights are required")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path == windows_codex_managed_settings_path():
+    if path in _windows_codex_targets():
         _secure_windows_codex_folders(path)
     elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
         _secure_windows_leaf_folder(path.parent)
@@ -2170,4 +2433,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
+        metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

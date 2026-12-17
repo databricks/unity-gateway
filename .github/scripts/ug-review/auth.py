@@ -6,10 +6,17 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+try:
+    from ci_http_retry import retry_on_dns_failure
+finally:
+    sys.path.pop(0)
 
 
 class GatewayAuthError(RuntimeError):
@@ -38,18 +45,24 @@ def _oauth_access_token(host: str) -> str:
         },
         method="POST",
     )
+
+    def exchange():
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise GatewayAuthError(
+                f"Databricks OAuth token request failed (HTTP {exc.code}). "
+                "Check UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET and service-principal access."
+            ) from exc
+        except json.JSONDecodeError as exc:
+            raise GatewayAuthError("Databricks OAuth token request returned invalid JSON.") from exc
+
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            payload = json.load(response)
-    except urllib.error.HTTPError as exc:
-        raise GatewayAuthError(
-            f"Databricks OAuth token request failed (HTTP {exc.code}). "
-            "Check UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET and service-principal access."
-        ) from exc
+        # A DNS failure precedes the request; every other failure stays single-attempt.
+        payload = retry_on_dns_failure(exchange)
     except (urllib.error.URLError, TimeoutError) as exc:
         raise GatewayAuthError(f"Databricks OAuth token request failed: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise GatewayAuthError("Databricks OAuth token request returned invalid JSON.") from exc
     token = payload.get("access_token") if isinstance(payload, dict) else None
     if not isinstance(token, str) or not token or any(character.isspace() for character in token):
         raise GatewayAuthError("Databricks OAuth token request returned no valid access token.")

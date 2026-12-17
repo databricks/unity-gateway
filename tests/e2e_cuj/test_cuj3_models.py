@@ -19,7 +19,7 @@ from tests.integration.utils.provider_catalog import (
     parse_anthropic_provider_page,
     parse_codex_provider_catalog,
 )
-from tests.integration.utils.request_recorder import assert_served
+from tests.integration.utils.request_recorder import assert_served, served_inference_request
 from tests.integration.utils.terminal import AgentTerminal
 
 from .base import BaseCujTest
@@ -108,10 +108,10 @@ class TestCatalogDiscovery(BaseCujTest):
     def test_catalog_discovery_claude_picker_preserves_default(self, cuj):
         """Scenario: configure, launch ug claude, inspect its picker, then submit a task.
 
-        Expected: Claude Code lists Sonnet/Haiku/Kimi/GPT Luna; Gemini and decoys are absent.
+        Expected: Claude Code lists Sonnet/Haiku/Kimi/GPT Luna/Gemini; decoys are absent.
         Dismissing the picker without a selection preserves Sonnet for the completed task.
         Desktop receives the same scoped Claude service IDs, including claude_haiku without
-        a hyphen and Kimi/GPT gateway aliases, with full entity names as labels.
+        a hyphen and Kimi/GPT/Gemini gateway aliases, with full entity names as labels.
         Desktop decides which names it accepts;
         unrelated profile data is preserved.
         """
@@ -161,7 +161,7 @@ class TestCatalogDiscovery(BaseCujTest):
                 )
             )
             assert_picker_inventory(picker_screen, CLAUDE, parent_catalog)
-            for excluded in (GEMINI_MODEL, CLAUDE_DECOY, CODEX_DECOY):
+            for excluded in (CLAUDE_DECOY, CODEX_DECOY):
                 assert excluded not in picker_screen, picker_screen
                 assert excluded.rsplit(".", 1)[-1] not in picker_screen, picker_screen
             assert f"{default_display_name} · API Usage Billing" in tui.visible, tui.visible
@@ -399,10 +399,11 @@ class TestCatalogDiscovery(BaseCujTest):
         """Scenario: configure, launch ug copilot, read its live model registry, then submit a
         task.
 
-        Expected: the registry holds exactly the Claude-visible scoped services (Sonnet, Haiku, Kimi
-        and GPT Luna) under their full names on the gateway's Anthropic route, and neither Gemini
-        nor the other schema's decoys. The task completes on the managed default, claude_sonnet,
-        whose Messages requests ask for its full name and get a non-empty HTTP 200; the
+        Expected: the registry holds exactly the Claude-visible scoped services (Sonnet, Haiku, Kimi,
+        GPT Luna and Gemini) under their full names on the gateway's Anthropic route, and not the
+        other schema's decoys. The task completes on the managed default, claude_sonnet,
+        whose Messages requests ask for its full name and reach a non-empty HTTP 200,
+        allowing only the verified native block-binding compatibility retry; the
         credential-bearing registry is removed on exit.
         """
         session, _, recorder = cuj
@@ -452,6 +453,8 @@ class TestCatalogDiscovery(BaseCujTest):
         ]
         assert requests, "No Copilot Messages request carried the task"
         for request in requests:
-            assert_served(recorder, request, CLAUDE_DEFAULT)
+            assert request.payload["model"] == CLAUDE_DEFAULT, request.payload
+            served = served_inference_request(recorder, requests, request, COPILOT)
+            assert_served(recorder, served, CLAUDE_DEFAULT)
         session.assert_not_routed()
         assert_no_session_registry_left(session)

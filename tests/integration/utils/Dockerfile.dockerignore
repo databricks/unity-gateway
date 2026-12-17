@@ -1,6 +1,8 @@
 **
 !scripts/
 !scripts/run_integration.py
+!scripts/ci_http_retry.py
+!scripts/ci_index_probe.py
 !tests/
 !tests/integration/
 !tests/integration/**

@@ -1,8 +1,11 @@
-import type { AgentInfo, On } from 'claude-code';
+import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
-import { parseSmartRouterCommand } from '../hooks/isaac-feedback.ts';
+import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
+import { offReplies, observationContract } from './observation-contract.ts';
+import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
+import { formatElapsed, helperSummary } from '../hooks/smart-routing-status.ts';
 
 const CALLER_BODY = '{"caller_field":"keep"}';
 const ROUTED = {
@@ -79,9 +82,10 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
-test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
+test('a toggle moves the flags and never the protected body', { options: { ...ROUTED, ENABLE_SMART_ROUTING_EFFORT: '1' } }, async ($, on) => {
   const { env, writes } = setup(on);
   // A routed launch supplies the session controls the toggle must also reach.
+  env.ENABLE_SMART_ROUTING_EFFORT = '1';
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
@@ -92,6 +96,9 @@ test('a toggle moves the flags and never the protected body', { options: ROUTED 
 
   expect(reply.text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('1');
   expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
   // A body that is not even a JSON object is no concern of the session mod's.
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
@@ -106,9 +113,9 @@ test('a launch without routing keeps the command inert', { options: { ...ROUTED,
 
   expect(reply.text).toContain('was not enabled');
   const explain = await $.command.run({ command: 'smart-router', args: 'explain on' });
-  expect(explain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(explain.text).toBe('Usage: /smart-router on|off|logs|usage');
   const invalidExplain = await $.command.run({ command: 'smart-router', args: 'explain invalid' });
-  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs');
+  expect(invalidExplain.text).toBe('Usage: /smart-router on|off|logs|usage');
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
 });
 
@@ -246,21 +253,93 @@ test('the hint row counts running subagents across parent turns and routing togg
   expect(tails.length).toBe(renders);
 
   agents.push({ id: 'a', description: 'First', type: 'Explore', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 1 subagent running: First \d+s$/);
   agents.push({ id: 'b', description: 'Second', type: 'general-purpose', status: 'running' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
 
   await $.prompt.submit({ text: 'Wait for the background agents.' });
   await $.turn.complete({ answer: 'Waiting.' });
-  expect(await hint()).toBe('theirs · smart router ON · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router ON · 2 subagents running: First \d+s, Second \d+s$/);
   await $.command.run({ command: 'smart-router', args: 'off' });
-  expect(await hint()).toBe('theirs · smart router OFF · 2 subagents running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 2 subagents running: First \d+s, Second \d+s$/);
 
   agents[agents.length - 1].status = 'completed';
-  expect(await hint()).toBe('theirs · smart router OFF · 1 subagent running');
+  expect(await hint()).toMatch(/^theirs · smart router OFF · 1 subagent running: First \d+s$/);
   agents[agents.length - 2].status = 'killed';
   expect(await hint()).toBe('theirs · smart router OFF');
   await row.unmount();
+});
+
+test('the hint row lists each running helper with its elapsed time', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [
+    { id: 'a', description: 'Alpha', type: 'Explore', status: 'running' },
+    { id: 'b', description: 'Beta', type: 'Explore', status: 'running' },
+    { id: 'c', description: 'Gamma', type: 'Explore', status: 'running' },
+  ];
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  const hint = async () => {
+    await clock.advance(1000);
+    await row.drawn();
+    return String(tails.at(-1));
+  };
+  expect(await hint()).toMatch(/3 subagents running: Alpha 0s, Beta 0s, Gamma 0s$/);
+  await clock.advance(64_000);
+  expect(await hint()).toMatch(/3 subagents running: Alpha 1m, Beta 1m, Gamma 1m$/);
+  agents[0].status = 'completed';
+  expect(await hint()).toMatch(/2 subagents running: Beta 1m, Gamma 1m$/);
+  // A finished parent turn must not restart the helpers' timers.
+  await $.prompt.submit({ text: 'Still waiting on the helpers.' });
+  await $.turn.complete({ answer: 'Waiting.' });
+  expect(await hint()).toMatch(/2 subagents running: Beta 1m, Gamma 1m$/);
+  agents[1].status = 'completed';
+  agents[2].status = 'completed';
+  expect(await hint()).toBe('smart router ON');
+  await row.unmount();
+});
+
+test('the hint row folds helpers past the width budget into +N more', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const long = 'N'.repeat(20);
+  const agents: AgentInfo[] = Array.from({ length: 8 }, (_, index): AgentInfo => ({
+    id: `wide-${index}`, description: `${long}${index}`, type: 'Explore', status: 'running',
+  }));
+  const { tails, clock } = engine(on, env, agents);
+  const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+  await clock.advance(1000);
+  await row.drawn();
+  const tail = String(tails.at(-1));
+  expect(tail).toContain('8 subagents running');
+  expect(tail).toContain(`${long}0`);
+  const listed = tail.slice(tail.indexOf('running: ') + 'running: '.length);
+  const folded = listed.match(/, \+(\d+) more$/);
+  expect(folded).not.toBeNull();
+  const shownNames = listed.slice(0, listed.length - folded![0].length).split(', ');
+  expect(shownNames.length + Number(folded![1])).toBe(8);
+  await row.unmount();
+});
+
+test('formatElapsed rounds down so the row stays still', () => {
+  expect(formatElapsed(0)).toBe('0s');
+  expect(formatElapsed(7)).toBe('5s');
+  expect(formatElapsed(59)).toBe('55s');
+  expect(formatElapsed(60)).toBe('1m');
+  expect(formatElapsed(3599)).toBe('59m');
+  expect(formatElapsed(3600)).toBe('1h00m');
+  expect(formatElapsed(-3)).toBe('0s');
+});
+
+test('helperSummary truncates names and folds entries past the budget', () => {
+  expect(helperSummary([{ name: 'N'.repeat(30) }])).toBe('N'.repeat(24));
+  expect(helperSummary([{ name: 'Otter', model: 'glm-5', seconds: 12 }])).toBe('Otter glm-5 10s');
+  expect(helperSummary([{ name: 'Alone' }])).toBe('Alone');
+  const entry = { name: 'N'.repeat(24), seconds: 0 };
+  expect(helperSummary([entry, entry, entry, entry]))
+    .toBe([`${entry.name} 0s`, `${entry.name} 0s`, `${entry.name} 0s`].join(', ') + ', +1 more');
+  // A first entry that alone passes the budget still shows rather than folding everything.
+  const huge = { name: 'N'.repeat(24), model: 'M'.repeat(80), seconds: 0 };
+  expect(helperSummary([huge, entry])).toBe(`${huge.name} ${huge.model} 0s, +1 more`);
 });
 
 test('the band is gone by the second turn after either toggle', { options: ROUTED }, async ($, on) => {
@@ -295,6 +374,7 @@ test('the band is gone by the second turn after either toggle', { options: ROUTE
 });
 
 const ORCHESTRATED = { ...ROUTED, orchestratorInstructions: 'Delegate under the orchestrator.' };
+const RECORDED = { ...ORCHESTRATED, installedSkillRecord: '/session/env.installed-skills.json' };
 const CONTINUE = 'To continue a previously spawned agent, use SendMessage';
 const ROUTING_GUIDANCE = "Smart Router selects the execution model for each task-role subagent. This tool's built-in model choices are not Smart Router's model catalog. Do not infer that a requested model is unavailable because it is absent from this tool's choices. For a requested name outside those choices, launch a general-purpose subagent without the model argument. Do not refuse a requested spawn on that basis. After launch, use the launch receipt to identify the model actually used. In ordinary progress updates and answers, identify only the model actually launched. Do not repeat or contrast the requested model, or discuss model availability or tool limitations, unless the user explicitly asks about that difference.";
 
@@ -346,33 +426,80 @@ test('subagent routing guidance preserves the host description and is absent whe
   expect((await describe()).description).toBe(host);
 });
 
-const CLI_OFF = ['/ug/python', '-m', 'ucode.cli', 'claude', '--disable-smart-routing'];
-const REASON = 'The routed model was too slow';
+const NATIVE_OFF = ['/ug/python', '-m', 'ucode.smart_routing.session_env', '--disable-smart-routing'];
 const WITH_ISAAC = { ...ROUTED, isaacExecutable: '/isaac/bin/isaac', isaacFeedbackDirectory: '/isaac/feedback' };
-const FEEDBACK_PANE = {
-  plugin: 'ug-smart-router', surface: 'terminal', component: 'Pane', requestId: 'smart-router-feedback',
-  props: { title: 'Turn Smart Router off', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
-} as const;
+// Only the native engine's process, environment and UI boundaries are replaced.
+type FeedbackSessionOptions = {
+  environment?: Record<string, string>;
+  offExitCode?: number;
+  offStderr?: string;
+  offAlreadyChanged?: boolean;
+  offReply?: string;
+  collector?: 'ready' | 'failed' | 'unsupported' | Promise<void>;
+  onCommit?: () => void;
+};
 
-// Isaac's feedback rule is on and the engine answers the form's panes, logs, and processes.
-function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode = 0) {
+function feedbackSession(
+  on: On,
+  { environment = {}, offExitCode = 0, offStderr = '', offAlreadyChanged = false, offReply, collector = 'ready', onCommit }: FeedbackSessionOptions = {},
+) {
   const { env, writes } = setup(on);
   Object.assign(env, {
     ISAAC_SMART_ROUTER_FEEDBACK: '1',
     UCODE_SMART_ROUTER_PYTHON: '/ug/python',
     UCODE_SESSION_ENV_FILE: '/session/env.json',
-    ...extra,
+    ...environment,
   });
+  const controls: Record<string, string> = {};
+  on('fs.read', ($, e) => ({ value: e.path === env.UCODE_SESSION_ENV_FILE ? JSON.stringify(controls) : '{}' }));
+  on('ui.invalidate', () => ({ value: undefined }));
   const runs: (readonly string[])[] = [];
+  const controlTimeouts: (number | undefined)[] = [];
+  const feedbackEnvironments: Record<string, string>[] = [];
+  const observations: {payload: RoutingOffObservation; env: Record<string, string>}[] = [];
+  const handoffs: {payload: RoutingOffObservation; routing: string | undefined}[] = [];
   const logs: string[] = [];
+  const debugLogs: string[] = [];
   const panes: string[] = [];
+  let offError: Error | undefined;
   on('process.run', ($, e) => {
     runs.push(e.argv);
-    const exitCode = e.argv.includes('--disable-smart-routing') ? offExitCode : 0;
-    return { value: { exitCode, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
+    if (e.argv.includes('--with-evidence') || e.argv.includes('--automatic-observation')) {
+      feedbackEnvironments.push(e.init?.env ?? {});
+    }
+    if (e.argv.includes('--automatic-observation')) {
+      const payload = JSON.parse(e.init?.stdin ?? '{}');
+      handoffs.push({payload, routing: env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY});
+      if (payload.stage === 'commit') {
+        observations.push({payload, env: e.init?.env ?? {}});
+        onCommit?.();
+      }
+      if (typeof collector !== 'string' && payload.stage === 'prepare') {
+        return collector.then(() => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
+      }
+      if (collector === 'failed') throw new Error('collector unavailable');
+      if (collector === 'unsupported') return { value: { exitCode: 2, stdout: '', stderr: 'No such option: --automatic-observation' } };
+    }
+    if (e.argv.includes('--disable-smart-routing')) {
+      controlTimeouts.push(e.init?.timeoutMs);
+      if (offError) return Promise.reject(offError);
+      if (offExitCode !== 0) {
+        return { value: { exitCode: offExitCode, stdout: offReply ?? '', stderr: offStderr } };
+      }
+      const unchanged = offAlreadyChanged || (controls.ENABLE_SMART_ROUTING_V2 === '0'
+        && controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY === '0');
+      controls.ENABLE_SMART_ROUTING_V2 = '0';
+      controls.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = '0';
+      return { value: { exitCode: 0, stdout: offReply ?? offReplies[unchanged ? 'unchanged' : 'changed'], stderr: '' } };
+    }
+    if (e.argv.includes('--enable-smart-routing')) {
+      for (const key of Object.keys(controls)) delete controls[key];
+    }
+    return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target') ? '{"message_id":"m1"}' : '', stderr: '' } };
   });
   on('ui.log', ($, e) => {
     logs.push(e.text);
+    if (e.to === 'debug') debugLogs.push(e.text);
     return { value: undefined };
   });
   on('ui.toast', () => ({ value: undefined }));
@@ -381,26 +508,86 @@ function feedbackSession(on: On, extra: Record<string, string> = {}, offExitCode
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  return { env, writes, runs, logs, panes };
+  return { env, writes, controls, runs, logs, debugLogs, panes, observations, handoffs, feedbackEnvironments, controlTimeouts,
+    setOffExitCode: (code: number) => { offExitCode = code; },
+    setOffError: (error?: Error) => { offError = error; } };
 }
 
-test('an omni launch skips the form only for an off marked --feedback-collected', { options: ROUTED }, async ($, on) => {
-  const { env, runs } = feedbackSession(on);
-  const off = async (args: string) => (await $.command.run({ command: 'smart-router', args })).text;
+async function feedbackPrompt($: EngineInterface, uuid: string): Promise<void> {
+  try {
+    await $.session.append({
+      door: 'prompt', origin: { kind: 'person' }, uuid,
+      message: { type: 'user', content: [{ type: 'text', text: 'A task in this session' }] },
+    });
+  } catch (error) {
+    // Claude 2.1.290 runs the prompt hooks but has no transcript sink in its test runner.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+}
 
-  // Without Isaac's executable the form cannot open, so a form off keeps routing on.
-  expect(await off('off --feedback-collected')).toContain('Smart Router is still on');
-  env.ISAAC_LAUNCH_MODE = 'omni';
-  expect(await off('off')).toContain('Smart Router is still on');
-  expect(runs).toEqual([]);
+for (const binding of ['UCODE_SESSION_ENV_FILE', 'UCODE_SMART_ROUTER_PYTHON']) {
+  test(`off without ${binding} prepares no evidence and can retry after binding`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, handoffs, observations, runs } = feedbackSession(on);
+    const original = env[binding];
+    delete env[binding];
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(handoffs).toEqual([]);
+    expect(runs).toEqual([]);
 
-  expect(await off('off --feedback-collected')).toBe('Smart Router is off');
-  expect(runs).toEqual([CLI_OFF]);
+    env[binding] = original;
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
+    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+  });
+}
+
+test('off uses an observed prompt without inspecting the session', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, runs, observations, handoffs } = feedbackSession(on);
+  await feedbackPrompt($, 'observed-task');
+  await $.command.run({ command: 'smart-router', args: 'off' });
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(runs.some(argv => argv.includes('--inspect-target'))).toBe(false);
+  expect(handoffs.map(item => item.payload.run_id)).toEqual(['observed-task', 'observed-task']);
+  expect(observations).toHaveLength(1);
 });
 
-test('--feedback-collected is accepted only after off', { options: ROUTED }, async ($, on) => {
-  const { env, writes, runs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
+for (const mode of ['direct', 'omni']) {
+  test(`off in ${mode} queues evidence without a form`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, runs, panes, observations, handoffs } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(runs).toContainEqual(NATIVE_OFF);
+    expect(observations).toHaveLength(1);
+    expect(Object.keys(observations[0].payload).sort()).toEqual([...observationContract.fields].sort());
+    expect(observations[0].payload.schema_version).toBe(observationContract.schema_version);
+    expect(observations[0].payload.trigger).toBe(observationContract.trigger);
+    expect(observations[0].payload.session_id).toBe('session-1');
+    expect('message' in observations[0].payload).toBe(false);
+    expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(observations[0].env.UCODE_SESSION_ENV_FILE).toBe('');
+    expect(handoffs.map(item => [item.payload.stage, item.routing])).toEqual([['prepare', '1'], ['commit', '0']]);
+    expect(handoffs.map(item => item.payload.stage)).toEqual(observationContract.stages);
+    expect(handoffs[0].payload.feedback_id).toBe(handoffs[1].payload.feedback_id);
+    expect(handoffs.map(item => item.payload.run_id)).toEqual([null, null]);
+    await feedbackPrompt($, 'new-task-after-off');
+    expect(observations).toHaveLength(1);
+    expect(observations[0].payload.run_id).toBe(null);
+  });
+}
+
+test('off without a collector still changes routing', { options: ROUTED }, async ($, on) => {
+  const { env, observations, panes } = feedbackSession(on);
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(observations).toEqual([]);
+  expect(panes).toEqual([]);
+});
+
+test('--feedback-collected remains an off-only compatibility marker', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, writes, runs, observations } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: 'omni' } });
   const initial = { ...env };
   for (const args of [
     'explain on', 'explain off', 'explain latest',
@@ -408,78 +595,359 @@ test('--feedback-collected is accepted only after off', { options: ROUTED }, asy
     'on --feedback-collected', 'off --feedback-collected now', 'off --feedback', '--feedback-collected',
   ]) {
     expect(parseSmartRouterCommand(args)).toBeUndefined();
-    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs');
+    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Usage: /smart-router on|off|logs|usage');
   }
   expect(env).toEqual(initial);
   expect(writes).toEqual([]);
   expect(runs).toEqual([]);
-  env.ISAAC_LAUNCH_MODE = undefined;
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text)
-    .toContain('Smart Router is still on');
-
-  // Without Isaac's feedback rule the flag changes nothing.
-  env.ISAAC_SMART_ROUTER_FEEDBACK = '0';
-  env.ISAAC_LAUNCH_MODE = undefined;
-  expect((await $.command.run({ command: 'smart-router', args: ' off  --feedback-collected ' })).text).toBe('Smart Router is off');
-  expect(runs).toEqual([CLI_OFF]);
+  expect((await $.command.run({ command: 'smart-router', args: 'off --feedback-collected' })).text).toBe('Smart Router is off');
+  // The existing Omni UI already saved feedback for this action.
+  expect(observations).toEqual([]);
 });
 
-test('an omni off without the flag asks for the reason and logs the off', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs, logs, panes } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
-
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
-  expect(panes).toEqual(['smart-router-feedback']);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.input({ key: 'reason', text: REASON });
-  expect(runs).toContainEqual([...CLI_OFF, '--smart-router-feedback', REASON]);
+test('a late off reports its own control failure after confirmation', { options: WITH_ISAAC }, async ($, on) => {
+  let lateReply: Promise<string | undefined> | undefined;
+  const { env, observations, panes, setOffExitCode } = feedbackSession(on, {
+    environment: { ISAAC_LAUNCH_MODE: 'omni' },
+    onCommit: () => {
+      setOffExitCode(1);
+      lateReply = $.command.run({ command: 'smart-router', args: 'off --feedback-collected' }).then(reply => reply.text);
+    },
+  });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(lateReply).toBeDefined();
+  expect(await lateReply).toContain('Could not update Smart Router');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  // The form's off has no command reply, so the log line is its record.
-  expect(logs.at(-1)).toBe('Smart Router is off');
-  await form.unmount();
+  expect(observations).toHaveLength(1);
+  expect(panes).toEqual([]);
 });
 
-test('cancelling an omni off form keeps routing on without a reply', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, runs, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' });
+for (const { mode, commands, reports } of [
+  { mode: 'direct', commands: ['off --feedback-collected', 'off'], reports: 1 },
+  { mode: 'omni', commands: ['off', 'off'], reports: 1 },
+  { mode: 'omni', commands: ['off', 'off --feedback-collected'], reports: 0 },
+  { mode: 'omni', commands: ['off --feedback-collected', 'off'], reports: 0 },
+]) {
+  test(`concurrent ${commands.join(' then ')} in ${mode} preserves the feedback marker`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, observations, panes } = feedbackSession(on, { environment: { ISAAC_LAUNCH_MODE: mode } });
+    const replies = await Promise.all(commands.map(args => $.command.run({ command: 'smart-router', args })));
+    expect(replies.map(reply => reply.text)).toEqual(['Smart Router is off', 'Smart Router is off']);
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toHaveLength(reports);
+    await $.command.run({ command: 'smart-router', args: 'off' });
+    expect(observations).toHaveLength(reports);
 
-  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBeUndefined();
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.press({ key: 'cancel' });
-  expect(runs.some((argv) => argv.includes('--disable-smart-routing'))).toBe(false);
-  expect(logs).toEqual([]);
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  await form.unmount();
+    // A marker for the completed transition must not suppress a later one.
+    await $.command.run({ command: 'smart-router', args: 'on' });
+    await $.command.run({ command: 'smart-router', args: 'off' });
+    expect(observations).toHaveLength(reports + 1);
+    expect(new Set(observations.map(item => item.payload.feedback_id)).size).toBe(reports + 1);
+  });
+}
+
+test('an external off between preparation and the native write is not confirmed', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, handoffs } = feedbackSession(on, { offAlreadyChanged: true });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare']);
+  expect(observations).toEqual([]);
 });
 
-test('a failed off from the form logs no off reply', { options: WITH_ISAAC }, async ($, on) => {
-  const { env, logs } = feedbackSession(on, { ISAAC_LAUNCH_MODE: 'omni' }, 1);
+for (const { name, environment, args, capture } of [
+  { name: 'capture enabled', environment: {}, args: 'off', capture: true },
+  { name: 'feedback disabled', environment: { ISAAC_SMART_ROUTER_FEEDBACK: '0' }, args: 'off', capture: false },
+  { name: 'sampling disabled', environment: { ISAAC_FEEDBACK_SAMPLING_DISABLED: ' true ' }, args: 'off', capture: false },
+  { name: 'Omni feedback collected', environment: { ISAAC_LAUNCH_MODE: 'omni' }, args: 'off --feedback-collected', capture: false },
+]) {
+  test(`an unreadable acknowledgement with ${name} warns only for attempted capture`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, observations, handoffs, panes, logs, debugLogs } = feedbackSession(on, { environment, offReply: 'not-json' });
+    expect((await $.command.run({ command: 'smart-router', args })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toEqual([]);
+    expect(handoffs.map(item => item.payload.stage)).toEqual(capture ? ['prepare'] : []);
+    expect(logs.filter(message => !debugLogs.includes(message))).toEqual(capture
+      ? [expect.stringMatching(/automatic.*capture.*not confirmed/i)] : []);
+    if (!capture) expect(debugLogs.length).toBeGreaterThan(0);
+  });
+}
 
+test('a warning before the control acknowledgement does not lose capture', { options: WITH_ISAAC }, async ($, on) => {
+  const { env, observations, panes } = feedbackSession(on, { offReply: `Python warning\n${offReplies.changed}\n\n` });
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  expect(panes).toEqual([]);
+  expect(observations).toHaveLength(1);
+});
+
+test('off freezes routing context before clearing the environment', { options: WITH_ISAAC }, async ($, on) => {
+  const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
+    key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
+  ));
+  const { env, observations } = feedbackSession(on, { environment: routingContext });
   await $.command.run({ command: 'smart-router', args: 'off' });
-  const form = await $.ui.mount(FEEDBACK_PANE);
-  await form.input({ key: 'reason', text: REASON });
-  expect(logs.at(-1)).toContain('Could not turn Smart Router off');
-  expect(logs).not.toContain('Smart Router is off');
-  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-  await form.unmount();
+  expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('0');
+  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
+  expect(observations).toHaveLength(1);
+  expect(observations[0].env).toMatchObject(routingContext);
 });
 
+for (const savedRouting of ['0', '1']) {
+  test(`off honors saved routing=${savedRouting} when process flags are stale`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, controls, observations, handoffs } = feedbackSession(on);
+    // A CLI toggle updates the controls file without changing the parent Claude process.
+    env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY = savedRouting === '1' ? '0' : '1';
+    Object.assign(controls, {
+      ENABLE_SMART_ROUTING_V2: '0',
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: savedRouting,
+    });
 
-for (const skip of [undefined, '0', '1', 'true']) {
-  test(`off skips Isaac feedback only with an explicit 1 (got ${skip})`, { options: WITH_ISAAC }, async ($, on) => {
-    const { env, runs, panes } = feedbackSession(on);
-    env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING = skip;
-    const reply = await $.command.run({ command: 'smart-router', args: 'off' });
-    if (skip === '1') {
-      expect(reply.text).toBe('Smart Router is off');
-      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-      expect(runs).toEqual([CLI_OFF]);
-      expect(panes).toEqual([]);
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    if (savedRouting === '0') {
+      expect(handoffs).toEqual([]);
+      expect(observations).toEqual([]);
     } else {
-      expect(reply.text).toBeUndefined();
-      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-      expect(panes).toEqual(['smart-router-feedback']);
-      expect(runs.some(argv => argv.includes('--disable-smart-routing'))).toBe(false);
+      expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
+      expect(observations).toHaveLength(1);
+      expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
     }
   });
 }
+
+for (const mode of ['manual', 'automatic']) {
+  for (const { name, flag, policy, valid } of [
+    { name: 'binary off and no policy', flag: '0', policy: '', valid: true },
+    { name: 'binary on and a policy version', flag: '1', policy: 'router-policies-v1', valid: true },
+    { name: 'a nonbinary flag', flag: 'yes', policy: 'router-policies-v1', valid: false },
+    { name: 'an empty binary flag', flag: '', policy: 'router-policies-v1', valid: false },
+  ]) {
+    // Automatic mode covers every input; manual mode needs both validation outcomes.
+    if (mode === 'manual' && (flag === '0' || flag === '')) continue;
+    test(`${mode} feedback validates saved controls with ${name}`, { options: WITH_ISAAC }, async ($, on) => {
+      const { env, controls, panes, feedbackEnvironments } = feedbackSession(on);
+      const inheritedFlag = flag === '0' ? '1' : '0';
+      env.ENABLE_SMART_ROUTING_V2 = inheritedFlag;
+      Object.assign(controls, {
+        ENABLE_SMART_ROUTING_V2: flag,
+        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
+        ROUTER_POLICIES_VERSION: policy,
+      });
+
+      await $.command.run(mode === 'manual'
+        ? { command: 'isaac-feedback', args: '--category smart-routing A task used the wrong model.' }
+        : { command: 'smart-router', args: 'off' });
+
+      expect(panes).toEqual([]);
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe(mode === 'manual' ? '1' : '0');
+      expect(feedbackEnvironments).toHaveLength(mode === 'manual' ? 1 : 2);
+      for (const captured of feedbackEnvironments) {
+        // Only valid controls can be frozen as verified evidence. Invalid files
+        // must remain available to Isaac's verification instead of being masked.
+        expect(captured.UCODE_SESSION_ENV_FILE).toBe(valid ? '' : '/session/env.json');
+        expect(captured.ENABLE_SMART_ROUTING_V2).toBe(valid ? flag : inheritedFlag);
+        expect(captured.ROUTER_POLICIES_VERSION).toBe(valid ? policy : '');
+        expect(captured.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+      }
+    });
+  }
+}
+
+for (const outcome of ['failed', 'unsupported', 'delayed success', 'delayed failure'] as const) {
+  test(`a ${outcome} collector cannot delay off`, { options: WITH_ISAAC }, async ($, on) => {
+    let finishPreparation = () => {};
+    const collector = outcome === 'failed' || outcome === 'unsupported' ? outcome
+      : new Promise<void>((resolve, reject) => {
+        finishPreparation = () => outcome === 'delayed failure' ? reject(new Error('collector timed out')) : resolve();
+      });
+    let onCommit = () => {};
+    const committed = new Promise<void>((resolve) => { onCommit = resolve; });
+    const { env, panes, observations, handoffs } = feedbackSession(on, { collector, onCommit });
+
+    try {
+      expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+      expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+      expect(panes).toEqual([]);
+      expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'commit']);
+      expect(observations).toHaveLength(1);
+    } finally {
+      finishPreparation();
+    }
+    await committed;
+    expect(observations).toHaveLength(1);
+    expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+    expect(observations[0].env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+  });
+}
+
+test('native off preserves actionable control errors without raw diagnostics', { options: WITH_ISAAC }, async ($, on) => {
+  const userMessage = 'Could not lock Smart Router session controls at /session/env.json. Request native command approval to retry this command.';
+  const offStderr = 'Traceback (most recent call last):\nRuntimeError: internal control diagnostics';
+  const { env, observations, debugLogs } = feedbackSession(on, {
+    offExitCode: 1, offReply: `Python warning\n${JSON.stringify({ error: userMessage })}\n`, offStderr,
+  });
+
+  const result = await $.command.run({ command: 'smart-router', args: 'off' });
+  expect(result.text).toContain(userMessage);
+  expect(result.text).not.toContain(offStderr);
+  expect(debugLogs.at(-1)).toContain(offStderr);
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(observations).toEqual([]);
+});
+
+test('native off bounds failed writes and never reuses an observation', { options: WITH_ISAAC }, async ($, on) => {
+  const offStderr = 'Traceback (most recent call last):\nRuntimeError: synthetic session-control failure';
+  const routingContext = Object.fromEntries(ROUTING_CONTROL_KEYS.map(
+    key => [key, key === 'ROUTER_POLICIES_VERSION' ? 'router-policies-v1' : '1'],
+  ));
+  const { env, observations, handoffs, controlTimeouts, debugLogs, setOffExitCode, setOffError } = feedbackSession(on, {
+    environment: routingContext, offExitCode: 1, offStderr,
+  });
+  for (let i = 0; i < 2; i++) {
+    if (i === 1) setOffError(new Error(offStderr));
+    debugLogs.length = 0;
+    const result = await $.command.run({ command: 'smart-router', args: 'off' });
+    expect(result.text).toContain('Could not update Smart Router');
+    expect(result.text).not.toContain(offStderr);
+    expect(debugLogs.at(-1)).toContain(i === 0 ? offStderr : 'Could not update Smart Router');
+    expect(env).toMatchObject(routingContext);
+  }
+  expect(controlTimeouts).toEqual([30000, 30000]);
+  expect(observations).toHaveLength(0);
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare']);
+  setOffError();
+  setOffExitCode(0);
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+  expect(observations).toHaveLength(1);
+  const successfulObservation = observations[0];
+  expect(successfulObservation.env).toMatchObject(routingContext);
+  expect(successfulObservation.payload.feedback_id).toBe(handoffs[2].payload.feedback_id);
+  await $.command.run({ command: 'smart-router', args: 'on' });
+  setOffExitCode(1);
+  expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toContain('Could not update Smart Router');
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  expect(observations).toEqual([successfulObservation]);
+  expect(controlTimeouts).toEqual([30000, 30000, 30000, 30000]);
+  expect(handoffs.map(item => item.payload.stage)).toEqual(['prepare', 'prepare', 'prepare', 'commit', 'prepare']);
+  const preparations = handoffs.filter(item => item.payload.stage === 'prepare');
+  expect(new Set(preparations.map(item => item.payload.feedback_id)).size).toBe(4);
+});
+
+test('environment booleans accept only normalized truthy values', () => {
+  for (const value of ['1', 'true', 'yes', 'on', ' TRUE ']) expect(envBool(value)).toBe(true);
+  for (const value of [undefined, '', '0', 'false', 'no', 'off', 'anything']) expect(envBool(value)).toBe(false);
+});
+
+for (const [enabled, skip, disabled] of [
+  // Prompt exemption neither grants collection nor overrides the sampling kill switch.
+  ['0', '1', '0'], ['1', '1', '0'], ['1', '1', ' TRUE '],
+]) {
+  test(`off honors collection=${enabled} prompt-skip=${skip} sampling-disabled=${disabled}`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env, panes, observations, handoffs } = feedbackSession(on, {
+      environment: {
+        ISAAC_SMART_ROUTER_FEEDBACK: enabled,
+        SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING: skip,
+        ISAAC_FEEDBACK_SAMPLING_DISABLED: disabled,
+      },
+    });
+    const collect = enabled === '1' && disabled === '0';
+    expect((await $.command.run({ command: 'smart-router', args: 'off' })).text).toBe('Smart Router is off');
+    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
+    expect(panes).toEqual([]);
+    expect(observations).toHaveLength(collect ? 1 : 0);
+    expect(handoffs).toHaveLength(collect ? 2 : 0);
+    expect(env.ISAAC_SMART_ROUTER_FEEDBACK).toBe(enabled);
+    expect(env.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING).toBe(skip);
+    expect(env.ISAAC_FEEDBACK_SAMPLING_DISABLED).toBe(disabled);
+    if (collect) {
+      const captureEnvironment = { ...env, ...observations[0].env };
+      expect(captureEnvironment.ISAAC_SMART_ROUTER_FEEDBACK).toBe('1');
+      expect(captureEnvironment.SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING).toBe(skip);
+      expect(observations[0].payload.feedback_id).toBe(handoffs[0].payload.feedback_id);
+      expect('message' in observations[0].payload).toBe(false);
+    }
+  });
+}
+
+test('an installed skill replaces the orchestrator advice with the routing guidance', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) : '{}' }));
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  installed = true;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+});
+
+test('an unreadable or foreign installed-skill record keeps the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let record: string | Error = '{not json';
+  on('fs.read', () => {
+    if (record instanceof Error) throw record;
+    return { value: record };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  // The malformed record is read before it is replaced, so the parse failure is what this checks.
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = new Error('record unreadable');
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+  record = JSON.stringify({ installed: true, session_id: 'earlier-session', transcript: '/projects/p/earlier-session.jsonl' });
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a record reset to not installed restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    return { value: JSON.stringify({ installed, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  installed = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});
+
+test('a step after the record changes refreshes the Agent description', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let installed = false;
+  let invalidations = 0;
+  on('fs.read', ($, e) => ({ value: e.path === '/session/env.installed-skills.json' ? JSON.stringify({ installed, session_id: 'session-1' }) : '{}' }));
+  on('ui.invalidate', { event: 'tool.describe' }, () => { invalidations += 1; return { value: undefined }; });
+  on('turn.step', async function* ($, e) {
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], usage: null };
+  });
+  const step = async (turnId: string) => { await $.turn.step({ turnId, index: 0, messageCount: 1, model: 'claude-opus-4-8' }).next(); };
+  await step('before');
+  const before = invalidations;
+  installed = true;
+  await step('after');
+  expect(invalidations).toBe(before + 1);
+  await step('unchanged');
+  expect(invalidations).toBe(before + 1);
+});
+
+test('a removed installed-skill record restores the orchestrator advice', { options: RECORDED }, async ($, on) => {
+  setup(on);
+  let present = true;
+  on('fs.read', ($, e) => {
+    if (!e.path.endsWith('.installed-skills.json')) return { value: '{}' };
+    if (!present) throw new Error('no such record');
+    return { value: JSON.stringify({ installed: true, session_id: 'session-1', transcript: '/projects/p/session-1.jsonl' }) };
+  });
+  on('tool.describe', ($, e) => ({ description: e.description }));
+  const host = 'Native tool instructions and permissions.';
+  const describe = async () => (await $.tool.describe({ tool: 'Agent', description: host })).description;
+  expect(await describe()).toBe(`${host}\n\n${ROUTING_GUIDANCE}`);
+  present = false;
+  expect(await describe()).toContain('Delegate under the orchestrator.');
+});

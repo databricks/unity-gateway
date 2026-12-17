@@ -4,16 +4,27 @@ import { fileURLToPath } from "node:url";
 
 import { joinSession } from "@github/copilot-sdk/extension";
 
-import { createDebugLog } from "./app-debug.mjs";
+import { createDebugLog, redact } from "./app-debug.mjs";
 import { runningUnderApp } from "./app-host.mjs";
 import { removeInBackground } from "./app-remove.mjs";
 import { launchRestart, tellRestart } from "./app-restart.mjs";
-import { syncInBackground } from "./app-rows.mjs";
+import { releaseHeldLocks, syncInBackground, withdrawInBackground } from "./app-rows.mjs";
+import {
+  SYNC_SINCE,
+  isProbeSession,
+  joinMode,
+  joinWithModels,
+  readRuntimeState,
+  runtimeVersion,
+  versionAtLeast,
+  writeRuntimeState,
+} from "./app-runtime.mjs";
 import {
   clearRedirect,
   createSeatRedirect,
   keepAliveOnErrors,
   noteRedirect,
+  redirectRefusedBefore,
   redirectSkipReason,
 } from "./app-seat-redirect.mjs";
 import { shutdownBeforeTerminating } from "./app-state.mjs";
@@ -108,7 +119,10 @@ for (const kind of ["uncaughtException", "unhandledRejection"]) {
   fatalHandlers[kind] = fatal(kind);
   process.on(kind, fatalHandlers[kind]);
 }
-process.on("exit", (code) => debug("exit", { code }));
+process.on("exit", (code) => {
+  releaseHeldLocks();
+  debug("exit", { code });
+});
 
 let config;
 try {
@@ -129,6 +143,10 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 const PROXIED_MESSAGE =
   "Databricks: this session's GitHub Copilot models aren't going through Unity Gateway, because a proxy " +
   "setting could route the relay's loopback requests through the proxy.";
+const RESYNCED_MESSAGE = "Databricks: the gateway rejected the session's Databricks token, so it has a new one now. Send the message again.";
+const SEAT_REFUSED_MESSAGE =
+  "Databricks: this session's GitHub Copilot models aren't going through Unity Gateway, because this " +
+  "version of the GitHub Copilot app doesn't let ug's plugin redirect them. Use `ug copilot` or VS Code instead.";
 
 async function withRetries(attempt) {
   let result = await attempt();
@@ -192,14 +210,6 @@ async function main() {
     await noteRedirect(stateDir, { redirect: "not the app", host: host.via, hostMs: host.ms });
     return;
   }
-  const restart = withRetries(() => syncInBackground(config, syncOptions, logSyncFailure)).then((synced) => {
-    debug("sync", { result: synced });
-    if (synced !== "changed") return null;
-    return launchRestart({ ...syncOptions, ugPath: config.ugPath }).then((launched) => {
-      debug("restart", { result: launched });
-      return launched;
-    });
-  });
   let session;
   // session.log is async, and a rejected one must not end the extension.
   const say = (message, level = "error") =>
@@ -224,26 +234,108 @@ async function main() {
     });
     redirect = null;
   }
-  if (redirect) shutdownBeforeTerminating([(ms) => redirect.shutdown(ms)]);
+  shutdownBeforeTerminating(redirect ? [(ms) => redirect.shutdown(ms)] : []);
+  const version = runtimeVersion();
+  const recorded = readRuntimeState(stateDir);
+  const mode = joinMode({ version, recorded });
   const joining = Date.now();
-  session = await joinSession({
+  let runtime = null;
+  const probe = isProbeSession();
+  const record = (state) => probe || writeRuntimeState(stateDir, state);
+  const pending = (state) => ["no_token", "sync_failed"].includes(state?.models);
+  // Every chat's start writes the same record, so a sync that works replaces any pending one.
+  const recordSynced = () => {
+    if (!runtime) return;
+    const own = pending(runtime);
+    if (own) {
+      runtime.models = "synced";
+      delete runtime.error;
+    }
+    const current = readRuntimeState(stateDir);
+    if (current?.time === runtime.time ? own : pending(current)) record(runtime);
+  };
+  const joined = await joinWithModels(joinSession, {
     providers: buildProviders(config, bearerTokenProvider),
-    models: config.models,
+    models: config.models ?? [],
+    mode,
+    token: bearerTokenProvider,
+    invalidate: (rejected) => tokenSource.invalidate(rejected),
+    onSynced: recordSynced,
+    debug,
   });
-  debug("session.joined", { mode: "serve", ms: Date.now() - joining, redirect: Boolean(redirect) });
+  session = joined.session;
+  debug("session.joined", {
+    mode: "serve",
+    join: mode,
+    models: joined.models,
+    runtimeVersion: version,
+    ms: Date.now() - joining,
+    redirect: Boolean(redirect),
+  });
+  runtime = {
+    time: new Date().toISOString(),
+    runtimeVersion: version,
+    join: mode,
+    models: joined.models,
+    refused: joined.refused ? [joined.refused] : [],
+    ...(joined.error ? { error: redact(joined.error) } : {}),
+    optionsRefused:
+      (mode === "options" && joined.models === "refused") || (mode === "sync" && recorded?.optionsRefused === true),
+  };
+  if (joined.models === "refused") logSyncFailure(`Databricks models: the GitHub Copilot app refused them: ${redact(joined.error)}`);
+  if (!session) {
+    record(runtime);
+    await redirect?.close();
+    return;
+  }
+  // Rows whose session has no provider for them only fail, so a runtime that refused the models
+  // gets none.
+  const restart =
+    joined.models === "refused"
+      ? withRetries(() => withdrawInBackground(config, syncOptions, logSyncFailure)).then((result) => {
+          debug("withdraw", { result });
+          return null;
+        })
+      : withRetries(() => syncInBackground(config, syncOptions, logSyncFailure)).then((synced) => {
+          debug("sync", { result: synced });
+          if (synced !== "changed") return null;
+          return launchRestart({ ...syncOptions, ugPath: config.ugPath }).then((launched) => {
+            debug("restart", { result: launched });
+            return launched;
+          });
+        });
+  const toldRefusal = redirect ? redirectRefusedBefore(stateDir) : false;
   // Before anything else: the first turn's calls must already go through.
   if (redirect) {
     if (await redirect.apply(session)) keepAliveOnErrors(logSyncFailure);
     else if (redirect.state === "proxied") say(PROXIED_MESSAGE, "warning");
-  } else {
+    else if (redirect.state === "refused") {
+      runtime.refused.push(redirect.refused);
+      // Every turn of a resumed chat starts a new extension, so a chat is told once.
+      if (!toldRefusal) say(SEAT_REFUSED_MESSAGE);
+    }
+  } else if (versionAtLeast(version, SYNC_SINCE) !== true) {
+    // A runtime that refuses the redirect has none to clear, and logs a refusal for each try.
     await clearRedirect(session);
     debug("redirect.clear", { why: sandboxed ? "sandboxed" : "not started" });
   }
+  record(runtime);
+  // A token that failed during the join had no session to show its hint in.
+  bearerTokenProvider.replay();
   session.on((event) => {
     redirect?.handle(event);
     if (!isAuthRejection(event)) return;
     debug("token.invalidate", { type: event.type, statusCode: event.data?.statusCode });
     tokenSource.invalidate();
+    if (joined.sync) {
+      // The session's providers carry the rejected token until the next sync.
+      const resynced = joined.sync.refresh("rejected");
+      // App 1.6 shows an extension's error-level lines in the chat, and not its warnings.
+      if (event.type === "session.error") {
+        resynced.then((synced) => synced && say(joined.sync.rejectedAgain ? config.loginHint : RESYNCED_MESSAGE));
+      }
+      return;
+    }
     // The app's own message for a 401 names Copilot's API-key settings, not Databricks sign-in.
     if (event.type === "session.error") say(config.loginHint);
   });

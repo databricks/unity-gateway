@@ -9,13 +9,18 @@ import pytest
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.smart_routing import config, orchestrator, session_env, v2
@@ -77,6 +82,15 @@ _EXPECTED_PRESETS = {
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
     },
+    config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL: {
+        ENABLE_SMART_ROUTING_ENV_VAR: "0",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
+        ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
+        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+    },
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTING_ENV_VAR: "0",
@@ -116,9 +130,49 @@ _EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY] = {
 _EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0] = _EXPECTED_PRESETS[
     config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY
 ]
+# The policy layer is internal: every preset resolves it explicitly (empty unless
+# the preset opts in), so a value exported in a user's shell is never inherited.
+for _preset in _EXPECTED_PRESETS.values():
+    _preset.setdefault(ROUTER_POLICIES_VERSION_ENV_VAR, "")
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
+_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
+    **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+}
+# The routed-effort and per-prompt-route flags are off for existing versions
+# (their behavior is unchanged) and on only for their revisions, matching the
+# version registry.
+for _preset in _EXPECTED_PRESETS.values():
+    _preset.setdefault(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
+    _preset.setdefault(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "0")
+    _preset.setdefault(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "0")
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0],
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0] = {
+    **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+}
 _EXPECTED_CODEX_ROUTING_OFF = {
-    **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+    **dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+    ROUTER_POLICIES_VERSION_ENV_VAR: "",
 }
 _EXPECTED_CODEX_PRESETS = {
     **_EXPECTED_PRESETS,
@@ -132,12 +186,22 @@ _EXPECTED_CODEX_PRESETS = {
 # Versions whose mapping hides subagent model details in the main TUI, per agent.
 _HIDDEN_MODEL_DETAIL_AGENTS = {
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
+    config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
+    config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0: {
+        AGENT_CLAUDE,
+        AGENT_CODEX,
+    },
+    config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1: {
+        AGENT_CLAUDE,
+        AGENT_CODEX,
+    },
     config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
     config.SUBAGENT_AUTO_V0_CLAUDE_ONLY: {AGENT_CLAUDE},
     config.SUBAGENT_AUTO_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_AUTO_SAVINGS_V0: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY: {AGENT_CLAUDE},
+    config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {AGENT_CLAUDE, AGENT_CODEX},
 }
 
 
@@ -182,12 +246,16 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         None,
         config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY,
         config.SUBAGENT_ONLY_V0,
         config.SUBAGENT_ONLY_V1,
         config.SUBAGENT_ORCH_V0,
         config.SUBAGENT_ORCH_V1,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V2,
         config.SUBAGENT_ORCH_V0_CLAUDE_ONLY,
@@ -196,6 +264,10 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+        config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     ],
 )
 def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONFIG_VERSION):
@@ -237,6 +309,43 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     assert applied == expected
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("inherited_effort", [None, "0", "1"])
+@pytest.mark.parametrize(
+    ("base_version", "effort_version"),
+    [
+        (
+            "subagent_orch_v0_router_policies_v1",
+            "subagent_orch_v0_router_policies_v1_routed_effort_v0",
+        ),
+        (
+            "first_prompt_and_subagent_orch_v0",
+            "first_prompt_and_subagent_orch_v0_routed_effort_v0",
+        ),
+    ],
+)
+def test_routed_effort_revision_changes_only_effort_and_restores_environment(
+    agent, inherited_effort, base_version, effort_version
+):
+    inherited = {"UNRELATED_SETTING": "preserved"}
+    if inherited_effort is not None:
+        inherited[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] = inherited_effort
+    base_source = {**inherited, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: base_version}
+    revision_source = {**inherited, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: effort_version}
+
+    base = config.resolve_environment(base_source, agent=agent)
+    revision = config.resolve_environment(revision_source, agent=agent)
+
+    assert base[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "0"
+    assert revision == {**base, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1"}
+    assert config.known_version(revision_source)
+    applied = revision_source.copy()
+    previous = config.apply_enabled_version(applied, agent=agent)
+    assert applied == revision
+    v2.restore_smart_routing_env(previous, applied)
+    assert applied == revision_source
 
 
 @pytest.mark.parametrize(
@@ -299,6 +408,18 @@ def test_agent_presets_require_complete_valid_configuration(failure):
         config._validate_versions({"invalid_v0": agents})
 
 
+@pytest.mark.parametrize("value", ["router policies v1", "1", "0"])
+def test_router_policies_version_rejects_a_non_token_value(value):
+    # "0"/"1" are the flag-style clears' values, never a policy name.
+    agents = {
+        agent: dict(flags) for agent, flags in config._VERSIONS[config.SUBAGENT_ORCH_V0].items()
+    }
+    for agent in agents.values():
+        agent[ROUTER_POLICIES_VERSION_ENV_VAR] = value
+    with pytest.raises(ValueError, match="version token"):
+        config._validate_versions({"invalid_v0": agents})
+
+
 def test_codex_uses_expected_presets():
     for version, expected in _EXPECTED_CODEX_PRESETS.items():
         source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
@@ -319,8 +440,9 @@ def test_claude_only_versions_turn_codex_routing_off(version):
     source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: version}
 
     assert config.resolve_environment(source, agent=AGENT_CODEX) == {
-        **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
+        **dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"),
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     }
 
 
@@ -391,7 +513,7 @@ def test_enabled_version_selects_shared_preset_over_legacy_flags(agent, selector
 
     previous = config.apply_enabled_version(applied, agent=agent)
 
-    expected = _EXPECTED_PRESETS[config.SUBAGENT_AUTO_SAVINGS_V0]
+    expected = _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL]
     assert applied == {
         **expected,
         "INHERITED_SETTING": "preserved",
@@ -489,6 +611,10 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+            ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+            ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
+            ROUTER_POLICIES_VERSION_ENV_VAR: "",
         },
     )
     source = {"SMART_ROUTER_CONFIG_VERSION": "subagent_orch_v0"}
@@ -499,6 +625,10 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
         "ENABLE_SMART_ROUTING_SAVINGS": "0",
         "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "",
     }
     assert config.resolve_environment(source, agent=agent) == expected
     assert v2.smart_routing_enabled(source, default=True, agent=agent) == (enabled == "1")
@@ -522,7 +652,7 @@ def test_savings_preset_launch_and_session_off_restore_the_baseline(agent, tmp_p
     }
     original = source.copy()
     previous = v2.override_smart_routing(False, source, agent=agent)
-    assert all(source[key] == "0" for key in config.SMART_ROUTING_ENV_KEYS)
+    assert all(source[key] == "0" for key in SMART_ROUTING_ENV_KEYS)
     v2.restore_smart_routing_env(previous, source)
     assert source == original
 
@@ -560,6 +690,15 @@ def test_unreadable_controls_fallback_is_silent(tmp_path, capsys, agent):
         (config.SUBAGENT_ORCH_V0, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V1, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL, (AGENT_CLAUDE, AGENT_CODEX)),
+        (config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL, (AGENT_CLAUDE, AGENT_CODEX)),
+        (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
+            (AGENT_CLAUDE, AGENT_CODEX),
+        ),
+        (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+            (AGENT_CLAUDE, AGENT_CODEX),
+        ),
         (config.SUBAGENT_ORCH_V2, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL, (AGENT_CLAUDE, AGENT_CODEX)),
         (config.SUBAGENT_ORCH_V0_CLAUDE_ONLY, (AGENT_CLAUDE,)),
@@ -745,6 +884,9 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     }
     enabled = version in {
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
+        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
         config.SUBAGENT_AUTO_SAVINGS_V0,
         config.SUBAGENT_AUTO_SAVINGS_V0_CLAUDE_ONLY,
     }
@@ -752,15 +894,15 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_default_version_reports_auto_inside_the_launch_scope(monkeypatch, agent):
+def test_default_version_reports_blind_orchestration_inside_the_launch_scope(monkeypatch, agent):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.delenv(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR, raising=False)
     with config.version_scope():
         previous = config.apply_enabled_version(agent=agent)
         try:
-            assert config.selected_version() == config.SUBAGENT_AUTO_SAVINGS_V0
-            assert config.auto_mode_enabled()
-            assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "1"
+            assert config.selected_version() == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+            assert not config.auto_mode_enabled()
+            assert os.environ[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] == "0"
             assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
             assert SMART_ROUTER_CONFIG_VERSION_ENV_VAR not in os.environ
         finally:
@@ -794,3 +936,111 @@ def test_routing_off_beats_the_default_version(monkeypatch, agent):
             assert not v2.smart_routing_enabled(None, default=True, agent=agent)
         finally:
             v2.restore_smart_routing_env(previous)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_router_policies_version_is_preset_controlled_not_inherited(agent):
+    # ROUTER_POLICIES_VERSION is internal: a value exported in the shell must be
+    # cleared by every known preset, and only the router-policies presets and the
+    # default preset set it.
+    shell = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_V0,
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+    }
+    assert config.resolve_environment(shell, agent=agent)[ROUTER_POLICIES_VERSION_ENV_VAR] == ""
+
+    shell[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
+    resolved = config.resolve_environment(shell, agent=agent)
+    assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+    shell[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = (
+        config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1
+    )
+    resolved = config.resolve_environment(shell, agent=agent)
+    assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    assert resolved[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] == "0"
+
+
+def test_enabling_routing_replaces_an_exported_policy_version():
+    # --enable-smart-routing selects DEFAULT_ENABLED_VERSION, a known preset,
+    # so apply_enabled_version replaces a shell-exported value with the preset's.
+    # Without any known preset the resolver maps nothing, so routing stays off and
+    # no routes:select request is built with the policy layer at all.
+    exported = {
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v9",
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+    }
+
+    previous = config.apply_enabled_version(exported, agent=AGENT_CLAUDE)
+
+    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    v2.restore_smart_routing_env(previous, exported)
+    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v9"
+
+
+def test_first_prompt_preset_routes_and_attaches_the_policy_layer():
+    source = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
+    }
+    resolved = config.resolve_environment(source, agent=AGENT_CLAUDE)
+    assert resolved[ENABLE_SMART_ROUTING_ENV_VAR] == "1"
+    assert resolved[ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "0"
+    assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_default_preset_attaches_the_policy_layer(agent):
+    assert config.DEFAULT_ENABLED_VERSION == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
+    source = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.DEFAULT_ENABLED_VERSION}
+    resolved = config.resolve_environment(source, agent=agent)
+    assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    assert resolved[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
+    assert resolved[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "0"
+
+
+def test_apply_config_drops_and_restores_an_exported_policy_version():
+    # A legacy launch (no selector) must not inherit a shell-exported policy.
+    exported = {
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+        "INHERITED_SETTING": "kept",
+    }
+
+    previous = config.apply_config(exported, agent=AGENT_CLAUDE)
+
+    assert previous == {ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1"}
+    assert ROUTER_POLICIES_VERSION_ENV_VAR not in exported
+    assert exported["INHERITED_SETTING"] == "kept"
+    # The embedding process gets its export back after the launch.
+    v2.restore_smart_routing_env(previous, exported)
+    assert exported[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+def test_apply_config_keeps_a_consumed_presets_policy_version(monkeypatch):
+    # A preset consumed by an earlier apply_config owns the value; a later
+    # no-selector call inside the same launch's version scope must not drop it.
+    # The real launch applies to os.environ, so the test does too.
+    monkeypatch.setenv(
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1
+    )
+    previous: dict[str, str | None] = {}
+    try:
+        with config.version_scope():
+            previous = config.apply_config(agent=AGENT_CLAUDE)
+            assert previous is not None
+            assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+            assert config.apply_config(agent=AGENT_CLAUDE) == {}
+            assert os.environ[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+    finally:
+        v2.restore_smart_routing_env(previous, os.environ)
+
+
+def test_apply_config_keeps_an_exported_policy_version_for_an_unknown_selector():
+    # Unknown selectors stay a no-op per the contract, so even a newer
+    # client's preset never drops the inherited policy value.
+    env = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "unsupported_version",
+        ROUTER_POLICIES_VERSION_ENV_VAR: "router-policies-v1",
+    }
+
+    assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
+    assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"

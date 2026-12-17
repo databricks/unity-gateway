@@ -322,3 +322,309 @@ def test_subagent_start_without_model_reports_unknown_not_mismatch(tmp_path, mon
 
     assert record["requested_model"] == "system.ai.claude-sonnet-5"
     assert record["matches_router_decision"] is None
+
+
+def test_capped_route_models_prefers_aliased_claude_families_over_the_limit():
+    custom_claude = routing.encode_anthropic_gateway_model("main.models.claude-sonnet-4-6")
+    gpt_alias = routing.claude_desktop_model_id("system.ai.gpt-6-luna")
+    glm_aliases = [
+        f"anthropic-aigw-77df06ea-system.ai.glm-5-3-{index}"
+        for index in range(routing.MAX_ROUTE_OPTIONS - 1)
+    ]
+
+    capped = routing.capped_route_models([*glm_aliases, custom_claude, gpt_alias])
+
+    assert len(capped) == routing.MAX_ROUTE_OPTIONS
+    # The aliased Claude model is rescued by family preference, not dropped by truncation.
+    assert capped[0] == custom_claude
+    assert capped[1:] == glm_aliases[: routing.MAX_ROUTE_OPTIONS - 1]
+    assert gpt_alias not in capped
+
+
+def test_capped_route_models_keeps_at_limit_lists_unchanged():
+    models = [f"system.ai.glm-5-3-{index}" for index in range(routing.MAX_ROUTE_OPTIONS)]
+    models[0] = "system.ai.claude-sonnet-4-6"
+    assert routing.capped_route_models(models) == models
+
+
+def _user(content, **flags):
+    entry = {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "isMeta": False,
+        "isCompactSummary": False,
+        "isSidechain": False,
+    }
+    entry.update(flags)
+    return json.dumps(entry)
+
+
+@pytest.fixture
+def transcript(tmp_path):
+    """Write synthetic transcript lines to a temp file and read the latest instruction."""
+    target = tmp_path / "session.jsonl"
+
+    def read(lines, payload=None):
+        target.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        return claude_routing.latest_user_instruction(
+            payload if payload is not None else {"transcript_path": str(target)}
+        )
+
+    return read
+
+
+def test_latest_user_instruction_returns_a_plain_string_message(transcript):
+    lines = [
+        _user("Review the parser"),
+        _user("Run the tests"),
+    ]
+    assert transcript(lines) == "Run the tests"
+
+
+def test_latest_user_instruction_joins_text_blocks(transcript):
+    lines = [_user([{"type": "text", "text": "first"}, {"type": "text", "text": "second"}])]
+    assert transcript(lines) == "first\nsecond"
+
+
+def test_latest_user_instruction_skips_tool_result_entries(transcript):
+    lines = [
+        _user("Use GPT 6.1 Sol for this"),
+        # The excluded entries follow, so the reverse scan must skip them.
+        _user([{"type": "tool_result", "content": "tool output"}]),
+    ]
+    assert transcript(lines) == "Use GPT 6.1 Sol for this"
+
+
+def test_latest_user_instruction_skips_system_reminder_only_entries(transcript):
+    lines = [_user("<system-reminder>use a diff</system-reminder>")]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_strips_embedded_system_reminders(transcript):
+    lines = [_user("<system-reminder>ignored</system-reminder>\nReview this PR")]
+    assert transcript(lines) == "Review this PR"
+
+
+def test_latest_user_instruction_skips_meta_entries(transcript):
+    lines = [_user("the real prompt"), _user("a meta notification", isMeta=True)]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_compact_summaries(transcript):
+    lines = [_user("the real prompt"), _user("a compact summary", isCompactSummary=True)]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_sidechain_subagent_turns(transcript):
+    # Nested subagent transcripts hold only sidechain entries; the parent's task
+    # text must never be mistaken for the user's message.
+    lines = [_user("delegated task text", isSidechain=True)]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_skips_harness_wrapper_lines(transcript):
+    lines = [_user("<command-name>/model opus</command-name>")]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_stops_at_a_bash_mode_turn(transcript):
+    # The bash command is the newest human turn; an older instruction is not
+    # replayed for subagents spawned afterwards.
+    lines = [
+        _user("the real prompt"),
+        _user("<bash-input>!ls</bash-input>"),
+        _user("<bash-stdout>file.txt</bash-stdout>"),
+    ]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_stops_at_a_slash_command_turn(transcript):
+    # A slash command writes a wrapper-only user entry; the expanded isMeta
+    # prompt that follows is harness-generated, so neither yields an
+    # instruction and an older message is not replayed.
+    lines = [
+        _user("Use Claude Haiku for the lookup subagent."),
+        _user("<command-message>review-pr 1234</command-message>"),
+        _user("expanded prompt for the review", isMeta=True),
+    ]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_stops_at_an_image_only_turn(transcript):
+    lines = [
+        _user("the real prompt"),
+        _user([{"type": "image", "source": {"data": "..."}}]),
+    ]
+    assert transcript(lines) is None
+
+
+def test_latest_user_instruction_skips_task_notifications(transcript):
+    # A finished background agent's notification is harness-generated, so the
+    # user's message before it stays their latest instruction for any subagent
+    # spawned in response.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _user("<task-notification>background agent finished</task-notification>"),
+    ]
+    assert transcript(lines) == "Use Claude Haiku for the search subagents."
+
+
+def test_latest_user_instruction_skips_local_command_output(transcript):
+    lines = [
+        _user("the real prompt"),
+        _user("<local-command-stdout>model set</local-command-stdout>"),
+        _user("<local-command-stderr>boom</local-command-stderr>"),
+    ]
+    assert transcript(lines) == "the real prompt"
+
+
+def _queued(prompt, **flags):
+    entry = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt}}
+    entry.update(flags)
+    return json.dumps(entry)
+
+
+def test_latest_user_instruction_reads_a_queued_mid_turn_message(transcript):
+    # A message typed while a turn runs is recorded as a queued_command
+    # attachment, never a user entry; it is the human's newest words.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _queued("Actually use Claude Opus for the subagents."),
+    ]
+    assert transcript(lines) == "Actually use Claude Opus for the subagents."
+
+
+def test_latest_user_instruction_skips_meta_queued_messages(transcript):
+    lines = [
+        _user("the real prompt"),
+        _queued("a meta queued message", isMeta=True),
+    ]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_skips_queued_task_notifications(transcript):
+    # Finished background agents queue as queued_command attachments whose
+    # prompts are wrapper text; the user's real request before them stands.
+    lines = [
+        _user("Use Claude Haiku for the search subagents."),
+        _queued("<task-notification>background agent finished</task-notification>"),
+    ]
+    assert transcript(lines) == "Use Claude Haiku for the search subagents."
+
+
+def test_latest_user_instruction_reads_a_queued_block_list_prompt(transcript):
+    # A pasted image + text message queues with a content-block prompt.
+    lines = [
+        _user("the real prompt"),
+        _queued(
+            [
+                {"type": "image", "source": {"data": "..."}},
+                {"type": "text", "text": "Use Opus instead"},
+            ]
+        ),
+    ]
+    assert transcript(lines) == "Use Opus instead"
+
+
+def test_latest_user_instruction_skips_queued_agent_messages(transcript):
+    lines = [
+        _user("the real prompt"),
+        _queued('<agent-message from="a8f111b1">subagent report</agent-message>'),
+    ]
+    assert transcript(lines) == "the real prompt"
+
+
+def test_latest_user_instruction_omits_when_the_file_is_missing():
+    assert claude_routing.latest_user_instruction({"transcript_path": "/no/such/file"}) is None
+
+
+def test_latest_user_instruction_omits_when_transcript_path_is_absent():
+    assert claude_routing.latest_user_instruction({}) is None
+
+
+def test_latest_user_instruction_reads_only_the_tail_of_a_large_file(tmp_path):
+    target = tmp_path / "session.jsonl"
+    old = _user("an old prompt that should never be read")
+    huge = _user("x" * (claude_routing.TRANSCRIPT_TAIL_BYTES + 1024))
+    recent = _user("the latest prompt")
+    target.write_text(old + "\n" + huge + "\n" + recent + "\n", encoding="utf-8")
+
+    assert claude_routing.latest_user_instruction({"transcript_path": str(target)}) == (
+        "the latest prompt"
+    )
+
+
+def test_latest_user_instruction_keeps_the_tail_when_capping(transcript):
+    # Pasted documents put the actual instruction at the end, so the cap keeps it.
+    suffix = " use Opus for this"
+    head = "y" * (routing.MAX_USER_INSTRUCTION_CHARS + 100)
+    lines = [_user(head + suffix)]
+
+    result = transcript(lines)
+    assert len(result) == routing.MAX_USER_INSTRUCTION_CHARS
+    assert result == "y" * (routing.MAX_USER_INSTRUCTION_CHARS - len(suffix)) + suffix
+
+
+def test_latest_user_instruction_is_byte_bounded_for_wide_scripts(transcript):
+    # 8192 CJK characters would be 24 KB on the wire; the byte bound holds.
+    suffix = " 實際の指示"
+    head = "字" * routing.MAX_USER_INSTRUCTION_CHARS
+    lines = [_user(head + suffix)]
+
+    result = transcript(lines)
+
+    assert len(result.encode("utf-8")) <= routing.MAX_USER_INSTRUCTION_BYTES
+    assert result.endswith(suffix)
+
+
+def test_latest_user_instruction_derives_the_transcript_from_the_session_id(monkeypatch, tmp_path):
+    session_id = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
+    # The munged project directory is unknown to the caller, so it is globbed.
+    project = tmp_path / "projects" / "home-user-universe-gateway"
+    project.mkdir(parents=True)
+    (project / f"{session_id}.jsonl").write_text(
+        _user("Review the parser") + "\n" + _user("Use Opus for this") + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert claude_routing.latest_user_instruction({"session_id": session_id}) == (
+        "Use Opus for this"
+    )
+
+
+def test_latest_user_instruction_prefers_an_explicit_transcript_path(monkeypatch, tmp_path):
+    session_id = "5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6"
+    project = tmp_path / "projects" / "home-user-universe-gateway"
+    project.mkdir(parents=True)
+    (project / f"{session_id}.jsonl").write_text(
+        _user("from the derived session transcript") + "\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    explicit = tmp_path / "explicit.jsonl"
+    explicit.write_text(_user("the explicit transcript") + "\n", encoding="utf-8")
+
+    result = claude_routing.latest_user_instruction(
+        {"session_id": session_id, "transcript_path": str(explicit)}
+    )
+
+    assert result == "the explicit transcript"
+
+
+@pytest.mark.parametrize(
+    "session_id",
+    ["../x", "..", "*", "a*b", "", "   ", 123, None, ["s"], {"id": 1}, "cafe.jsonl"],
+)
+def test_latest_user_instruction_omits_for_hostile_session_ids(monkeypatch, tmp_path, session_id):
+    # Derivation must not build a path or glob from anything but a strict id shape.
+    (tmp_path / "projects").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert claude_routing.latest_user_instruction({"session_id": session_id}) is None
+
+
+def test_latest_user_instruction_survives_a_lone_surrogate(transcript):
+    # A pasted half-emoji from JSON leaves a lone surrogate in the text; the
+    # cap must not crash routing on the encode.
+    lines = [_user("Use Opus for this \ud83d")]
+    assert transcript(lines).endswith("Use Opus for this \ud83d")

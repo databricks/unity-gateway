@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { NO_DEBUG } from "./app-debug.mjs";
 import { detectLoopbackProxy } from "./app-proxy.mjs";
 import { createSystemProxyResolver } from "./app-system-proxy.mjs";
+import { refusedOption, within } from "./app-runtime.mjs";
 import { createStateLog } from "./app-state.mjs";
 import {
   copilotHostForStatus,
@@ -75,20 +77,19 @@ export function noteRedirect(stateDir, entry, { sessionId = process.env.SESSION_
   });
 }
 
-function updateUrl(session, copilotUrl) {
-  return Promise.resolve().then(() => session.rpc.options.update({ copilotUrl }));
+// Whether an earlier start for this session already recorded the runtime refusing the redirect.
+export function redirectRefusedBefore(stateDir, sessionId = process.env.SESSION_ID) {
+  if (!sessionId) return false;
+  try {
+    const entries = JSON.parse(readFileSync(join(stateDir, SESSIONS_FILE), "utf8"));
+    return Array.isArray(entries) && entries.some((entry) => entry?.sessionId === sessionId && entry?.redirect === "refused");
+  } catch {
+    return false;
+  }
 }
 
-async function within(ms, promise) {
-  let timer;
-  const bound = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
-  });
-  try {
-    return await Promise.race([promise, bound]);
-  } finally {
-    clearTimeout(timer);
-  }
+function updateUrl(session, copilotUrl) {
+  return Promise.resolve().then(() => session.rpc.options.update({ copilotUrl }));
 }
 
 // Idempotent, and harmless on a session that never was redirected.
@@ -132,6 +133,7 @@ export function createSeatRedirect(
   let builtInCalls = 0;
   let relayedCalls = 0;
   let lastGatewayError = null;
+  let refused = null;
   let dirty = false;
   const note = record ?? createStateLog(join(stateDir, SESSIONS_FILE));
   const noteRequest =
@@ -176,6 +178,7 @@ export function createSeatRedirect(
       time: new Date(now()).toISOString(),
       ...(sessionId ? { sessionId } : {}),
       redirect,
+      ...(refused ? { refused } : {}),
       ...(proxy?.reason ? { reason: proxy.reason } : {}),
       ...(proxy?.error ? { proxyCheck: proxy.error } : {}),
       ...(proxy?.decision ? { proxyDecision: proxy.decision } : {}),
@@ -215,6 +218,9 @@ export function createSeatRedirect(
     get state() {
       return redirect;
     },
+    get refused() {
+      return refused;
+    },
     async listen() {
       debug("relay.certificates", { systemStore: loadSystemCertificates() });
       await server.listen();
@@ -245,11 +251,13 @@ export function createSeatRedirect(
         redirect = result?.success === false ? "unavailable" : "applied";
         debug("redirect.apply.done", { redirect, result, ms: now() - applying });
       } catch (error) {
-        redirect = "unavailable";
-        debug("redirect.apply.failed", { error: String(error?.message ?? error), ms: now() - applying });
+        // A runtime that refuses the option never applied it, so there is nothing to clear.
+        refused = refusedOption(error);
+        redirect = refused ? "refused" : "unavailable";
+        debug("redirect.apply.failed", { error: String(error?.message ?? error), refused, ms: now() - applying });
         log(`Databricks seat relay: the app didn't take the redirect: ${error?.message ?? error}`);
         // An update that answers after the bound may still have applied.
-        clearRedirect(session);
+        if (!refused) clearRedirect(session);
       }
       if (redirect !== "applied") {
         dirty = true;
@@ -278,7 +286,7 @@ export function createSeatRedirect(
     async shutdown(ms = REVERT_TIMEOUT_MS) {
       debug("redirect.shutdown", { redirect, ms });
       flush();
-      if (!session) return;
+      if (!session || refused) return;
       await within(ms, clearRedirect(session)).catch(() => {});
       debug("redirect.clear", { why: "shutdown" });
     },

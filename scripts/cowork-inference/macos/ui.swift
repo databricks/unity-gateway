@@ -1,22 +1,42 @@
 import AppKit
 import ApplicationServices
 
+var childStatuses: [String: Int] = [:]
+var descriptionStatuses: [String: Int] = [:]
+var captureChildStatuses = false
+var captureDescriptionStatuses = false
+var activeNewTaskTitleSeen = false
+var textAreaCount = 0
+
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success else {
-        return nil
+    let status = AXUIElementCopyAttributeValue(element, name as CFString, &result)
+    if captureDescriptionStatuses && name == "AXDescription" {
+        let key = String(status.rawValue)
+        descriptionStatuses[key] = min((descriptionStatuses[key] ?? 0) + 1, 1_000_000)
     }
+    guard status == .success else { return nil }
     return result
 }
 
 func field(_ element: AXUIElement, _ name: String) -> String {
     guard let value = attribute(element, name) else { return "" }
-    return String(describing: value)
+    let text = String(describing: value)
+    if captureChildStatuses && name == "AXTitle" && text == "New task - Claude" {
+        activeNewTaskTitleSeen = true
+    }
+    return text
 }
 
 func descendants(_ element: AXUIElement, depth: Int = 0) -> [AXUIElement] {
     guard depth < 40 else { return [] }
-    let children = attribute(element, "AXChildren") as? [AXUIElement] ?? []
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, "AXChildren" as CFString, &value)
+    if captureChildStatuses {
+        let key = String(status.rawValue)
+        childStatuses[key] = min((childStatuses[key] ?? 0) + 1, 1_000_000)
+    }
+    let children = status == .success ? (value as? [AXUIElement] ?? []) : []
     return [element] + children.flatMap { descendants($0, depth: depth + 1) }
 }
 
@@ -34,20 +54,30 @@ guard let app = NSWorkspace.shared.runningApplications.first(where: {
 
 let application = AXUIElementCreateApplication(app.processIdentifier)
 AXUIElementSetMessagingTimeout(application, 2)
-let windows = attribute(application, "AXWindows") as? [AXUIElement] ?? []
+var windowValue: CFTypeRef?
+let windowStatus = AXUIElementCopyAttributeValue(application, "AXWindows" as CFString, &windowValue)
+guard windowStatus == .success else { fail("Claude window is unavailable (AX error \(windowStatus.rawValue))") }
+let windows = windowValue as? [AXUIElement] ?? []
 guard !windows.isEmpty else { fail("Claude window is unavailable") }
-let controls = windows.flatMap { descendants($0) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 let labelAttributes = ["AXTitle", "AXDescription", "AXValue", "AXHelp"]
 guard let operation = arguments.first else { fail("Expected snapshot, click, or type") }
+captureChildStatuses = operation == "type" && arguments.count == 3 && arguments[1] == "Write your prompt to Claude"
 
 if operation == "pid" {
     print(app.processIdentifier)
     exit(0)
 }
 
+let controls = windows.flatMap { descendants($0) }
 let sheets = controls.filter { field($0, "AXRole") == "AXSheet" }
-let activeControls = sheets.last.map { descendants($0) } ?? controls
+let activeControls: [AXUIElement]
+if let sheet = sheets.last {
+    if captureChildStatuses { childStatuses.removeAll() }
+    activeControls = descendants(sheet)
+} else {
+    activeControls = controls
+}
 
 if operation == "snapshot" {
     let rows = activeControls.map { element in
@@ -67,12 +97,34 @@ guard arguments.count >= 2 else { fail("Expected a control label") }
 let label = arguments[1]
 let occurrence = operation == "click-last" ? -1 : 0
 let matchingControls = activeControls.filter { element in
-    field(element, "AXRole") == "AXButton" && labelAttributes.contains(where: { field(element, $0) == label })
+    let role = field(element, "AXRole")
+    if captureChildStatuses && role == "AXTextArea" {
+        textAreaCount = min(textAreaCount + 1, 1_000_000)
+    }
+    return role == "AXButton" && labelAttributes.contains(where: { field(element, $0) == label })
 }
+captureDescriptionStatuses = captureChildStatuses
 let fallbackControl = activeControls.first { element in
     labelAttributes.contains(where: { field(element, $0) == label })
 }
-guard let control = (occurrence == -1 ? matchingControls.last : fallbackControl) else { fail("Control unavailable: \(label)") }
+guard let control = (occurrence == -1 ? matchingControls.last : fallbackControl) else {
+    if captureChildStatuses {
+        let metadata: [String: Any] = [
+            "appPid": Int(app.processIdentifier),
+            "windows": min(windows.count, 1_000_000),
+            "nodes": min(activeControls.count, 1_000_000),
+            "sheets": min(sheets.count, 1_000_000),
+            "textAreas": textAreaCount,
+            "activeNewTaskTitleSeen": activeNewTaskTitleSeen,
+            "childStatuses": childStatuses,
+            "descriptionStatuses": descriptionStatuses,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: metadata) {
+            FileHandle.standardOutput.write(data)
+        }
+    }
+    fail("Control unavailable: \(label)")
+}
 guard (attribute(control, "AXEnabled") as? Bool) == true else {
     fail("Control disabled: \(label)")
 }

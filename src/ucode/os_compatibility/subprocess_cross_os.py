@@ -109,6 +109,28 @@ def run(args: list[str] | str, **kwargs: Any) -> subprocess.CompletedProcess[Any
     )
 
 
+_TERMINAL_ESCAPE = re.compile(
+    r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]"
+)
+_MAX_FAILURE_DETAIL_CHARS = 500
+
+
+def failure_detail(exc: subprocess.CalledProcessError) -> str:
+    """One sentence explaining a failed command: its stderr, else its stdout, else its exit code."""
+    for output in (exc.stderr, exc.stdout):
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        if not isinstance(output, str):
+            continue
+        detail = " ".join(_TERMINAL_ESCAPE.sub("", output).split())
+        if not detail:
+            continue
+        if len(detail) > _MAX_FAILURE_DETAIL_CHARS:
+            detail = detail[: _MAX_FAILURE_DETAIL_CHARS - 1].rstrip() + "…"
+        return detail if detail.endswith((".", "!", "?", "…")) else f"{detail}."
+    return f"it printed nothing and exited with code {exc.returncode}."
+
+
 def popen(args: list[str] | str, **kwargs: Any) -> subprocess.Popen[Any]:
     """Like subprocess.Popen, with Windows command resolution and UTF-8 text defaults."""
     kwargs = _with_text_defaults(kwargs)

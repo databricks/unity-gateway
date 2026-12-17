@@ -199,7 +199,7 @@ proportional API traffic; 34 skills is the tested POC, not a large-scale benchma
 - [Integration evidence and POC limitations](POC.md)
 
 To change the implementation, fork this repo or copy `action.yml`, `publish.py`,
-`requirements.txt`, and the repository-root `LICENSE.md` and `NOTICE.md` into
+`requirements.txt`, and the repository-root `LICENSE` and `NOTICE.md` into
 `.github/actions/uc-skills`. Retain the license and attribution notices when
 redistributing your copy. Use
 `uses: ./.github/actions/uc-skills` after checkout. Marketplace listing is optional.
@@ -220,6 +220,6 @@ in public issues or test reports. Report vulnerabilities through
 
 ## License
 
-This action uses the repository's [Databricks License](../../LICENSE.md).
+This action uses the repository's [Apache License 2.0](../../LICENSE).
 See [NOTICE.md](../../NOTICE.md) for attribution. Keep both files if redistributing
 an action copy.

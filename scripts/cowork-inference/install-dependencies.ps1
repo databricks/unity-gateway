@@ -15,10 +15,10 @@ if ($CachedDependencies) {
     $cliBin | Add-Content $env:GITHUB_PATH
 } else {
     $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
-    & $npm install -g $claudeSpec --no-audit --fund=false `
+    $py = (Get-Command python.exe -ErrorAction Stop).Source
+    & $py scripts/ci_npm_install.py $npm install -g $claudeSpec --no-audit --fund=false `
         --registry $npmRegistry --fetch-retries=0 --fetch-timeout=30000
     if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
-    $py = (Get-Command python.exe -ErrorAction Stop).Source
     & $py -m venv $runtime
     if ($LASTEXITCODE -ne 0) { throw 'Could not create UG runtime' }
 }
@@ -29,9 +29,12 @@ $python = Join-Path $runtime 'Scripts/python.exe'
 $env:PIP_EXTRA_INDEX_URL = ''
 # The cached runtime already holds the uv.lock-pinned dependencies; pin the checkout
 # install to them so pip cannot re-resolve the pyproject ranges on top of the cache.
+# Build isolation also uses the transferred wheels instead of fetching proxy metadata.
 # The @(if) wrapper keeps this an array: a bare if unrolls @('--no-deps') to a string,
 # and splatting a string passes its characters, so pip would see '-' as a requirement.
-$pipArgs = @(if ($CachedDependencies) { '--no-deps' })
+$pipArgs = @(if ($CachedDependencies) {
+    '--no-deps', '--no-index', '--find-links', (Join-Path $runtime 'build-wheels')
+})
 & $python -m pip install --disable-pip-version-check --index-url $packageIndex @pipArgs .
 if ($LASTEXITCODE -ne 0) { throw 'UG installation failed' }
 "UG_COWORK_TEST_BINARY=$(Join-Path $runtime 'Scripts/ug.exe')" | Add-Content $env:GITHUB_ENV

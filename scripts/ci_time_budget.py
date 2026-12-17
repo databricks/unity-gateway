@@ -10,6 +10,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+def junit_has_retries(root: ET.Element) -> bool:
+    return (
+        root.find(".//testcase/properties/property[@name='ug_retried'][@value='true']") is not None
+    )
+
+
 def main() -> int:
     if sys.argv[1:2] == ["--start"]:
         print(time.monotonic())
@@ -32,6 +38,7 @@ def main() -> int:
     parser.add_argument("--ended", type=int, required=True)
     parser.add_argument("--run-seconds", type=float)
     parser.add_argument("--junit", type=Path, action="append", default=[])
+    parser.add_argument("--retry-junit", type=Path, help="Retry evidence for wall-clock jobs")
     parser.add_argument("--integration-report", type=Path)
     parser.add_argument("--changed-files", default="")
     args = parser.parse_args()
@@ -45,10 +52,13 @@ def main() -> int:
         print("::error::No test-work timing evidence; no JUnit report or measured step completed")
         return 1
     run = args.run_seconds if args.run_seconds is not None else args.ended - args.run_started
+    retried = args.retry_junit is not None and junit_has_retries(
+        ET.parse(args.retry_junit).getroot()
+    )
     for report in args.junit:
-        durations = [
-            float(suite.attrib["time"]) for suite in ET.parse(report).getroot().iter("testsuite")
-        ]
+        root = ET.parse(report).getroot()
+        retried |= junit_has_retries(root)
+        durations = [float(suite.attrib["time"]) for suite in root.iter("testsuite")]
         if not durations:
             print(f"::error::No test-work timing evidence: {report} has no test suites")
             return 1
@@ -62,6 +72,10 @@ def main() -> int:
             raise ValueError("Invalid post-test assertion duration")
         run += post_test_seconds
         print(f"Post-pytest assertions: {post_test_seconds:g}s")
+    if retried:
+        budget["run"] *= 2
+        budget["total"] *= 2
+        print("Pytest retry recorded: applying 2x run and total budgets")
     times = {"setup": args.run_started - args.started, "run": run, "total": run}
     if args.ended < args.run_started or any(
         not math.isfinite(value) or value < 0 for value in times.values()

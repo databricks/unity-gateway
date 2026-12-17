@@ -23,13 +23,13 @@ PERSONAL_DESKTOP_FILES = {
 
 def enable_claude_desktop(session, workspace: str) -> Path:
     desktop_root = Path(session.env["XDG_CONFIG_HOME"]) / "Claude-3p"
-    desktop_root.mkdir(parents=True)
+    desktop_root.mkdir(parents=True, exist_ok=True)
     Path(session.env["DATABRICKS_CONFIG_FILE"]).write_text(
         f"[{CLI_PROFILE}]\nhost = {workspace}\nauth_type = databricks-cli\n",
         encoding="utf-8",
     )
     config_library = desktop_root / "configLibrary"
-    config_library.mkdir()
+    config_library.mkdir(exist_ok=True)
     for name, contents in PERSONAL_DESKTOP_FILES.items():
         (config_library / name).write_bytes(contents)
     return config_library

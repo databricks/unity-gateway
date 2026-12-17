@@ -247,18 +247,43 @@ export async function syncRows(app, rows, stop = () => false) {
   return changed;
 }
 
-// Returns the function that releases the lock, or null while another extension process holds it.
-// The lock file names its owner, so a process whose lock was taken over as stale can't release the
-// new owner's.
-export function tryLock(path, now) {
+export function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// Locks this process holds, released on its way out however it ends: a lock left behind would make
+// every other extension skip its sync until the lock goes stale.
+const held = new Map();
+
+export function releaseHeldLocks() {
+  for (const release of [...held.values()]) release();
+}
+
+// The owner ug or an extension wrote: `[ug-]<pid>-<random>`.
+function ownerPid(owner) {
+  const pid = Number.parseInt(/^(?:ug-)?(\d+)-/.exec(owner)?.[1] ?? "", 10);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+// Returns the function that releases the lock, or null while another live process holds it. A lock
+// is stale once its owner is gone or it is older than LOCK_STALE_MS. The lock file names its owner,
+// so a process whose lock was taken over as stale can't release the new owner's.
+export function tryLock(path, now, { alive = isAlive } = {}) {
   const owner = `${process.pid}-${randomUUID()}`;
   const release = () => {
+    held.delete(owner);
     try {
       if (readFileSync(path, "utf8") === owner) unlinkSync(path);
     } catch {}
   };
   const take = () => {
     writeFileSync(path, owner, { flag: "wx" });
+    held.set(owner, release);
     return release;
   };
   try {
@@ -268,7 +293,9 @@ export function tryLock(path, now) {
   }
   try {
     const stale = readFileSync(path, "utf8");
-    if (now() - statSync(path).mtimeMs < LOCK_STALE_MS) return null;
+    const pid = ownerPid(stale);
+    const gone = pid !== null && pid !== process.pid && !alive(pid);
+    if (!gone && now() - statSync(path).mtimeMs < LOCK_STALE_MS) return null;
     // Only one process can move the stale lock away. If it was replaced in the meantime, the new
     // owner's lock goes back.
     const moved = `${path}.${owner}`;
@@ -335,6 +362,51 @@ export async function syncOnce(config, { home = copilotHome(), stateDir, now = D
     return restart ? "changed" : "synced";
   } finally {
     release();
+  }
+}
+
+// Deletes ug's providers from the app when this runtime can't serve their turns, so the picker
+// doesn't offer models that fail. The stamps go too, so a runtime that can serve them writes the
+// rows and restarts the app again.
+export async function withdrawOnce(config, { home = copilotHome(), stateDir, now = Date.now, ...connect } = {}) {
+  const providerIds = config.app?.ownedProviderIds ?? [];
+  if (!providerIds.length) return "skipped";
+  const endpoint = readEndpoint(home);
+  if (!endpoint) return "not_running";
+  const release = tryLock(join(stateDir, LOCK_FILE), now);
+  if (!release) return "busy";
+  try {
+    const app = await connectApp(endpoint, connect);
+    let withdrawn = 0;
+    try {
+      const existing = await listProviders(app);
+      for (const id of providerIds) {
+        if (!existing.has(id)) continue;
+        await deleteProvider(app, id);
+        withdrawn++;
+      }
+    } finally {
+      app.close();
+    }
+    for (const name of [SYNC_STAMP_FILE, RESTART_MARKER_FILE]) {
+      try {
+        unlinkSync(join(stateDir, name));
+      } catch {}
+    }
+    return withdrawn ? "withdrawn" : "none";
+  } finally {
+    release();
+  }
+}
+
+export async function withdrawInBackground(config, options, log) {
+  try {
+    return await withdrawOnce(config, options);
+  } catch (error) {
+    try {
+      log(`Databricks models: couldn't remove them from the GitHub Copilot app's model picker: ${error?.message ?? error}`);
+    } catch {}
+    return "failed";
   }
 }
 

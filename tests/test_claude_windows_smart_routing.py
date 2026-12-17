@@ -8,20 +8,11 @@ from pathlib import Path, PosixPath
 
 import pytest
 
+from tests.conftest import assert_poll_hold_hook
 from ucode import custom_oauth
 from ucode.agents import claude
 from ucode.databricks import AnthropicModelCatalog
 from ucode.smart_routing import session_env, v2
-
-
-def _plugin_agent_models(plugin_dir: Path) -> set[str]:
-    models = set()
-    for agent_path in (plugin_dir / "agents").glob("*.md"):
-        model_line = next(
-            line for line in agent_path.read_text().splitlines() if line.startswith("model: ")
-        )
-        models.add(json.loads(model_line.removeprefix("model: ")))
-    return models
 
 
 def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_path, monkeypatch):
@@ -42,6 +33,14 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     ]
     captured: dict = {}
     warnings: list[str] = []
+    recorded_plugin_roots: list[tuple[Path, list[str]]] = []
+    # The launch must hand the caller's forwarded args to the plugin-root recorder; if it
+    # drops or rewrites --plugin-dir, plugin-dir agents silently never yield.
+    monkeypatch.setattr(
+        v2.orchestrator,
+        "record_caller_plugin_roots",
+        lambda controls, native_args: recorded_plugin_roots.append((controls, list(native_args))),
+    )
 
     host_os_name = v2.os.name
     path_type = type(tmp_path)
@@ -86,7 +85,7 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
             captured["settings_path"] = settings_path
             captured["plugin_dir"] = plugin_dir
             captured["settings"] = json.loads(settings_path.read_text())
-            captured["plugin_models"] = _plugin_agent_models(plugin_dir)
+            captured["plugin_agents"] = list((plugin_dir / "agents").glob("*.md"))
 
         def wait(self):
             return 7
@@ -116,11 +115,20 @@ def test_windows_subagent_routing_uses_native_binary_without_unix_imports(tmp_pa
     assert captured["argv"][0] == str(native_binary)
     assert captured["argv"].count("--plugin-dir") == 2
     assert captured["argv"][-len(caller_args) :] == caller_args
-    assert captured["plugin_models"] == set()
+    assert len(recorded_plugin_roots) == 1
+    controls, native_args = recorded_plugin_roots[0]
+    assert controls.name == "env.json"
+    assert controls.parent.parent == tmp_path
+    assert native_args == caller_args
+    # No models were provided for plugin generation and skill installation is stubbed.
+    assert captured["plugin_agents"] == []
     assert settings["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
     assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in settings["env"]
     assert "UserPromptSubmit" not in settings["hooks"]
-    assert "PreToolUse" not in settings["hooks"]
+    # Routing stays in the mod; the only ucode PreToolUse hook holds subagent polls.
+    pretooluse = settings["hooks"]["PreToolUse"]
+    assert len(pretooluse) == 1
+    assert_poll_hold_hook(pretooluse[0])
     command = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]["routeCommand"]
     assert command[1:3] == ["claude-router-hook", "route-subagent-mod"]
     assert settings["modelOverrides"] == {"claude-opus-4-8": "system.ai.claude-opus-4-8"}

@@ -50,9 +50,14 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    only when the same behavior is already protected, and name both overlapping tests.
 4. **Preserve compatibility and avoid hard-blocking users.** Look for removed CLI options,
    changed config shapes, reliance on unreleased backend behavior, and regressions to existing
-   agents, relayed authentication, non-interactive callers, or older installations. Favor behavior
-   that lets the user continue safely: skip malformed optional configuration or degrade gracefully
-   when possible, and reserve hard failures for cases where continuing would be unsafe or wrong.
+   agents, relayed authentication, non-interactive callers, or older installations. A change to
+   the user-visible `ug` command surface — a user-facing command or command group added,
+   renamed, or removed, or one whose visible flags or help changed, registered in
+   `src/ucode/cli.py` via `@app.command(...)`, `@<name>_app.command/callback(...)`, or
+   `app.add_typer(...)` — is a major finding that needs human review before the change can be
+   auto-approved. Favor behavior that lets the user continue safely: skip malformed optional
+   configuration or degrade gracefully when possible, and reserve hard failures for cases where
+   continuing would be unsafe or wrong.
    Prefer fallback, deprecation, or an explicit feature gate when rollout is not atomic.
    Reuse available backend canonical identifiers to avoid duplicating parsing rules across
    installed client versions.

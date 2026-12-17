@@ -26,6 +26,7 @@ def pytest_configure(config):
         raise pytest.UsageError("Run with --confcutdir=tests/e2e_cuj to exclude unit-test mocks.")
     # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
     config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def _scrubbed(error: DatabricksError) -> RuntimeError:

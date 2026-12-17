@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from ucode.databricks import AnthropicModelCatalog
+
+
+class CodexConfigCatalog(NamedTuple):
+    path: Path
+    models: list[str]
 
 
 @dataclass(frozen=True)
@@ -12,6 +22,10 @@ class LaunchOptions:
     launch_smart_routing: bool = False
     user_pinned_model: str | None = None
     launch_model: str | None = None
+    codex_config_catalog: CodexConfigCatalog | None = None
+    claude_gateway_catalog: AnthropicModelCatalog | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

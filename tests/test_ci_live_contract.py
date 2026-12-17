@@ -1,8 +1,10 @@
 """Contract for PR live-suite scheduling and the required e2e rollup."""
 
 import ast
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -60,6 +62,7 @@ def test_ci_subscriptions_cover_pr_queue_and_scheduled_main_checks():
         "merge_group",
         "schedule",
         "workflow_dispatch",
+        "workflow_call",  # release.yml calls this workflow as the release gate
     }
     assert "cron: '5 * * * *'" in triggers
     assert (
@@ -105,8 +108,10 @@ def test_fork_readiness_does_not_change_the_existing_job_conditions():
 def test_converting_to_draft_cancels_the_prior_pull_request_run():
     concurrency = CI.read_text().split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
     assert (
-        "group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}"
-        in concurrency
+        # github.workflow is the caller's workflow name when ci.yml is called as a
+        # reusable workflow (release.yml), so called runs get their own group.
+        "group: ci-${{ github.event.pull_request.number || github.ref }}"
+        "-${{ github.workflow }}-${{ github.event_name }}" in concurrency
     )
     assert "cancel-in-progress: ${{ github.event_name != 'schedule' }}" in concurrency
     assert not _condition("e2e-shards", "pull_request", True)
@@ -220,3 +225,74 @@ def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
         check=False,
     )
     assert (result.returncode == 0) is (gate == "success")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Exercises the CI Bash installer on Linux")
+@pytest.mark.parametrize(
+    ("runner_os", "agent", "native_exit"),
+    [
+        ("Windows", "codex", 0),
+        ("Windows", "codex", 9),
+        ("Linux", "codex", 0),
+        ("Windows", "claude", 0),
+    ],
+)
+def test_windows_codex_requires_matching_native_payload(tmp_path, runner_os, agent, native_exit):
+    if not shutil.which("node") and not os.environ.get("CI"):
+        pytest.skip("needs Node to parse the Codex manifest")
+    assert shutil.which("node"), "CI installer contract requires Node"
+    package = "@openai/codex" if agent == "codex" else "@anthropic-ai/claude-code"
+    root = tmp_path / "npm-root"
+    metadata = root / "@openai/codex/package.json"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text(
+        json.dumps(
+            {
+                "optionalDependencies": {
+                    f"@openai/codex-win32-{arch}": f"npm:@openai/codex@1.2.3-win32-{arch}"
+                    for arch in ("x64", "arm64")
+                }
+            }
+        )
+    )
+    step = _job("e2e-shards").split("name: Install the shard's agent CLI\n", 1)[1]
+    body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("      - ", 1)[0])
+    # npm and the agent are external boundaries; Node parses the real manifest input.
+    commands = """
+npm() {
+  printf '%s\n' "$*" >> "$CALLS"
+  if [ "$1" = root ]; then printf '%s\n' "$NPM_ROOT"; fi
+  if [[ "$3" = @openai/codex-win32-* ]]; then return "$NATIVE_EXIT"; fi
+}
+codex() { touch "$VERSION_CALLED"; printf 'codex 1.2.3\n'; }
+claude() { touch "$VERSION_CALLED"; printf 'claude 1.2.3\n'; }
+"""
+    calls = tmp_path / "calls"
+    version_called = tmp_path / "version-called"
+    result = subprocess.run(
+        ["/bin/bash", "-eo", "pipefail", "-c", commands + body],
+        env={
+            **os.environ,
+            "RUNNER_OS": runner_os,
+            "AGENT_BINARY": agent,
+            "AGENT_PACKAGE": package,
+            "NPM_ROOT": str(root),
+            "NATIVE_EXIT": str(native_exit),
+            "CALLS": str(calls),
+            "VERSION_CALLED": str(version_called),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == native_exit, result.stderr
+    expected = [f"install -g {package}"]
+    if runner_os == "Windows" and agent == "codex":
+        arch = subprocess.check_output(["node", "-p", "process.arch"], text=True).strip()
+        expected += [
+            "root -g",
+            f"install -g @openai/codex-win32-{arch}@npm:@openai/codex@1.2.3-win32-{arch}",
+        ]
+    assert calls.read_text().splitlines() == expected
+    assert version_called.exists() is (native_exit == 0)

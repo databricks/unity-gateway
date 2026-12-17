@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 
 ---
 
@@ -227,14 +227,15 @@ verification.
 
 ### Codex adapter
 
-By default, every initial native `spawn_agent` call must explicitly carry
-`model="gpt-5.6-luna"`. Omit `reasoning_effort` so the model selected by
-routing uses its supported default.
-Attempt this model even if absent from the tool's partial preview. Do not retry
-another spelling, invent aliases, or substitute a successor. Send the role scope
+By default, omit `model` on initial native `spawn_agent` calls so routing selects the
+model. Set `model` only when the user, AGENTS.md, or a skill requests a specific model;
+then use that exact name, even if it is absent from the tool's partial preview. Do not
+retry another spelling, invent aliases, or substitute a successor. Omit `reasoning_effort`
+so the model selected by routing uses its supported default. Send the role scope
 and contract in `message`; use `fork_turns="none"` if overrides require fresh context. Use the
-host's native follow-up, message, wait, and close tools. Do not choose a custom
-role that pins a different model or effort.
+host's native follow-up, message, and wait tools. Do not choose a custom
+role that pins a different model or effort. Close only a child that is still
+running and must be stopped; a child whose result has returned needs no close call.
 
 Native spawning needs no role TOMLs or global `[agents]` defaults. Never simulate
 delegation with nested CLIs. Read-only role scope is instructional unless the host

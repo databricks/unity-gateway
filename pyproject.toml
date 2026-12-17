@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling", "uv-dynamic-versioning>=0.7.0"]
+# hatchling >= 1.27 is required for PEP 639: `license` (SPDX expression) and
+# `license-files` (older releases silently drop them from the metadata).
+requires = ["hatchling>=1.27", "uv-dynamic-versioning>=0.7.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -9,8 +11,20 @@ name = "unity-gateway"
 # count and short hash (e.g. `0.1.0+14.g93986a8`) so a reported version maps back
 # to an exact commit.
 dynamic = ["version"]
-description = "Bootstrap Codex against a Databricks workspace with minimal setup."
-readme = "README.md"
+description = "Unity Gateway CLI for managing and distributing governed coding agents across an enterprise."
+readme = { file = "PYPI.md", content-type = "text/markdown" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Databricks" }]
+keywords = ["databricks", "unity-gateway", "coding-agents", "ai-gateway", "mcp", "cli"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.12",
+]
 requires-python = ">=3.12"
 dependencies = [
   "databricks-sdk>=0.135.0",
@@ -37,6 +51,13 @@ dependencies = [
 ug = "ucode.entrypoint:main"
 ucode = "ucode.entrypoint:main"
 
+[project.urls]
+Homepage = "https://github.com/databricks/unity-gateway"
+Source = "https://github.com/databricks/unity-gateway"
+Documentation = "https://docs.databricks.com/aws/en/ai-gateway/coding-agent-ug-cli"
+Issues = "https://github.com/databricks/unity-gateway/issues"
+Releases = "https://github.com/databricks/unity-gateway/releases"
+
 [tool.hatch.build.targets.wheel]
 # Keep the Python module and existing ~/.ucode configuration paths compatible.
 packages = ["src/ucode"]
@@ -49,10 +70,12 @@ source = "uv-dynamic-versioning"
 
 [tool.uv-dynamic-versioning]
 vcs = "git"
-# On a tagged commit: plain tag (e.g. `0.1.0`). Between tags: append the commit
-# count and short hash as a local segment (e.g. `0.1.0+14.g93986a8`) so a
-# reported version points back to an exact commit for bug reports.
-format-jinja = "{% if distance == 0 %}{{ base }}{% else %}{{ base }}+{{ distance }}.g{{ commit }}{% endif %}"
+# On a tagged commit: the tag itself, including a PEP 440 a/b/rc pre-release stage
+# (e.g. `0.2.2`, `0.2.2rc1`) — without rendering the stage, a pre-release tag
+# would build as the final version. Between tags: append the commit count and
+# short hash as a local segment (e.g. `0.2.1+14.g93986a8`, `0.2.2rc1+2.gabc1234`)
+# so a reported version points back to an exact commit for bug reports.
+format-jinja = "{% if distance == 0 %}{{ base }}{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}{% else %}{{ base }}{% if stage in ['a', 'b', 'rc'] %}{{ stage }}{{ revision }}{% endif %}+{{ distance }}.g{{ commit }}{% endif %}"
 # Used only when git metadata is unavailable at build time (e.g. building from a
 # source archive with no `.git`). The normal install paths clone the repo, so
 # this is a last-resort so builds degrade instead of hard-failing.
@@ -74,6 +97,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+markers = [
+    "real_validation_transport: route validation runs over the real HTTP transport (tests bring their own loopback router).",
+]
 testpaths = ["tests"]
 # One worker per CPU; tests/conftest.py keeps the live E2E suite serial.
 addopts = ["-n", "auto", "--reruns", "1"]
@@ -98,6 +124,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011", "TID251"]  # tests may exercise subprocess directly
+"factory/**" = ["TID251"]  # operational tooling shelling out to gh; never shipped in the wheel
 "src/ucode/os_compatibility/file_lock_cross_os.py" = ["TID251"]
 "src/ucode/os_compatibility/subprocess_cross_os.py" = ["TID251"]
 

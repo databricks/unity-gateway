@@ -8,14 +8,13 @@ and on UserPromptSubmit after an idle gap.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 import anyio
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from ucode import claude_transcript
 from ucode.databricks import ensure_pat_bearer, get_databricks_token
 from ucode.mcp_proxy import (
     CONNECTION_AUTH_REQUIRED_ERROR_CODE,
@@ -120,21 +119,8 @@ def _quoted(names: list[str]) -> str:
 
 def _last_assistant_time(transcript_path: object) -> datetime | None:
     # The current prompt may already be recorded, so measure from Claude's last reply.
-    if not isinstance(transcript_path, str) or not transcript_path:
-        return None
-    try:
-        with Path(transcript_path).open("rb") as transcript:
-            transcript.seek(0, 2)
-            transcript.seek(max(0, transcript.tell() - TRANSCRIPT_TAIL_BYTES))
-            lines = transcript.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-    for line in reversed(lines):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+    for entry in claude_transcript.recent_entries(transcript_path, TRANSCRIPT_TAIL_BYTES):
+        if entry.get("type") != "assistant":
             continue
         try:
             stamp = datetime.fromisoformat(str(entry["timestamp"]).replace("Z", "+00:00"))

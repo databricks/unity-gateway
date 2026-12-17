@@ -14,8 +14,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import chain
 from pathlib import Path
@@ -34,6 +36,7 @@ MODULE = "ucode.smart_routing.savings"
 USAGE_FILENAME = "savings-usage.json"
 _USAGE_VERSION = 2
 _USAGE_RETENTION_SECONDS = 30 * 24 * 3600
+_REQUEST_HISTORY_LIMIT = 200
 _CENT = Decimal("0.01")
 
 
@@ -137,21 +140,6 @@ def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool)
     return argv
 
 
-def _response_costs(
-    prices: dict[str, ModelPrice], served_key: str, baseline_key: str, tokens: TokenUsage
-) -> tuple[Decimal, Decimal] | None:
-    """``(actual, baseline)`` dollars for one entry, or None when either model can't be priced."""
-    served_price = prices.get(served_key)
-    baseline_price = prices.get(baseline_key)
-    if served_price is None or baseline_price is None:
-        return None
-    actual = token_cost(served_price, tokens)
-    baseline = token_cost(baseline_price, tokens)
-    if actual is None or baseline is None:
-        return None
-    return actual, baseline
-
-
 def _snapshot_fields(document: object) -> tuple[list, int | None]:
     if (
         not isinstance(document, dict)
@@ -175,62 +163,184 @@ def usage_savings(
     unpriced: an undercounted figure would be worse than none. A file that can't be read as the
     mod's format at all is an error, not an empty estimate.
     """
-    document = json.loads(usage_path.read_text(encoding="utf-8"))
-    entries, pending = _snapshot_fields(document)
-    if document.get("incomplete_usage") is True or pending != 0:
-        return None
     # The launch flag still tells the mod which baseline to capture for new requests.
     # It cannot reinterpret a saved request after a preset change.
     _ = baseline_session_start
+    result = _read_usage_price(usage_path, price_cache=price_cache)
+    return (result.saved, result.baseline, result.expires_at) if result else None
+
+
+@dataclass(frozen=True)
+class _UsagePrice:
+    """Priced usage and the expiry of the rates used."""
+
+    actual: Decimal
+    baseline: Decimal
+    expires_at: float
+    models: dict[str, tuple[Decimal, TokenUsage]]
+    requests: list[dict[str, object]]
+    request_history_complete: bool
+
+    @property
+    def saved(self) -> Decimal:
+        return self.baseline - self.actual
+
+
+@dataclass(frozen=True)
+class _EntryPrice:
+    """One validated comparison, shared by cumulative totals and request rows."""
+
+    actual: Decimal
+    baseline_cost: Decimal
+    baseline_model: str
+    expires_at: float
+    rerouted: bool
+    served_model: str
+    tokens: TokenUsage
+
+
+def _price_usage_entry(
+    document: dict, entry: object, cached: dict[str, tuple[ModelPrice, float]]
+) -> _EntryPrice | None:
+    if not isinstance(entry, dict):
+        return None
+    usage, served, agent = entry.get("usage"), entry.get("served"), entry.get("agent")
+    if not isinstance(agent, str) or not agent or not isinstance(served, str) or not served:
+        return None
+    if not isinstance(usage, dict) or not _valid_token_usage(usage):
+        return None
+    native_responses = entry.get("native_responses", False)
+    if type(native_responses) is not bool:
+        return None
+    if native_responses and usage.get("cache_creation_input_tokens"):
+        priced_model = cached.get(model_key(served))
+        if priced_model is None or not uses_base_cache_writes(
+            priced_model[0].billing_model or served, native_responses=True
+        ):
+            # Responses lacks a cache-write TTL. Only a confirmed hosted GPT
+            # backing model establishes base writes, including for a custom service.
+            return None
+    # Hosted GPT translations bill base cache writes. Preserve explicit TTL splits.
+    tokens = TokenUsage.from_message_usage(
+        usage, uncovered_writes_1h=not (native_responses or uses_base_cache_writes(served))
+    )
+    routed = entry.get("routed")
+    if agent != "main" and not isinstance(routed, bool):
+        return None
+    baseline = served if agent != "main" and routed is False else entry.get("baseline")
+    if not any(tokens):
+        return _EntryPrice(
+            actual=Decimal(0),
+            baseline_cost=Decimal(0),
+            baseline_model=(
+                model_key(baseline) if isinstance(baseline, str) and baseline else model_key(served)
+            ),
+            expires_at=float("inf"),
+            rerouted=False,
+            served_model=model_key(served),
+            tokens=tokens,
+        )
+    if (
+        (agent == "main" or routed)
+        and document["version"] == 1
+        and entry.get("before_user_switch") is not False
+        and baseline != document.get("start_model")
+    ):
+        return None
+    if not isinstance(baseline, str) or not baseline:
+        return None
+    served_key, baseline_key = model_key(served), model_key(baseline)
+    served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
+    if served_price is None or baseline_price is None:
+        return None
+    actual = token_cost(served_price[0], tokens)
+    would_cost = token_cost(baseline_price[0], tokens)
+    if actual is None or would_cost is None:
+        return None
+    return _EntryPrice(
+        actual=actual,
+        baseline_cost=would_cost,
+        baseline_model=baseline_key,
+        expires_at=min(served_price[1], baseline_price[1]),
+        rerouted=served_key != baseline_key,
+        served_model=served_key,
+        tokens=tokens,
+    )
+
+
+def _read_usage_price(
+    usage_path: Path, *, price_cache: Path, require_change: bool = True
+) -> _UsagePrice | None:
+    document = json.loads(usage_path.read_text(encoding="utf-8"))
+    return _price_usage(document, price_cache=price_cache, require_change=require_change)
+
+
+def _price_usage(
+    document: dict, *, price_cache: Path, require_change: bool = True
+) -> _UsagePrice | None:
+    entries, pending = _snapshot_fields(document)
+    if document.get("incomplete_usage") is True or pending != 0:
+        return None
     cached = read_price_cache_with_expiry(price_cache)
     if cached is None:
         return None
-    prices = {key: price for key, (price, _) in cached.items()}
-    expires_at = float("inf")
-
     actual_total = baseline_total = Decimal(0)
+    expires_at = float("inf")
     rerouted = False
+    models: dict[str, tuple[Decimal, TokenUsage]] = {}
     for entry in entries:
-        if not isinstance(entry, dict):
+        result = _price_usage_entry(document, entry, cached)
+        if result is None:
             return None
-        usage, served = entry.get("usage"), entry.get("served")
-        agent = entry.get("agent")
-        if not isinstance(agent, str) or not agent:
-            return None
-        if not _valid_token_usage(usage) or not isinstance(served, str) or not served:
-            return None
-        # Hosted GPT translations drop Claude's 1h cache_control and bill base cache writes.
-        # Keep unknown models conservative, and preserve every explicit TTL split.
-        tokens = TokenUsage.from_message_usage(
-            usage, uncovered_writes_1h=not uses_base_cache_writes(served)
-        )
-        if not any(tokens):
+        if not any(result.tokens):
             continue
-        routed = entry.get("routed")
-        if agent != "main" and not isinstance(routed, bool):
-            return None
-        baseline = entry.get("baseline")
-        if agent != "main" and not routed:
-            baseline = served
-        elif (
-            document["version"] == 1
-            and entry.get("before_user_switch") is not False
-            and baseline != document.get("start_model")
-        ):
-            return None
-        if not isinstance(baseline, str) or not baseline:
-            return None
-        served_key, baseline_key = model_key(served), model_key(baseline)
-        costs = _response_costs(prices, served_key, baseline_key, tokens)
-        if costs is None:
-            return None
-        actual_total += costs[0]
-        baseline_total += costs[1]
-        expires_at = min(expires_at, cached[served_key][1], cached[baseline_key][1])
-        rerouted = rerouted or served_key != baseline_key
-    if not rerouted or baseline_total <= 0:
+        actual_total += result.actual
+        baseline_total += result.baseline_cost
+        expires_at = min(expires_at, result.expires_at)
+        rerouted = rerouted or result.rerouted
+        cost, previous = models.get(result.served_model, (Decimal(0), TokenUsage()))
+        models[result.served_model] = (
+            cost + result.actual,
+            TokenUsage(*(a + b for a, b in zip(previous, result.tokens, strict=True))),
+        )
+    if (require_change and not rerouted) or baseline_total <= 0:
         return None
-    return baseline_total - actual_total, baseline_total, expires_at
+    # Read and price history from these same snapshots. Missing old rows never become
+    # fabricated requests, and retaining only recent rows never reduces session totals.
+    history = document.get("requests")
+    requests: list[dict[str, object]] = []
+    complete = document.get("request_history_complete") is True
+    if not isinstance(history, list) or not history:
+        complete = False
+    else:
+        complete &= len(history) <= _REQUEST_HISTORY_LIMIT
+        for request in history[-_REQUEST_HISTORY_LIMIT:]:
+            if not isinstance(request, dict):
+                complete = False
+                continue
+            at = request.get("at")
+            if at is not None and (type(at) not in (int, float) or not math.isfinite(at) or at < 0):
+                complete = False
+                continue
+            result = _price_usage_entry(document, request.get("entry"), cached)
+            if result is None:
+                complete = False
+                continue
+            expires_at = min(expires_at, result.expires_at)
+            requests.append(
+                {
+                    "at": at,
+                    "model": result.served_model,
+                    "baseline_model": result.baseline_model,
+                    "actual": str(result.actual),
+                    "baseline": str(result.baseline_cost),
+                    "saved": str(result.baseline_cost - result.actual),
+                }
+            )
+    requests.sort(
+        key=lambda row: float(row["at"]) if isinstance(row["at"], (int, float)) else float("inf")
+    )
+    return _UsagePrice(actual_total, baseline_total, expires_at, models, requests, complete)
 
 
 def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
@@ -245,25 +355,42 @@ def savings_segment(saved: Decimal, baseline: Decimal) -> dict[str, object]:
     return {"saved": saved >= 0, "amount": amount, "percent": f"{percent}%"}
 
 
-def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
-    """The one JSON line the mod reads: its savings segment, or null."""
-    # The mod must get a parseable line whatever goes wrong.
+def usage_summary(document: dict, *, price_cache: Path) -> dict[str, object]:
+    """Price one accepted usage snapshot without refreshing endpoint prices."""
     output: dict[str, object] = {"savings": None}
     try:
-        computed = usage_savings(
-            usage_path, price_cache=price_cache, baseline_session_start=baseline_session_start
-        )
+        computed = _price_usage(document, price_cache=price_cache, require_change=False)
         if computed is not None:
-            saved, baseline, expires_at = computed
-            valid_for_ms = int((expires_at - time.time()) * 1000)
+            valid_for_ms = int((computed.expires_at - time.time()) * 1000)
             if valid_for_ms > 0:
                 output = {
-                    "savings": savings_segment(saved, baseline),
+                    "savings": savings_segment(computed.saved, computed.baseline),
                     "valid_for_ms": valid_for_ms,
+                    "usage": {
+                        "actual": str(computed.actual),
+                        "baseline": str(computed.baseline),
+                        "models": [
+                            {"model": model, "cost": str(cost), "tokens": tokens._asdict()}
+                            for model, (cost, tokens) in computed.models.items()
+                        ],
+                        "requests": computed.requests,
+                        "request_history_complete": computed.request_history_complete,
+                    },
                 }
     except Exception:  # noqa: BLE001
         pass
-    return json.dumps(output)
+    return output
+
+
+def usage_output(usage_path: Path, *, price_cache: Path, baseline_session_start: bool) -> str:
+    """Savings and the matching usage breakdown, priced from one cache snapshot."""
+    _ = baseline_session_start
+    # The mod must get a parseable line whatever goes wrong.
+    try:
+        document = json.loads(usage_path.read_text(encoding="utf-8"))
+        return json.dumps(usage_summary(document, price_cache=price_cache))
+    except (OSError, UnicodeError, ValueError):
+        return json.dumps({"savings": None})
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -42,6 +42,56 @@ try {
     Remove-Item -LiteralPath $logPath
 }
 
+# Use a local command stub only to exercise task preparation, not Desktop inference.
+function Invoke-CoworkFixtureCommand {
+    $global:LASTEXITCODE = 0
+}
+$fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ("cowork-task-test-" + [Guid]::NewGuid().ToString('N'))
+$oldHome, $oldAppData, $oldCommand = $env:USERPROFILE, $env:LOCALAPPDATA, $env:UG_COWORK_TEST_BINARY
+$oldExitCode = $global:LASTEXITCODE
+try {
+    $env:USERPROFILE = Join-Path $fixtureRoot 'home'
+    $env:LOCALAPPDATA = Join-Path $fixtureRoot 'appdata'
+    $env:UG_COWORK_TEST_BINARY = 'Invoke-CoworkFixtureCommand'
+    $evidenceRoot = Join-Path $fixtureRoot 'evidence'
+    $profileDir = Join-Path $env:LOCALAPPDATA 'Claude-3p/configLibrary'
+    New-Item -ItemType Directory -Force -Path $profileDir, "$evidenceRoot/on", "$evidenceRoot/off" | Out-Null
+    '{"targetModel":"parent"}' | Set-Content -LiteralPath "$evidenceRoot/configuration.json"
+    '{"inferenceModels":[{"name":"parent"}]}' | Set-Content -LiteralPath "$profileDir/5b36a0b9-b56d-47cf-b6a4-0904e0bc14f6.json"
+    $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
+    $prompts = @()
+    foreach ($enabled in @($true, $false)) {
+        $directory = if ($enabled) { "$evidenceRoot/on" } else { "$evidenceRoot/off" }
+        $task = New-CoworkTask -Capability routing -EvidenceDirectory $directory -RoutingEnabled $enabled
+        $prompts += $task.prompt
+        if ($task.prompt -notmatch '^Task [0-9a-f]{8}\. ' -or
+            ($task.prompt -replace '^Task [0-9a-f]{8}\. ', '') -ne $fixture.prompts.routing -or $task.Contains('expected') -or
+            $task.Contains('expectedFile') -or $task.Contains('folder')) {
+            throw 'Routing should use a nonce-prefixed shared prompt without a file or expected value'
+        }
+        if ($task.routingEnabled -ne $enabled -or $task.parentModel -ne 'parent') {
+            throw 'Routing task lost its mode or parent model'
+        }
+    }
+    if (@($prompts | Select-Object -Unique).Count -ne $prompts.Count) {
+        throw 'Prepared tasks reused a prompt nonce'
+    }
+    if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'Documents/CoworkProbe')) {
+        throw 'Routing task unexpectedly created a folder'
+    }
+    $task = New-CoworkTask -Capability file -EvidenceDirectory $evidenceRoot
+    if (-not $task.prompt.Contains($task.expectedFile) -or $task.prompt.Contains($task.expected) -or
+        (Get-Content -LiteralPath $task.expectedFile -Raw) -cne $task.expected -or
+        (Split-Path -Parent $task.expectedFile) -cne $task.folder -or
+        $task.expected -cnotmatch '^file-proof-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}$') {
+        throw 'File task must identify its selected file without exposing the answer'
+    }
+} finally {
+    $env:USERPROFILE, $env:LOCALAPPDATA, $env:UG_COWORK_TEST_BINARY = $oldHome, $oldAppData, $oldCommand
+    $global:LASTEXITCODE = $oldExitCode
+    Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 foreach ($case in @(
     @{ Name = 'Claude Sonnet 4.6'; Match = $true },
     @{ Name = 'Claude Sonnet 4.6 1M'; Match = $true },

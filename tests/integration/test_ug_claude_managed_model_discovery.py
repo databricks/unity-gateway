@@ -7,6 +7,7 @@ Normalization, config writers, the gateway, and Claude remain real.
 
 import json
 import os
+import time
 
 import pytest
 from utils.constants import MANAGED_CLAUDE_PROVIDER_SERVICE
@@ -119,6 +120,7 @@ def test_case_01_managed_claude_uses_admin_discovery_after_configure(
 
     Expected: the independently fetched provider catalog matches Claude's gateway cache and
     replacement picker, and at least one expected model is visible in a numbered picker row.
+    Restarting replaces the existing cache and reopens the model picker without inference.
     """
     session = live_session
     result = session.run(
@@ -162,6 +164,19 @@ def test_case_01_managed_claude_uses_admin_discovery_after_configure(
             raise
         tui.exit_normally()
 
+    _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
+
+    cache_path = session.home / ".claude/cache/gateway-models.json"
+    previous = json.loads(cache_path.read_text())
+    restarted_at = time.time_ns() // 1_000_000
+    with AgentTerminal(session, "claude", command, "case-01-restarted") as tui:
+        tui.boot()
+        refreshed = json.loads(cache_path.read_text())
+        assert refreshed["fetchedAt"] >= restarted_at > previous["fetchedAt"]
+        assert refreshed["baseUrl"] == previous["baseUrl"]
+        assert refreshed["models"]
+        screen = tui.open_model_picker()
+        tui.exit_normally()
     _assert_managed_provider_in_picker(session, workspace, screen, _managed_claude_provider_catalog)
 
 

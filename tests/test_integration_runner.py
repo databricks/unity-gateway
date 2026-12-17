@@ -1,10 +1,14 @@
 import base64
+import contextlib
 import errno
 import io
 import json
 import os
+import signal
 import socket
 import ssl
+import subprocess
+import sys
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +16,113 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import run_integration as runner
+
+
+def test_version_timeout_records_bounded_metadata_and_keeps_failure(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
+    with pytest.raises(RuntimeError, match="exceeded"):
+        runner.run_logged_command(
+            [sys.executable, "-c", f"import time; print({secret!r}, flush=True); time.sleep(30)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=2,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value.replace(secret, "[redacted]"),
+            probe=probe,
+        )
+    assert probe["phase"] == "command-timeout"
+    assert probe["timeout_seconds"] == 2
+    assert probe["returncode_before_cleanup"] is None
+    assert probe["returncode_after_cleanup"] is not None
+    snapshot = probe["process_tree"]
+    if os.name == "nt":
+        assert snapshot["status"] in {"captured", "timeout", "unavailable"}
+        if snapshot["status"] == "captured":
+            assert any(process["pid"] == probe["pid"] for process in snapshot["processes"])
+    else:
+        assert snapshot["status"] == "unsupported-platform"
+    assert secret not in json.dumps(probe)
+    assert secret not in (tmp_path / "install.log").read_text()
+
+
+def test_version_snapshot_timeout_is_best_effort():
+    snapshot = runner.collect_version_snapshot(
+        [sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.1
+    )
+    assert snapshot == {"status": "timeout"}
+
+
+def test_version_snapshot_handles_real_command_results():
+    captured = runner.collect_version_snapshot(
+        [sys.executable, "-c", 'print(\'{"processes":[],"truncated":false}\')'], timeout=10
+    )
+    assert captured == {"status": "captured", "processes": [], "truncated": False}
+    failed = runner.collect_version_snapshot(
+        [sys.executable, "-c", "import sys; print('private'); sys.exit(7)"], timeout=10
+    )
+    assert failed == {"status": "unavailable", "error_type": "CalledProcessError"}
+
+
+def test_version_probe_reports_pipe_drain_timeout(tmp_path):
+    pid_file = tmp_path / "child.pid"
+    parent_code = """
+import os, pathlib, subprocess, sys
+options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], **options)
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+"""
+    probe = {"agent": "codex", "stage": "before-tests"}
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            runner.run_logged_command(
+                [sys.executable, "-c", parent_code, str(pid_file)],
+                cwd=tmp_path,
+                env=os.environ.copy(),
+                timeout=5,
+                build_log=tmp_path / "install.log",
+                redact=lambda value: value,
+                probe=probe,
+            )
+        assert probe["phase"] == "pipe-drain-timeout"
+        assert probe["returncode_before_cleanup"] == 0
+        assert probe["returncode_after_cleanup"] == 0
+    finally:
+        if pid_file.is_file():
+            with contextlib.suppress(OSError):
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+
+def test_successful_version_command_redacts_log_and_does_not_capture_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    secret = "private-command-output"
+    result = runner.run_logged_command(
+        [sys.executable, "-c", f"print({secret!r})"],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        timeout=10,
+        build_log=tmp_path / "install.log",
+        redact=lambda value: value.replace(secret, "[redacted]"),
+        probe=probe,
+    )
+    assert result == secret
+    assert (tmp_path / "install.log").read_text().strip() == "[redacted]"
+    assert probe == {"agent": "codex", "stage": "before-tests"}
+
+
+def test_unsuccessful_version_command_is_not_reported_as_timeout(tmp_path):
+    probe = {"agent": "codex", "stage": "before-tests"}
+    with pytest.raises(RuntimeError, match="failed"):
+        runner.run_logged_command(
+            [sys.executable, "-c", "import sys; sys.exit(7)"],
+            cwd=tmp_path,
+            env=os.environ.copy(),
+            timeout=10,
+            build_log=tmp_path / "install.log",
+            redact=lambda value: value,
+            probe=probe,
+        )
+    assert probe == {"agent": "codex", "stage": "before-tests"}
 
 
 def windows_live_environment():
@@ -822,13 +933,21 @@ def test_m2m_retries_only_temporary_dns_failures(monkeypatch, dns_error):
 
     monkeypatch.setattr(runner.urllib.request, "urlopen", response)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    if dns_error == socket.EAI_AGAIN:
-        assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
-        assert len(calls) == 2
-    else:
-        with pytest.raises(RuntimeError, match="1 attempt"):
-            runner.mint_m2m_token("https://workspace.example", "client", "secret")
-        assert len(calls) == 1
+    assert runner.mint_m2m_token("https://workspace.example", "client", "secret") == "token"
+    assert len(calls) == 2
+
+
+def test_m2m_permanent_dns_failure_is_not_retried(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append(request.full_url)
+        raise urllib.error.URLError(socket.gaierror(socket.EAI_FAIL, "DNS failure"))
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", response)
+    with pytest.raises(RuntimeError, match="1 attempt"):
+        runner.mint_m2m_token("https://workspace.example", "client", "secret")
+    assert len(calls) == 1
 
 
 def test_m2m_retries_unreachable_network(monkeypatch):
@@ -909,3 +1028,61 @@ def test_m2m_oauth_error_body_read_failure_is_sanitized(monkeypatch):
         runner.mint_m2m_token("https://workspace.example", "service-principal-id", "secret")
     assert "HTTP 401" in str(error.value)
     assert "arbitrary-access-token" not in str(error.value)
+
+
+# --- The flaky-run selection: exact node ids instead of a lane marker -----------------------
+
+
+def test_selected_test_ids_reads_repo_relative_ids(tmp_path):
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(
+        "tests/integration/test_installation.py::test_a\n"
+        "tests/integration/test_ug_x.py::TestK::test_b[param]\n\n"
+    )
+    assert runner.selected_test_ids(ids, suite) == [
+        f"{suite.resolve() / 'test_installation.py'}::test_a",
+        f"{suite.resolve() / 'test_ug_x.py'}::TestK::test_b[param]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("src/ucode/cli.py::test_a\n", "outside"),
+        ("tests/integration/test_ug_x.py\n", "outside"),  # a path without a node is not an id
+        ("", "No tests selected"),
+    ],
+)  # fmt: skip
+def test_selected_test_ids_rejects_ids_the_suite_cannot_run(tmp_path, content, message):
+    """A stale id that passes the prefix check is pytest's to reject: it errors the
+    lane instead of passing having run nothing."""
+    suite = Path(runner.ROOT) / "tests/integration"
+    ids = tmp_path / "ids.txt"
+    ids.write_text(content)
+    with pytest.raises(RuntimeError, match=message):
+        runner.selected_test_ids(ids, suite)
+
+
+def test_tests_file_conflicts_with_filters_and_shards(capsys):
+    # The filters parser is rebuilt inside arguments(); exercise the conflict rules
+    # through the public entrypoint with a stub that captures the parse error.
+    with pytest.raises(SystemExit):
+        runner.arguments(
+            [
+                "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+                "--tests-file", "ids.txt", "--", "-m", "live",
+            ]
+        )  # fmt: skip
+    assert "Pass --tests-file alone" in capsys.readouterr().err
+
+
+def test_tests_file_runs_report_the_first_outcome_without_reruns():
+    # The suite ini's `--reruns 1` would count a fail-then-pass as recovered.
+    args = runner.arguments(
+        [
+            "--python", "3.12", "--ug-version", "checkout", "--claude-version", "2.1.290",
+            "--installation-only", "--tests-file", "ids.txt",
+        ]
+    )  # fmt: skip
+    assert args.pytest_args[-2:] == ["--reruns", "0"]

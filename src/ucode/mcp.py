@@ -16,9 +16,10 @@ from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import questionary
+from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, genie, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -27,6 +28,7 @@ from ucode.databricks import (
     AIGW_MCP_SERVICES_SEGMENT,
     INCOMPLETE_LISTING_PREFIX,
     AuthTokenError,
+    McpConnectionCheck,
     PermissionDeniedError,
     apply_pat_environment,
     build_mcp_proxy_argv,
@@ -37,6 +39,7 @@ from ucode.databricks import (
     list_all_mcp_services,
     list_databricks_apps,
     list_mcp_services,
+    mcp_service_connection_problem,
     mcp_service_needs_connection_login,
     raise_for_invalid_access_token,
     workspace_hostname,
@@ -143,6 +146,11 @@ MCP_CLIENTS = {
         "display": "Cursor",
         "list_command": "cursor-agent mcp list",
     },
+    "genie": {
+        "binary": "genie",
+        "display": "Genie Code CLI",
+        "list_command": "genie mcp list",
+    },
     "antigravity": {
         "binary": "agy",
         "display": "Antigravity CLI",
@@ -155,13 +163,14 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
 SKILL_LOCATIONS_BY_CLIENT_KEY = "skill_locations_by_client"
 # MCP-only clients ucode never launches for model routing, so they never land in
 # `available_tools`; they're eligible for MCP config purely on being installed.
-MCP_ONLY_CLIENTS = ("cursor",)
+MCP_ONLY_CLIENTS = ("cursor", "genie")
 EXTERNAL_MCP_SELECTION_PREFIX = "external:"
 SQL_MCP_VALUE = "managed:sql"
 GENIE_SPACE_SELECTION_PREFIX = "genie-space:"
@@ -193,8 +202,16 @@ def add_codex_mcp_server(name: str, argv: list[str]) -> None:
             text=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via codex CLI. "
+            "Check that `codex` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via codex CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via codex CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_codex_mcp_server(name: str) -> bool:
@@ -207,7 +224,10 @@ def remove_codex_mcp_server(name: str) -> bool:
             timeout=30,
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Timed out removing MCP server '{name}' via codex CLI.") from exc
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' via codex CLI. "
+            "Check that `codex` responds, then retry."
+        ) from exc
 
     output = f"{result.stderr or ''}\n{result.stdout or ''}"
     if _is_missing_mcp_server_output(output):
@@ -261,8 +281,16 @@ def add_gemini_mcp_server(name: str, argv: list[str]) -> None:
             timeout=30,
             env=_gemini_cli_env(),
         )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Timed out adding MCP server '{name}' via gemini CLI. "
+            "Check that `gemini` responds, then retry."
+        ) from exc
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Failed to add MCP server '{name}' via gemini CLI.") from exc
+        raise RuntimeError(
+            f"Failed to add MCP server '{name}' via gemini CLI: "
+            f"{escape(subprocess_cross_os.failure_detail(exc))}"
+        ) from exc
 
 
 def remove_gemini_mcp_server(name: str) -> bool:
@@ -276,7 +304,10 @@ def remove_gemini_mcp_server(name: str) -> bool:
             env=_gemini_cli_env(),
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"Timed out removing MCP server '{name}' via gemini CLI.") from exc
+        raise RuntimeError(
+            f"Timed out removing MCP server '{name}' via gemini CLI. "
+            "Check that `gemini` responds, then retry."
+        ) from exc
 
     output = f"{result.stderr or ''}\n{result.stdout or ''}"
     if _is_missing_mcp_server_output(output):
@@ -521,6 +552,9 @@ def configure_client_mcp_server(
     if client == "cursor":
         removed = cursor.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
+    if client == "genie":
+        removed = genie.write_user_mcp_servers({name: genie.build_mcp_server_entry(argv)}, {name})
+        return [MCP_USER_SCOPE] if removed else []
     if client == "antigravity":
         removed = antigravity.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
@@ -547,6 +581,8 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
         return [MCP_USER_SCOPE] if copilot.remove_mcp_server_config(name) else []
     if client == "cursor":
         return [MCP_USER_SCOPE] if cursor.remove_mcp_server_config(name) else []
+    if client == "genie":
+        return [MCP_USER_SCOPE] if genie.write_user_mcp_servers({}, {name}) else []
     if client == "antigravity":
         return [MCP_USER_SCOPE] if antigravity.remove_mcp_server_config(name) else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
@@ -1457,6 +1493,9 @@ def reconcile_managed_mcp_servers(
         ]
     )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
+    if "genie" in agents and "genie" in (state.get("mcp_clients") or []):
+        # An explicitly configured Genie can receive its user TOML before the CLI is installed.
+        configured.add("genie")
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.
@@ -1479,6 +1518,17 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    # Leave Genie One to Genie's native integration to avoid exposing its tools twice.
+    # Keep the previous set intact so reconfigure removes any UG-owned duplicate.
+    working = _servers_without_clients(
+        working,
+        {
+            (name, "genie")
+            for server in working
+            if server.get("url") == build_mcp_service_url(workspace, "system.ai.genie_one_mcp")
+            if (name := _server_name(server))
+        },
+    )
     delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
@@ -1930,6 +1980,7 @@ _MCP_CLIENT_MODULES = {
     "gemini": gemini,
     "copilot": copilot,
     "cursor": cursor,
+    "genie": genie,
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
@@ -1973,6 +2024,8 @@ def _managed_mcp_entry(
         return codex.managed_mcp_entry(argv)
     if client == "cursor":
         return cursor.build_mcp_server_entry(argv)
+    if client == "genie":
+        return genie.build_mcp_server_entry(argv)
     if client == "gemini":
         return gemini.build_mcp_server_entry(argv)
     if client == "copilot":
@@ -2581,6 +2634,50 @@ def setup_mcp_clients(
     return workspace, profile, clients
 
 
+def _warn_broken_mcp_service_connections(
+    workspace: str, profile: str | None, servers: list[dict], original_servers: list[dict]
+) -> None:
+    """Warn about newly added mcp-services whose source connection is deleted or broken.
+
+    Advisory only: the services stay registered, since the user asked for them and the
+    connection can be fixed later."""
+    already_registered = {server.get("url") for server in original_servers}
+    connections = sorted(
+        {
+            connection
+            for server in servers
+            if isinstance(url := server.get("url"), str)
+            and url not in already_registered
+            and (connection := connection_from_url(url))
+        }
+    )
+    if not connections:
+        return
+    try:
+        token = get_databricks_token(workspace, profile)
+    except RuntimeError:
+        print_note(f"Couldn't check the connection status of: {', '.join(connections)}.")
+        return
+
+    def lookup(name: str) -> McpConnectionCheck:
+        return mcp_service_connection_problem(workspace, token, name)
+
+    with spinner("Checking MCP service connections..."):
+        with ThreadPoolExecutor(max_workers=min(8, len(connections))) as pool:
+            results = list(pool.map(lookup, connections))
+    unchecked: list[str] = []
+    for name, check in zip(connections, results, strict=True):
+        if check.problem:
+            print_warning(
+                f"MCP service `{name}`: {check.problem}; its tools may fail until the "
+                "connection is fixed."
+            )
+        elif check.lookup_error:
+            unchecked.append(name)
+    if unchecked:
+        print_note(f"Couldn't check the connection status of: {', '.join(unchecked)}.")
+
+
 def _union_missing(base: list[dict], selected: list[dict]) -> list[dict]:
     """Return ``selected`` followed by every ``base`` server whose name isn't
     already in it. Used by ``ucode mcp add`` so registering new servers never
@@ -2774,11 +2871,24 @@ def configure_mcp_command(
             workspace,
             profile,
             use_pat=bool(state.get("use_pat")),
+            batch_agents=frozenset({"claude"})
+            if services
+            and state.get("use_pat")
+            and not original_mcp_servers_for_location
+            and "claude" in clients
+            and claude.can_batch_initial_mcp_registration()
+            else frozenset(),
         )
         if changed or original_mcp_servers_for_location != working_mcp_servers:
             state["mcp_servers"] = working_mcp_servers
             save_state(state)
             print_success("Saved")
+        _warn_broken_mcp_service_connections(
+            workspace,
+            profile,
+            working_mcp_servers,
+            original_mcp_servers_for_location,
+        )
         return 0
 
     excluded_sources = exclude_sources or set()
@@ -2885,6 +2995,9 @@ def configure_mcp_command(
     elif not selections and not original_mcp_servers:
         # User submitted the picker without toggling anything --> make it clear nothing was selected
         print_note("No MCP servers selected. Press space to toggle an item, then enter to save.")
+    _warn_broken_mcp_service_connections(
+        workspace, profile, working_mcp_servers, original_mcp_servers
+    )
     return 0
 
 

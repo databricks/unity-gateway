@@ -1,7 +1,9 @@
 """Unit checks for how the VS Code integration helper steps through Copilot Chat's model picker."""
 
+import json
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -81,6 +83,7 @@ def fast_steps(monkeypatch):
     sync_api = SimpleNamespace(TimeoutError=type("TimeoutError", (Exception,), {}))
     monkeypatch.setitem(sys.modules, "playwright.sync_api", sync_api)
     monkeypatch.setattr(vscode_module, "STEP_TIMEOUT_S", 1)
+    monkeypatch.setattr(vscode_module, "TURN_TIMEOUT_S", 1)
     monkeypatch.setattr(vscode_module, "SETTLE_S", 0.05)
     monkeypatch.setattr(vscode_module, "POLL_S", 0.01)
 
@@ -246,6 +249,157 @@ def test_pick_model_closes_a_language_models_editor_that_copilot_chat_opens_as_i
 
     assert window.actions == ["language models editor", "picker closed"]
     assert window.current["state"] == "picked"
+
+
+class FakeLocator:
+    """A Playwright locator stand-in whose click runs ``on_click``."""
+
+    def __init__(self, on_click):
+        self.on_click = on_click
+        self.first = self.last = self
+
+    def get_by_role(self, role, **kwargs):
+        return self
+
+    def locator(self, selector):
+        return self
+
+    def click(self, timeout=None):
+        self.on_click()
+
+
+class ScreenedVSCode(VSCode):
+    """A window that shows ``screens`` in order, advancing on every click or key."""
+
+    def __init__(self, screens: list[dict]):
+        self.actions, self.states, self.started = [], [], time.monotonic()
+        self.session = SimpleNamespace(cwd=Path("/tmp/project"))
+        self.screens = list(screens)
+        advance = self._advance
+        self.page = SimpleNamespace(
+            keyboard=SimpleNamespace(press=lambda key: advance()),
+            mouse=SimpleNamespace(move=lambda x, y: None),
+            locator=lambda selector: FakeLocator(advance),
+        )
+        self.code = SimpleNamespace(poll=lambda: None)
+
+    def _advance(self) -> None:
+        if len(self.screens) > 1:
+            self.screens.pop(0)
+
+    def screen(self) -> dict:
+        return {
+            "modelsEditor": False,
+            "dropdown": False,
+            "dialog": None,
+            "confirmation": None,
+            "request": None,
+            "response": None,
+            **self.screens[0],
+        }
+
+    def shot(self, name: str) -> None:
+        pass
+
+
+PROMPT = "Read the local file input.txt in the current directory using a tool."
+READ_CONFIRMATION = 'Read input.txt Input { "path": "/tmp/project/input.txt" } Allow Once Skip'
+
+
+def test_wait_for_answer_allows_a_read_only_tool():
+    window = ScreenedVSCode(
+        [
+            {
+                "confirmation": READ_CONFIRMATION,
+                "request": PROMPT,
+                "response": {"busy": True, "text": "1 confirmation pending"},
+            },
+            {"request": PROMPT, "response": {"busy": False, "text": "42"}},
+        ]
+    )
+
+    assert window.wait_for_answer(PROMPT) == "42"
+    assert window.actions == ["tool confirmation: Allow Once"]
+
+
+def test_wait_for_answer_refuses_a_confirmation_that_is_not_read_only():
+    window = ScreenedVSCode(
+        [
+            {
+                "confirmation": 'Run rm -rf build Input { "command": "rm -rf build" } Allow Once Skip',
+                "request": PROMPT,
+                "response": {"busy": True, "text": "1 confirmation pending"},
+            }
+        ]
+    )
+
+    with pytest.raises(vscode_module.UnknownScreen, match="Unexpected tool confirmation"):
+        window.wait_for_answer(PROMPT)
+    assert window.actions == []
+
+
+def test_wait_for_answer_fails_once_read_confirmations_pass_the_cap():
+    pending = {
+        "confirmation": READ_CONFIRMATION,
+        "request": PROMPT,
+        "response": {"busy": True, "text": "1 confirmation pending"},
+    }
+    window = ScreenedVSCode([pending] * (vscode_module.MAX_TOOL_APPROVALS + 2))
+
+    with pytest.raises(vscode_module.UnknownScreen, match="Unexpected tool confirmation"):
+        window.wait_for_answer(PROMPT)
+    assert window.actions == ["tool confirmation: Allow Once"] * vscode_module.MAX_TOOL_APPROVALS
+
+
+def _read(path: str) -> str:
+    return f"Read file Input {json.dumps({'path': path})} Allow Once Skip"
+
+
+@pytest.mark.parametrize(
+    ("text", "project", "expected"),
+    [
+        (READ_CONFIRMATION, "/tmp/project", True),
+        ("Allow reading file outside of workspace? " + READ_CONFIRMATION, "/tmp/project", True),
+        (_read("/tmp/project/sub/input.txt"), "/tmp/project", True),
+        (
+            _read(r"C:\Users\r\project with spaces\input.txt"),
+            r"C:\Users\r\Project with spaces",
+            True,
+        ),
+        # Anything outside the project, such as a credential, fails the turn.
+        (_read("/home/runner/.config/gh/hosts.yml"), "/tmp/project", False),
+        (_read("~/.config/gh/hosts.yml"), "/tmp/project", False),
+        (_read("/tmp/project/../secrets.txt"), "/tmp/project", False),
+        (
+            "Read file Input "
+            + json.dumps(
+                {
+                    "path": "/tmp/project/input.txt",
+                    "other": "../../home/runner/.config/gh/hosts.yml",
+                }
+            )
+            + " Allow Once Skip",
+            "/tmp/project",
+            False,
+        ),
+        (
+            "Read file Input "
+            + json.dumps({"path": r"C:\tmp\project\input.txt", "other": r"..\..\x"})
+            + " Allow Once Skip",
+            r"C:\tmp\project",
+            False,
+        ),
+        (_read("/tmp/project/a..b.txt"), "/tmp/project", True),
+        (_read("/tmp/project-other/input.txt"), "/tmp/project", False),
+        (_read(r"C:\Users\r\.config\gh\hosts.yml"), r"C:\Users\r\project", False),
+        ('Read input.txt Input { "path": "input.txt" } Allow Once Skip', "/tmp/project", False),
+        ("Read input.txt Input not json Allow Once Skip", "/tmp/project", False),
+        ("Read input.txt Input {} Skip", "/tmp/project", False),
+        ("Edit input.txt Input {} Allow Once Skip", "/tmp/project", False),
+    ],
+)
+def test_read_only_tool_confirmation(text, project, expected):
+    assert vscode_module.read_only_tool_confirmation(text, Path(project)) is expected
 
 
 def test_pick_model_from_picker_waits_for_the_session_to_list_the_model():

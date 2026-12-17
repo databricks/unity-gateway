@@ -26,7 +26,15 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+from ucode.constants import (
+    CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
+    MODEL_PROVIDER_SERVICE_HEADER,
+    PRE_REASONING_GPT_PREFIXES,
+    ROUTER_POLICIES_VERSION_ENV_VAR,
+    has_non_version_dot,
+    match_codex_hosted_model,
+)
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -39,6 +47,150 @@ ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
+# Effort levels the router may ask the client to apply. Anything else — including the
+# "provider_default" sentinel the server sends when a policy sets no effort — leaves the
+# spawn or turn on its own effort.
+ROUTER_EFFORT_LEVELS = ("high", "max")
+ROUTER_EFFORT_NONE_VALUE = "provider_default"
+# Every effort level the gate ranks for clamping; the mod validates the forwarded
+# level against the same ladder.
+CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_RANK = {level: rank for rank, level in enumerate(CLAUDE_EFFORT_LEVELS)}
+
+
+def nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
+    """The reported level closest to the router's: the highest at or below it, else
+    the lowest above it. None when the model reports no level this mapping knows."""
+    if effort in supported:
+        return effort
+    rank = _EFFORT_RANK.get(effort)
+    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
+    if rank is None or not ranked:
+        return None
+    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
+    return at_or_below[-1] if at_or_below else ranked[0][1]
+
+
+def routed_effort_level(
+    effort: str | None,
+    model: str,
+    *,
+    read_catalog: bool = True,
+    claude_route: bool = False,
+) -> str | None:
+    """The routed level the selected model takes, or None when it accepts none.
+
+    The model's levels come from its catalog entry (skipped for ``read_catalog``
+    false — the Claude route must not read Codex's catalog, which lists claude
+    models with none), else the hosted-model table, else family defaults: gateway
+    GPT models take ``low``, ``medium`` and ``high``, and a claude model on the
+    Claude route (``claude_route``) the same three, so a routed ``xhigh`` or
+    ``max`` clamps to ``high``. Any other model gets none: a custom UC service or
+    Foundry name establishes no model, even when it fronts Claude. A level the
+    model lacks clamps to the nearest one by rank.
+    """
+    if effort is None:
+        return None
+    return nearest_effort(
+        effort, _model_effort_levels(model, read_catalog=read_catalog, claude_route=claude_route)
+    )
+
+
+def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) -> tuple[str, ...]:
+    """Levels the model accepts, from its catalog entry, the hosted table, or family."""
+    # Claude Code names routed models by their gateway alias with a context suffix.
+    model = unwrap_anthropic_gateway_model(model).removesuffix("[1m]")
+    if read_catalog:
+        levels = codex_catalog_efforts(model)
+        if levels is not None:
+            return levels
+    levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+    if levels is not None:
+        # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
+        return (
+            tuple(level for level in levels if level in GPT_FALLBACK_EFFORTS)
+            if claude_route
+            else levels
+        )
+    # A custom endpoint named like a family model is no family model: dots that
+    # are not version separators, as in `gpt.prod.chat`, name a service path.
+    stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
+    if has_non_version_dot(stripped):
+        return ()
+    key = codex_model_key(model)
+    # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
+    if key.startswith("gpt-") and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+        return GPT_FALLBACK_EFFORTS
+    if key.startswith("claude-") and claude_route:
+        return GPT_FALLBACK_EFFORTS
+    return ()
+
+
+def session_catalog_path(session_env_file: str | Path) -> Path:
+    """The `.models.json` model catalog a launch leaves beside its session env file."""
+    return Path(session_env_file).with_suffix(".models.json")
+
+
+def codex_catalog_efforts(model: str) -> tuple[str, ...] | None:
+    """Reasoning levels the session-side then configured Codex catalog lists for
+    ``model``; None when neither lists it, ``()`` for a listed entry with no levels."""
+    # Imported here, not at module scope: session_env imports this module first.
+    from ucode.codex_config import custom_catalog_path
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    candidates: list[Path] = []
+    session = os.environ.get(SESSION_ENV_VAR, "").strip()
+    if session:
+        candidates.append(session_catalog_path(session))
+    configured = custom_catalog_path()
+    if configured is not None:
+        candidates.append(configured)
+    for path in candidates:
+        try:
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            continue
+        key = codex_model_key(model)
+        # An exact slug wins; the normalized key is the fallback for prefixed ids.
+        by_slug = {
+            candidate["slug"]: candidate
+            for candidate in entries
+            if isinstance(candidate, dict) and isinstance(candidate.get("slug"), str)
+        }
+        entry = by_slug.get(model) or next(
+            (
+                candidate
+                for slug, candidate in by_slug.items()
+                if slug != model and codex_model_key(slug) == key
+            ),
+            None,
+        )
+        if entry is None:
+            continue
+        levels = entry.get("supported_reasoning_levels")
+        if not isinstance(levels, list):
+            # A malformed entry resolves nothing here; a further catalog may list the model.
+            continue
+        efforts = tuple(
+            level["effort"]
+            for level in levels
+            if isinstance(level, dict)
+            and isinstance(level.get("effort"), str)
+            and level["effort"]
+            and level["effort"] != "none"
+        )
+        return efforts
+    return None
+
+
+def codex_model_key(model: str) -> str:
+    """The catalog's key for a model: its service prefix dropped, dots as dashes."""
+    return model.removeprefix("system.ai.").removeprefix("databricks-").replace(".", "-")
+
+
 SUBAGENT_ROUTING_DISCLAIMER = (
     "Spawned subagents are routed independently based on their own complexity."
 )
@@ -51,11 +203,12 @@ _FERNET_TOKEN_RE = re.compile(r"^gAAAAA[A-Za-z0-9_-]+={0,2}$")
 _EXPLANATION_MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}")
 
 
-def format_switch_message(model: str, reason: str | None) -> str:
+def format_switch_message(model: str, reason: str | None, effort: str | None = None) -> str:
     """Format the first-prompt routed-model notice."""
     lines = [
         "Using Unity Gateway Smart Router.",
         f"Selected Model : {model}",
+        *([f"Effort : {effort}"] if effort else []),
         *([f"Reason : {reason}"] if reason else []),
         SUBAGENT_ROUTING_DISCLAIMER,
     ]
@@ -68,6 +221,7 @@ def format_subagent_message(
     *,
     subagent_name: str | None = None,
     prompt: str | None = None,
+    effort: str | None = None,
 ) -> str:
     """Format a routed-subagent notice without the first-prompt disclaimer."""
     lines = [
@@ -80,6 +234,7 @@ def format_subagent_message(
             else []
         ),
         f"Selected Model : {model}",
+        *([f"Effort : {effort}"] if effort else []),
         *([f"Reason : {reason}"] if reason else []),
     ]
     return _format_box(lines)
@@ -117,6 +272,9 @@ class RoutingDecision:
     router_name: str = ""
     raw_rationale: str | None = None
     explanation: dict[str, Any] | None = None
+    # Effort the router asked to apply to this spawn or turn; None everywhere
+    # until a server that sends reasoning_effort returns one.
+    reasoning_effort: str | None = None
 
     def display_message(
         self,
@@ -139,8 +297,11 @@ class RoutingDecision:
                 self.rationale,
                 subagent_name=subagent_name,
                 prompt=prompt,
+                effort=self.reasoning_effort,
             )
-        return format_switch_message(model_label or self.model, self.rationale)
+        return format_switch_message(
+            model_label or self.model, self.rationale, self.reasoning_effort
+        )
 
 
 @dataclass(frozen=True)
@@ -196,7 +357,7 @@ def _nonempty_string(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _plaintext_string(value: Any) -> str | None:
+def plaintext_string(value: Any) -> str | None:
     text = _nonempty_string(value)
     if text is None or _FERNET_TOKEN_RE.fullmatch(text):
         return None
@@ -285,6 +446,24 @@ def _explanation_model_id(model: str) -> str:
     return model if len(model.split(".")) >= 3 else model.removesuffix("[1m]")
 
 
+def launches_as_bare_twin(model: str, offered: list[str]) -> bool:
+    """Whether ``model`` is a literal catalog ``<name>[1m]`` offered beside ``<name>``, which
+    Claude Code launches as ``<name>`` because it drops a trailing [1m] as a context tag."""
+    model_id = _explanation_model_id(model)
+    bare = model_id.removesuffix("[1m]")
+    return bare != model_id and bare in {_explanation_model_id(name) for name in offered}
+
+
+def _explanation_model_aliases(models: list[str]) -> dict[str, str]:
+    """Map explanation IDs to offered IDs; a catalog name's trailing [1m] is Claude Code's
+    1M-context hint, which the gateway omits, but an exact name always wins."""
+    ids = [_explanation_model_id(model) for model in models]
+    aliases = {model: model for model in ids}
+    for model in ids:
+        aliases.setdefault(model.removesuffix("[1m]"), model)
+    return aliases
+
+
 def _safe_explanation_text(value: Any, limit: int) -> str | None:
     if not isinstance(value, str):
         return None
@@ -349,10 +528,11 @@ def _parse_routing_explanation(
         if not text:
             return None
         normalized_task_understanding.append(text)
+    aliases = _explanation_model_aliases([routed_model, *(model for model, _ in offered_routes)])
     if (
         not isinstance(selected_model, str)
         or not _EXPLANATION_MODEL_ID_RE.fullmatch(selected_model)
-        or selected_model != _explanation_model_id(routed_model)
+        or aliases.get(selected_model) != _explanation_model_id(routed_model)
         or not summary
         or not isinstance(models, list)
         or len(models) < 1
@@ -416,9 +596,10 @@ def _parse_routing_explanation(
         )
         normalized_models.append(normalized_candidate)
 
+    resolved_ids = {aliases.get(model_id) for model_id in model_ids}
     if (
         len(model_ids) != len(offered_models)
-        or set(model_ids) != offered_models
+        or resolved_ids != offered_models
         or len(model_ids) != len(set(model_ids))
         or selected_ids != [selected_model]
     ):
@@ -485,9 +666,97 @@ def configured_router_name() -> str:
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
 
 
+def configured_policy_version(env: Mapping[str, str] | None = None) -> str:
+    """The preset-selected routing policy version; blank or "0" sends today's requests.
+
+    ROUTER_POLICIES_VERSION is internal, set by the SMART_ROUTER_CONFIG_VERSION
+    presets. "0" comes from the flag-style clears that turn routing off wholesale.
+    ``env`` lets a caller pass a preset-resolved environment (Cowork captures the
+    policy at configure time, before any launch applied the selector).
+    """
+    source = os.environ if env is None else env
+    value = source.get(ROUTER_POLICIES_VERSION_ENV_VAR, "").strip()
+    return "" if value == "0" else value
+
+
+# The router needs the user's latest intent, not a pasted document; this stays well
+# inside server request limits. Pasted documents usually put the actual instruction
+# after them, so the tail is kept. The byte bound backs the character cap for
+# wide scripts, where 8192 characters would exceed the advertised size.
+MAX_USER_INSTRUCTION_CHARS = 8192
+MAX_USER_INSTRUCTION_BYTES = 8192
+
+
+def capped_user_instruction(text: str) -> str:
+    """Bound the latest-user instruction, keeping the tail where the instruction lives."""
+    tail = text[-MAX_USER_INSTRUCTION_CHARS:]
+    # Transcripts can carry lone surrogates (a pasted half-emoji from JSON);
+    # "replace" keeps the encode from raising and failing the routing call.
+    encoded = tail.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_USER_INSTRUCTION_BYTES:
+        # Byte-slicing can split a codepoint; the ignored partial is dropped.
+        tail = encoded[-MAX_USER_INSTRUCTION_BYTES:].decode("utf-8", errors="ignore")
+    return tail
+
+
+def route_selector(
+    router_name: str,
+    *,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the ``route_selector`` request field.
+
+    Subagent-spawn and first-prompt callers opt into the shared policy layer by
+    passing ``policy_version``; every other request keeps today's selector shape.
+    ``latest_user_instruction`` is the human's most recent message — never subagent
+    task text — and is user content, so callers must not log it unredacted.
+    ``attachment_context`` is the resolver hook's payload and rides on every
+    first-prompt and spawn call regardless of ``policy_version``; it is user
+    content too and must never be logged.
+    """
+    selector: dict[str, Any] = {"router_name": router_name}
+    if policy_version or attachment_context is not None:
+        smart_router: dict[str, Any] = {}
+        if policy_version:
+            smart_router["policy_version"] = policy_version
+            if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
+                smart_router["latest_user_instruction"] = capped_user_instruction(
+                    latest_user_instruction
+                )
+        if attachment_context is not None:
+            smart_router["attachment_context"] = attachment_context
+        selector["config"] = {"smart_router": smart_router}
+    return selector
+
+
 def route_options_for(models: Iterable[str], harness: str) -> list[tuple[str, str]]:
     """Return one ``(model, harness)`` option per distinct model id, unchanged and in order."""
     return [(model, harness) for model in dict.fromkeys(models)]
+
+
+def capped_route_models(models: list[str]) -> list[str]:
+    """Keep a model list at or below MAX_ROUTE_OPTIONS, preferring Claude families.
+
+    Over the limit, the highest-versioned Claude of each family comes first so
+    routing keeps working. Aliases are decoded only to recognize the family; the
+    original ids are returned, so lists at or below the limit keep their order.
+    """
+    if len(models) <= MAX_ROUTE_OPTIONS:
+        return models
+    from ucode.databricks import map_claude_family_models
+
+    original_by_decoded: dict[str, str] = {}
+    for model in models:
+        original_by_decoded.setdefault(
+            unwrap_anthropic_gateway_model(model, hosted_only=False), model
+        )
+    preferred = [
+        original_by_decoded[decoded]
+        for decoded in map_claude_family_models(list(original_by_decoded)).values()
+    ]
+    return list(dict.fromkeys([*preferred, *models]))[:MAX_ROUTE_OPTIONS]
 
 
 # Per-harness session and subagent header names that AI Gateway reads.
@@ -534,6 +803,10 @@ def select_route(
     provider: str | None = None,
     timeout: float = REQUEST_TIMEOUT_S,
     attribution_headers: Mapping[str, str] | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
+    accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
 
@@ -549,7 +822,12 @@ def select_route(
             {"model": model, "harness": harness} for model, harness in offered_routes
         ],
         "task": {"prompt": task},
-        "route_selector": {"router_name": router_name},
+        "route_selector": route_selector(
+            router_name,
+            policy_version=policy_version,
+            latest_user_instruction=latest_user_instruction,
+            attachment_context=attachment_context,
+        ),
     }
     request = urllib.request.Request(
         workspace.rstrip("/") + ROUTING_PATH,
@@ -610,6 +888,7 @@ def select_route(
         logging.getLogger(__name__).debug(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
+    reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
     return (
         RoutingDecision(
             model=model,
@@ -618,9 +897,27 @@ def select_route(
             router_name=router_name,
             raw_rationale=raw_rationale if rationale != raw_rationale else None,
             explanation=explanation,
+            reasoning_effort=reasoning_effort,
         ),
         None,
     )
+
+
+def _router_reasoning_effort(params: Any) -> str | None:
+    """Return the routed effort level; anything unrecognized is None so an older
+    server or policy never disturbs the session."""
+    if not isinstance(params, dict):
+        return None
+    raw_effort = params.get("reasoning_effort")
+    if raw_effort in ROUTER_EFFORT_LEVELS:
+        return raw_effort
+    if (
+        isinstance(raw_effort, str)
+        and raw_effort.strip()
+        and raw_effort != ROUTER_EFFORT_NONE_VALUE
+    ):
+        logging.getLogger(__name__).debug("Discarded routed reasoning effort: %r", raw_effort)
+    return None
 
 
 def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
@@ -628,10 +925,24 @@ def spawn_assignment(tool_input: dict[str, Any]) -> str | None:
         (
             value
             for field in ("prompt", "description", "message")
-            if (value := _plaintext_string(tool_input.get(field))) is not None and value.strip()
+            if (value := plaintext_string(tool_input.get(field))) is not None and value.strip()
         ),
         None,
     )
+
+
+def explicit_spawn_model(value: Any) -> str | None:
+    """A caller-named model on a spawn input, or None when routing should choose.
+
+    Blank values and ``inherit`` name no model (``inherit`` defers to the
+    session's model), so those spawns still route.
+    """
+    if not isinstance(value, str):
+        return None
+    model = value.strip()
+    if not model or model.lower() == "inherit":
+        return None
+    return model
 
 
 def resolve_spawn_route(
@@ -647,6 +958,12 @@ def resolve_spawn_route(
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
+    # A model the caller named is an explicit choice; keep it instead of routing.
+    if (named_model := explicit_spawn_model(tool_input.get("model"))) is not None:
+        logging.getLogger(__name__).debug(
+            "Smart Router skipped subagent: caller named model %r", named_model
+        )
+        return None
     # Agent names and encrypted messages carry no assignment the router can judge.
     task = spawn_assignment(tool_input)
     if task is None:
@@ -660,6 +977,20 @@ def resolve_spawn_route(
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
         )
+        http_status = re.match(r"router returned HTTP ([1-5]\d\d)(?::|$)", reason or "")
+        if http_status:
+            safe_reason = f"router returned HTTP {http_status[1]}"
+        elif reason and reason.startswith("router request failed:"):
+            safe_reason = "router request failed"
+        elif reason == "router returned no model selection":
+            safe_reason = reason
+        elif reason and reason.startswith("router selected a model it was not offered:"):
+            safe_reason = "router selected a model it was not offered"
+        else:
+            safe_reason = "routing failed"
+        logging.getLogger(__name__).warning(
+            "Smart Router could not route subagent: %s; using the original model", safe_reason
+        )
         return None
     if decision.explanation is not None and not _explanation_matches_request_ids(
         decision.explanation, payload
@@ -668,6 +999,12 @@ def resolve_spawn_route(
             "Discarded routing explanation: session or tool-call identity does not match request"
         )
         decision = replace(decision, explanation=None)
+    if decision.reasoning_effort is not None and any(
+        _nonempty_string(tool_input.get(field)) for field in ("effort", "reasoning_effort")
+    ):
+        # An effort the spawn already carries wins over the router's, so the
+        # decision does not propose a routed override for this call.
+        decision = replace(decision, reasoning_effort=None)
     routed_model = model_id_mapper(decision.model)
     return SpawnRoute(tool_input, task, decision, routed_model)
 
@@ -690,12 +1027,28 @@ def route_spawn_tool(
     )
     if route is None:
         return None
+    if route.decision.reasoning_effort is not None:
+        # Codex names the override `reasoning_effort` and denies unknown fields, so
+        # the level is resolved against the selected model; records and notices
+        # show the level actually applied.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=routed_effort_level(
+                    route.decision.reasoning_effort, route.routed_model
+                ),
+            ),
+        )
     if record_decision is not None:
         record_decision(payload, route.task, route.decision, route.routed_model)
+    updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
+    if route.decision.reasoning_effort:
+        updated_input["reasoning_effort"] = route.decision.reasoning_effort
     output: dict[str, Any] = {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
-        "updatedInput": {**route.tool_input, "model": route.routed_model},
+        "updatedInput": updated_input,
     }
     result: dict[str, Any] = {"hookSpecificOutput": output}
     if notice_config.show_message:
@@ -790,6 +1143,7 @@ def write_decision_record(
             **task_fields,
             "router_model": decision.model,
             "requested_model": requested_model,
+            **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in decision.route_options
             ],

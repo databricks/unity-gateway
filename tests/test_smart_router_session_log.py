@@ -134,13 +134,13 @@ def test_filesystem_errors_are_nonfatal(log_dir, decision, monkeypatch, failure)
 def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decision, monkeypatch):
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(
-        v2, "_request_claude_routing_decision", lambda *args, **kwargs: (decision, None)
+        v2, "request_claude_routing_decision", lambda *args, **kwargs: (decision, None)
     )
     payload = {
         "session_id": "s1",
         "tool_name": "Agent",
         "tool_use_id": "call1",
-        "tool_input": {"prompt": "inspect parser", "model": "sonnet", "subagent_type": "Explore"},
+        "tool_input": {"prompt": "inspect parser", "subagent_type": "Explore", "model": "inherit"},
     }
     result = v2.route_claude_subagent(
         payload,
@@ -154,14 +154,14 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
     assert len(records) == 1
     record = json.loads(records[0])
     assert type(record["routing_ms"]) is int and record["routing_ms"] >= 0
-    assert record["original"] == {"model": "sonnet", "subagent_type": "Explore"}
+    assert record["original"] == {"model": "inherit", "subagent_type": "Explore"}
     assert record["tool_use_id"] == "call1"
     assert json.loads((tmp_path / "decisions.jsonl").read_text())["requested_model"] == "selected"
 
 
 def test_no_session_record_without_audit_or_route(log_dir, decision, monkeypatch):
     monkeypatch.setattr(
-        v2, "_request_claude_routing_decision", lambda *args, **kwargs: (decision, None)
+        v2, "request_claude_routing_decision", lambda *args, **kwargs: (decision, None)
     )
     payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {"prompt": "inspect"}}
     kwargs = {
@@ -207,6 +207,26 @@ def test_render_table_formats_age_and_collapses_whitespace():
         "ID        WHEN    TASK               MODEL  ROUTING",
         "abcd1234  2h ago  line one line two  m      5 ms",
     )
+
+
+def test_render_table_decodes_desktop_and_legacy_model_aliases():
+    rows = [
+        listed(
+            decision_id="desktop",
+            selected_model="anthropic-aigw-115121115116101109.097105.103108109045053045051",
+        ),
+        listed(
+            decision_id="legacy",
+            selected_model="anthropic-aigw-12345678-system.ai.databricks-gpt-5-6-sol",
+        ),
+    ]
+
+    text = session_log.render_table(rows, now=1000.0)
+
+    assert "glm-5-3" in text
+    assert "gpt-5-6-sol" in text
+    assert "anthropic-aigw-115121" not in text
+    assert "anthropic-aigw-12345678" not in text
 
 
 def test_render_table_with_no_listable_records_is_boxed_empty_message():
@@ -314,3 +334,20 @@ def test_render_detail_collapses_whitespace_in_preview_and_rationale():
 def test_render_detail_keeps_the_label_for_an_empty_value():
     out = session_log.render_detail(_detail_record(prompt={"preview": "   "}), now=2_000.0)
     assert "Prompt preview:" in out
+
+
+def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
+    record = _detail_record(
+        selected_model="anthropic-aigw-115121115116101109.097105.103108109045053045051",
+        candidates=[
+            {"model": "anthropic-aigw-115121115116101109.097105.103108109045053045051"},
+            {"model": "anthropic-aigw-999"},
+        ],
+    )
+
+    output = session_log.render_detail(record, now=2_000.0)
+
+    assert "Selected:        glm-5-3" in output
+    assert "● glm-5-3  (selected)" in output
+    assert "○ anthropic-aigw-999" in output
+    assert "anthropic-aigw-115121" not in output

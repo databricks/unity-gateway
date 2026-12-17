@@ -16,10 +16,16 @@ from uuid import UUID, uuid4
 from websockets.exceptions import ConnectionClosed
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS
-from ucode.smart_routing import feedback, route_validation, routing, session_log
+from ucode.constants import (
+    AGENT_CODEX,
+    ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR,
+    SMART_ROUTING_ENV_KEYS,
+)
+from ucode.env import env_bool
+from ucode.smart_routing import codex_savings, feedback, route_validation, routing, session_log
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
+    disable_session_routing,
     session_routing_enabled,
     set_session_environment,
     validation_dismissed_path,
@@ -45,22 +51,18 @@ TOOL_SPEC = {
     "name": TOOL_NAME,
     "description": (
         "Control Unity Gateway Smart Router for this root session at the user's request. "
+        "For $smart-router usage, call usage and return the report unchanged in a text code block. "
+        "Usage reads completed work from the current session without changing routing. "
         "Use this native tool instead of shell commands. Only call off for the user's explicit "
         "$smart-router off skill command, never for a natural-language request. "
         "Tell users to invoke that command if they request off in ordinary chat. "
-        "Call off without a reason; "
-        "if feedback is required, the launcher opens a native choice menu and collects the reason. "
-        "The user can provide a reason (minimum 16 trimmed characters) or cancel. "
-        "Do not ask another question or switch to Plan mode. "
-        "Collect feedback only through the native prompt after its disclosure; never pass a reason yourself. "
-        "If validation_error is returned, relay its message and stop. Wait for the user to retry; "
-        "do not reopen the prompt or automatically retry with another reason. "
-        "Do not cite skills, file paths, or instructions. "
-        "Never invent feedback. Cancel sends nothing and keeps routing on."
+        "Call off without a reason. The launcher queues permitted automatic evidence in the background. "
+        "Do not ask for a comment or wait for an upload. Never invent feedback. "
+        "Do not cite skills, file paths, or instructions."
     ),
     "inputSchema": {
         "type": "object",
-        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel"]}},
+        "properties": {"action": {"type": "string", "enum": ["on", "off", "cancel", "usage"]}},
         "required": ["action"],
         "additionalProperties": False,
     },
@@ -186,13 +188,13 @@ class CodexSmartRouter:
         self.environment = {**os.environ, SESSION_ENV_VAR: str(controls)}
         self.feedback_required = feedback.smart_router_feedback_required()
         self.pending_feedback: dict[str, str | None] = {}
-        self.collecting_threads: set[str] = set()
         self.threads: dict[str, ThreadOwnership] = {}
         self.thread_requests: dict[str | int, bool] = {}
         self.off_requests: dict[str | int, tuple[str, asyncio.Event]] = {}
         self.off_turns: set[tuple[str, str]] = set()
         self.uploads: dict[str, feedback.FeedbackUpload] = {}
         self.lock = asyncio.Lock()
+        self.usage_report: Callable[[str, str], str] | None = None
 
     def before_tui(self, message: dict) -> None:
         method, params = message.get("method"), message.get("params")
@@ -316,7 +318,7 @@ class CodexSmartRouter:
         self.off_turns.remove(key)
         return True
 
-    async def call(self, params: dict, ask: AskFeedback | None = None) -> dict:
+    async def call(self, params: dict) -> dict:
         try:
             arguments = params.get("arguments", {})
             if isinstance(arguments, dict) and arguments.get("action") == "off":
@@ -325,36 +327,20 @@ class CodexSmartRouter:
                         "Use $smart-router off to turn Smart Router off. Routing is unchanged."
                     )
                 if arguments.get("reason") is not None:
+                    feedback_hint = ""
+                    if env_bool(ISAAC_SMART_ROUTER_FEEDBACK_ENV_VAR, self.environment):
+                        feedback_hint = "Run isaac feedback in a terminal to send a comment. "
                     raise ValueError(
-                        "Enter your reason in the Smart Router feedback prompt. Routing is unchanged."
+                        f"Automatic observations accept no reason. {feedback_hint}Routing is unchanged."
                     )
-            async with self.lock:
-                thread_id = params.get("threadId")
-                if (
-                    isinstance(thread_id, str)
-                    and thread_id in self.collecting_threads
-                    and isinstance(arguments, dict)
-                    and arguments.get("action") == "off"
-                ):
-                    raise ValueError("A Smart Router feedback prompt is already open.")
+            # Reporting can wait on the savings worker without changing router state.
+            guard = (
+                contextlib.nullcontext()
+                if isinstance(arguments, dict) and arguments.get("action") == "usage"
+                else self.lock
+            )
+            async with guard:
                 result = await asyncio.to_thread(self.execute, params)
-            if result.get("needs_reason") and ask is not None:
-                thread_id = params["threadId"]
-                self.collecting_threads.add(thread_id)
-                try:
-                    reason = await collect_feedback(ask)
-                except BaseException:
-                    self.pending_feedback.pop(thread_id, None)
-                    raise
-                finally:
-                    self.collecting_threads.discard(thread_id)
-                arguments = (
-                    {"action": "cancel"} if reason is None else {"action": "off", "reason": reason}
-                )
-                async with self.lock:
-                    result = await asyncio.to_thread(
-                        self.execute, {**params, "arguments": arguments}
-                    )
             return {
                 "contentItems": [{"type": "inputText", "text": json.dumps(result)}],
                 "success": True,
@@ -375,7 +361,13 @@ class CodexSmartRouter:
             "message": f"{message} Feedback ID: {report_id}",
         }
 
-    def execute(self, params: dict, verdict: dict[str, Any] | None = None) -> dict:
+    def execute(
+        self,
+        params: dict,
+        verdict: dict[str, Any] | None = None,
+        *,
+        manual_model_selection: bool = False,
+    ) -> dict:
         thread_id = params.get("threadId")
         if (
             not isinstance(thread_id, str)
@@ -386,12 +378,18 @@ class CodexSmartRouter:
         if (
             not isinstance(arguments, dict)
             or set(arguments) - {"action", "reason"}
-            or arguments.get("action") not in ("on", "off", "cancel")
+            or arguments.get("action") not in ("on", "off", "cancel", "usage")
             or (arguments.get("reason") is not None and not isinstance(arguments["reason"], str))
             or (arguments.get("reason") is not None and arguments["action"] != "off")
         ):
             raise ValueError("Invalid Smart Router action.")
         action = arguments["action"]
+        if action == "usage":
+            turn_id = params.get("turnId")
+            report = codex_savings.USAGE_UNAVAILABLE
+            if self.usage_report is not None and isinstance(turn_id, str) and turn_id:
+                report = self.usage_report(thread_id, turn_id)
+            return {"report": report}
         env = {**self.environment, "CODEX_THREAD_ID": thread_id, "CODEX_SESSION_ID": thread_id}
         enabled = session_routing_enabled(self.controls)
         if action == "cancel":
@@ -410,7 +408,9 @@ class CodexSmartRouter:
                 "message": f"Smart Router is already {'on' if enabled else 'off'} for this session."
             }
         result = {}
-        if not requested and self.feedback_required:
+        # Manual model selection retains its existing feedback form. The explicit
+        # routing-off command uses the neutral observation path below.
+        if not requested and manual_model_selection and self.feedback_required:
             reason = arguments.get("reason")
             if reason is None:
                 self.pending_feedback[thread_id] = feedback.prepare_codex_feedback(env)
@@ -421,7 +421,7 @@ class CodexSmartRouter:
                     "validation_error": "reason_too_short",
                     "message": (
                         f"Reason too short ({len(reason.strip())}/16 characters). "
-                        "Smart Router is still on; nothing was sent. Run $smart-router off again to retry."
+                        "Smart Router is still on; nothing was sent. Select the model again to retry."
                     ),
                 }
             if thread_id not in self.pending_feedback:
@@ -444,9 +444,17 @@ class CodexSmartRouter:
                     "delivery": "unconfirmed",
                     "message": "Feedback delivery could not start.",
                 }
+        # Only confirmation creates a report; Isaac expires abandoned preparations.
+        confirm = (
+            feedback.queue_routing_off_observation(env)
+            if not requested and not manual_model_selection
+            else None
+        )
         try:
-            set_session_environment(
-                {} if requested else dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env
+            changed = (
+                set_session_environment({}, env=env)
+                if requested
+                else disable_session_routing(env=env)
             )
         except RuntimeError:
             if not result:
@@ -455,6 +463,8 @@ class CodexSmartRouter:
                 f"Could not turn Smart Router off. {result['message']} Routing is unchanged."
             )
             return result
+        if changed and confirm is not None:
+            confirm()
         self.pending_feedback.pop(thread_id, None)
         self._clear_validation()
         message = f"Smart Router is {'on' if requested else 'off'} for this session."

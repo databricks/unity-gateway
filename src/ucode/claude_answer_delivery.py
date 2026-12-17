@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any
+from typing import IO, Any
 
 from ucode import metrics
 from ucode.config_io import atomic_write_json
@@ -324,6 +326,47 @@ def _resolve_selection(selection: Any, events: list[dict], session_id: str) -> t
     }
 
 
+def unfinished_helpers(events: list[dict]) -> list[str]:
+    """Direct leader-spawned helpers with no terminal notification or result before exit."""
+    session_id = next(
+        (
+            event["session_id"]
+            for event in reversed(events)
+            if event.get("type") == "result" and isinstance(event.get("session_id"), str)
+        ),
+        None,
+    )
+    if session_id is None:
+        return []
+    running: set[str] = set()
+    for event in events:
+        if event.get("session_id") != session_id:
+            continue
+        if event.get("type") == "system":
+            if (
+                event.get("subtype") == "task_started"
+                and isinstance(event.get("task_id"), str)
+                and type(event.get("spawn_depth")) is int
+                and event["spawn_depth"] == 1
+                and event.get("task_type") == "local_agent"
+                and event.get("owned_by_subagent") is not True
+            ):
+                running.add(event["task_id"])
+            elif event.get("subtype") == "task_notification" and isinstance(
+                event.get("task_id"), str
+            ):
+                running.discard(event["task_id"])
+        elif event.get("type") == "user":
+            result = event.get("tool_use_result")
+            if (
+                isinstance(result, dict)
+                and isinstance(result.get("agentId"), str)
+                and result.get("status") != "async_launched"
+            ):
+                running.discard(result["agentId"])
+    return sorted(running)
+
+
 def has_streaming_input(arguments: list[str]) -> bool:
     """Stream-json input needs native control responses before stdin reaches EOF."""
     input_format = "text"
@@ -422,12 +465,122 @@ def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     return events, [receipt], error is not None
 
 
+def _emit(event: dict) -> None:
+    print(json.dumps(event, ensure_ascii=False), file=sys.__stdout__, flush=True)
+
+
+def _stream_live(stdout: IO[bytes], captured: IO[bytes]) -> int:
+    """Emit events as they arrive, holding the last root text, and return how many were emitted.
+
+    The last root text may be rewritten, so it is held until a later event (for text without
+    a directive) or a later root text (for a directive) shows it is not the final answer.
+    Every raw line is also captured for deliver_events.
+    """
+    emitted = 0
+    held: list[dict] = []
+    held_free = False
+    session_id: str | None = None
+    parsing = True
+    for raw in stdout:
+        captured.write(raw)
+        if not parsing:
+            continue
+        try:
+            lines = raw.decode("utf-8").splitlines()
+        except UnicodeError:
+            parsing = False
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                parsing = False
+                break
+            if not isinstance(event, dict) or event.get("type") == "result":
+                parsing = False
+                break
+            if (
+                session_id is None
+                and isinstance(event.get("session_id"), str)
+                and event["session_id"]
+            ):
+                session_id = event["session_id"]
+            try:
+                root_text = (
+                    _text(event) if session_id is not None and _is_root(event, session_id) else None
+                )
+                if held and (held_free or root_text is not None):
+                    for pending in held:
+                        _emit(pending)
+                    emitted += len(held)
+                    held = []
+                if held:
+                    held.append(event)
+                elif root_text is not None:
+                    held, held_free = [event], parse_selection(root_text) == (None, None)
+                else:
+                    _emit(event)
+                    emitted += 1
+            except OSError as exc:
+                # Windows reports a closed pipe as EINVAL, as _write_stdin also handles.
+                if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
+                    raise
+                # The reader is gone; keep capturing so the child runs to completion and is reaped.
+                parsing = False
+                break
+    return emitted
+
+
+def _write_stdin(pipe: IO[bytes], prompt: bytes, failures: list[OSError]) -> None:
+    # Like subprocess.communicate, a child that exits before reading its prompt is not an error.
+    try:
+        with pipe:
+            pipe.write(prompt)
+    except BrokenPipeError:
+        pass
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            failures.append(exc)
+
+
+def _relay_live(proc: Any, stdin_prompt: bytes | None, captured: IO[bytes]) -> int:
+    # Writing the prompt on its own thread keeps a large prompt from blocking on a full stdout pipe.
+    writer = None
+    failures: list[OSError] = []
+    if stdin_prompt is not None:
+        writer = threading.Thread(
+            target=_write_stdin, args=(proc.stdin, stdin_prompt, failures), daemon=True
+        )
+        writer.start()
+    try:
+        emitted = _stream_live(proc.stdout, captured)
+    except Exception:
+        # Nothing reads the child's output any more, so stop it rather than leave it running.
+        proc.kill()
+        proc.wait()
+        raise
+    proc.stdout.close()
+    if writer is not None:
+        writer.join()
+    proc.wait()
+    if failures:
+        raise failures[0]
+    return emitted
+
+
 def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> int:
-    """Buffer headless output, validate selection, then render the requested format."""
+    """Validate the selection, then render the requested format.
+
+    Stream-json output is relayed live except for the events deliver_events may still rewrite;
+    text and json output are buffered until the child exits.
+    """
     buffered = not has_streaming_input(argv)
     output_format, verbose = "text", False
     if buffered:
         argv, output_format, verbose = stream_arguments(argv)
+    live = buffered and output_format == "stream-json"
     marker = session_path.parent / CAPABILITY_FILE
     if buffered:
         marker.touch()
@@ -437,19 +590,29 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
             proc = subprocess_cross_os.popen(
                 argv,
                 stdin=subprocess.PIPE if stdin_prompt is not None else None,
-                stdout=captured if buffered else None,
+                stdout=subprocess.PIPE if live else (captured if buffered else None),
             )
+            emitted = 0
             try:
-                proc.communicate(input=stdin_prompt)
+                if live:
+                    emitted = _relay_live(proc, stdin_prompt, captured)
+                else:
+                    proc.communicate(input=stdin_prompt)
             except KeyboardInterrupt:
                 proc.send_signal(signal.SIGINT)
+                if live and proc.stdout is not None and not proc.stdout.closed:
+                    # Discard shutdown output: a child writing during cleanup must not block
+                    # on a full pipe, and closing the pipe would turn its writes into EPIPE.
+                    while proc.stdout.read(65536):
+                        pass
                 proc.wait()
                 return _exit_status(proc.returncode) or 130
             if not buffered:
                 return _exit_status(proc.returncode)
             captured.seek(0)
             try:
-                events, receipts, failed = deliver_events(captured.read().decode("utf-8"))
+                transcript = captured.read().decode("utf-8")
+                events, receipts, failed = deliver_events(transcript)
             except (ValueError, UnicodeError) as exc:
                 print(f"Claude answer delivery failed: {exc}", file=sys.stderr)
                 # A nonzero code is Claude's own failure, already counted as the child's
@@ -461,10 +624,26 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
             if receipt.get("status") == "rejected":
                 metrics.failure(metrics.CLAUDE_ANSWER_DELIVERY_OPERATION, receipt["reason"])
         atomic_write_json(session_path.parent / "claude-answer-delivery-receipts.json", receipts)
+        unfinished = unfinished_helpers(events)
+        if unfinished:
+            # Helpers the native wait could not cover: exit 0 must not read as complete work.
+            print(
+                f"incomplete: {len(unfinished)} helper(s) still running: {', '.join(unfinished)}",
+                file=sys.stderr,
+                flush=True,
+            )
         results = [event for event in events if event.get("type") == "result"]
         if output_format == "stream-json":
-            for event in events:
-                print(json.dumps(event, ensure_ascii=False), file=sys.__stdout__, flush=True)
+            if emitted:
+                # A released root text that delivery then rewrote, as when a rejected result
+                # replaces its text, is emitted again carrying the receipt, so consumers can
+                # tell the replacement from a new message.
+                released = [json.loads(line) for line in transcript.splitlines() if line.strip()]
+                for event, original in zip(events[:emitted], released[:emitted], strict=True):
+                    if event != original:
+                        _emit({**event, "ug_answer_delivery": {**receipts[0], "replaces": True}})
+            for event in events[emitted:]:
+                _emit(event)
         elif output_format == "json":
             print(
                 json.dumps(events if verbose else results[-1], ensure_ascii=False),
@@ -480,7 +659,7 @@ def run(argv: list[str], *, session_path: Path, stdin_prompt: bytes | None) -> i
                 )
             else:
                 print(result.get("result", ""), file=sys.__stdout__, flush=True)
-        return _exit_status(proc.returncode) or (1 if failed else 0)
+        return _exit_status(proc.returncode) or (1 if (failed or unfinished) else 0)
     finally:
         if buffered:
             marker.unlink(missing_ok=True)

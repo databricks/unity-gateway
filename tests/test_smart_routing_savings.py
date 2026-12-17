@@ -92,7 +92,7 @@ def decoded_savings(line: str | bytes) -> dict | None:
     if output["savings"] is None:
         assert output == {"savings": None}
     else:
-        assert set(output) == {"savings", "valid_for_ms"}
+        assert isinstance(output["usage"], dict)
         assert type(output["valid_for_ms"]) is int
         assert 0 < output["valid_for_ms"] <= 24 * 60 * 60 * 1000
     return output["savings"]
@@ -102,6 +102,151 @@ def priced(usage: Path, price_cache: Path, *, first_prompt: bool = False) -> dic
     line = savings.usage_output(usage, price_cache=price_cache, baseline_session_start=first_prompt)
     assert "\n" not in line
     return decoded_savings(line)
+
+
+def test_usage_breakdown_matches_savings_and_groups_models(tmp_path, price_cache):
+    usage = write_usage(
+        tmp_path,
+        [
+            entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE),
+            entry("routed", OPUS_ID, SONNET_ID, SUBAGENT_USAGE),
+            entry("unrouted", OPUS_ID, "claude-sonnet-5", MAIN_USAGE, routed=False),
+        ],
+    )
+    output = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    report = output["usage"]
+    assert Decimal(report["actual"]) == Decimal("0.22707")
+    # The unrouted child contributes the same $0.03002 to both totals.
+    assert Decimal(report["baseline"]) == Decimal("0.41007")
+    models = {row["model"]: row for row in report["models"]}
+    assert Decimal(models["claude-opus-4-8"]["cost"]) == Decimal("0.07505")
+    sonnet = models["claude-sonnet-5"]
+    assert Decimal(sonnet["cost"]) == Decimal("0.15202")
+    assert sonnet["tokens"] == {
+        "input": 1010,
+        "output": 5000,
+        "cache_read": 100_000,
+        "cache_write_5m": 0,
+        "cache_write_1h": 20_000,
+    }
+    assert sum(Decimal(row["cost"]) for row in models.values()) == Decimal(report["actual"])
+    assert output["savings"] == saved("$0.18", "45%")
+
+
+def test_request_log_uses_endpoint_rates_and_matches_grouped_totals(tmp_path, price_cache):
+    glm = "system.ai.glm-5-3-flash"
+    pricing.write_price_cache(
+        price_cache,
+        {
+            glm: ModelPrice(
+                input=Decimal("0.1"),
+                output=Decimal("0.4"),
+                cache_read=Decimal("0.01"),
+                cache_write_5m=Decimal("0.125"),
+                cache_write_1h=Decimal("0.2"),
+            )
+        },
+    )
+    first = {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 10_000}
+    second = {
+        "input_tokens": 200,
+        "output_tokens": 30,
+        "cache_creation": {
+            "ephemeral_5m_input_tokens": 500,
+            "ephemeral_1h_input_tokens": 2000,
+        },
+    }
+    main = entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE)
+    child_one = entry("routed", OPUS_ID, glm, first)
+    child_two = entry("routed", OPUS_ID, glm, second)
+    unrouted = entry("unrouted", OPUS_ID, glm, first, routed=False)
+    combined = {
+        "input_tokens": 300,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 10_000,
+        "cache_creation_input_tokens": 2500,
+        "cache_creation": second["cache_creation"],
+    }
+    path = write_usage(tmp_path, [main, entry("routed", OPUS_ID, glm, combined), unrouted])
+    document = json.loads(path.read_text())
+    # Arrival at the collector can lag completion; present history in completion order.
+    document.update(
+        requests=[
+            {"entry": row, "at": at}
+            for at, row in [(3, child_two), (1, main), (2, child_one), (4, unrouted)]
+        ],
+        request_history_complete=True,
+    )
+    path.write_text(json.dumps(document))
+    output = json.loads(
+        savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
+    )
+    report = output["usage"]
+    rows = report["requests"]
+    assert [row["at"] for row in rows] == [1, 2, 3, 4]
+    assert report["request_history_complete"] is True
+    assert Decimal(rows[1]["actual"]) == Decimal("0.000118")
+    assert Decimal(rows[2]["actual"]) == Decimal("0.0004945")
+    assert Decimal(rows[2]["baseline"]) == Decimal("0.024875")
+    assert rows[3]["model"] == rows[3]["baseline_model"] == "glm-5-3-flash"
+    assert Decimal(rows[3]["saved"]) == 0
+    assert (
+        sum(Decimal(row["actual"]) for row in rows)
+        == Decimal(report["actual"])
+        == Decimal("0.0757805")
+    )
+    assert (
+        sum(Decimal(row["baseline"]) for row in rows)
+        == Decimal(report["baseline"])
+        == Decimal("0.106043")
+    )
+    assert sum(Decimal(row["saved"]) for row in rows) == Decimal(report["baseline"]) - Decimal(
+        report["actual"]
+    )
+
+
+def test_request_log_preserves_negative_savings_and_unknown_completion_time(tmp_path, price_cache):
+    request = entry("routed", SONNET_ID, OPUS_ID, SUBAGENT_USAGE)
+    path = write_usage(tmp_path, [request])
+    document = json.loads(path.read_text())
+    document.update(requests=[{"entry": request}], request_history_complete=True)
+    path.write_text(json.dumps(document))
+    output = json.loads(
+        savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
+    )
+    row = output["usage"]["requests"][0]
+    assert row["at"] is None
+    assert Decimal(row["saved"]) == Decimal("-0.183")
+    assert row["baseline_model"] == "claude-sonnet-5"
+    assert output["savings"] == cost_more("$0.18", "150%")
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        None,
+        [],
+        [{"entry": {}, "at": 1}],
+        [{"entry": {}, "at": -1}],
+        [{"entry": {**entry("child", OPUS_ID, SONNET_ID, {"input_tokens": 0}), "routed": "true"}}],
+    ],
+)
+def test_missing_request_history_preserves_totals_without_inventing_rows(
+    tmp_path, price_cache, history
+):
+    path = write_usage(tmp_path, [entry("routed", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)])
+    document = json.loads(path.read_text())
+    if history is not None:
+        document.update(requests=history, request_history_complete=True)
+    path.write_text(json.dumps(document))
+    output = json.loads(
+        savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert output["savings"] == saved("$0.18", "60%")
+    assert output["usage"]["requests"] == []
+    assert output["usage"]["request_history_complete"] is False
 
 
 class TestUsageSavings:
@@ -134,10 +279,16 @@ class TestUsageSavings:
         # Baseline $0.15202 vs actual $0.33502.
         assert priced(write_usage(tmp_path, entries), price_cache) == cost_more("$0.18", "120%")
 
-    def test_nothing_to_claim_until_a_model_was_swapped(self, tmp_path, price_cache):
+    def test_usage_report_shows_unchanged_requests_without_claiming_savings(
+        self, tmp_path, price_cache
+    ):
         entries = [entry("main", OPUS_ID, OPUS_ID, MAIN_USAGE)]
-
-        assert priced(write_usage(tmp_path, entries), price_cache) is None
+        path = write_usage(tmp_path, entries)
+        assert priced(path, price_cache) == saved("$0.00", "0%")
+        assert (
+            savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)
+            is None
+        )
 
     def test_bills_entries_without_the_cache_write_split_as_one_hour_writes(
         self, tmp_path, price_cache
@@ -387,7 +538,11 @@ def test_unrouted_children_never_use_a_main_model_baseline(tmp_path, price_cache
             ),
         ],
     )
-    assert priced(usage, price_cache, first_prompt=first_prompt) is None
+    assert priced(usage, price_cache, first_prompt=first_prompt) == saved("$0.00", "0%")
+    assert (
+        savings.usage_savings(usage, price_cache=price_cache, baseline_session_start=first_prompt)
+        is None
+    )
 
 
 @pytest.mark.parametrize("attribution", [None, "true", 1])
@@ -560,9 +715,11 @@ def test_estimate_validity_uses_only_the_models_it_prices(tmp_path, monkeypatch,
     original = usage.read_bytes()
 
     def output():
-        return json.loads(
+        result = json.loads(
             savings.usage_output(usage, price_cache=cache, baseline_session_start=False)
         )
+        result.pop("usage", None)
+        return result
 
     assert output() == {"savings": saved("$0.18", "60%"), "valid_for_ms": 86_300_000}
     clock[0] = 200.0 + 24 * 60 * 60 - 1

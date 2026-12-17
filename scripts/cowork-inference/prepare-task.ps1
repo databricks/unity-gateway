@@ -42,8 +42,13 @@ function New-CoworkTask {
     $fixture = Get-Content -LiteralPath "$PSScriptRoot/task-fixture.json" -Raw | ConvertFrom-Json
     $task = [ordered]@{
         capability = $Capability
-        expected = "$Capability-proof-" + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-        prompt = $fixture.prompts.$Capability
+        prompt = "Task $([Guid]::NewGuid().ToString('N').Substring(0, 8)). $($fixture.prompts.$Capability)"
+    }
+    if ($Capability -ne 'routing') {
+        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
+        # unbroken hex run.
+        $nonce = [Guid]::NewGuid().ToString('N')
+        $task.expected = "$Capability-proof-$($nonce.Substring(0, 4))-$($nonce.Substring(4, 4))-$($nonce.Substring(8, 4))"
     }
     if ($env:UG_COWORK_VERIFY_MODEL) { $task.expectedModel = $env:UG_COWORK_VERIFY_MODEL }
     $evidence = $EvidenceDirectory
@@ -55,15 +60,6 @@ function New-CoworkTask {
             $output = & $env:UG_COWORK_TEST_BINARY cowork-smart-routing $mode 2>&1 | Out-String
             Protect-DiagnosticText $output | Set-Content (Join-Path $evidence 'routing-configure.txt')
             if ($LASTEXITCODE -ne 0) { throw 'Could not configure Cowork Smart Routing' }
-            $folder = Join-Path $env:USERPROFILE 'Documents/CoworkProbe'
-            New-Item -ItemType Directory -Path $folder -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $folder 'input.txt') -Value $task.expected -NoNewline
-            $task.folder = $folder
-            $task.expectedFile = Join-Path $folder 'input.txt'
-            $task.prompt = 'Use the Agent or Task tool to delegate to a general-purpose subagent: ' +
-                'use the Read tool to read input.txt in the selected local folder and return only its value. ' +
-                'Do not delegate further. Wait for the child and copy its final text verbatim as your answer. ' +
-                'You must actually launch a subagent. Do not read the file in the parent.'
             $configuration = Get-Content (Join-Path (Split-Path $evidence -Parent) 'configuration.json') -Raw | ConvertFrom-Json
             $task.parentModel = if ($RoutingParentModel) { $RoutingParentModel } else { $configuration.targetModel }
             $task.routingEnabled = $RoutingEnabled
@@ -78,6 +74,7 @@ function New-CoworkTask {
             Set-Content -LiteralPath (Join-Path $folder 'input.txt') -Value $task.expected -NoNewline
             $task.folder = $folder
             $task.expectedFile = Join-Path $folder 'input.txt'
+            $task.prompt = $task.prompt.Replace('{file}', $task.expectedFile)
         }
         'skill' {
             $marketplace = Join-Path $env:RUNNER_TEMP $fixture.marketplace.name

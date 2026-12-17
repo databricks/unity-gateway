@@ -20,6 +20,7 @@ from pathlib import Path
 from ucode import metrics
 from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     get_databricks_token,
@@ -471,7 +472,7 @@ def resolve_provider_models(
     """
     if not provider:
         return None, None, False
-    token = get_databricks_token(state["workspace"], state.get("profile"))
+    token = get_databricks_token(state["workspace"], state_cli_profile(state))
     service, error = resolve_provider_service(tool, provider, state["workspace"], token)
     if error or service is None:
         return None, error, False
@@ -520,7 +521,7 @@ def resolve_gemini_provider_model(
     control-plane lookup (the launch/configure paths hold one).
     """
     if service is None:
-        token = get_databricks_token(state["workspace"], state.get("profile"))
+        token = get_databricks_token(state["workspace"], state_cli_profile(state))
         service, error = resolve_provider_service(tool, provider, state["workspace"], token)
         if error or service is None:
             return None, error or f"Model provider service '{provider}' was not found."
@@ -615,7 +616,9 @@ def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict |
     )
 
 
-@metrics.timed(metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"})
+@metrics.timed(
+    metrics.AGENT_CONFIGURATION_DURATION_MS, label_args={"tool": "agent"}, interactive_wait=False
+)
 def configure_tool(
     tool: str,
     state: dict,
@@ -735,8 +738,8 @@ def check_gateway_endpoint(state: dict, tool: str) -> bool:
 
 _TOOL_DISCOVERY_SOURCES: dict[str, tuple[str, ...]] = {
     "claude": ("claude",),
-    "opencode": ("claude", "gemini", "oss"),
-    "kilo": ("claude", "gemini", "oss"),
+    "opencode": ("claude", "gemini", "oss", "codex"),
+    "kilo": ("claude", "gemini", "oss", "codex"),
     "codex": ("codex",),
     "gemini": ("gemini",),
     "copilot": ("copilot",),
@@ -803,6 +806,36 @@ def _remove_vscode_for_managed_config(state: dict) -> None:
     )
 
 
+def configure_copilot_seat_relay(state: dict, *, provider: str | None) -> None:
+    """Set up ug's GitHub Copilot seat relay in its background service when ``provider`` relays a
+    GitHub Copilot seat: the Copilot CLI, VS Code and the app all send their calls there. Any other
+    provider takes it out, after the app's managed ``copilotInferenceUrl``."""
+    from ucode import copilot_seat_relay
+
+    if is_dry_run():
+        return
+    try:
+        seat = provider is not None and copilot.uses_seat_relay(state, provider)
+    except (OSError, RuntimeError) as exc:
+        print_warning(f"Skipped ug's GitHub Copilot seat relay: {exc}")
+        return
+    if provider is not None and seat:
+        if problem := copilot_seat_relay.configure(state, provider):
+            print_warning(
+                f"ug's GitHub Copilot seat relay isn't serving {provider}: {problem}. GitHub "
+                "Copilot sessions through it won't start until `ug configure --agents copilot` "
+                "succeeds."
+            )
+        return
+    if copilot_seat_relay.load_config() is None:
+        return
+    from ucode.agents.desktop import copilot_inference_url
+
+    if copilot_inference_url.remove().startswith("failed"):
+        return
+    copilot_seat_relay.remove()
+
+
 def configure_copilot_app(state: dict, *, provider: str | None, parent_schema: str | None) -> None:
     """Install ug's plugin in the GitHub Copilot desktop app when it is installed."""
     from ucode.agents.desktop import setup as desktop_setup
@@ -837,6 +870,9 @@ def configure_single_tool(
             )
     with managed_write_batch(_managed_settings_displays([tool])):
         state = _configure_one(tool, state, provider, parent_schema=parent_schema)
+    if tool == AGENT_COPILOT:
+        # Every Copilot launch through a seat relay needs it, the first-run auto-configure too.
+        configure_copilot_seat_relay(state, provider=provider)
     if with_vscode and tool == AGENT_COPILOT:
         configure_vscode(state, provider=provider, parent_schema=parent_schema)
         configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
@@ -883,7 +919,13 @@ def _configure_one(
             tool, state, None, provider=provider, provider_models=provider_models, relayed=relayed
         )
     if tool == "codex":
-        return configure_tool("codex", state)
+        return configure_tool(
+            "codex",
+            state,
+            relayed=codex.use_model_service_relay(
+                state, configuring=True, selected_model=None, selected_only=False
+            ).relayed,
+        )
     state, model = resolve_launch_model(tool, state, None)
     if tool == AGENT_CLAUDE:
         # `ug configure` writes the managed model keys a plain launch would. A static list that
@@ -938,6 +980,7 @@ def configure_selected_tools(
             configured.append(tool)
             # `ug configure` sets up Copilot Chat in VS Code along with the Copilot CLI.
             if tool == AGENT_COPILOT:
+                configure_copilot_seat_relay(state, provider=provider)
                 configure_vscode(state, provider=provider, parent_schema=parent_schema)
                 configure_copilot_app(state, provider=provider, parent_schema=parent_schema)
 

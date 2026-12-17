@@ -115,23 +115,34 @@ export function hintFor(error, config) {
 
 // The app retries a failing token provider several times, so a hint is shown once per run of
 // failures. ``showHint(error)`` returns whether it showed one; until it does, the next failure
-// tries again.
+// tries again, and ``replay()`` tries again with the last failure.
 export function withLoginHint(token, showHint) {
   let hinted = false;
-  return async function bearerToken() {
+  let unhinted = null;
+  const hint = (error) =>
+    Promise.resolve()
+      .then(() => Boolean(showHint(error)))
+      .catch(() => false);
+  async function bearerToken() {
     try {
       const value = await token();
       hinted = false;
+      unhinted = null;
       return value;
     } catch (error) {
       if (!hinted) {
-        hinted = await Promise.resolve()
-          .then(() => Boolean(showHint(error)))
-          .catch(() => false);
+        hinted = await hint(error);
+        unhinted = hinted ? null : error;
       }
       throw error;
     }
+  }
+  bearerToken.replay = async () => {
+    if (hinted || !unhinted) return;
+    hinted = await hint(unhinted);
+    if (hinted) unhinted = null;
   };
+  return bearerToken;
 }
 
 // The gateway logs it as the usage table's client session id. An admin's header of that name wins.

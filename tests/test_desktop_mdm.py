@@ -27,9 +27,12 @@ from ucode import (
     skills_download,
     workspace,
 )
+from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import cowork, mdm, setup
 from ucode.databricks import AnthropicModelCatalog
 from ucode.skills_api import SkillRef
+
+_CLAUDE_DESKTOP_DIRECTORY = desktop.claude_desktop_directory
 
 WORKSPACE = "https://workspace.example"
 SKILL = SkillRef("main", "team", "review", "review")
@@ -70,7 +73,9 @@ def device(system_source, monkeypatch, tmp_path):
     state.auth = Mock(return_value="provisioning-secret")
     monkeypatch.setattr(mdm.databricks, "get_databricks_token", state.auth)
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([state.manifest], None)
+        managed_config,
+        "fetch_managed_coding_agent_configs",
+        lambda *a, **_: ([state.manifest], None),
     )
     monkeypatch.setattr(
         setup,
@@ -221,6 +226,99 @@ def test_provision_update_and_remove_root_files(device):
     device.auth.assert_not_called()
 
 
+def test_repeated_global_mdm_command_refreshes_policy_without_changing_user_profile(
+    device, monkeypatch
+):
+    monkeypatch.setattr(desktop, "claude_desktop_directory", _CLAUDE_DESKTOP_DIRECTORY)
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="darwin"))
+    profile_directory = setup.claude_desktop_directory()
+    assert profile_directory is not None
+    profile_directory = Path(profile_directory)
+    assert profile_directory == desktop.claude_desktop_directory(home=device.home)
+    profile_directory.mkdir(parents=True)
+    profile_path = profile_directory / f"{desktop.PROFILE_ID}.json"
+    user_profile = {
+        "coworkEgressAllowedHosts": [],
+        "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
+        "disabledBuiltinTools": ["WebSearch"],
+        "builtinBrowserAllowedDomains": ["docs.example.com"],
+        "egressProxyUrl": "https://proxy.example.com",
+    }
+    profile_path.write_text(json.dumps(user_profile), encoding="utf-8")
+    profile_before = profile_path.read_bytes()
+
+    monkeypatch.setattr(cli, "current_os", lambda: managed_files.OS.MACOS)
+    monkeypatch.setattr(cli, "_require_shared_installation", lambda: None)
+    monkeypatch.setattr(cli, "install_databricks_cli", lambda **_kwargs: None)
+    monkeypatch.setattr(cli, "install_tool_binary", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(cli.claude_agent, "auto_configuration_enabled", lambda: True)
+    monkeypatch.setattr(
+        published_agent_config, "sign_in", lambda *_args, **_kwargs: "provisioning-secret"
+    )
+    monkeypatch.setattr(
+        published_agent_config, "fetch_published", lambda *_args, **_kwargs: device.manifest
+    )
+    monkeypatch.setattr(published_agent_config, "check_privileges", lambda: None)
+    monkeypatch.setattr(published_agent_config, "run", lambda **_kwargs: None)
+
+    runner = CliRunner()
+    first = runner.invoke(
+        cli.app,
+        [
+            "configure",
+            "--global",
+            "--mdm",
+            "--agent",
+            "claude",
+            "--workspace",
+            WORKSPACE,
+        ],
+    )
+    assert first.exit_code == 0, first.output
+    first_policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+
+    device.manifest["mcp_servers"]["names"].append("system.ai.github")
+    device.manifest["enabled_agents"][0]["config"]["http_headers"] = {"x-org": "refreshed"}
+    monkeypatch.setattr(
+        setup,
+        "list_anthropic_model_catalog",
+        lambda *_args, **_kwargs: AnthropicModelCatalog(["system.ai.gpt-5"], {}),
+    )
+    second = runner.invoke(
+        cli.app,
+        [
+            "configure",
+            "--global",
+            "--mdm",
+            "--agent",
+            "claude",
+            "--workspace",
+            "https://next-workspace.example",
+        ],
+    )
+
+    assert second.exit_code == 0, second.output
+    policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
+    assert policy["inferenceGatewayBaseUrl"] == (
+        "https://next-workspace.example/ai-gateway/anthropic"
+    )
+    assert json.loads(policy["inferenceModels"]) == [
+        {
+            "name": claude_desktop_model_id("system.ai.gpt-5"),
+            "labelOverride": "GPT 5",
+            "prefer1m": True,
+        }
+    ]
+    assert json.loads(policy["inferenceCustomHeaders"])["x-org"] == "refreshed"
+    assert {entry["name"] for entry in json.loads(policy["managedMcpServers"])} == {
+        "slack",
+        "github",
+    }
+    assert first_policy["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
+    assert profile_path.read_bytes() == profile_before
+
+
 def test_provision_accepts_agent_name_from_api(device):
     device.manifest["enabled_agents"][0]["agent"] = "claude_code"
     device.manifest["enabled_agents"][0]["config"]["http_headers"] = {"x-org-header": "value"}
@@ -264,7 +362,7 @@ def test_provision_rejects_shared_host_selection_before_auth(device, workspace_k
 @pytest.mark.parametrize("reason", [None, "FEATURE_DISABLED: coding agent configs unavailable"])
 def test_provision_without_managed_config(device, monkeypatch, reason):
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     mdm.configure(WORKSPACE, "admin")
     policy = plistlib.loads(mdm.POLICY_PATH.read_bytes())
@@ -321,7 +419,7 @@ def test_failed_discovery_or_download_preserves_previous_deployment(device, monk
     device.skill += b"New version.\n"
     if failure == "fetch":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
     elif failure == "malformed_mcp":
         device.manifest["mcp_servers"]["names"].append("bad-name")

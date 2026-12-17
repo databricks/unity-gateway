@@ -12,7 +12,14 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
+from ucode.constants import (
+    CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
+    PRE_REASONING_GPT_PREFIXES,
+    match_codex_hosted_model,
+)
 from ucode.databricks import (
+    bare_model_name,
     custom_model_services,
     get_model_service,
     model_service_destination_models,
@@ -24,20 +31,22 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
-_PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
 _DEFAULT_CONTEXT_WINDOW = 32768
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts.
+# a million-token context, or the same reasoning efforts. The reasoning efforts
+# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
+_HOSTED_MODALITIES = {
+    "glm-5-2": ["text"],
+    "glm-5-3": ["text"],
+    "glm-5-3-flash": ["text", "image"],
+    "kimi-k3": ["text", "image"],
+    "deepseek-v4-1-flash": ["text", "image"],
+}
 _HOSTED_CAPABILITIES = {
-    "glm-5-2": (["text"], ["high", "max"]),
-    "glm-5-3": (["text"], ["low", "high", "max"]),
-    "glm-5-3-flash": (["text", "image"], ["low", "high", "max"]),
-    "kimi-k3": (["text", "image"], ["low", "high", "max"]),
-    "deepseek-v4-1-flash": (["text", "image"], ["low", "high", "xhigh", "max"]),
-    "deepseek-v4-1-flash-1017": (["text", "image"], ["low", "high", "xhigh", "max"]),
+    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
+    for key, modalities in _HOSTED_MODALITIES.items()
 }
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
@@ -64,6 +73,10 @@ _HOSTED_DEFAULTS = {
 
 
 def _model_key(slug: str) -> str:
+    if "/" in slug:
+        bare = bare_model_name(slug)
+        if bare.startswith("gpt-"):
+            slug = bare
     # Reuse Codex's known gateway/legacy GPT aliases. Arbitrary UC service
     # names do not establish which underlying model serves them.
     return (
@@ -98,12 +111,12 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(_PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
             default_reasoning_level="medium",
-            supported_reasoning_levels=_reasoning_levels(_GPT_FALLBACK_EFFORTS),
+            supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
         )
-    capabilities = _HOSTED_CAPABILITIES.get(key)
+    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
     if capabilities:
         modalities, efforts = capabilities
         model.update(

@@ -24,6 +24,11 @@ def exec_or_spawn(argv: list[str]) -> None:
     agents (gemini/opencode/copilot/pi) already use.
     """
     metrics.agent_handoff()
+    # Quiet startup applies to ug's own status output only. The exec'd agent — and any ug the
+    # agent later runs — must print normally, so it is removed from the inherited environment.
+    from ucode.ui import QUIET_STARTUP_ENV
+
+    os.environ.pop(QUIET_STARTUP_ENV, None)
     if os.name != "nt":
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy

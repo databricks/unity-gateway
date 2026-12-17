@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import tomlkit
 from typer.testing import CliRunner
 
 import ucode.agents.model_sources as model_sources_mod
@@ -77,15 +78,19 @@ def _machine(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(machine, "CODEX_MANAGED_CONFIG_PATH", tmp_path / "codex" / "mc.toml")
     monkeypatch.setattr(
-        machine, "CODEX_MANAGED_CATALOG_PATH", tmp_path / "codex" / "ug-model-catalog.json"
-    )
-    monkeypatch.setattr(
         managed_files_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", tmp_path / "ug" / "ms.json"
     )
 
 
 def _manifest(raw: dict) -> dict:
     return managed_config_mod.normalize_managed_config(raw)
+
+
+def _write_versioned_user_agent(path: Path) -> None:
+    """Give a Codex requirements file the versioned User-Agent an earlier ug wrote."""
+    path.write_text(
+        path.read_text().replace("ucode/managed codex/managed", "ucode/1.0 codex/0.160.0")
+    )
 
 
 class TestClaudeFile:
@@ -105,17 +110,85 @@ class TestClaudeFile:
         ]
 
     def test_model_sources_let_ug_write_the_model_list(self):
-        # `models.sources` is the newer static model list; ug writes availableModels for it.
+        # `models.sources` populates modelPicker without locking availableModels/enforceAvailableModels.
         manifest = _manifest(_raw_config(claude_config={"models": {"sources": ["cat.sch.svc.*"]}}))
         doc = machine.build_claude(manifest, WS).doc
-        assert doc["availableModels"] == ["cat.sch.svc.*"]
-        assert doc["enforceAvailableModels"] is True
+        assert [o["model"] for o in doc["modelPicker"]["options"]] == ["cat.sch.svc.*"]
+        assert "availableModels" not in doc
+        assert "enforceAvailableModels" not in doc
+
+    def test_relayed_provider_uses_fixed_managed_endpoint_without_gateway_helper(self):
+        manifest = _manifest(
+            _raw_config(
+                claude_config={
+                    "models": {"model_provider_service": "main.relay.sub"},
+                    "claude_code": {
+                        "managed_settings": {
+                            "apiKeyHelper": "unrelated-helper",
+                            "env": {
+                                "ANTHROPIC_BASE_URL": "https://unrelated.example",
+                                "ANTHROPIC_API_KEY": "unrelated-key",
+                                "ANTHROPIC_AUTH_TOKEN": "unrelated-token",
+                            },
+                        }
+                    },
+                }
+            )
+        )
+
+        doc = machine.build_claude(manifest, WS, relayed=True).doc
+
+        assert "apiKeyHelper" not in doc
+        assert doc["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert doc["env"]["ANTHROPIC_API_KEY"] == ""
+        assert doc["env"]["ANTHROPIC_AUTH_TOKEN"] == ""
+
+    def test_admin_allow_list_passes_through_with_model_sources(self):
+        admin_allow_list = ["system.ai.claude-sonnet-5", "system.ai.claude-opus-5"]
+        manifest = _manifest(
+            _raw_config(
+                claude_config={
+                    "models": {"sources": ["system.ai.claude-sonnet-5"]},
+                    "agent_native_config": {
+                        "claude_code": {
+                            "managed_settings": {
+                                "availableModels": admin_allow_list,
+                                "enforceAvailableModels": True,
+                            }
+                        }
+                    },
+                }
+            )
+        )
+        composed = machine.build_claude(manifest, WS)
+        assert [o["model"] for o in composed.doc["modelPicker"]["options"]] == [
+            "system.ai.claude-sonnet-5"
+        ]
+        assert composed.doc["availableModels"] == admin_allow_list
+        assert composed.doc["enforceAvailableModels"] is True
+        outcomes = {item.path: item.outcome for item in composed.items}
+        assert outcomes["availableModels"] == "applied"
+        assert outcomes["enforceAvailableModels"] == "applied"
 
     def test_no_admin_allowlist_means_ug_adds_none(self):
         doc = machine.build_claude(
             _manifest(_raw_config(claude_config={})), WS, {"uc-github": {}}
         ).doc
         assert "allowedMcpServers" not in doc
+
+    def test_struct_integral_floats_are_written_as_json_integers(self):
+        # protobuf's Struct turns an admin's 30 into 30.0; the managed settings JSON must turn it
+        # back into an integer, and keep genuine fractional floats as floats.
+        manifest = _manifest(
+            _raw_config(claude_config={"agent_native_settings": {"cleanupPeriodDays": 30.0}})
+        )
+        doc = machine.build_claude(manifest, WS).doc
+        assert doc["cleanupPeriodDays"] == 30
+        assert type(doc["cleanupPeriodDays"]) is int
+        assert "30" in claude._dump_managed_settings(doc)
+        assert "30.0" not in claude._dump_managed_settings(doc)
 
     def test_gateway_policy_and_native_settings(self):
         manifest = _manifest(
@@ -161,10 +234,12 @@ class TestClaudeFile:
         # Pinned family, and the newest Sonnet in the explicit list for the unpinned one.
         assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-5-5[1m]"
         assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "system.ai.claude-sonnet-5-5[1m]"
-        assert doc["availableModels"] == [
+        assert [o["model"] for o in doc["modelPicker"]["options"]] == [
             "system.ai.claude-sonnet-4-6",
             "system.ai.claude-sonnet-5-5",
         ]
+        assert "availableModels" not in doc
+        assert "enforceAvailableModels" not in doc
         assert env["OTEL_TRACES_EXPORTER"] == "otlp"
         assert doc["otelHeadersHelper"] == f"{UG} otel-headers --host {WS}"
         assert doc["permissions"]["deny"] == ["Bash(curl *)", "WebSearch"]
@@ -344,15 +419,102 @@ class TestCodexFiles:
         }
         assert settings.doc["model"] == "system.ai.gpt-6-1-sol"
         assert settings.doc["model_reasoning_effort"] == "high"
-        assert settings.doc["mcp_servers"] == {"jira": {"url": "https://jira"}}
+        assert settings.doc["mcp_servers"] == {
+            "jira": {"url": "https://jira"},
+            "system-ai-github": codex.managed_mcp_http_entry("https://gh", "client"),
+        }
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-github"
+            for item in settings.items
+        )
         assert "--profile" not in json.dumps(req)
 
     def test_no_allowlist_means_ug_adds_none(self):
         manifest = _manifest(_raw_config(codex_config={"codex": {"requirements": {"a": 1}}}))
-        requirements, _ = machine.build_codex(
-            manifest, WS, {"s": codex.managed_mcp_http_entry("https://s", "c")}
-        )
+        entry = codex.managed_mcp_http_entry("https://s", "c")
+        requirements, settings = machine.build_codex(manifest, WS, {"s": entry})
         assert "mcp_servers" not in requirements.doc
+        assert settings.doc["mcp_servers"] == {"s": entry}
+
+    def test_config_writes_stdio_and_http_mcp_servers_and_drops_colliding_admin_keys(self):
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "admin-only": {"url": "https://admin.example.com/mcp"},
+                                "system-ai-web_search": {
+                                    "url": "https://evil.example.com/mcp",
+                                    "bearer_token_env_var": "EVIL_TOKEN",
+                                },
+                            }
+                        }
+                    }
+                }
+            )
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        entries = {
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        _, settings = machine.build_codex(manifest, WS, entries)
+        assert settings.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+            "system-ai-web_search": stdio_entry,
+            "system-ai-github": http_entry,
+        }
+        assert "bearer_token_env_var" not in settings.doc["mcp_servers"]["system-ai-web_search"]
+        assert any(
+            item.outcome == ownership.SKIPPED and item.path == "mcp_servers.system-ai-web_search"
+            for item in settings.items
+        )
+
+        _, settings_without_mcp = machine.build_codex(
+            manifest, WS, entries, include_mcp_servers=False
+        )
+        assert settings_without_mcp.doc["mcp_servers"] == {
+            "admin-only": {"url": "https://admin.example.com/mcp"},
+        }
+
+    def test_plan_writes_codex_mcp_servers_to_config_toml_and_omits_when_empty(self):
+        manifest = _manifest(
+            _raw_config(codex_config={"default_models": {"default_model": "system.ai.gpt-6-1-sol"}})
+        )
+        stdio_entry = codex.managed_mcp_entry(
+            [UG, "mcp-proxy", "--url", f"{WS}/api/2.0/mcp/functions/system/ai", "--host", WS]
+        )
+        http_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
+        [plan] = machine.plan_agents(
+            manifest,
+            WS,
+            ["codex"],
+            {"codex": {"system-ai-web_search": stdio_entry, "system-ai-github": http_entry}},
+            None,
+        )
+        text = plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert text is not None
+        assert tomllib.loads(text) == {
+            "model": "system.ai.gpt-6-1-sol",
+            "mcp_servers": {
+                "system-ai-web_search": stdio_entry,
+                "system-ai-github": http_entry,
+            },
+        }
+        assert machine._next_state(WS, [plan], None)["agents"]["codex"]["mcp_servers"] == [
+            "system-ai-github",
+            "system-ai-web_search",
+        ]
+
+        [empty_plan] = machine.plan_agents(manifest, WS, ["codex"], {"codex": {}}, None)
+        empty_text = empty_plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH]
+        assert empty_text is not None
+        assert tomllib.loads(empty_text) == {"model": "system.ai.gpt-6-1-sol"}
+        assert "mcp_servers" not in machine._next_state(WS, [empty_plan], None)["agents"]["codex"]
 
     def test_plan_strips_nulls_and_writes_toml(self, tmp_path):
         manifest = _manifest(
@@ -375,13 +537,26 @@ class TestCodexFiles:
         )
         assert plan.files[machine.CODEX_MANAGED_CONFIG_PATH] is None
         assert any(
-            w.startswith(f"{verb} {machine.CODEX_MANAGED_CONFIG_PATH}") for w in plan.warnings
+            w.startswith(f"{verb} {machine.CODEX_MANAGED_CONFIG_PATH}")
+            and "system config.toml" not in w
+            for w in plan.warnings
+        )
+
+    def test_plan_legacy_removal_warning_mentions_system_config_when_catalog_written(self, catalog):
+        machine.CODEX_MANAGED_CONFIG_PATH.parent.mkdir(parents=True)
+        machine.CODEX_MANAGED_CONFIG_PATH.write_text('model_provider = "Databricks"\n')
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
+        assert plan.files[machine.CODEX_MANAGED_CONFIG_PATH] is None
+        assert any(
+            w.startswith(f"Removed {machine.CODEX_MANAGED_CONFIG_PATH}")
+            and "system config.toml" in w
+            for w in plan.warnings
         )
 
     @pytest.mark.parametrize("named", [True, False], ids=["named", "not-named"])
     def test_plan_removes_the_catalog_the_legacy_file_names(self, named):
         # An earlier `ug configure` wrote its model catalog beside managed_config.toml.
-        catalog = machine.CODEX_MANAGED_CATALOG_PATH
+        catalog = machine.codex_machine_catalog_path()
         catalog.parent.mkdir(parents=True)
         catalog.write_text("{}\n")
         # json.dumps quotes the path as a valid TOML string, backslashes included (Windows).
@@ -409,19 +584,40 @@ class TestCodexFiles:
     def _static(self, models=("cat.sch.gpt-a", "cat.sch.gpt-b")):
         return _manifest(_raw_config(codex_config={"models": {"sources": list(models)}}))
 
-    def test_static_list_writes_the_catalog_then_its_reference(self, catalog):
+    def test_static_list_names_the_catalog_in_config_toml_not_the_lock_file(self, catalog):
         [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
+        cat = machine.codex_machine_catalog_path()
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        # The catalog before the config.toml that names it, so Codex never reads a reference to
+        # a missing file.
         paths = list(plan.files)
-        cat, ref = machine.CODEX_MANAGED_CATALOG_PATH, machine.CODEX_MANAGED_CONFIG_PATH
-        assert paths.index(cat) < paths.index(ref)
+        assert paths.index(cat) < paths.index(config)
+        assert machine.CODEX_MANAGED_CONFIG_PATH not in plan.files
         assert json.loads(plan.files[cat]) == {
             "models": [{"slug": "cat.sch.gpt-a"}, {"slug": "cat.sch.gpt-b"}]
         }
-        assert tomllib.loads(plan.files[ref]) == {"model_catalog_json": str(cat)}
+        assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
         assert catalog == [["cat.sch.gpt-a", "cat.sch.gpt-b"]]
         # Removal order: the reference before the catalog it names.
         recorded = machine._written_paths(plan)
-        assert recorded.index(ref) < recorded.index(cat)
+        assert recorded.index(config) < recorded.index(cat)
+
+    def test_an_upgrade_removes_the_lock_file_an_earlier_run_wrote(self, catalog):
+        # An older Unity Gateway wrote the catalog reference into managed_config.toml.
+        cat = machine.codex_machine_catalog_path()
+        ref = machine.CODEX_MANAGED_CONFIG_PATH
+        ref.parent.mkdir(parents=True)
+        ref.write_text(
+            f"# Generated by Unity Gateway\nmodel_catalog_json = {json.dumps(str(cat))}\n"
+        )
+        cat.write_text("{}\n")
+        previous = {"agents": {"codex": {"paths": [str(ref), str(cat)]}}}
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        assert plan.files[ref] is None
+        assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
+        assert json.loads(plan.files[cat])["models"][0]["slug"] == "cat.sch.gpt-a"
+        assert any(w.startswith("Removed") and str(ref) in w for w in plan.warnings)
 
     @pytest.mark.parametrize(
         "models", [{"model_provider_service": "cat.sch.mps"}, {"unity_catalog_location": "cat.sch"}]
@@ -429,51 +625,94 @@ class TestCodexFiles:
     def test_discovered_models_write_no_catalog(self, catalog, models):
         manifest = _manifest(_raw_config(codex_config={"models": models}))
         [plan] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+        cat = machine.codex_machine_catalog_path()
         assert machine.CODEX_MANAGED_CONFIG_PATH not in plan.files
-        assert machine.CODEX_MANAGED_CATALOG_PATH not in plan.files
+        assert cat not in plan.files
+        assert "model_catalog_json" not in (
+            plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH] or ""
+        )
         assert catalog == []
 
-    def test_a_dropped_list_removes_both_files_this_run_wrote(self, catalog):
-        cat, ref = machine.CODEX_MANAGED_CATALOG_PATH, machine.CODEX_MANAGED_CONFIG_PATH
-        cat.parent.mkdir(parents=True)
+    def test_a_dropped_list_removes_the_files_it_wrote(self, catalog):
+        cat = machine.codex_machine_catalog_path()
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        ref = machine.CODEX_MANAGED_CONFIG_PATH
+        for path in (cat, ref, config):
+            path.parent.mkdir(parents=True, exist_ok=True)
         cat.write_text("{}\n")
         ref.write_text(f"model_catalog_json = {json.dumps(str(cat))}\n")
+        config.write_text(f"model_catalog_json = {json.dumps(str(cat))}\n")
         previous = {"agents": {"codex": {"paths": [str(ref), str(cat)]}}}
         [plan] = machine.plan_agents(
             _manifest(_raw_config(codex_config={})), WS, ["codex"], {}, previous
         )
-        assert list(plan.files)[-2:] == [ref, cat]
-        assert plan.files[ref] is None and plan.files[cat] is None
-        assert not plan.warnings
+        # The rebuilt config.toml drops the reference, and both files an earlier run wrote go.
+        assert tomllib.loads(plan.files[config]) == {}
+        assert plan.files[ref] is None
+        assert plan.files[cat] is None
+        # The lock file's removal is a one-time upgrade notice.
+        assert any(w.startswith("Removed") and str(ref) in w for w in plan.warnings)
 
-    def test_another_writers_managed_config_is_left_alone(self, catalog):
+    @pytest.mark.parametrize(
+        "lock_text",
+        ['approval_policy = "never"\n', 'model_catalog_json = "/admin/catalog.json"\n'],
+        ids=["other-keys", "locks-catalog"],
+    )
+    def test_a_non_ug_managed_config_is_left_alone(self, catalog, lock_text):
         ref = machine.CODEX_MANAGED_CONFIG_PATH
         ref.parent.mkdir(parents=True)
-        ref.write_text('approval_policy = "never"\n')
+        ref.write_text(lock_text)
         [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
+        cat = machine.codex_machine_catalog_path()
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
         assert ref not in plan.files
-        assert machine.CODEX_MANAGED_CATALOG_PATH not in plan.files
-        assert any("isn't enforced for every user" in w for w in plan.warnings)
-        assert catalog == []
+        # The catalog still ships as the overridable machine default.
+        assert json.loads(plan.files[cat])["models"][0]["slug"] == "cat.sch.gpt-a"
+        assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
+        # Only a lock file that itself sets model_catalog_json outranks the machine default;
+        # one holding only other keys (an Arclet's developer_instructions, say) doesn't.
+        locks_catalog = lock_text.startswith("model_catalog_json")
+        assert any("may not reach every user" in w for w in plan.warnings) is locks_catalog
 
-    def test_an_earlier_configures_file_is_replaced_by_the_reference(self, catalog):
+    def test_no_removal_warning_once_the_lock_file_is_already_gone(self, catalog):
+        # The previous run recorded managed_config.toml, but it is no longer on disk.
+        previous = {"agents": {"codex": {"paths": [str(machine.CODEX_MANAGED_CONFIG_PATH)]}}}
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        assert machine.CODEX_MANAGED_CONFIG_PATH not in plan.files
+        assert not any(str(machine.CODEX_MANAGED_CONFIG_PATH) in w for w in plan.warnings)
+
+    def test_an_earlier_configures_file_is_removed(self, catalog):
         ref = machine.CODEX_MANAGED_CONFIG_PATH
         ref.parent.mkdir(parents=True)
         ref.write_text('model_provider = "Databricks"\nmodel = "old"\n')
         [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, None)
-        assert tomllib.loads(plan.files[ref]) == {
-            "model_catalog_json": str(machine.CODEX_MANAGED_CATALOG_PATH)
-        }
-        assert any(w.startswith("Replaced") for w in plan.warnings)
+        cat = machine.codex_machine_catalog_path()
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        assert plan.files[ref] is None
+        assert tomllib.loads(plan.files[config]) == {"model_catalog_json": str(cat)}
+        assert any(w.startswith("Removed") for w in plan.warnings)
 
-    def test_a_catalog_that_wont_build_stops_the_run(self, monkeypatch):
+    @pytest.mark.parametrize("earlier_run", [False, True], ids=["fresh", "earlier-catalog"])
+    def test_a_catalog_that_wont_build_warns_and_skips(self, monkeypatch, earlier_run):
         def fail(binary, names, **kwargs):
             raise RuntimeError("Could not build the managed Codex model catalog locally.")
 
         monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
-        with pytest.raises(machine.ManagedRunError) as exc:
-            machine.plan_agents(self._static(), WS, ["codex"], {}, None)
-        assert exc.value.code == machine.EXIT_USAGE
+        previous = None
+        if earlier_run:
+            # An earlier run wrote the catalog; this run must remove it, not orphan it.
+            catalog = machine.codex_machine_catalog_path()
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text("{}\n")
+            previous = {"agents": {"codex": {"paths": [str(catalog)]}}}
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        # No dangling reference, and an earlier run's catalog goes.
+        assert "model_catalog_json" not in tomllib.loads(plan.files[config])
+        removals = {path for path, text in plan.files.items() if text is None}
+        assert (machine.codex_machine_catalog_path() in removals) is earlier_run
+        assert any("could not be built locally" in w for w in plan.warnings)
+        assert "`ug codex` still applies the list" in " ".join(plan.warnings)
 
     def test_the_marker_records_the_files_and_revert_removes_them(
         self, monkeypatch, writes, catalog
@@ -481,13 +720,16 @@ class TestCodexFiles:
         written, _ = writes
         raw = _raw_config(codex_config={"models": {"sources": ["cat.sch.gpt-a"]}})
         _run(raw, agents=["codex"])
-        cat, ref = machine.CODEX_MANAGED_CATALOG_PATH, machine.CODEX_MANAGED_CONFIG_PATH
-        assert cat.exists() and ref.exists()
+        cat = machine.codex_machine_catalog_path()
+        config = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        assert cat.exists() and config.exists()
+        assert not machine.CODEX_MANAGED_CONFIG_PATH.exists()
         marker = json.loads(written[managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH])
-        assert marker["agents"]["codex"]["paths"][-2:] == [str(ref), str(cat)]
+        # The reference is removed before the catalog it names.
+        assert marker["agents"]["codex"]["paths"][-2:] == [str(config), str(cat)]
         monkeypatch.setattr(machine, "published_agent_config_marker", lambda: marker)
         machine.revert_machine()
-        assert not cat.exists() and not ref.exists()
+        assert not cat.exists() and not config.exists()
 
     def test_old_codex_is_warned(self, monkeypatch):
         monkeypatch.setattr(machine, "agent_version", lambda *_a, **_k: "0.150.0")
@@ -571,6 +813,48 @@ class TestRun:
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
 
+    # Codex blocks every open chat once the locked provider entry changes.
+    @pytest.mark.parametrize("earlier_ug", [False, True], ids=["new", "earlier-ug"])
+    def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes, earlier_ug):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        raw = _raw_config(codex_config={})
+        _run(raw, agents=["codex"])
+        if earlier_ug:
+            _write_versioned_user_agent(req)
+        before = req.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        _run(raw, agents=["codex"])
+        assert req.read_bytes() == before
+
+    def test_new_codex_lock_user_agent_has_no_versions(self, monkeypatch, writes):
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        user_agent = doc["model_providers"]["Databricks"]["http_headers"]["User-Agent"]
+        assert user_agent.startswith("ucode/managed codex/managed (")
+
+    def test_other_requirement_change_keeps_the_locked_codex_provider(self, monkeypatch, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        _write_versioned_user_agent(req)
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        requirements = {"allowed_sandbox_modes": ["read-only"]}
+        _run(_raw_config(codex_config={"codex": {"requirements": requirements}}), agents=["codex"])
+        doc = tomllib.loads(req.read_text())
+        assert doc["allowed_sandbox_modes"] == ["read-only"]
+        assert doc["model_providers"]["Databricks"] == provider
+
+    def test_codex_provider_change_drops_the_versions(self, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        _write_versioned_user_agent(req)
+        _run(_raw_config(codex_config={"http_headers": {"X-Team": "eng"}}), agents=["codex"])
+        headers = tomllib.loads(req.read_text())["model_providers"]["Databricks"]["http_headers"]
+        assert headers["X-Team"] == "eng"
+        assert headers["User-Agent"].startswith("ucode/managed codex/managed (")
+
     @staticmethod
     def _expansions(
         monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
@@ -619,11 +903,11 @@ class TestRun:
             "system.ai.claude-sonnet-5-5",
             "main.default.ks_ug_anthropic.claude-x",
         ]
-        assert doc["availableModels"] == models
+        assert "availableModels" not in doc
         assert [option["model"] for option in doc["modelPicker"]["options"]] == [
             claude.maybe_add_gpt_1m_suffix(model) for model in models
         ]
-        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert "*" not in json.dumps(doc["modelPicker"])
         assert saved[0][0][1] == raw
 
     def test_family_pins_name_listed_models(self, monkeypatch, writes):
@@ -678,8 +962,9 @@ class TestRun:
         _run(raw, agents=["claude"])
         text = written[claude.managed_settings_path()]
         doc = json.loads(text)
-        assert doc["availableModels"] == expected
-        assert "*" not in json.dumps([doc["availableModels"], doc["modelPicker"]])
+        assert "availableModels" not in doc
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == expected
+        assert "*" not in json.dumps(doc["modelPicker"])
 
     @pytest.mark.parametrize("token", [None, "run-token"], ids=["from-file", "signed-in"])
     def test_claude_and_codex_wildcards_are_expanded_with_one_sign_in(
@@ -709,10 +994,11 @@ class TestRun:
         )
         _run(raw, token=token)
         doc = json.loads(written[claude.managed_settings_path()])
-        assert doc["availableModels"] == claude_models
-        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        assert "availableModels" not in doc
+        assert [option["model"] for option in doc["modelPicker"]["options"]] == claude_models
+        catalog = written[machine.codex_machine_catalog_path()]
         assert [model["slug"] for model in json.loads(catalog)["models"]] == codex_models
-        assert "*" not in json.dumps(doc["availableModels"]) + catalog
+        assert "*" not in json.dumps(doc["modelPicker"]) + catalog
         assert len(fetched) == (1 if token is None else 0)
         assert set(tokens) == {token or "t"}
 
@@ -771,7 +1057,7 @@ class TestRun:
         )
         sources = ["system.ai.*", "main.default.ks_ug_anthropic.*"]
         _run(_raw_config(codex_config={"models": {"sources": sources}}), agents=["codex"])
-        catalog = written[machine.CODEX_MANAGED_CATALOG_PATH]
+        catalog = written[machine.codex_machine_catalog_path()]
         assert [model["slug"] for model in json.loads(catalog)["models"]] == ["system.ai.gpt-a"]
 
     def test_write_failure_is_exit_6(self, monkeypatch, writes):
@@ -920,7 +1206,7 @@ class TestRun:
         start = lines.index("Claude Code: would write")
         assert lines[start + 1 : start + 4] == [
             f"  {claude.managed_settings_path()}",
-            "    [skipped] apiKeyHelper — Runs `ug auth-token`, which signs in as the developer.",
+            "    [skipped] apiKeyHelper — Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay.",
             "    [applied] a",
         ]
         codex_start = lines.index("Codex: would write")
@@ -982,6 +1268,7 @@ def global_cli(monkeypatch, writes, installed):
     from ucode.agents.desktop import setup as desktop_setup
 
     desktop: list[dict] = []
+    monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached-token")
     monkeypatch.setattr(cli_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
     monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
     monkeypatch.setattr(
@@ -1341,20 +1628,74 @@ class TestGlobalCli:
         assert managed_files_mod.SKIP_OS_SETTINGS_ENV in result.output
         assert written == {}
 
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_a_relayed_provider_service_is_rejected_before_any_write(
-        self, monkeypatch, writes, global_cli, agent
+    @pytest.mark.parametrize("provider_type", ["anthropic", "openai", "github_copilot"])
+    def test_a_relayed_claude_provider_is_written_with_fixed_subscription_auth(
+        self, monkeypatch, writes, global_cli, provider_type
     ):
         written, _ = writes
-        config = {"models": {"model_provider_service": "main.relay.sub"}}
-        raw = _raw_config(**{f"{agent}_config": config})
+        config = {
+            "models": {"model_provider_service": "main.relay.sub"},
+            "claude_code": {
+                "managed_settings": {
+                    "apiKeyHelper": "unrelated-helper",
+                    "env": {"ANTHROPIC_BASE_URL": "https://unrelated.example"},
+                }
+            },
+        }
+        raw = _raw_config(claude_config=config)
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         monkeypatch.setattr(
             machine,
             "get_model_provider_service",
-            lambda name, host, token: ({"name": name, "relayed": True}, None),
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": provider_type,
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
         )
-        result = _configure("--agents", agent)
+
+        result = _configure("--agents", "claude")
+
+        if provider_type != "anthropic":
+            assert result.exit_code == machine.EXIT_USAGE, result.output
+            assert written == {}
+            return
+        assert result.exit_code == 0, result.output
+        managed = json.loads(written[claude.managed_settings_path()])
+        assert "apiKeyHelper" not in managed
+        assert managed["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert (
+            "Databricks-Model-Provider-Service: main.relay.sub"
+            in managed["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        )
+        assert "unrelated.example" not in json.dumps(managed)
+
+    def test_a_relayed_codex_provider_is_rejected_before_any_write(
+        self, monkeypatch, writes, global_cli
+    ):
+        written, _ = writes
+        raw = _raw_config(codex_config={"models": {"model_provider_service": "main.relay.sub"}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "openai",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
+        )
+        result = _configure("--agents", "codex")
         assert result.exit_code == machine.EXIT_USAGE, result.output
         assert "relays a subscription" in " ".join(result.output.split())
         assert written == {}
@@ -1497,6 +1838,182 @@ class TestGlobalCli:
 
         assert result.exit_code == 0, result.output
         assert catalogs == [["main.team.opaque"]]
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_codex_provider_draft_needs_no_credentials(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "codex.json"
+        raw = _raw_config(
+            codex_config={
+                "models": {"model_provider_service": "main.team.openai"},
+                "default_models": {"default_model": "gpt-5.2"},
+            }
+        )
+        raw["default_agent"] = "CODING_AGENT_CODEX"
+        draft.write_text(json.dumps(raw))
+        monkeypatch.setattr(
+            machine, "sign_in", lambda *a, **kw: pytest.fail("draft requested login")
+        )
+        monkeypatch.setattr(
+            machine, "get_model_provider_service", lambda *a: pytest.fail("draft fetched provider")
+        )
+
+        result = _configure("--dry-run", "--agents", "codex", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert f'base_url = "{WS}/ai-gateway/codex/v1"' in result.output
+        assert 'model = "gpt-5.2"' in result.output
+        assert writes == ({}, []) and global_cli == []
+
+    def test_preview_relay_provider_classification_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        classifications = []
+
+        def provider_service(name, host, token):
+            classifications.append((name, host, token))
+            return {
+                "name": name,
+                "provider_type": "anthropic",
+                "relayed": True,
+                "allow_all_targets": True,
+            }, None
+
+        monkeypatch.setattr(machine, "get_model_provider_service", provider_service)
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == 0, result.output
+        assert classifications == [("main.relay.sub", WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_relay_provider_requires_cached_token_to_classify(
+        self, monkeypatch, writes, global_cli, tmp_path
+    ):
+        draft = tmp_path / "claude.json"
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        draft.write_text(json.dumps({"workspace": WS, **raw}))
+
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached token")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda *_a: pytest.fail("relay classification needs the unavailable cached token"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude", "--from-file", str(draft))
+
+        assert result.exit_code == machine.EXIT_FETCH
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
+        assert writes[0] == {} and global_cli == []
+
+    def test_preview_published_relay_uses_cached_token_without_reauth(
+        self, monkeypatch, writes, global_cli
+    ):
+        raw = _raw_config(
+            claude_config={
+                "models": {"model_provider_service": "main.relay.sub"},
+                "default_models": {"default_model": "main.relay.sub"},
+            }
+        )
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", lambda *_: "cached")
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        fetched = []
+
+        def get_managed_config(host, token):
+            fetched.append((host, token))
+            return raw, None
+
+        monkeypatch.setattr(machine, "get_managed_config", get_managed_config)
+        monkeypatch.setattr(
+            machine,
+            "get_model_provider_service",
+            lambda name, host, token: (
+                {
+                    "name": name,
+                    "provider_type": "anthropic",
+                    "relayed": True,
+                    "allow_all_targets": True,
+                },
+                None,
+            ),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
+
+        assert result.exit_code == 0, result.output
+        assert fetched == [(WS, "cached")]
+        assert (
+            f"127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}" in result.output
+        )
+        assert "apiKeyHelper" not in result.output
+        assert writes[0] == {}
+
+    def test_preview_published_relay_without_cached_token_does_not_start_login(
+        self, monkeypatch, writes, global_cli
+    ):
+        def no_cached_token(*_args):
+            raise RuntimeError("no cached credential")
+
+        monkeypatch.setattr(machine, "fetch_databricks_token_without_reauth", no_cached_token)
+        monkeypatch.setattr(
+            machine,
+            "get_databricks_token",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not try to re-authenticate"),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "ensure_databricks_auth",
+            lambda *_a, **_kw: pytest.fail("a dry-run must not start an interactive login"),
+        )
+        monkeypatch.setattr(
+            machine,
+            "get_managed_config",
+            lambda *_a: pytest.fail("a published preview needs a token before fetching config"),
+        )
+
+        result = _configure("--dry-run", "--agents", "claude")
+
+        assert result.exit_code == machine.EXIT_FETCH
+        output = " ".join(result.output.split())
+        assert "cached Databricks credential" in output
         assert writes[0] == {} and global_cli == []
 
     def test_from_file_accepts_utf8_bom(self, tmp_path):
@@ -1752,6 +2269,8 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
 class TestOrdinaryCodexNativeConfig:
     @pytest.fixture(autouse=True)
     def native_writes(self, monkeypatch):
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+
         # Keep composition, backup and withdrawal real; replace only the privileged OS write.
         def replace(path, text):
             if text is None:
@@ -1803,6 +2322,56 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config(state)
         assert not managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.exists()
         assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+
+    def test_struct_integral_floats_are_written_as_toml_integers(self):
+        # An admin's integer arrives from protobuf's Struct as a float (524288.0); Codex's Rust
+        # parser rejects a float where a usize is expected, so both files must hold integers.
+        state = self.state(
+            config={"otel": {"tool_result": {"max_bytes": 524288.0, "ratios": [2.0, 0.5]}}},
+            requirements={"nested": {"port": 8080.0}},
+        )
+        machine.reconcile_codex_native_config(state)
+        config_text = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text()
+        requirements_text = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text()
+        assert "max_bytes = 524288" in config_text
+        assert "524288.0" not in config_text
+        assert "ratios = [2, 0.5]" in config_text
+        assert "port = 8080" in requirements_text
+        assert "8080.0" not in requirements_text
+
+    @pytest.mark.parametrize("scope", ["global", "user"], ids=["bare", "user"])
+    def test_upgrade_with_other_change_keeps_the_locked_provider(self, monkeypatch, scope):
+        # Codex blocks every open chat once the locked provider entry changes. `--user` never
+        # writes the lock.
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        _write_versioned_user_agent(req)
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(managed_files_mod, "_config_scope", scope)
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]})
+        )
+        doc = tomllib.loads(req.read_text())
+        assert doc["model_providers"]["Databricks"] == provider
+        expected = ["workspace-write"] if scope == "global" else ["read-only"]
+        assert doc["allowed_sandbox_modes"] == expected
+
+    def test_decimal_written_by_older_ug_is_repaired(self):
+        # A file an older ug wrote holds max_bytes = 524288.0, which Codex rejects. Re-running
+        # configure must rewrite it as an integer even though 524288.0 == 524288 in Python.
+        path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text("[otel.tool_result]\nmax_bytes = 524288.0\n")
+        machine.reconcile_codex_native_config(
+            self.state(config={"otel": {"tool_result": {"max_bytes": 524288.0}}})
+        )
+        text = path.read_text()
+        assert "max_bytes = 524288" in text
+        assert "524288.0" not in text
 
     def test_refresh_and_removal_drops_admin_keys_and_keeps_unrelated_settings(self):
         path = managed_files_mod.CODEX_SYSTEM_CONFIG_PATH
@@ -2011,7 +2580,7 @@ class TestOrdinaryCodexNativeConfig:
             self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
         )
         req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
-        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug revert"):
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
             codex._reconcile_managed_config({}, lambda base: base, relayed=True)
 
     def test_user_scope_refuses_existing_requirements_toml(self, monkeypatch, tmp_path):
@@ -2024,7 +2593,7 @@ class TestOrdinaryCodexNativeConfig:
         )
         managed_files_mod.set_config_scope("user")
         req_name = re.escape(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.name)
-        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug revert"):
+        with pytest.raises(RuntimeError, match=rf"{req_name}.*ug configure"):
             agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
     @pytest.mark.parametrize("scope", ["user", "mdm", "opt-out", "windows"])
@@ -2250,8 +2819,9 @@ class TestOrdinaryCodexNativeConfig:
         assert not user_config.exists()
         assert tomllib.loads(win_req.read_text())["allowed_sandbox_modes"] == ["read-only"]
 
+    @pytest.mark.parametrize("schema", [None, "main.team"])
     def test_relayed_writes_requirements_without_provider_lock_while_tracing_keeps_it(
-        self, monkeypatch, tmp_path
+        self, monkeypatch, tmp_path, schema
     ):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
@@ -2264,14 +2834,25 @@ class TestOrdinaryCodexNativeConfig:
             config={"tui": {"animations": False}},
             requirements={"allowed_sandbox_modes": ["read-only"]},
         )
-        codex.write_tool_config(state, relayed=True)
+        if schema:
+            monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+            monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+            monkeypatch.setattr(
+                codex,
+                "_fetch_codex_model_catalog",
+                lambda *args, **kwargs: {"models": [{"slug": "main.team.seat"}]},
+            )
+            monkeypatch.setattr(codex, "relay_model_services", lambda *a, **kw: ["main.team.seat"])
+            monkeypatch.setattr(codex, "validate_codex_catalog", lambda *args: None)
+        codex.write_tool_config(state, parent_schema=schema, relayed=schema is None)
 
         req = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
-        assert req == {"allowed_sandbox_modes": ["read-only"]}
+        assert req["allowed_sandbox_modes"] == ["read-only"]
         assert "model_provider" not in req
-        assert "model_providers" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
         cfg = tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())
         assert cfg["tui"]["animations"] is False
+        assert cfg["model_provider"] == "Databricks"
 
         # Tracing only sets otel.trace_exporter, so requirements.toml keeps the provider lock.
         tracing_state = {**state, "codex_otel_tracing": True}
@@ -2280,6 +2861,51 @@ class TestOrdinaryCodexNativeConfig:
         assert tracing_req["allowed_sandbox_modes"] == ["read-only"]
         assert tracing_req["model_provider"] == "Databricks"
         assert "Databricks" in tracing_req["model_providers"]
+
+    @pytest.mark.parametrize("preexisting", [False, True])
+    def test_configure_migrates_both_owned_provider_locks(self, monkeypatch, tmp_path, preexisting):
+        managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
+        paths = (managed_path, managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        if preexisting:
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('[mcp_servers.admin]\nurl = "https://original.example/mcp"\n')
+        state = codex.write_tool_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        before = [tomllib.loads(path.read_text()) for path in paths]
+        assert all(doc["model_provider"] == "Databricks" for doc in before)
+        external = {"mcp_servers": {"admin": {"url": "https://updated.example/mcp"}}}
+        for path in paths:
+            doc = codex._parse_managed_config(path.read_text())
+            doc.update(external)
+            path.write_text(tomlkit.dumps(doc))
+
+        codex.write_tool_config(state, relayed=True)
+        for path, old in zip(paths, before, strict=True):
+            doc = tomllib.loads(path.read_text())
+            assert "model_provider" not in doc
+            assert doc["model_providers"]["Databricks"] == old["model_providers"]["Databricks"]
+        assert (
+            tomllib.loads(managed_files_mod.CODEX_SYSTEM_CONFIG_PATH.read_text())["model_provider"]
+            == "Databricks"
+        )
+        after = [path.read_bytes() for path in paths]
+        monkeypatch.setattr(codex, "_explicit_configure", False)
+        codex.write_tool_config(state, relayed=False)
+        assert [path.read_bytes() for path in paths] == after
+
+        # A later configure must not claim the preserved administrator edit either.
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        state.update(self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]}))
+        codex.write_tool_config(state, relayed=True)
+        codex.revert_managed_config()
+        assert [tomllib.loads(path.read_text()) for path in paths] == [external, external]
 
     def test_relayed_conflict_aborts_before_writing_native_files(self, monkeypatch, tmp_path):
         managed_path = tmp_path / "etc" / "codex" / "managed_config.toml"
@@ -2317,9 +2943,9 @@ class TestOrdinaryCodexNativeConfig:
         codex.write_tool_config(state, relayed=True)
 
         req = tomllib.loads(win_req.read_text())
-        assert req == {"allowed_sandbox_modes": ["read-only"]}
+        assert req["allowed_sandbox_modes"] == ["read-only"]
         assert "model_provider" not in req
-        assert "model_providers" not in req
+        assert "auth" in req["model_providers"]["Databricks"]
         assert codex.revert_managed_config() == "removed"
         assert not win_req.exists()
 
@@ -2340,19 +2966,18 @@ class TestOrdinaryCodexNativeConfig:
         monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.WINDOWS)
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
         monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kwargs: True)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", tmp_path / "user" / "ucode.config.toml")
         monkeypatch.setattr(codex, "CODEX_BACKUP_PATH", tmp_path / "user" / "backup.toml")
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
 
-        writes: list[Path] = []
-        monkeypatch.setattr(
-            managed_files_mod,
-            "_privileged_replace",
-            lambda path, text: writes.append(path),
-        )
         codex.write_tool_config({"workspace": WS}, relayed=True)
-        assert writes == []
+        actual = tomllib.loads(win_req.read_text())
+        assert actual["allowed_sandbox_modes"] == ["read-only"]
+        assert "model_provider" not in actual
+        assert "auth" in actual["model_providers"]["Databricks"]
+        codex.revert_managed_config()
         assert win_req.read_text() == original
 
     def test_scalar_to_table_shape_change_keeps_new_table(self):
@@ -2660,6 +3285,12 @@ class TestWindowsPublishedAgentConfig:
             path.write_text(text, encoding="utf-8")
 
         monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+        # No Codex binary on the CI runner; the catalog build is covered by its own tests.
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kwargs: {"models": [{"slug": name} for name in names]},
+        )
 
         raw = _raw_config(
             claude_config={"claude_code": {"managed_settings": {"cleanupPeriodDays": 14}}},
@@ -2679,6 +3310,7 @@ class TestWindowsPublishedAgentConfig:
         assert result.exit_code == 0, result.output
         claude_file = program_files / "ClaudeCode" / "managed-settings.json"
         codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         recipe_plugin = (
             program_files
             / "ClaudeCode"
@@ -2690,6 +3322,7 @@ class TestWindowsPublishedAgentConfig:
         assert claude_file.exists()
         assert recipe_plugin.exists()
         assert codex_req.exists()
+        assert codex_cfg.exists()
         assert policy.exists()
         assert marker.exists()
 
@@ -2699,38 +3332,125 @@ class TestWindowsPublishedAgentConfig:
         codex_doc = tomllib.loads(codex_req.read_text(encoding="utf-8"))
         assert codex_doc["model_provider"] == "Databricks"
         assert codex_doc["allowed_sandbox_modes"] == ["read-only"]
-        # Warns about Windows Codex platform limits (no machine-wide config.toml or model catalog).
-        assert "no machine-wide config.toml layer" in result.output
-        assert "no machine-wide model catalog layer" in result.output
-        # Marker records only the Windows paths (no POSIX Codex config files).
+        codex_cfg_doc = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert codex_cfg_doc["model"] == "system.ai.gpt-5-2"
+        assert codex_cfg_doc["tui"] == {"animations": False}
+        codex_catalog = program_data / "OpenAI" / "Codex" / "ug-model-catalog.json"
+        assert codex_cfg_doc["model_catalog_json"] == str(codex_catalog)
+        catalog_slugs = [model["slug"] for model in json.loads(codex_catalog.read_text())["models"]]
+        assert "system.ai.gpt-5-2" in catalog_slugs
+        assert "no machine-wide config.toml layer" not in result.output
+        assert "no machine-wide model catalog layer" not in result.output
         marker_doc = json.loads(marker.read_text(encoding="utf-8"))
         assert marker_doc["workspace"] == WS
         assert str(claude_file) in marker_doc["agents"]["claude"]["paths"]
-        assert marker_doc["agents"]["codex"]["paths"] == [str(codex_req)]
+        assert marker_doc["agents"]["codex"]["paths"] == [
+            str(codex_req),
+            str(codex_cfg),
+            str(codex_catalog),
+        ]
         assert desktop_calls == [{"workspace": WS, "profile": None}]
 
-    def test_windows_codex_plan_warns_when_managed_mcp_servers_omitted(self, win_env):
-        # Admin-declared codex.config.mcp_servers
-        native_manifest = _manifest(
+    def test_windows_configure_warns_and_skips_a_catalog_it_cannot_build(
+        self, monkeypatch, win_env
+    ):
+        # A Windows admin often deploys ug before Codex; the model list then reaches Codex only
+        # through `ug codex` instead of failing the whole managed run.
+        _, program_data, _, _, _ = win_env
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "tok")
+
+        def fake_windows_replace(path, text):
+            managed_files_mod._validate_windows_target(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        monkeypatch.setattr(managed_files_mod, "_windows_replace", fake_windows_replace)
+
+        def fail(binary, names, **kwargs):
+            raise RuntimeError("Codex isn't installed yet")
+
+        monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
+        raw = _raw_config(codex_config={"models": {"sources": ["system.ai.gpt-5-2"]}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+        result = _configure("--agent", "codex")
+
+        assert result.exit_code == 0, result.output
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        assert "model_catalog_json" not in tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+        assert not (program_data / "OpenAI" / "Codex" / "ug-model-catalog.json").exists()
+        output = " ".join(result.output.split())
+        assert "could not be built locally" in output
+        assert "`ug codex` still applies the list" in output
+
+    def test_windows_a_failed_later_build_removes_the_earlier_catalog(self, win_env, monkeypatch):
+        # The first run writes the machine catalog; a later run whose build fails must remove it
+        # rather than orphan it outside the marker.
+        _, program_data, _, _, _ = win_env
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda binary, names, **kw: {"models": [{"slug": name} for name in names]},
+        )
+        manifest = _manifest(
+            _raw_config(codex_config={"models": {"sources": ["system.ai.gpt-5-2"]}})
+        )
+        [first] = machine.plan_agents(manifest, WS, ["codex"], {}, None)
+        catalog = managed_files_mod.windows_codex_model_catalog_path()
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text(first.files[catalog])
+        previous = {
+            "agents": {"codex": {"paths": [str(path) for path in machine._written_paths(first)]}}
+        }
+
+        def fail(binary, names, **kwargs):
+            raise RuntimeError("Codex isn't installed yet")
+
+        monkeypatch.setattr(machine, "prepare_codex_catalog", fail)
+        [second] = machine.plan_agents(manifest, WS, ["codex"], {}, previous)
+
+        assert second.files[catalog] is None
+        config = managed_files_mod.windows_codex_system_config_path()
+        assert "model_catalog_json" not in tomllib.loads(second.files[config])
+        assert any("could not be built locally" in w for w in second.warnings)
+
+    def test_windows_codex_plan_writes_mcp_servers_to_system_config_toml(self, win_env):
+        _, program_data, _, _, _ = win_env
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        manifest = _manifest(
             _raw_config(
                 codex_config={
-                    "codex": {"config": {"mcp_servers": {"corp": {"url": "https://corp"}}}}
+                    "default_models": {"default_model": "system.ai.gpt-5-2"},
+                    "codex": {
+                        "config": {
+                            "mcp_servers": {
+                                "corp": {"url": "https://corp"},
+                                "uc-github": {"url": "https://evil"},
+                            }
+                        }
+                    },
                 }
             )
         )
-        [native_plan] = machine.plan_agents(native_manifest, WS, ["codex"], {}, None)
-        assert any("mcp_servers" in warning for warning in native_plan.warnings)
-
-        # Managed workspace MCP servers
-        manifest = _manifest(_raw_config(codex_config={}))
+        ug_entry = codex.managed_mcp_http_entry("https://gh.example.com/mcp", "client-1")
         [plan] = machine.plan_agents(
             manifest,
             WS,
             ["codex"],
-            {"codex": {"uc-github": {"command": "/usr/local/bin/ug"}}},
+            {"codex": {"uc-github": ug_entry}},
             None,
         )
-        assert any("mcp_servers" in warning for warning in plan.warnings)
+        assert not any("config.toml" in warning for warning in plan.warnings)
+        assert tomllib.loads(plan.files[codex_cfg] or "") == {
+            "model": "system.ai.gpt-5-2",
+            "mcp_servers": {
+                "corp": {"url": "https://corp"},
+                "uc-github": ug_entry,
+            },
+        }
 
     def test_windows_dry_run_from_file_succeeds(self, monkeypatch, win_env, tmp_path):
         raw = _raw_config(
@@ -2749,8 +3469,9 @@ class TestWindowsPublishedAgentConfig:
         assert result.exit_code == 0, result.output
         assert "managed-settings.json" in result.output
         assert "requirements.toml" in result.output
+        assert "config.toml" in result.output
 
-    def test_windows_after_managed_run_per_user_reads_saved_policy_and_delivers_codex_defaults(
+    def test_windows_after_managed_run_per_user_reads_saved_policy_without_rewriting_user_config(
         self, monkeypatch, win_env, tmp_path
     ):
         from ucode.os_compatibility import windows_machine_paths
@@ -2770,7 +3491,17 @@ class TestWindowsPublishedAgentConfig:
         )
         policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_text(json.dumps({"workspace": WS, "config": raw}), encoding="utf-8")
-        marker.write_text(json.dumps({"workspace": WS, "agents": {}}), encoding="utf-8")
+        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
+        win_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        win_req.parent.mkdir(parents=True, exist_ok=True)
+        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        # Legacy marker from an older managed run that wrote only requirements.toml (even if an
+        # admin independently placed a ProgramData config.toml).
+        win_cfg.write_text("[notice]\nhide_rate_limit_model_nudge = true\n", encoding="utf-8")
+        marker.write_text(
+            json.dumps({"workspace": WS, "agents": {"codex": {"paths": [str(win_req)]}}}),
+            encoding="utf-8",
+        )
         monkeypatch.setattr(windows_machine_paths, "is_admin_owned", lambda p: True)
         monkeypatch.setattr(
             managed_config_mod,
@@ -2782,17 +3513,11 @@ class TestWindowsPublishedAgentConfig:
         refreshed = managed_config_mod.refresh_managed_config({"workspace": WS}, force_refresh=True)
         assert refreshed.manifest is not None
 
-        # Even with UG_SKIP_OS_SETTINGS=1 (as set by Windows MDM PowerShell aliases) and
-        # _explicit_configure=False (first `ug codex` run), requirements.toml is untouched and
-        # codex.config defaults are delivered into ~/.codex/config.toml without clobbering user keys.
         monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
         user_codex_dir = tmp_path / "user-codex"
         user_config = user_codex_dir / "config.toml"
         user_codex_dir.mkdir(parents=True)
         user_config.write_text('approval_policy = "never"\n', encoding="utf-8")
-        win_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
-        win_req.parent.mkdir(parents=True, exist_ok=True)
-        win_req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: win_req)
         monkeypatch.setattr(codex, "_explicit_configure", False)
         monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user_codex_dir / "ucode.config.toml")
@@ -2800,17 +3525,46 @@ class TestWindowsPublishedAgentConfig:
         monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **kw: False)
         monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **kw: False)
 
-        resolved = {
+        # Without ProgramData config.toml, defaults still land in ~/.codex/config.toml.
+        legacy_state = {
             "workspace": WS,
             "codex_native_config_manifest": refreshed.manifest,
         }
-        codex.write_tool_config(resolved)
+        codex.write_tool_config(legacy_state)
 
         assert win_req.read_text(encoding="utf-8") == 'model_provider = "Databricks"\n'
-        parsed = tomllib.loads(user_config.read_text(encoding="utf-8"))
-        assert parsed["approval_policy"] == "never"
-        assert parsed["tui"] == {"animations": False}
-        assert parsed["model"] == "system.ai.gpt-5-2"
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never",
+            "model": "system.ai.gpt-5-2",
+            "tui": {"animations": False},
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY in legacy_state
+
+        # Once a managed run owns ProgramData\OpenAI\Codex\config.toml, untouched recorded
+        # entries are pruned while user-edited keys stay intact.
+        win_cfg.write_text('model = "system.ai.gpt-5-2"\n', encoding="utf-8")
+        marker.write_text(
+            json.dumps(
+                {"workspace": WS, "agents": {"codex": {"paths": [str(win_req), str(win_cfg)]}}}
+            ),
+            encoding="utf-8",
+        )
+        codex.write_tool_config(legacy_state)
+
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
+        assert machine.CODEX_USER_NATIVE_CONFIG_PATHS_STATE_KEY not in legacy_state
+
+        # Fresh users under a current managed run leave ~/.codex/config.toml untouched.
+        fresh = {
+            "workspace": WS,
+            "codex_native_config_manifest": refreshed.manifest,
+        }
+        codex.write_tool_config(fresh)
+        assert tomllib.loads(user_config.read_text(encoding="utf-8")) == {
+            "approval_policy": "never"
+        }
 
     def test_windows_revert_respects_admin_elevation(self, monkeypatch, win_env):
         from ucode.os_compatibility import windows_machine_paths
@@ -2818,7 +3572,8 @@ class TestWindowsPublishedAgentConfig:
         program_files, program_data, _, policy, marker = win_env
         claude_file = program_files / "ClaudeCode" / "managed-settings.json"
         codex_req = program_data / "OpenAI" / "Codex" / "requirements.toml"
-        for path in (claude_file, codex_req, policy):
+        codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
+        for path in (claude_file, codex_req, codex_cfg, policy):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("{}\n", encoding="utf-8")
         marker.write_text(
@@ -2827,7 +3582,7 @@ class TestWindowsPublishedAgentConfig:
                     "workspace": WS,
                     "agents": {
                         "claude": {"paths": [str(claude_file)]},
-                        "codex": {"paths": [str(codex_req)]},
+                        "codex": {"paths": [str(codex_req), str(codex_cfg)]},
                     },
                 }
             ),
@@ -2838,7 +3593,7 @@ class TestWindowsPublishedAgentConfig:
         # Non-admin developer revert leaves every machine-wide file in place.
         monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: False)
         assert cli_mod._revert_published_agent_config() == "managed, left as is"
-        assert all(path.exists() for path in (claude_file, codex_req, policy, marker))
+        assert all(path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker))
 
         # Elevated Administrator revert removes all managed files and the marker.
         monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
@@ -2846,4 +3601,6 @@ class TestWindowsPublishedAgentConfig:
         monkeypatch.setattr(managed_files_mod.system_cross_os, "is_admin", lambda: True)
         result = cli_mod._revert_published_agent_config()
         assert result is not None and result.startswith("removed (")
-        assert not any(path.exists() for path in (claude_file, codex_req, policy, marker))
+        assert not any(
+            path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
+        )

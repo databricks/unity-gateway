@@ -33,7 +33,7 @@ from ucode.databricks import (
 )
 from ucode.managed_config import load_managed_state
 from ucode.managed_resolve import resolve_state
-from ucode.state import load_state
+from ucode.state import get_model_location, get_provider_service, load_state
 from ucode.telemetry import ug_version
 from ucode.ui import (
     console,
@@ -211,6 +211,44 @@ def _check_copilot_models() -> Check | None:
     return Check("Copilot models", "ok", f"{len(catalog)} models ({counts})")
 
 
+def _check_copilot_app() -> Check | None:
+    """The GitHub Copilot app's view of ug's plugin, when Copilot is configured and the app is
+    installed: its version, the plugin, its models and what the app refused."""
+    from ucode.agents.desktop import copilot_inference_url
+    from ucode.agents.desktop import setup as desktop_setup
+
+    state = load_state()
+    if "copilot" not in (state.get("available_tools") or []):
+        return None
+    managed = load_managed_state(state_workspace_key(state))
+    if managed:
+        state = resolve_state(managed, state, "copilot")
+    try:
+        app = desktop_setup.copilot_app_status(
+            state,
+            provider=get_provider_service(state, "copilot"),
+            location=get_model_location(state, "copilot"),
+        )
+    except (OSError, RuntimeError) as exc:
+        return Check("GitHub Copilot app", "warn", f"couldn't check ug's plugin: {exc}")
+    if app is None:
+        return None
+    detail = app.row
+    if runtime := desktop_setup.copilot_app_runtime_version():
+        detail += f", Copilot runtime {runtime}"
+    blocks = desktop_setup.copilot_app_managed_blocks()
+    if blocks:
+        detail += f"; managed settings set {', '.join(blocks)}, which can stop ug's plugin"
+    if app.warnings:
+        return Check("GitHub Copilot app", "warn", f"{detail} - {app.warnings[0]}")
+    if blocks:
+        return Check("GitHub Copilot app", "warn", detail)
+    healthy = "models registered" in detail or "models through " in detail
+    if copilot_inference_url.MACHINE_WIDE_NOTE in app.notes:
+        detail += f". {copilot_inference_url.MACHINE_WIDE_NOTE}"
+    return Check("GitHub Copilot app", "ok" if healthy else "info", detail)
+
+
 def _check_databricks_auth() -> Check | None:
     """Validate the configured workspace's Databricks credentials.
 
@@ -274,6 +312,25 @@ def _check_anthropic_env_collision() -> Check | None:
     )
 
 
+def _check_background_service() -> list[Check]:
+    """One line per listener in ug's background service."""
+    from ucode import background_service
+
+    return [
+        Check(
+            f"Background service: {name}",
+            "ok" if row.startswith("running") and "earlier ug" not in row else "warn",
+            row
+            + (
+                ""
+                if row.startswith("running")
+                else "; run `ug configure` for the agent that uses it"
+            ),
+        )
+        for name, row in background_service.describe()
+    ]
+
+
 def _check_ug() -> Check:
     """Report the installed build. Explicit updates are available via `ug upgrade`."""
     version = ug_version()
@@ -287,8 +344,14 @@ def _gather_checks() -> list[Check]:
     checks: list[Check] = [_check_uv(), _check_npm(), _check_databricks_cli(), _check_workspace()]
     # These return None when they don't apply (no workspace, no env collision),
     # so drop the Nones before display.
-    optional = [_check_databricks_auth(), _check_anthropic_env_collision(), _check_copilot_models()]
+    optional = [
+        _check_databricks_auth(),
+        _check_anthropic_env_collision(),
+        _check_copilot_models(),
+        _check_copilot_app(),
+    ]
     checks.extend(c for c in optional if c is not None)
+    checks.extend(_check_background_service())
     checks.extend(_check_agent_clis())
     checks.append(_check_ug())
     return checks

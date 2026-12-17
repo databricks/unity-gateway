@@ -17,10 +17,12 @@ invisible implementation detail baked into each client's config.
 MCP SDK compatibility (1.x and 2.x). The proxy uses the SDK's *2.x-native* call
 shape — ``streamable_http_client(url, http_client=<AsyncClient>)`` — which both
 mcp 1.28+ and mcp 2.x export (1.x's older ``streamablehttp_client`` is a thin
-deprecated shim over it). The only thing that differs across the major versions
-is the HTTP library: mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
+deprecated shim over it). mcp 1.x builds on ``httpx``, mcp 2.x on ``httpx2``. We
 resolve whichever the installed SDK uses (see ``_httpx``) and build the client
 and auth from that, so a single code path works against both — no version cap.
+For SDK 2.x, the bridge also supplies the negotiated HTTP protocol header that
+the SDK's ClientSession would normally attach. Modern per-request stdio metadata
+is mirrored into HTTP version/method/name and declared parameter headers before transport.
 
 Auth failures are terminal and are reported *fast*. When the Databricks CLI
 can't mint a token (expired refresh token, logged-out profile), the proxy prints
@@ -33,12 +35,15 @@ especially confusing -- the user needs to be told to re-run
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import secrets
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
+from importlib import import_module
 from threading import Lock
 from types import ModuleType, TracebackType
 from typing import Protocol, Self, TextIO
@@ -48,8 +53,89 @@ import anyio
 from anyio import to_thread
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.stdio import stdio_server
-from mcp.shared.message import SessionMessage
-from mcp.types import JSONRPCError, JSONRPCNotification, JSONRPCRequest, JSONRPCResponse
+from mcp.shared.message import ClientMessageMetadata, SessionMessage
+
+try:
+    _mcp_inbound = import_module("mcp.shared.inbound")
+except ImportError:  # mcp 1.x does not expose modern HTTP-binding helpers.
+    _mcp_inbound = None
+
+if _mcp_inbound is None:
+    MCP_METHOD_HEADER = "mcp-method"
+    MCP_NAME_HEADER = "mcp-name"
+    MCP_PARAM_HEADER_PREFIX = "Mcp-Param-"
+    MCP_PROTOCOL_VERSION_HEADER = "mcp-protocol-version"
+    NAME_BEARING_METHODS = {
+        "tools/call": "name",
+        "prompts/get": "name",
+        "resources/read": "uri",
+    }
+
+    def encode_header_value(value: str) -> str:
+        if (
+            re.fullmatch(r"[ -~]*", value)
+            and value == value.strip()
+            and not (value.startswith("=?base64?") and value.endswith("?="))
+        ):
+            return value
+        return f"=?base64?{base64.b64encode(value.encode('utf-8')).decode('ascii')}?="
+
+    def x_mcp_header_map(input_schema: object) -> dict[tuple[str, ...], str]:
+        # shortcut: SDK 1.x fallback follows nested properties only; upgrade when it exports this helper.
+        headers: dict[tuple[str, ...], str] = {}
+        stack: list[tuple[tuple[str, ...], object]] = [((), input_schema)]
+        while stack:
+            path, node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            token = node.get("x-mcp-header")
+            if path and isinstance(token, str):
+                headers[path] = token
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                stack.extend(
+                    ((*path, name), child)
+                    for name, child in properties.items()
+                    if isinstance(name, str)
+                )
+        return headers
+
+    def mcp_param_headers(header_map, arguments):
+        headers = {}
+        for path, token in header_map.items():
+            value = arguments
+            for key in path:
+                if not isinstance(value, dict) or key not in value:
+                    value = None
+                    break
+                value = value[key]
+            if value is None or not isinstance(value, str | int | float):
+                continue
+            try:
+                rendered = "true" if value is True else "false" if value is False else str(value)
+            except ValueError:
+                continue
+            headers[f"{MCP_PARAM_HEADER_PREFIX}{token}"] = encode_header_value(rendered)
+        return headers
+else:
+    MCP_METHOD_HEADER = _mcp_inbound.MCP_METHOD_HEADER
+    MCP_NAME_HEADER = _mcp_inbound.MCP_NAME_HEADER
+    MCP_PARAM_HEADER_PREFIX = _mcp_inbound.MCP_PARAM_HEADER_PREFIX
+    MCP_PROTOCOL_VERSION_HEADER = _mcp_inbound.MCP_PROTOCOL_VERSION_HEADER
+    NAME_BEARING_METHODS = _mcp_inbound.NAME_BEARING_METHODS
+    encode_header_value = _mcp_inbound.encode_header_value
+    mcp_param_headers = _mcp_inbound.mcp_param_headers
+    x_mcp_header_map = _mcp_inbound.x_mcp_header_map
+
+
+from mcp.types import (
+    InitializeResult,
+    JSONRPCError,
+    JSONRPCNotification,
+    JSONRPCRequest,
+    JSONRPCResponse,
+)
+from pydantic import ValidationError
 
 from ucode.databricks import (
     ensure_pat_bearer,
@@ -101,15 +187,169 @@ def _httpx() -> ModuleType:
     ``Auth`` from the *same* module the SDK uses, or the transport rejects it.
     Prefer ``httpx2`` (mcp 2.x) and fall back to ``httpx`` (mcp 1.x)."""
     # Imported dynamically: httpx2 ships only with mcp 2.x, so a static `import
-    # httpx2` is unresolvable under the mcp 1.x that's pinned for type-checking
-    # and CI. importlib keeps the type checker out of it while the runtime picks
-    # the right flavor.
+    # httpx2` is unresolvable wherever mcp 1.x is installed. importlib keeps the
+    # type checker out of it while the runtime picks the right flavor.
     from importlib import import_module
 
     try:
         return import_module("httpx2")
     except ImportError:
         return import_module("httpx")
+
+
+def _json_object(content: bytes) -> dict | None:
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _json_rpc_error(content: bytes) -> dict | None:
+    """The ``error`` member of a JSON-RPC error body, or ``None`` for any other body."""
+    payload = _json_object(content)
+    error = payload.get("error") if payload is not None else None
+    if (
+        not isinstance(error, dict)
+        or type(error.get("code")) is not int
+        or not isinstance(error.get("message"), str)
+    ):
+        return None
+    return error
+
+
+def _modern_request_headers(
+    message: dict | None,
+    tool_header_maps: dict[str, dict[tuple[str, ...], str]] | None = None,
+) -> dict[str, str]:
+    """Rebuild HTTP-only MCP headers from a modern JSON-RPC envelope."""
+    if message is None:
+        return {}
+    params = message.get("params")
+    if not isinstance(params, dict):
+        return {}
+    meta = params.get("_meta")
+    version = (
+        meta.get("io.modelcontextprotocol/protocolVersion") if isinstance(meta, dict) else None
+    )
+    method = message.get("method")
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version)
+        or not isinstance(method, str)
+        or not re.fullmatch(r"[!-~]+", method)
+    ):
+        return {}
+    headers = {MCP_PROTOCOL_VERSION_HEADER: version, MCP_METHOD_HEADER: method}
+    name_key = NAME_BEARING_METHODS.get(method)
+    name = params.get(name_key) if name_key is not None else None
+    if isinstance(name, str):
+        try:
+            headers[MCP_NAME_HEADER] = encode_header_value(name)
+        except UnicodeEncodeError:
+            return headers
+    if method == "tools/call" and isinstance(tool_header_maps, dict):
+        tool_name = params.get("name")
+        arguments = params.get("arguments")
+        if isinstance(tool_name, str) and isinstance(arguments, dict):
+            headers.update(mcp_param_headers(tool_header_maps.get(tool_name, {}), arguments))
+    return headers
+
+
+def _validated_tool_header_map(schema: object) -> dict[tuple[str, ...], str]:
+    """Return only safe, supported parameter-header annotations from a tool schema."""
+    if not isinstance(schema, dict):
+        return {}
+    try:
+        headers = x_mcp_header_map(schema)
+    except (RecursionError, TypeError, ValueError):
+        return {}
+    seen: set[str] = set()
+    for path, token in headers.items():
+        property_schema = schema
+        for name in path:
+            properties = property_schema.get("properties")
+            property_schema = properties.get(name) if isinstance(properties, dict) else None
+            if not isinstance(property_schema, dict):
+                return {}
+        property_type = property_schema.get("type")
+        if (
+            not isinstance(token, str)
+            or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", token)
+            or not isinstance(property_type, str)
+            or property_type not in {"string", "integer", "boolean"}
+            or token.lower() in seen
+        ):
+            return {}
+        seen.add(token.lower())
+    return headers
+
+
+def _gateway_http_client(httpx: ModuleType) -> type:
+    """Return an HTTP client that rebuilds MCP routing headers and preserves JSON-RPC errors.
+
+    The gateway pairs some JSON-RPC errors with an HTTP error status: the connection
+    sign-in challenge is a 401 carrying a -32006 error whose message names the sign-in
+    URL, rate limits are 429, and notification denials are 403. mcp 2.x reads such a
+    body, but mcp 1.x raises on the status inside its transport task group, which ends
+    the session before the agent sees the error. Answering with the error as an ordinary
+    JSON-RPC reply gives both SDK majors 2.x's behavior. ``send`` wraps the auth flow, so
+    its tools/call 401 connection-login retry still sees the original status. Modern
+    stdio envelopes also lack HTTP-only routing metadata, which ``send`` rebuilds."""
+
+    class _GatewayHttpClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.tool_header_maps: dict[str, dict[tuple[str, ...], str]] = {}
+
+        async def send(self, request, *args, **kwargs):
+            message = _json_object(await request.aread()) if request.method == "POST" else None
+            if headers := _modern_request_headers(message, self.tool_header_maps):
+                # Stdio carries the modern envelope, not ClientSession's HTTP-only metadata.
+                # Stamp at the HTTP boundary so both SDK majors retain their transport behavior.
+                for key in (
+                    MCP_PROTOCOL_VERSION_HEADER,
+                    MCP_METHOD_HEADER,
+                    MCP_NAME_HEADER,
+                ):
+                    request.headers.pop(key, None)
+                if message is not None and message.get("method") == "tools/call":
+                    for key in list(request.headers.keys()):
+                        if key.casefold().startswith(MCP_PARAM_HEADER_PREFIX.casefold()):
+                            request.headers.pop(key, None)
+                request.headers.update(headers)
+            response = await super().send(request, *args, **kwargs)
+            if (
+                response.status_code < 400
+                or request.method != "POST"
+                or not response.headers.get("content-type", "")
+                .lower()
+                .startswith("application/json")
+            ):
+                return response
+            try:
+                content = await response.aread()
+            except BaseException:
+                await response.aclose()
+                raise
+            error = _json_rpc_error(content)
+            if error is None or message is None:
+                return response
+            if message.get("id") is None:
+                # A notification has no reply to carry the error; mcp 2.x drops it the same way.
+                return httpx.Response(202, request=request)
+            # The gateway may send `id: null` when it rejects a request early; use the request's id.
+            headers = {"Content-Type": "application/json"}
+            if session_id := response.headers.get("mcp-session-id"):
+                headers["Mcp-Session-Id"] = session_id
+            return httpx.Response(
+                200,
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": message["id"], "error": error},
+                request=request,
+            )
+
+    return _GatewayHttpClient
 
 
 class ProxyAuthError(RuntimeError):
@@ -317,10 +557,13 @@ class _McpBridge:
         self,
         connection_login: _ConnectionLogin,
         set_client_user_agent: Callable[[str], None] | None = None,
+        tool_header_maps: dict[str, dict[tuple[str, ...], str]] | None = None,
     ) -> None:
         self.connection_login = connection_login
         self.set_client_user_agent = set_client_user_agent or (lambda _value: None)
+        self.tool_header_maps = tool_header_maps if tool_header_maps is not None else {}
         self.pending_requests: dict[int | str, SessionMessage] = {}
+        self.protocol_version: str | None = None
         self.retried_requests: set[int | str] = set()
         self.authentication_required = False
         self.authentication_completed = False
@@ -603,6 +846,27 @@ class _McpBridge:
                             f"client MCP transport failed: {detail}"
                         ) from message
                     payload = message.message
+                    if isinstance(payload, JSONRPCRequest) and payload.method == "initialize":
+                        self.protocol_version = None
+                        self.tool_header_maps.clear()
+                    elif self.protocol_version and hasattr(ClientMessageMetadata, "headers"):
+                        # MCP 2.x delegates negotiated HTTP headers to its session layer.
+                        metadata = message.metadata or ClientMessageMetadata()
+                        if isinstance(metadata, ClientMessageMetadata):
+                            message = replace(
+                                message,
+                                metadata=replace(
+                                    metadata,
+                                    headers={
+                                        **{
+                                            key: value
+                                            for key, value in (metadata.headers or {}).items()
+                                            if key.casefold() != "mcp-protocol-version"
+                                        },
+                                        "mcp-protocol-version": self.protocol_version,
+                                    },
+                                ),
+                            )
                     if isinstance(payload, JSONRPCRequest):
                         client_user_agent = _client_user_agent(payload)
                         if client_user_agent is not None:
@@ -640,9 +904,31 @@ class _McpBridge:
                         ) from message
 
                     payload = message.message
+                    if (
+                        isinstance(payload, JSONRPCNotification)
+                        and payload.method == "notifications/tools/list_changed"
+                    ):
+                        self.tool_header_maps.clear()
                     original = None
                     if isinstance(payload, (JSONRPCResponse, JSONRPCError)):
                         original = self.pending_requests.get(payload.id)
+                    if (
+                        isinstance(payload, JSONRPCResponse)
+                        and original is not None
+                        and isinstance(original.message, JSONRPCRequest)
+                        and original.message.method == "initialize"
+                    ):
+                        self.tool_header_maps.clear()
+                        try:
+                            initialized = InitializeResult.model_validate(payload.result)
+                        except ValidationError:
+                            pass
+                        else:
+                            version = initialized.model_dump(by_alias=True)["protocolVersion"]
+                            if isinstance(version, str) and re.fullmatch(
+                                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", version
+                            ):
+                                self.protocol_version = version
                     if self.connection_login.connection is not None:
                         message = self._with_tool_list_changes(message, original)
                     payload = message.message
@@ -677,6 +963,25 @@ class _McpBridge:
                         and isinstance(request, JSONRPCRequest)
                         and request.method == "tools/list"
                     ):
+                        if isinstance(payload, JSONRPCResponse):
+                            if not isinstance(request.params, dict) or not request.params.get(
+                                "cursor"
+                            ):
+                                self.tool_header_maps.clear()
+                            tools = payload.result.get("tools")
+                            if isinstance(tools, list):
+                                for tool in tools:
+                                    if not isinstance(tool, dict) or not isinstance(
+                                        tool.get("name"), str
+                                    ):
+                                        continue
+                                    name = tool["name"]
+                                    schema = tool.get("inputSchema")
+                                    header_map = _validated_tool_header_map(schema)
+                                    if header_map:
+                                        self.tool_header_maps[name] = header_map
+                                    else:
+                                        self.tool_header_maps.pop(name, None)
                         tg.start_soon(self._send_tool_list_response, message, dest, request)
                         continue
                     await dest.send(message)
@@ -773,7 +1078,7 @@ async def _run(
         trace.__dict__["_ucode_mcp_diagnostic"] = diagnostic
         request.extensions["trace"] = trace
 
-    async with httpx.AsyncClient(
+    async with _gateway_http_client(httpx)(
         auth=auth,
         headers={**extra_headers, **workspace_headers(url)},
         **({"event_hooks": {"request": [record_request]}} if diagnostic is not None else {}),
@@ -798,6 +1103,7 @@ async def _run(
                     else lambda value: http_client.headers.__setitem__(
                         MCP_CLIENT_USER_AGENT_HEADER, value
                     ),
+                    http_client.tool_header_maps,
                 )
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(bridge.pump_upstream, http_read, stdio_write, http_write)
@@ -823,6 +1129,11 @@ def _unwrap_proxy_error(exc: BaseException) -> ProxyAuthError | ProxyTransportEr
     inside the transport arrive nested rather than as themselves."""
     if isinstance(exc, (ProxyAuthError, ProxyTransportError)):
         return exc
+    if isinstance(exc, _httpx().HTTPStatusError):
+        # mcp 1.x raises this for an error status without a JSON-RPC body. Report only the
+        # status: the exception text carries the full request URL.
+        status = f"{exc.response.status_code} {exc.response.reason_phrase}".strip()
+        return ProxyTransportError(f"the MCP server returned HTTP {status}")
     for nested in getattr(exc, "exceptions", ()) or ():
         found = _unwrap_proxy_error(nested)
         if found is not None:

@@ -30,10 +30,12 @@ from pathlib import Path
 
 if __package__:
     from scripts.ci_http_retry import is_transient_transport as _is_transient_transport
+    from scripts.ci_index_probe import capture as capture_index_connection
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         from ci_http_retry import is_transient_transport as _is_transient_transport
+        from ci_index_probe import capture as capture_index_connection
     finally:
         sys.path.pop(0)
 
@@ -90,6 +92,11 @@ VSCODE_SHA256 = {
         "1.147.0",
         "win32-x64-archive",
     ): "42d65f18009959964d7cff8ca6f33149a195d52c08622821c8c681a08469c26e",
+    ("1.148.0", "linux-x64"): "7acdaf01a1d7a27c55828156ec3fdbe75b8e0809070fecd10de022c4982a0f16",
+    (
+        "1.148.0",
+        "win32-x64-archive",
+    ): "56ee0e1f9bd36c55c84bfc435971c9a95802a80197f7cc13c009bf686187abc7",
 }
 ALL_AGENTS = (*AGENT_PACKAGES, *NATIVE_AGENT_BINARIES)
 WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD"
@@ -227,6 +234,29 @@ def integration_test_targets(
     if not desktop_app:
         return [str(suite), *(f"--ignore={suite / name}" for name in sorted(DESKTOP_APP_MODULES))]
     return [str(suite)]
+
+
+def selected_test_ids(tests_file: Path, suite: Path) -> list[str]:
+    """Absolute pytest targets for the repo-relative node ids in `tests_file`.
+
+    The Scheduled Flaky Test Runs workflow routes each quarantined id to the lane whose
+    marker set selects it, then runs exactly that id there. Ids outside the suite or a
+    missing/corrupt file raise, so a stale row fails the lane loudly instead of passing
+    having run nothing."""
+    try:
+        lines = tests_file.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read the selected tests file {tests_file}: {exc}") from None
+    targets = []
+    for line in filter(None, (line.strip() for line in lines)):
+        path, separator, node = line.partition("::")
+        absolute = (ROOT / path).resolve()
+        if suite.resolve() not in absolute.parents or not separator:
+            raise RuntimeError(f"Selected test is outside {suite}: {line}")
+        targets.append(f"{absolute}::{node}" if node else str(absolute))
+    if not targets:
+        raise RuntimeError(f"No tests selected in {tests_file}.")
+    return targets
 
 
 def process_group_options() -> dict:
@@ -380,6 +410,130 @@ def managed_process(command, *, interrupt=False, **kwargs):
                     stderr=subprocess.DEVNULL,
                 )
             proc.wait(timeout=5)
+
+
+def collect_version_snapshot(command: list[str], *, timeout: float = 5) -> dict:
+    try:
+        result = subprocess.run(  # noqa: TID251 - runner cannot import UG
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=True,
+        )
+        snapshot = json.loads(result.stdout)
+        return {"status": "captured", **snapshot}
+    except subprocess.TimeoutExpired:
+        return {"status": "timeout"}
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
+def version_timeout_snapshot(pid: int) -> dict:
+    """Record bounded process metadata without command lines or process output."""
+    if os.name != "nt":
+        return {"status": "unsupported-platform"}
+    script = """
+$ErrorActionPreference = 'Stop'
+$all = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,KernelModeTime,UserModeTime)
+$ids = @($ROOT_PID); $found = @()
+for ($i = 0; $i -lt 16 -and $ids.Count -gt 0 -and $found.Count -lt 64; $i++) {
+  $level = @($all | Where-Object { $_.ProcessId -in $ids } | Select-Object -First (64 - $found.Count))
+  $found += $level
+  $ids = @($all | Where-Object { $_.ParentProcessId -in $ids } | ForEach-Object { $_.ProcessId })
+}
+$items = @($found | ForEach-Object {
+  $kind = switch -Regex ($_.Name) { '^cmd\\.exe$' { 'cmd'; break }; '^node\\.exe$' { 'node'; break }; '^codex.*\\.exe$' { 'codex'; break }; default { 'other' } }
+  @{ pid = $_.ProcessId; parent = $_.ParentProcessId; kind = $kind; kernel_time = $_.KernelModeTime; user_time = $_.UserModeTime }
+})
+ConvertTo-Json -Compress -Depth 4 -InputObject @{ processes = $items; truncated = ($ids.Count -gt 0) }
+"""
+    try:
+        powershell = (
+            Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        )
+        return collect_version_snapshot(
+            [
+                str(powershell),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script.replace("$ROOT_PID", str(pid)),
+            ]
+        )
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+
+
+def run_logged_command(command, *, cwd, env, timeout, build_log, redact, probe=None) -> str:
+    timed_out = False
+    evidence = None
+    phase = "start"
+    try:
+        with managed_process(
+            [str(x) for x in command],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        ) as proc:
+            phase = "communicate"
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if probe is not None:
+                    evidence = {
+                        "phase": "command-timeout",
+                        "command_timed_out": True,
+                        "timestamp": dt.datetime.now(dt.UTC).isoformat(),
+                        "timeout_seconds": timeout,
+                        "pid": proc.pid,
+                        "returncode_before_cleanup": proc.poll(),
+                        "process_tree": version_timeout_snapshot(proc.pid),
+                    }
+                    probe.update(evidence)
+            phase = "cleanup"
+    except Exception as exc:
+        if probe is not None and phase == "cleanup":
+            if evidence is None:
+                probe.update(
+                    {
+                        "timestamp": dt.datetime.now(dt.UTC).isoformat(),
+                        "pid": proc.pid,
+                        "process_tree": version_timeout_snapshot(proc.pid),
+                    }
+                )
+            probe.update(
+                {
+                    "returncode_after_cleanup": proc.poll(),
+                    "cleanup_error_type": type(exc).__name__,
+                    "phase": "cleanup-error",
+                }
+            )
+        raise
+    if evidence is not None and probe is not None:
+        probe["returncode_after_cleanup"] = proc.returncode
+    if timed_out:
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            if probe is not None:
+                probe["phase"] = "pipe-drain-timeout"
+            raise
+    with build_log.open("a") as log:
+        log.write(redact(stdout + stderr))
+    if timed_out:
+        raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
+    if proc.returncode:
+        raise RuntimeError(f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]))
+    return stdout.strip()
 
 
 def sha512_digest(value: str) -> str:
@@ -708,6 +862,11 @@ def arguments(
         help="Existing relayed (subscription-relay) Anthropic MPS for the hybrid-routing CUJ.",
     )
     parser.add_argument(
+        "--copilot-seat-provider",
+        default="main.ucode.ci_e2e_copilot_seat_relay_mps",
+        help="Existing Model Provider Service that relays GitHub Copilot seats, for the seat CUJs.",
+    )
+    parser.add_argument(
         "--claude-foundry-provider",
         default="main.ucode.ci_foundry_claude_mps",
         help="Existing Microsoft Foundry MPS serving Claude over Anthropic Messages.",
@@ -901,6 +1060,13 @@ def arguments(
         help="Lane key into tests/live_test_times.json that balances --test-shard, e.g. full-claude.",
     )
     parser.add_argument(
+        "--tests-file",
+        type=Path,
+        help="Run exactly the repo-relative node ids listed in this file (one per line) "
+        "instead of the lane's marker selection. The Scheduled Flaky Test Runs workflow "
+        "uses this to run only quarantined cases in the lane that owns them.",
+    )
+    parser.add_argument(
         "pytest_args", nargs=argparse.REMAINDER, help="After --, pass pytest filters."
     )
     args = parser.parse_args(argv)
@@ -919,10 +1085,18 @@ def arguments(
     marker = select_marker(marker)
     args.pytest_args = []
     for flag, value in (("-k", selected.k), ("-m", marker), ("--maxfail", selected.maxfail)):
-        if value is not None:
+        if value is not None and not args.tests_file:
             args.pytest_args.extend([flag, str(value)])
-    if selected.x:
+    if selected.x and not args.tests_file:
         args.pytest_args.append("-x")
+    if args.tests_file and (selected.m or selected.k or selected.x or selected.maxfail):
+        parser.error("Pass --tests-file alone, without -k/-m/-x/--maxfail filters.")
+    if args.tests_file and args.test_shard:
+        parser.error("Pass --tests-file alone, without --test-shard.")
+    if args.tests_file:
+        # A quarantined case that passes only on rerun has not recovered; override the
+        # suite ini's `--reruns 1` so the recovery run reports its first outcome.
+        args.pytest_args.extend(["--reruns", "0"])
     if args.vscode_version and not args.copilot_version:
         # Without a pinned Copilot CLI, `ug configure --agents copilot` installs the latest one.
         parser.error("--vscode-version requires --copilot-version.")
@@ -1068,6 +1242,7 @@ def main() -> int:
     second_bearer = os.environ.get("DATABRICKS_SECOND_BEARER", "").strip()
     oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()
     codex_access_token = os.environ.get("CODEX_ACCESS_TOKEN", "").strip()
+    copilot_seat_github_token = os.environ.get("COPILOT_SEAT_GITHUB_TOKEN", "").strip()
     client_secrets = (os.environ.get("DATABRICKS_CLIENT_SECRET", ""),)
 
     def redact(value: str) -> str:
@@ -1078,35 +1253,29 @@ def main() -> int:
                 second_bearer,
                 oauth_token,
                 codex_access_token,
+                copilot_seat_github_token,
                 *client_secrets,
             ),
         )
 
-    def run(command, *, cwd=output, env=base_env, timeout=600) -> str:
-        timed_out = False
-        with managed_process(
-            [str(x) for x in command],
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-        ) as proc:
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-        if timed_out:
-            stdout, stderr = proc.communicate(timeout=5)
-        with build_log.open("a") as log:
-            log.write(redact(stdout + stderr))
-        if timed_out:
-            raise RuntimeError(f"{command[0]} exceeded {timeout}s; see {build_log}")
-        if proc.returncode:
-            raise RuntimeError(f"{command[0]} failed; see {build_log}\n" + redact(stderr[-2000:]))
-        return stdout.strip()
+    def run(command, *, cwd=output, env=base_env, timeout=600, probe=None) -> str:
+        if probe is not None:
+            for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA"):
+                value = os.environ.get(key, "")
+                probe[key.lower()] = value if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value) else None
+        try:
+            return run_logged_command(
+                command,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+                build_log=build_log,
+                redact=redact,
+                probe=probe,
+            )
+        finally:
+            if probe and "phase" in probe:
+                report["version_probe_timeout"] = probe
 
     report = {
         "shard": args.test_shard or "",
@@ -1195,10 +1364,16 @@ def main() -> int:
                     "No checkout in this image. Pass --ug-version or mount --ug-wheel."
                 )
             wheels = output / "wheels"
-            run(
-                [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
-                cwd=ROOT,
-            )
+            try:
+                run(
+                    [uv, "build", "--wheel", "--out-dir", wheels, ROOT],
+                    cwd=ROOT,
+                )
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                capture_index_connection(
+                    args.default_index, output, env=base_env, shard=args.test_shard or "unsharded"
+                )
+                raise
             (wheel,) = wheels.glob("*.whl")
             report["git_commit"] = run(["git", "rev-parse", "HEAD"], cwd=ROOT)
             report["tracked_diff"] = run(
@@ -1369,6 +1544,9 @@ def main() -> int:
         quarantine_file = quarantine_list_path()
         if quarantine_file:
             runtime_env["UG_QUARANTINE_FILE"] = quarantine_file
+            if os.environ.get("UG_QUARANTINE_ONLY"):
+                # The flaky-run lanes invert the plugin: quarantined cases run for real.
+                runtime_env["UG_QUARANTINE_ONLY"] = os.environ["UG_QUARANTINE_ONLY"]
         runtime_paths = [runtime_bin, agent_bin, native_bin, tool_bin]
         if "vscode" in agents:
             # ug finds VS Code through its `code` command on PATH, as for a user.
@@ -1399,7 +1577,13 @@ def main() -> int:
         for agent in agents:
             agent_command = agent_commands[agent]
             version = agent_version_output(
-                agent, run([agent_command, "--version"], env=runtime_env, timeout=30)
+                agent,
+                run(
+                    [agent_command, "--version"],
+                    env=runtime_env,
+                    timeout=30,
+                    probe={"agent": agent, "stage": "before-tests"},
+                ),
             )
             expected = getattr(args, f"{agent}_version")
             if not re.search(rf"(?<![\w.]){re.escape(expected)}(?![\w.])", version):
@@ -1491,6 +1675,8 @@ def main() -> int:
                 "UG_INTEGRATION_CODEX_PROVIDER": args.codex_provider,
                 "UG_INTEGRATION_CODEX_RELAYED_PROVIDER": args.codex_relayed_provider,
                 "UG_INTEGRATION_CODEX_ACCESS_TOKEN": codex_access_token,
+                "UG_INTEGRATION_COPILOT_SEAT_PROVIDER": args.copilot_seat_provider,
+                "UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN": copilot_seat_github_token,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER": args.codex_custom_provider,
                 "UG_INTEGRATION_CODEX_PROVIDER_MODEL": args.codex_provider_model,
                 "UG_INTEGRATION_CODEX_CUSTOM_PROVIDER_MODEL": args.codex_custom_provider_model,
@@ -1542,6 +1728,8 @@ def main() -> int:
             installation_only=args.installation_only,
             headless_only=args.headless_only,
         )
+        if args.tests_file:
+            test_targets = selected_test_ids(args.tests_file, suite)
         with managed_process(
             [
                 test_python,
@@ -1576,7 +1764,7 @@ def main() -> int:
             quarantined = require_only_quarantine_skips(junit, totals["skipped"])
             report["results"]["quarantined"] = quarantined
             require_tests_executed(totals, quarantined, exitcode)
-            if args.headless_only and totals["tests"] != len(agents):
+            if args.headless_only and not args.tests_file and totals["tests"] != len(agents):
                 raise RuntimeError(
                     f"Expected {len(agents)} headless integration tests, "
                     f"but {totals['tests']} executed; see junit.xml."
@@ -1591,6 +1779,7 @@ def main() -> int:
                     [agent_commands[agent], "--version"],
                     env=runtime_env,
                     timeout=30,
+                    probe={"agent": agent, "stage": "after-tests"},
                 ),
             )
             if after != report["agents"][agent]:

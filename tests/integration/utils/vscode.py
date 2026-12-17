@@ -8,13 +8,16 @@ action a user would take on it, and fails on a screen it doesn't know.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
+import re
 import select
 import shutil
 import subprocess
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 from .harness import WindowsJob, process_group_options, stop_process
 
@@ -25,6 +28,9 @@ CLICK_TIMEOUT_MS = 2000
 POLL_S = 0.25
 # How long a screen gets to react to an action before the same screen is read as new.
 SETTLE_S = 3
+# Tools of the Copilot session that only read; the chat asks before reading outside the workspace.
+READ_ONLY_TOOLS = frozenset({"Read", "View", "List", "Glob", "Grep", "Search"})
+MAX_TOOL_APPROVALS = 4
 
 # ug's extension asks for this on a profile where Copilot Chat never finished its setup. The toast
 # stays up after Copilot Chat is turned on another way, over the chat's model picker.
@@ -531,6 +537,35 @@ class VSCode:
             return lambda: True
         return lambda: not handle.is_visible() or self.screen()["dropdown"]
 
+    def pick_effort(self, label: str, effort: str) -> None:
+        """Set the chat model ``label``'s effort level to ``effort``, as the picker names it
+        (``High``), in the picker's details card, and close the picker."""
+        page = self.page
+        self._click(
+            "model picker: open",
+            page.locator(".interactive-input-part .model-picker-split").first,
+        )
+        details = page.locator(
+            f'.chat-model-picker-widget:visible a.action-label[aria-label^="{label} Details"]'
+        ).first
+        self._click(f"model picker: {label} details", details)
+        level = page.locator(f'[role="radiogroup"] a[role="radio"][aria-label^="{effort},"]').first
+        self._click(f"effort: {effort}", level)
+        self._wait(
+            lambda: level.get_attribute("aria-checked") == "true",
+            STEP_TIMEOUT_S,
+            f"the {effort} effort level",
+        )
+        self.shot(f"effort-{effort}")
+        for _ in range(3):
+            if self.screen()["picker"] is None:
+                return
+            self._act("model picker: Escape", lambda: page.keyboard.press("Escape"))
+            time.sleep(SETTLE_S / 3)
+        if self.screen()["picker"] is None:
+            return
+        raise AssertionError(f"The model picker didn't close; last screen {self.screen()}")
+
     def _search_picker(self, label: str) -> None:
         # Keys go to the search box itself, not to whatever has focus: a picker that closes
         # itself mid-search hands focus to the chat input, and the rest would land in the prompt.
@@ -672,9 +707,12 @@ class VSCode:
     def wait_for_answer(self, prompt: str) -> str:
         """Wait until the turn for ``prompt`` finishes and return its response text.
 
-        Any tool confirmation or dialog fails the turn."""
+        A read-only tool's confirmation for a file in the session's project is answered Allow
+        Once, as a developer would, up to MAX_TOOL_APPROVALS times a turn; any other tool
+        confirmation or dialog fails the turn."""
         deadline = time.monotonic() + TURN_TIMEOUT_S
         idle_since = None
+        approvals = 0
         prompt = " ".join(prompt.split())
         while time.monotonic() < deadline:
             screen = self.screen()
@@ -683,6 +721,14 @@ class VSCode:
             confirmation = screen["confirmation"]
             if confirmation is not None:
                 self.shot("confirmation")
+                if approvals < MAX_TOOL_APPROVALS and read_only_tool_confirmation(
+                    confirmation, self.session.cwd
+                ):
+                    self._approve_tool()
+                    approvals += 1
+                    idle_since = None
+                    time.sleep(POLL_S)
+                    continue
                 raise UnknownScreen(f"Unexpected tool confirmation: {confirmation[:500]}")
             response = screen["response"]
             request = screen["request"] or ""
@@ -696,6 +742,63 @@ class VSCode:
                 idle_since = None
             time.sleep(POLL_S)
         raise AssertionError(f"Timed out waiting for the chat turn; last screen {self.screen()}")
+
+    def _approve_tool(self) -> None:
+        widget = self.page.locator(
+            ".chat-confirmation-widget-container:visible, .chat-confirmation-widget:visible"
+        ).last
+        self._click(
+            "tool confirmation: Allow Once",
+            widget.get_by_role("button", name="Allow Once", exact=True).first,
+        )
+
+
+def read_only_tool_confirmation(text: str, project: PurePath) -> bool:
+    """Whether a tool confirmation asks to allow a tool that only reads, on paths under
+    ``project`` alone.
+
+    The widget reads like ``Read input.txt Input { "path": "/tmp/p/input.txt" } Allow Once Skip``,
+    sometimes under a question such as ``Allow reading file outside of workspace?``. A file
+    anywhere else, such as a credential under the home folder, fails the turn."""
+    head, _, rest = text.partition(" Input ")
+    head = re.sub(r"^Allow [^?]*\?\s*", "", head).strip()
+    if "Allow Once" not in text or head.split(" ", 1)[0] not in READ_ONLY_TOOLS:
+        return False
+    try:
+        tool_input = json.loads(rest.rsplit(" Allow Once", 1)[0])
+    except ValueError:
+        return False
+    values = _strings(tool_input)
+    if any(".." in re.split(r"[\\/]", value) for value in values):
+        return False
+    paths = [value for value in values if _is_absolute(value)]
+    return bool(paths) and all(_is_under(value, project) for value in paths)
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _strings(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _strings(child)]
+    return []
+
+
+def _is_absolute(value: str) -> bool:
+    return value.startswith(("/", "~")) or PureWindowsPath(value).is_absolute()
+
+
+def _is_under(value: str, project: PurePath) -> bool:
+    if value.startswith("~"):
+        return False
+    if PureWindowsPath(value).drive:
+        path = PureWindowsPath(ntpath.normpath(value).lower())
+        root = PureWindowsPath(ntpath.normpath(str(project)).lower())
+    else:
+        path = PurePosixPath(posixpath.normpath(value))
+        root = PurePosixPath(posixpath.normpath(project.as_posix()))
+    return path == root or root in path.parents
 
 
 def copilot_chat_version(session) -> str:

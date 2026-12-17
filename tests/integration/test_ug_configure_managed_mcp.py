@@ -13,7 +13,10 @@ so it falls back to the user-scope registration, which the real /mcp view still 
 workspace to publish the `claude-code` OAuth client, which E2E_ADMIN_WORKSPACE does not.
 """
 
+import os
+import shutil
 import tomllib
+from pathlib import Path
 
 import pytest
 from utils.managed import use_managed_config_fixture
@@ -21,6 +24,7 @@ from utils.terminal import AgentTerminal, ConfigureTerminal
 
 # The fixtures list `system.ai.github`, a real MCP service on the managed workspace.
 CODEX_MANAGED_CONFIG_PATH = "/etc/codex/managed_config.toml"
+CODEX_SYSTEM_CONFIG_PATH = "/etc/codex/config.toml"
 
 
 @pytest.mark.managed_fixture
@@ -76,6 +80,76 @@ def test_managed_fixture_codex_mcp_written_to_managed_file(live_session, workspa
     personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}
     personal_servers = personal.get("mcp_servers") or {}
     assert not any("github" in name.lower() for name in personal_servers), personal_servers
+
+
+@pytest.mark.managed_fixture
+@pytest.mark.codex
+def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspace, shared_ug):
+    """Scenario: `ug configure --global` with a published Codex MCP config writes `/etc/codex/config.toml`.
+
+    Expected: the workspace MCP server is written to `/etc/codex/config.toml` (not user config),
+    and bare `codex mcp list` lists it as enabled without any per-user `ug configure`.
+    """
+    session = live_session
+    sudo = shutil.which("sudo")
+    assert sudo, "The --global managed MCP journey needs sudo."
+    system_cfg_path = Path(CODEX_SYSTEM_CONFIG_PATH)
+    marker_path = Path("/etc/unitygateway/agents-state.json")
+    assert not system_cfg_path.exists(), f"{system_cfg_path} must not exist before the journey"
+    assert not marker_path.exists(), f"{marker_path} must not exist before the journey"
+
+    use_managed_config_fixture(session, "codex_mcp")
+    session.binary = shared_ug
+    session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), session.env["PATH"]])
+    revert = None
+    try:
+        session.run(
+            "configure",
+            "--global",
+            "--agents",
+            "codex",
+            "--workspace",
+            workspace,
+            "--skip-upgrade",
+            timeout=300,
+        )
+
+        system_cfg = tomllib.loads(system_cfg_path.read_text(encoding="utf-8"))
+        servers = system_cfg.get("mcp_servers") or {}
+        url = f"{workspace.rstrip('/')}/ai-gateway/mcp-services/system.ai.github"
+        assert servers.get("system-ai-github") == {
+            "url": url,
+            "oauth_resource": url,
+            "oauth": {"client_id": "https://chatgpt.com/oauth/codex/client.json"},
+        }, servers
+
+        personal_path = session.home / ".codex" / "config.toml"
+        personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}
+        personal_servers = personal.get("mcp_servers") or {}
+        assert not any("github" in name.lower() for name in personal_servers), personal_servers
+
+        # `live_session` sets CODEX_HOME=$HOME/.codex, and `--global` writes no user files.
+        (session.home / ".codex").mkdir(exist_ok=True)
+        listed = session.run("mcp", "list", binary=session.which("codex"), timeout=60).stdout
+        github_lines = [line for line in listed.splitlines() if "system-ai-github" in line]
+        assert github_lines and any("enabled" in line.lower() for line in github_lines), listed
+    finally:
+        revert = session.run(
+            "-n", str(shared_ug), "revert", binary=Path(sudo), timeout=120, ok=False
+        )
+        if revert.returncode != 0:
+            for leftover in (
+                str(marker_path),
+                "/etc/unitygateway/managed-settings.json",
+                "/etc/codex/requirements.toml",
+                CODEX_SYSTEM_CONFIG_PATH,
+                CODEX_MANAGED_CONFIG_PATH,
+                "/etc/codex/ug-model-catalog.json",
+            ):
+                session.run("-n", "rm", "-f", leftover, binary=Path(sudo), timeout=30, ok=False)
+    assert revert.returncode == 0, f"sudo ug revert failed:\n{revert.stdout}\n{revert.stderr}"
+    assert not system_cfg_path.exists()
+    assert not marker_path.exists()
 
 
 @pytest.mark.managed_fixture

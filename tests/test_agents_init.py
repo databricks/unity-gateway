@@ -13,7 +13,12 @@ import pytest
 
 import ucode.agents as agents_mod
 import ucode.databricks as db_mod
-from tests.conftest import metric_observations
+from tests.conftest import (
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
+    metric_observations,
+)
 from ucode import managed_files, metrics
 from ucode.agents import (
     DEFAULT_TOOL,
@@ -621,6 +626,41 @@ class TestResolveProviderModels:
         )
         models, error, relayed = agents_mod.resolve_provider_models(tool, self._STATE, "c.s.svc")
         assert (models, error, relayed) == (None, None, False)
+
+    @pytest.mark.parametrize(
+        "resolve",
+        ["resolve_provider_models", "resolve_gemini_provider_model"],
+        ids=["provider-models", "gemini-model"],
+    )
+    def test_custom_oauth_state_fetches_with_the_launch_profile(
+        self, tmp_path, monkeypatch, resolve
+    ):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the provider lookup must fetch with it, never the default one.
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        tokens = []
+
+        def service(tool, name, ws, token):
+            tokens.append(token)
+            return {"name": name, "targets": ["gemini-3.5-flash"]}, None
+
+        monkeypatch.setattr(agents_mod, "resolve_provider_service", service)
+        # Hermetic: never read the developer's real ~/.gemini/ucode.env.
+        monkeypatch.setattr(agents_mod.gemini, "persisted_provider_model", lambda: None)
+        state = custom_oauth_launch_state("https://ws.example.databricks.com")
+
+        if resolve == "resolve_provider_models":
+            result = agents_mod.resolve_provider_models("gemini", state, "c.s.svc")
+            assert result == (None, None, False)
+        else:
+            model, error = agents_mod.resolve_gemini_provider_model(state, "c.s.g", None)
+            assert (model, error) == ("gemini-3.5-flash", None)
+
+        assert tokens == ["custom-token"]
+        assert log.read_text().splitlines() == [
+            "auth token --host https://ws.example.databricks.com "
+            f"--profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
 
 
 class TestConfigureOneGeminiProvider:

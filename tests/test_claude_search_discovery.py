@@ -150,12 +150,13 @@ def test_claude_only_setup_without_search_models_preserves_existing_search(
     assert state_module.load_state()["claude_models"] == {"opus": CLAUDE_MODEL}
 
 
-def test_claude_only_setup_preserves_explicit_search_model(search_setup):
+def test_claude_only_setup_refreshes_saved_search_model(search_setup):
     state_module.save_state({"workspace": WORKSPACE, "web_search_model": "custom-search-model"})
 
     state = cli.configure_shared_state(WORKSPACE, profile="test-profile", tools=["claude"])
     claude.write_tool_config(state, CLAUDE_MODEL)
 
     servers = json.loads(search_setup.config_path.read_text())["mcpServers"]
-    assert servers["web_search"]["env"]["UCODE_WEB_SEARCH_MODEL"] == "custom-search-model"
+    assert servers["web_search"]["env"]["UCODE_WEB_SEARCH_MODEL"] == SEARCH_MODEL
+    assert state_module.load_state()["web_search_model"] == SEARCH_MODEL
     assert servers["web-search"] == search_setup.isaac_entry

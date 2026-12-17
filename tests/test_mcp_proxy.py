@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import subprocess
 import tomllib
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from typing import Annotated
 
 import anyio
 import httpx
 import pytest
+from pydantic import Field
 
 from ucode import databricks as db_mod
 from ucode import mcp_proxy
@@ -2110,3 +2113,570 @@ class TestPreflightToken:
         mcp_proxy._preflight_token(WS, "myprofile")
 
         assert calls == [(WS, "myprofile")]
+
+
+def test_http_error_status_without_a_json_rpc_body_reports_only_the_status():
+    # mcp 1.x raises HTTPStatusError for such a response inside the transport task group.
+    httpx_module = mcp_proxy._httpx()
+    request = httpx_module.Request("POST", f"{URL}?o=123&token=query-secret")
+    try:
+        httpx_module.Response(502, request=request).raise_for_status()
+    except httpx_module.HTTPStatusError as raised:
+        status_error = raised
+    assert "query-secret" in str(status_error)
+
+    error = mcp_proxy._unwrap_proxy_error(ExceptionGroup("transport", [status_error]))
+
+    assert isinstance(error, mcp_proxy.ProxyTransportError)
+    assert "HTTP 502" in str(error)
+    assert "query-secret" not in str(error)
+    assert URL not in str(error)
+
+
+SIGN_IN_ERROR = {
+    "code": -32006,
+    "message": "You're not signed in. Sign in at https://example.databricks.com/mcp-service-login.",
+}
+
+
+@pytest.mark.parametrize(
+    ("version", "method"),
+    [
+        (None, "tools/call"),
+        (123, "tools/call"),
+        ("２０２６-０７-２８", "tools/call"),
+        ("2026-07-28\r\nInjected: yes", "tools/call"),
+        ("2026-07-28", None),
+        ("2026-07-28", 123),
+        ("2026-07-28", "tools/call\r\nInjected: yes"),
+        ("2026-07-28", "検索"),
+    ],
+)
+def test_invalid_modern_wire_metadata_is_not_used_as_http_headers(version, method):
+    http = mcp_proxy._httpx()
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": version}},
+    }
+    received = []
+
+    def upstream(request):
+        received.append((json.loads(request.content), dict(request.headers)))
+        return http.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": SIGN_IN_ERROR})
+
+    async def scenario():
+        async with mcp_proxy._gateway_http_client(http)(
+            transport=http.MockTransport(upstream), headers={"X-Foreign": "preserved"}
+        ) as client:
+            response = await client.post(URL, json=message)
+            assert response.json()["error"] == SIGN_IN_ERROR
+
+    anyio.run(scenario)
+    assert received[0][0] == message
+    headers = received[0][1]
+    assert headers["x-foreign"] == "preserved"
+    assert not {"mcp-protocol-version", "mcp-method", "mcp-name", "injected"} & headers.keys()
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "expected_name"),
+    [
+        ("server/discover", {}, None),
+        ("tools/call", {"name": "search"}, "search"),
+        ("tools/call", {"name": None}, None),
+        ("tools/call", {"name": 123}, None),
+        ("tools/call", {"name": "\ud800"}, None),
+    ],
+)
+def test_modern_http_headers_replace_all_casings_without_mutating_metadata(
+    method, params, expected_name
+):
+    http = mcp_proxy._httpx()
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2027-01-01",
+                "foreign": {"unchanged": True},
+            },
+            **params,
+        },
+    }
+    original = json.dumps(message)
+    headers = [
+        ("MCP-Protocol-Version", "stale"),
+        ("mcp-protocol-version", "also-stale"),
+        ("MCP-Method", "stale"),
+        ("mcp-method", "also-stale"),
+        ("MCP-Name", "stale"),
+        ("mcp-name", "also-stale"),
+        ("X-Foreign", "preserved"),
+    ]
+
+    def upstream(request):
+        assert json.loads(request.content) == message
+        assert request.headers.get_list("mcp-protocol-version") == ["2027-01-01"]
+        assert request.headers.get_list("mcp-method") == [method]
+        assert request.headers.get("mcp-name") == expected_name
+        assert request.headers["x-foreign"] == "preserved"
+        return http.Response(200, json={"result": "ok"})
+
+    async def scenario():
+        async with mcp_proxy._gateway_http_client(http)(
+            transport=http.MockTransport(upstream)
+        ) as client:
+            await client.post(URL, content=original.encode("ascii"), headers=headers)
+
+    anyio.run(scenario)
+    assert json.dumps(message) == original
+    assert headers[0] == ("MCP-Protocol-Version", "stale")
+
+
+def test_bridge_preserves_negotiated_protocol_on_http_requests():
+    from mcp.shared.message import ClientMessageMetadata
+    from mcp.types import JSONRPCMessage
+
+    def session_message(payload, metadata=None):
+        # SDK 1.x wraps JSON-RPC messages; SDK 2.x uses their concrete types.
+        if hasattr(JSONRPCMessage, "model_validate"):
+            payload = JSONRPCMessage(payload)
+        return mcp_proxy.SessionMessage(payload, metadata=metadata)
+
+    async def scenario():
+        http = mcp_proxy._httpx()
+        requests = []
+        get_headers = []
+        version = "2025-03-26"
+
+        def upstream(request):
+            if request.method != "POST":
+                get_headers.append(dict(request.headers))
+                return http.Response(405)
+            body = json.loads(request.content)
+            requests.append((body, dict(request.headers)))
+            if body["method"] == "initialize":
+                result = {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "test", "version": "1"},
+                }
+            elif "id" not in body:
+                return http.Response(202)
+            else:
+                result = {"tools": []}
+            return http.Response(
+                200,
+                headers={"content-type": "application/json", "mcp-session-id": "test-session"},
+                json={"jsonrpc": "2.0", "id": body["id"], "result": result},
+            )
+
+        send, incoming = anyio.create_memory_object_stream(1)
+        outgoing, receive = anyio.create_memory_object_stream(1)
+        bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))
+        async with http.AsyncClient(transport=http.MockTransport(upstream)) as client:
+            async with mcp_proxy.streamable_http_client(URL, http_client=client) as streams:
+                async with anyio.create_task_group() as group:
+                    group.start_soon(bridge.pump_client, incoming, streams[1], outgoing)
+                    group.start_soon(bridge.pump_upstream, streams[0], outgoing, streams[1])
+                    with anyio.fail_after(3):
+                        await send.send(
+                            session_message(
+                                mcp_proxy.JSONRPCRequest(
+                                    jsonrpc="2.0",
+                                    id=1,
+                                    method="initialize",
+                                    params={
+                                        "protocolVersion": "2025-06-18",
+                                        "capabilities": {},
+                                        "clientInfo": {"name": "test", "version": "1"},
+                                    },
+                                )
+                            )
+                        )
+                        await receive.receive()
+                        await send.send(
+                            session_message(
+                                mcp_proxy.JSONRPCNotification(
+                                    jsonrpc="2.0",
+                                    method="notifications/initialized",
+                                )
+                            )
+                        )
+                        metadata = ClientMessageMetadata(resumption_token=None)
+                        if hasattr(metadata, "headers"):
+                            metadata.headers = {
+                                "X-Test": "preserved",
+                                "MCP-Protocol-Version": "stale",
+                                "mcp-protocol-version": "also-stale",
+                            }
+                        original_headers = (
+                            dict(metadata.headers) if hasattr(metadata, "headers") else None
+                        )
+                        await send.send(
+                            session_message(
+                                mcp_proxy.JSONRPCRequest(
+                                    jsonrpc="2.0",
+                                    id=2,
+                                    method="tools/list",
+                                ),
+                                metadata=metadata,
+                            )
+                        )
+                        await receive.receive()
+                    group.cancel_scope.cancel()
+        assert "mcp-protocol-version" not in requests[0][1]
+        assert all(headers.get("mcp-protocol-version") == version for _, headers in requests[1:])
+        assert get_headers and all(
+            headers.get("mcp-protocol-version") == version for headers in get_headers
+        )
+        if hasattr(metadata, "headers"):
+            assert requests[-1][1]["x-test"] == "preserved"
+            assert metadata.headers == original_headers
+
+    anyio.run(scenario)
+
+
+def test_bridge_refreshes_tool_param_header_cache_from_tools_list():
+    async def scenario():
+        bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))
+        source_send, source = anyio.create_memory_object_stream(1)
+        dest, received = anyio.create_memory_object_stream(1)
+        upstream, _ = anyio.create_memory_object_stream(1)
+        listed = mcp_proxy.JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list")
+        bridge.pending_requests[1] = mcp_proxy.SessionMessage(listed)
+        response = mcp_proxy.SessionMessage(
+            mcp_proxy.JSONRPCResponse(
+                jsonrpc="2.0",
+                id=1,
+                result={
+                    "tools": [
+                        {
+                            "name": "lookup",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "region": {
+                                        "type": "string",
+                                        "x-mcp-header": "Region",
+                                    }
+                                },
+                            },
+                        }
+                    ]
+                },
+            )
+        )
+        async with anyio.create_task_group() as group:
+            group.start_soon(bridge.pump_upstream, source, dest, upstream)
+            await source_send.send(response)
+            await received.receive()
+            assert bridge.tool_header_maps == {"lookup": {("region",): "Region"}}
+
+            bridge.pending_requests[2] = mcp_proxy.SessionMessage(
+                mcp_proxy.JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list")
+            )
+            await source_send.send(
+                mcp_proxy.SessionMessage(
+                    mcp_proxy.JSONRPCResponse(
+                        jsonrpc="2.0",
+                        id=2,
+                        result={"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]},
+                    )
+                )
+            )
+            await received.receive()
+            assert bridge.tool_header_maps == {}
+
+            bridge.tool_header_maps["lookup"] = {("region",): "Region"}
+            await source_send.send(
+                mcp_proxy.SessionMessage(
+                    mcp_proxy.JSONRPCNotification(
+                        jsonrpc="2.0", method="notifications/tools/list_changed"
+                    )
+                )
+            )
+            await received.receive()
+            assert bridge.tool_header_maps == {}
+            group.cancel_scope.cancel()
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        (
+            {
+                "properties": {
+                    "filter": {
+                        "type": "object",
+                        "properties": {"region": {"type": "string", "x-mcp-header": "Region"}},
+                    }
+                }
+            },
+            {("filter", "region"): "Region"},
+        ),
+        ({"properties": {"region": {"type": ["string", "null"], "x-mcp-header": "Region"}}}, {}),
+        ({"properties": {"region": {"type": {"name": "string"}, "x-mcp-header": "Region"}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": ["Region"]}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": {"name": "Region"}}}}, {}),
+        ({"properties": {"region": {"type": "string", "x-mcp-header": "Region\r\nInjected"}}}, {}),
+    ],
+)
+def test_validated_tool_header_map_handles_nested_and_malformed_schemas(schema, expected):
+    assert mcp_proxy._validated_tool_header_map(schema) == expected
+
+
+def test_modern_request_headers_builds_nested_parameter_headers():
+    message = {
+        "method": "tools/call",
+        "params": {
+            "name": "lookup",
+            "arguments": {"filter": {"region": "us-west"}},
+            "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        },
+    }
+    tool_headers = {"lookup": {("filter", "region"): "Region"}}
+
+    assert mcp_proxy._modern_request_headers(message, tool_headers)["Mcp-Param-Region"] == "us-west"
+
+
+def test_modern_stdio_tool_call_rebuilds_param_header_for_sdk_server():
+    server_module = pytest.importorskip("mcp.server.mcpserver")
+
+    import uvicorn
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+
+    server = server_module.MCPServer(name="param-header-test", version="1")
+
+    @server.tool()
+    def lookup(
+        region: Annotated[str, Field(json_schema_extra={"x-mcp-header": "Region"})], q: str
+    ) -> str:
+        return f"{region}:{q}"
+
+    app = server.streamable_http_app(json_response=True, stateless_http=True)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+    sdk_server = uvicorn.Server(uvicorn.Config(app, log_level="critical"))
+    server_thread = Thread(target=sdk_server.run, kwargs={"sockets": [listener]}, daemon=True)
+    server_thread.start()
+
+    async def exchange():
+        with anyio.fail_after(5):
+            while not sdk_server.started:
+                await anyio.sleep(0.01)
+        http = mcp_proxy._httpx()
+        client_send, client_receive = anyio.create_memory_object_stream(1)
+        upstream_send, upstream_receive = anyio.create_memory_object_stream(1)
+        async with mcp_proxy._gateway_http_client(http)(
+            headers={"Mcp-Param-Region": "stale", "X-Foreign": "preserved"}
+        ) as http_client:
+            async with mcp_proxy.streamable_http_client(url, http_client=http_client) as streams:
+                bridge = mcp_proxy._McpBridge(
+                    mcp_proxy._ConnectionLogin(url, url, None),
+                    tool_header_maps=http_client.tool_header_maps,
+                )
+                async with anyio.create_task_group() as group:
+                    group.start_soon(bridge.pump_client, client_receive, streams[1])
+                    group.start_soon(bridge.pump_upstream, streams[0], upstream_send, streams[1])
+
+                    def request(request_id, method, params):
+                        meta = {
+                            "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSIONS[0],
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                            "io.modelcontextprotocol/clientInfo": {
+                                "name": "proxy-test",
+                                "version": "1",
+                            },
+                        }
+                        payload = mcp_proxy.JSONRPCRequest(
+                            jsonrpc="2.0",
+                            id=request_id,
+                            method=method,
+                            params={**params, "_meta": meta},
+                        )
+                        return mcp_proxy.SessionMessage(payload)
+
+                    try:
+                        await client_send.send(request(2, "tools/list", {}))
+                        listed = (await upstream_receive.receive()).message
+                        assert isinstance(listed, mcp_proxy.JSONRPCResponse)
+                        assert "lookup" in http_client.tool_header_maps
+
+                        http_client.tool_header_maps.clear()
+                        await client_send.send(
+                            request(
+                                30,
+                                "tools/call",
+                                {"name": "lookup", "arguments": {"region": "us-west", "q": "x"}},
+                            )
+                        )
+                        rejected = (await upstream_receive.receive()).message
+                        assert isinstance(rejected, mcp_proxy.JSONRPCError), rejected
+                        assert rejected.error.code == -32020
+
+                        await client_send.send(request(31, "tools/list", {}))
+                        refreshed = (await upstream_receive.receive()).message
+                        assert isinstance(refreshed, mcp_proxy.JSONRPCResponse)
+                        assert "lookup" in http_client.tool_header_maps
+
+                        await client_send.send(
+                            request(
+                                3,
+                                "tools/call",
+                                {"name": "lookup", "arguments": {"region": "us-west", "q": "x"}},
+                            )
+                        )
+                        called = (await upstream_receive.receive()).message
+                        assert isinstance(called, mcp_proxy.JSONRPCResponse), called
+                        assert "error" not in called.result
+                        assert called.result["content"][0]["text"] == "us-west:x"
+                    finally:
+                        group.cancel_scope.cancel()
+
+    async def scenario():
+        with anyio.fail_after(20):
+            await exchange()
+
+    try:
+        anyio.run(scenario)
+    finally:
+        sdk_server.should_exit = True
+        server_thread.join(timeout=5)
+        listener.close()
+    assert not server_thread.is_alive(), "MCP SDK test server did not stop"
+
+
+@pytest.mark.parametrize(
+    "version", [None, 123, "２０２５-０３-２６", "2025-03-26\r\nX-Injected: yes"]
+)
+def test_bridge_does_not_invent_or_forward_an_invalid_protocol_header(version):
+    async def scenario():
+        bridge = mcp_proxy._McpBridge(mcp_proxy._ConnectionLogin(URL, WS, None))
+        send, incoming = anyio.create_memory_object_stream(1)
+        outgoing, receive = anyio.create_memory_object_stream(1)
+        upstream, _ = anyio.create_memory_object_stream(1)
+        bridge.pending_requests[1] = mcp_proxy.SessionMessage(
+            mcp_proxy.JSONRPCRequest(jsonrpc="2.0", id=1, method="initialize")
+        )
+        result = {"capabilities": {}, "serverInfo": {"name": "test", "version": "1"}}
+        if version is not None:
+            result["protocolVersion"] = version
+        response = mcp_proxy.SessionMessage(
+            mcp_proxy.JSONRPCResponse(jsonrpc="2.0", id=1, result=result)
+        )
+        async with anyio.create_task_group() as group:
+            group.start_soon(bridge.pump_upstream, incoming, outgoing, upstream)
+            with anyio.fail_after(3):
+                await send.send(response)
+                assert await receive.receive() == response
+                assert bridge.protocol_version is None
+            group.cancel_scope.cancel()
+
+    anyio.run(scenario)
+
+
+def _proxy_http_client_class(monkeypatch):
+    """The client class `_run` hands the MCP SDK's streamable-HTTP transport."""
+    captured = []
+
+    class StopBridge(Exception):
+        pass
+
+    @asynccontextmanager
+    async def capture(url, *, http_client):
+        captured.append(type(http_client))
+        raise StopBridge
+        yield
+
+    monkeypatch.setattr(mcp_proxy, "_build_token_auth", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp_proxy, "streamable_http_client", capture)
+    with pytest.raises(StopBridge):
+        anyio.run(mcp_proxy._run, URL, WS, None)
+    return captured[0]
+
+
+def _post_through_proxy_client(monkeypatch, sent, status, body, content_type="application/json"):
+    httpx_module = mcp_proxy._httpx()
+    client_class = _proxy_http_client_class(monkeypatch)
+
+    def upstream(request):
+        return httpx_module.Response(status, headers={"Content-Type": content_type}, content=body)
+
+    async def post():
+        async with client_class(transport=httpx_module.MockTransport(upstream)) as client:
+            async with client.stream("POST", URL, json=sent) as response:
+                await response.aread()
+                return response
+
+    return anyio.run(post)
+
+
+def test_gateway_json_rpc_error_at_an_http_error_status_reaches_the_sdk_as_a_reply(monkeypatch):
+    # mcp 1.x's streamable-HTTP transport calls raise_for_status() before reading the body.
+    body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "id": 7, "method": "initialize"}, 401, body
+    )
+
+    response.raise_for_status()
+    assert response.json() == {"jsonrpc": "2.0", "id": 7, "error": SIGN_IN_ERROR}
+
+
+def test_gateway_denial_of_a_notification_is_accepted_without_a_reply(monkeypatch):
+    body = json.dumps({"jsonrpc": "2.0", "id": None, "error": SIGN_IN_ERROR}).encode()
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "method": "notifications/initialized"}, 403, body
+    )
+
+    assert response.status_code == 202
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [("text/html", b"<html>401</html>"), ("application/json", b'{"detail": "denied"}')],
+    ids=["html", "json-not-json-rpc"],
+)
+def test_other_http_error_bodies_keep_the_sdk_status_handling(monkeypatch, content_type, body):
+    response = _post_through_proxy_client(
+        monkeypatch, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 401, body, content_type
+    )
+
+    assert response.status_code == 401
+
+
+def test_failed_error_body_read_closes_the_upstream_response(monkeypatch):
+    httpx_module = mcp_proxy._httpx()
+    client_class = _proxy_http_client_class(monkeypatch)
+    closed = []
+
+    class BrokenBody(httpx_module.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx_module.ReadError("connection reset")
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    def upstream(request):
+        return httpx_module.Response(
+            401, headers={"Content-Type": "application/json"}, stream=BrokenBody()
+        )
+
+    async def post():
+        async with client_class(transport=httpx_module.MockTransport(upstream)) as client:
+            async with client.stream(
+                "POST", URL, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+            ):
+                pass
+
+    with pytest.raises(httpx_module.ReadError):
+        anyio.run(post)
+    assert closed

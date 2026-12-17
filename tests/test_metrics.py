@@ -70,6 +70,29 @@ def test_awaited_duration_targets_the_named_measurement_when_nested(metrics_reco
     assert "awaited_duration_ms" not in outer_attrs
 
 
+def test_without_measurement_drops_labels_but_keeps_the_workspace(metrics_recorder):
+    shared = "https://shared.cloud.databricks.com"
+    metrics.bind("https://first.example", "first-token")
+    with metrics.measure("route_validation_duration_ms", workspace=shared):
+        with metrics.without_measurement():
+            metrics.record(
+                metrics.HTTP_REQUEST_DURATION_MS,
+                12,
+                api_operation="routes_validate",
+                http_method="POST",
+            )
+            metrics.annotate(http_status_code=200)
+
+    # The detached record still attributes to the measured workspace instead of the
+    # first-bound one, and its annotation is dropped rather than labeling the measurement.
+    rows = list(metrics_recorder.pending)
+    assert len(rows) == 2
+    assert rows[0][0] == shared
+    assert rows[0][2] == 12
+    assert rows[1][1] == metrics.ROUTE_VALIDATION_DURATION_MS
+    assert "http_status_code" not in rows[1][3]
+
+
 def test_workspace_handoffs_do_not_mix_tokens_or_selected_ids(metrics_recorder, monkeypatch):
     shared = "https://shared.cloud.databricks.com"
     workspace.activate(shared, "111")
@@ -771,3 +794,83 @@ def test_final_network_failure_clears_previous_http_status(metrics_recorder):
         metrics.annotate(http_status_code=None)
     [(_, labels)] = observations(metrics_recorder, metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS)
     assert "http_status_code" not in labels
+
+
+def test_resolve_endpoint_reports_its_own_operation():
+    resolve = (
+        "https://ws/api/ai-gateway/v2/coding-agent-configs:resolveCodingAgentConfig?principal=a"
+    )
+    listing = "https://ws/api/ai-gateway/v2/coding-agent-configs"
+    assert metrics.api_operation(resolve) == metrics.CODING_AGENT_CONFIG_RESOLVE_OPERATION
+    assert metrics.api_operation(listing) == "coding_agent_config_fetch"
+
+
+def test_resolve_duration_is_a_known_metric(metrics_recorder):
+    with metrics.measure(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS):
+        pass
+    [(_, labels)] = observations(metrics_recorder, metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS)
+    assert labels["command"] == "claude"
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("handoff", [False, True])
+def test_prompt_labels_startup_and_enclosing_configuration(
+    metrics_recorder, monkeypatch, interactive, handoff
+):
+    from ucode import ui
+
+    monkeypatch.setattr(ui.sys.stdin, "isatty", lambda: interactive)
+    monkeypatch.setattr(ui.console, "input", lambda *_args: "answer")
+    monkeypatch.setattr(metrics_recorder, "start_periodic", lambda: None)
+    metrics.start_agent("claude")
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
+        with metrics.measure(metrics.DEPENDENCY_SETUP_DURATION_MS, interactive_wait=False):
+            assert ui.prompt_for_text("Value") == "answer"
+    assert (
+        observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is interactive
+    )
+    assert (
+        observations(metrics_recorder, metrics.DEPENDENCY_SETUP_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is interactive
+    )
+    if handoff:
+        metrics.agent_handoff()
+    else:
+        metrics.finish()
+    [(_, startup_labels)] = observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)
+    assert startup_labels["interactive_wait"] is interactive
+
+
+@pytest.mark.parametrize(
+    "terminal,root,dry_run,needs_password,expected",
+    [
+        (True, False, False, True, True),
+        (True, False, False, False, False),
+        (False, False, False, True, False),
+        (True, True, False, True, False),
+        (True, False, True, True, False),
+    ],
+)
+def test_privileged_command_marks_password_input_wait(
+    metrics_recorder, monkeypatch, terminal, root, dry_run, needs_password, expected
+):
+    from ucode import managed_files
+
+    monkeypatch.setattr(managed_files, "_running_as_root", lambda: root)
+    monkeypatch.setattr(managed_files, "_sudo_may_prompt", lambda: terminal)
+    monkeypatch.setattr(managed_files, "is_dry_run", lambda: dry_run)
+    monkeypatch.setattr(managed_files, "_sudo_needs_password", lambda: needs_password)
+    metrics.start_agent("claude")
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False):
+        managed_files._sudo_command("true")
+    assert (
+        observations(metrics_recorder, metrics.AGENT_CONFIGURATION_DURATION_MS)[0][1][
+            "interactive_wait"
+        ]
+        is expected
+    )

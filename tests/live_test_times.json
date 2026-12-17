@@ -43,17 +43,18 @@
   "Linux": {
    "files": {
     "test_cuj4_smart_routing.py": [
-     828.03,
-     36
+     830.12,
+     37
     ]
    },
-   "shards": 4,
+   "shards": 5,
    "slow": {
     "test_cuj4_smart_routing.py::TestCujAutoModelPicker::test_auto_preset_starts_on_managed_default_and_toggles_routing": 36.11,
     "test_cuj4_smart_routing.py::TestCujAutoModelPicker::test_codex_auto_picker_selects_main_model_for_completed_task": 36.35,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_agent_completes_real_first_prompt_file_task_without_model_override[claude]": 37.45,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_agent_completes_real_first_prompt_file_task_without_model_override[codex]": 40.42,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_managed_smart_routing_orchestrates_claude_without_routing_the_first_prompt": 35.7,
+    "test_cuj4_smart_routing.py::TestCujSmartRouting::test_routing_disabled_fresh_sessions_use_defaults_without_router_decisions": 2.1,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[first_prompt_and_subagent_no_orch_v0]": 32.47,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_only_v0]": 24.88,
     "test_cuj4_smart_routing.py::TestCujSmartRouting::test_smart_router_preset_claude_status_band_and_hint_row_follow_launch_and_toggles[subagent_only_v1]": 27.0,

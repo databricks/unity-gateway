@@ -10,6 +10,16 @@ tests. Keep work scoped to the behavior requested by the user.
 - `integration/` tests installed ug with real agents and the real
   `UCODE_TEST_WORKSPACE` already used by e2e. The following rules cover every
   test, helper, and fixture in that directory.
+- Unit/component tests for changes affecting configuration, agent setup/launch,
+  or managed/user settings should cover bare `ug configure`,
+  `ug configure --global`, and `ug configure --user` (see `tests/test_cli.py`),
+  asserting each mode's expected behavior or documented skip/refusal when a
+  feature is user-only under `--global`. In `integration/`, keep scope-specific
+  live coverage in `tests/integration/test_ug_configure_scope.py` (or targeted
+  scope CUJs when end-to-end scope behavior changes) rather than duplicating
+  unrelated CUJs across all three modes or expanding into a broad
+  configure-option matrix (`--global` live runs require passwordless `sudo`, a
+  shared `/opt` install, and Linux/macOS).
 
 ## Integration rules: no test hacks
 

@@ -59,6 +59,7 @@ jobs:
             .github/scripts/ug-review
             .github/ug-review-instructions.md
             AGENTS.md
+            scripts/ci_http_retry.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -121,6 +122,43 @@ jobs:
             core.setOutput('base', pr.base.ref);
             core.setOutput('head', pr.head.sha);
 
+      # Deterministic human-review gate input: recommendation.py refuses to
+      # auto-approve a pull request that touches the command-surface file. The
+      # diff is pinned to the resolved base and head so the gate always judges
+      # the reviewed commit, not the PR's current state. RUNNER_TEMP keeps the
+      # file out of the runner-host-shared /tmp; the truncation flag makes the
+      # gate fail closed past the compare API's file cap; a collection failure
+      # is non-fatal because recommendation.py fails closed on the missing
+      # file.
+      - name: Collect the pull request changed files
+        if: steps.pr.outputs.head != ''
+        continue-on-error: true
+        env:
+          PR_BASE: ${{ steps.pr.outputs.base }}
+          PR_HEAD: ${{ steps.pr.outputs.head }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const { data } = await github.rest.repos.compareCommitsWithBasehead({
+              ...context.repo,
+              basehead: `${process.env.PR_BASE}...${process.env.PR_HEAD}`,
+            });
+            // The compare API caps the files array; past the cap the gate must
+            // fail closed.
+            const truncated = (data.files || []).length >= 300;
+            fs.writeFileSync(
+              `${process.env.RUNNER_TEMP}/ug-pr-files.json`,
+              JSON.stringify({
+                truncated,
+                files: (data.files || []).map((file) => ({
+                  filename: file.filename,
+                  previous_filename: file.previous_filename ?? null,
+                  patch: file.patch ?? null,
+                })),
+              }),
+            );
+
       # Comment runs check out the default branch; label and ready-for-review runs check out the
       # in-repo merge ref.
       # The action reads the diff through Git and never installs or executes PR code.
@@ -146,7 +184,7 @@ jobs:
           effort: medium
           review_concurrency: "2"
           review_task_timeout: "15"
-          max_tokens_budget: "600000"
+          max_tokens_budget: "12000000"
           sticky_summary: "false"
           incremental: "true"
           upload_artifacts: "false"
@@ -215,8 +253,10 @@ jobs:
                   raise SystemExit('::error::OCR result does not match the requested commit.')
           PY
 
-      # Advisory recommendation over the completed review. A missing or
-      # unparseable `RECOMMENDATION: APPROVE|REJECT` marker becomes
+      # Advisory recommendation over the completed review. A pull request that
+      # changes the user-visible `ug` command surface (checked deterministically
+      # from the collected changed files) never gets a verdict. A missing or
+      # unparseable `RECOMMENDATION: APPROVE|REJECT` marker also becomes
       # `recommendation=none`: the note comment is posted and labels are left
       # alone. The job only reaches this step after the completeness check
       # passed, so an incomplete review never produces a verdict.
@@ -226,6 +266,7 @@ jobs:
         env:
           GATEWAY_TOKEN: ${{ steps.gateway-auth.outputs.token }}
           RECOMMENDATION_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          PR_FILES_PATH: ${{ runner.temp }}/ug-pr-files.json
         run: python3 "$RUNNER_TEMP/ug-recommendation.py"
 
       - name: Publish the review recommendation

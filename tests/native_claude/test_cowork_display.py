@@ -133,7 +133,6 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     "description": "Read the child assignment",
                     "prompt": "Reply with child done.",
                     "subagent_type": "general-purpose",
-                    "model": "haiku",
                     "run_in_background": False,
                 }
                 replies.extend(
@@ -155,7 +154,12 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                 )
                 result = session.send("Delegate to the child, then say parent done.")
                 assert result["result"] == "parent done", result
-                assert [request["model"] for request in requests[-3:]] == [parent, selected, parent]
+                child_model = selected if recipe == "task_v3" else parent
+                assert [request["model"] for request in requests[-3:]] == [
+                    parent,
+                    child_model,
+                    parent,
+                ]
                 expected_recipes.extend([recipe, recipe, recipe])
                 records = [
                     json.loads(line)
@@ -173,7 +177,10 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                 ):
                     logs = session.send(command)
                     assert logs["num_turns"] == 0
-                    assert records[-1]["decision_id"][:8] in logs["result"]
+                    assert records[-1]["decision_id"][:8] in logs["result"], (
+                        logs,
+                        "".join(session.errors),
+                    )
                     assert selected in logs["result"]
                     assert "Reply with child done" in logs["result"]
                 assert len(requests) == count

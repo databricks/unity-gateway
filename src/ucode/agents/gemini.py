@@ -21,6 +21,7 @@ from ucode.config_io import (
     write_dotenv,
     write_json_file,
 )
+from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import (
     TOKEN_REFRESH_INTERVAL_SECONDS,
     build_tool_base_url,
@@ -190,7 +191,7 @@ def write_tool_config(
     backup_existing_file(GEMINI_ENV_PATH, GEMINI_BACKUP_PATH)
     if token is None:
         token = get_databricks_token(
-            state["workspace"], state.get("profile"), force_refresh=force_refresh
+            state["workspace"], state_cli_profile(state), force_refresh=force_refresh
         )
     overlay = render_env_overlay(state["workspace"], model, token, provider=provider)
     existing = parse_dotenv(GEMINI_ENV_PATH)

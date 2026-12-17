@@ -67,8 +67,8 @@ Desktop profile, marketplace, plugin registration, and credentials untouched.
 
 | Configure scope | Desktop destinations |
 | --- | --- |
-| Default or `--user` | User 3P JSON, user marketplace, and user registration/cache; root files untouched |
-| Explicit `--global` | macOS managed plist, root organization plugin, and shared helpers |
+| Default or `--user` | User 3P JSON, user marketplace, and user registration/cache; machine files untouched |
+| Explicit `--global` | macOS managed plist, root organization plugin, and shared helpers; Windows `HKLM\SOFTWARE\Policies\Claude` policy, organization plugin, and shared helpers |
 
 `--global` also configures the requested CLI agents under their existing scope rules.
 Linux skips Desktop under `--global`. Saved `global` scope does not change a

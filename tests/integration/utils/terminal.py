@@ -52,8 +52,10 @@ def codex_session_footer_shown(screen: str, cwd: PurePath) -> bool:
     """Whether Codex's prompt has its model/directory footer, which its startup draft lacks."""
     return bool(
         re.search(
-            rf"(?m)^[ \t]*[›❯>][ \t]+[^\n]*\n(?:[ \t]*\n)*"
-            rf"[ \t]*\S[^\n]* · [^\n]*{re.escape(cwd.name)}(?: · [^\n]*)?"
+            r"(?m)^[ \t]*[›❯>][ \t]+(?!\d+[.)])\S[^\n]*\n"
+            # Keep the footer nearby without depending on terminal border style or width.
+            r"(?:[ \t\u2500-\u257f=+|_-]*\n){0,6}"
+            rf"[ \t]*\S[^\n]* · (?:[^\n]*[/\\])?{re.escape(cwd.name)}(?: · [^\n]*)?"
             # Codex 0.156 appends a warning badge after the directory.
             r"(?:[ \t]+⚠[ \t]+\d+ warnings? · f2 to view)?$",
             screen,
@@ -110,7 +112,8 @@ def codex_command_approval_pending(screen: str, expected_command: str | tuple[st
 def _claude_background_task_menu(text):
     return re.search(
         r"(?ms)^[ \t]*Background[ \t]*\n(.*?)"
-        r"^[ \t]*↑/↓ to (?:select|navigate) · Enter to view · Esc to close[ \t]*\s*\Z",
+        # 2.1.341 lowercases the key names in both footers.
+        r"^[ \t]*↑/↓ to (?:select|navigate) · [Ee]nter to view · [Ee]sc to close[ \t]*\s*\Z",
         text,
     )
 
@@ -119,7 +122,7 @@ def _claude_background_task_detail(text):
     # With a single task, /tasks opens that task's detail panel instead of the list.
     return re.search(
         r"(?ms)^[ \t]*[^\s\n][^\n]* › [^\n]+\n[ \t]*(\S[^\n]*?)[ \t]*\n.*"
-        r"^[ \t]*← to go back · Esc/Enter/Space to close.*\Z",
+        r"^[ \t]*← to go back · [Ee]sc/[Ee]nter/[Ss]pace to close.*\Z",
         text,
     )
 

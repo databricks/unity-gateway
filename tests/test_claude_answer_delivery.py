@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import json
+import os
+import signal
+import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -200,6 +207,57 @@ def test_ordinary_final_answer_and_native_errors_are_preserved():
     assert _deliver([error]) == ([error], [], True)
 
 
+def test_unfinished_helpers_reports_children_without_a_terminal_event():
+    started = _child(background=True)[:2]  # the Agent call and task_started, no notification
+    assert output.unfinished_helpers(_transcript(started)) == ["a"]
+    assert output.unfinished_helpers(_transcript(_child())) == []
+    assert output.unfinished_helpers(_transcript(_child(background=True))) == []
+    foreground_only = [*_child(background=True)[:2], _child()[-1]]  # a tool result alone
+    assert output.unfinished_helpers(_transcript(foreground_only)) == []
+
+
+def test_unfinished_helpers_counts_only_leader_owned_direct_children():
+    def started(task_id, **fields):
+        fields.setdefault("spawn_depth", 1)
+        return _event(
+            "system",
+            subtype="task_started",
+            task_id=task_id,
+            tool_use_id=f"tool-{task_id}",
+            task_type="local_agent",
+            **fields,
+        )
+
+    events = [
+        started("grandchild", spawn_depth=2),
+        started("subagent-child", owned_by_subagent=True),
+        started("launched"),
+        _message(
+            "user",
+            [{"type": "tool_result", "tool_use_id": "tool-launched"}],
+            tool_use_result={"status": "async_launched", "agentId": "launched"},
+        ),
+    ]
+    # A deeper spawn, a subagent-owned child and a background launch marker are not
+    # terminal events; only the leader's direct helper is still running.
+    assert output.unfinished_helpers(_transcript(events)) == ["launched"]
+
+
+def test_incomplete_helpers_print_a_note_and_exit_nonzero(tmp_path, capfd):
+    source = tmp_path / "source.jsonl"
+    started = _child(background=True)[:2]
+    source.write_text(_stdout(_transcript(started, final="done waiting")), encoding="utf-8")
+    rc = output.run(
+        [sys.executable, "-c", f"import sys; sys.stdout.write(open({str(source)!r}).read())"],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    captured = capfd.readouterr()
+    assert rc == 1
+    assert captured.out.splitlines() == ["done waiting"]
+    assert "incomplete: 1 helper(s) still running: a" in captured.err
+
+
 @pytest.mark.parametrize("source", ["broken", "[]", '{"type":"assistant"}'])
 def test_rejects_invalid_transcript(source):
     with pytest.raises(ValueError):
@@ -249,7 +307,9 @@ def test_subprocess_preserves_input_stderr_and_renders_selected_output(
     [
         ["--input-format", "stream-json"],
         ["--input-format=stream-json"],
+        ["--input-format", "stream-json", "--output-format", "stream-json"],
     ],
+    ids=["separate-flag", "equals-flag", "explicit-stream-json-output"],
 )
 def test_stream_input_bypasses_delivery_and_preserves_native_output(tmp_path, capfd, flags):
     marker = tmp_path / output.CAPABILITY_FILE
@@ -261,6 +321,7 @@ def test_stream_input_bypasses_delivery_and_preserves_native_output(tmp_path, ca
     )
     assert rc == 0 and capfd.readouterr().out.splitlines() == ["native output"]
     assert not (tmp_path / "claude-answer-delivery-receipts.json").exists()
+    assert not marker.exists()
 
 
 def test_flags_after_separator_are_prompt_text():
@@ -349,3 +410,519 @@ def test_run_ends_startup_at_the_spawn_before_claude_exits(tmp_path, metrics_rec
     assert not metrics_recorder.startup
     assert metrics_recorder.phase == "agent_session"
     assert len(metric_observations(metrics_recorder, metrics.UG_STARTUP_DURATION_MS)) == 1
+
+
+_CHILD = """
+import json, sys, time
+from pathlib import Path
+plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+gate = Path(sys.argv[2])
+for step in plan:
+    if step is None:
+        gate.with_name("paused").touch()
+        deadline = time.monotonic() + 30
+        while not gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        continue
+    sys.stdout.write(step + "\\n")
+    sys.stdout.flush()
+"""
+
+
+def _lines(events):
+    return [json.dumps(event) for event in events]
+
+
+def _argv(tmp_path, steps, *extra):
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(steps), encoding="utf-8")
+    return [sys.executable, "-c", _CHILD, str(plan), str(tmp_path / "gate"), *extra]
+
+
+def _newlines(text):
+    return text.replace("\r\n", "\n")
+
+
+def _buffered_stdout(events):
+    """Bytes the buffered launcher printed for these events: deliver_events, then every event."""
+    rewritten, _, _ = _deliver(events)
+    return "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in rewritten)
+
+
+def _start(fn):
+    outcome = {}
+
+    def target():
+        try:
+            outcome["rc"] = fn()
+        except BaseException as exc:  # surfaced to the test thread below
+            outcome["exc"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def _wait_until(predicate, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return predicate()
+
+
+def _sink(monkeypatch):
+    sink = io.StringIO()
+    monkeypatch.setattr(sys, "__stdout__", sink)
+    return sink
+
+
+def _init():
+    return _event("system", subtype="init", tools=["Agent", "Bash"])
+
+
+def _root_text(text):
+    return _message("assistant", [{"type": "text", "text": text}])
+
+
+def _root_tool(name="Bash"):
+    return _message("assistant", [{"type": "tool_use", "id": "t1", "name": name, "input": {}}])
+
+
+_FREE = "plain answer without a selection"
+_RESULT = _event("result", result=_FREE, usage={"output_tokens": 3}, total_cost_usd=0.1)
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        _transcript(final=_FREE),
+        _transcript(),
+        _transcript(
+            _child() + _child("b", background=True),
+            json.dumps(
+                {
+                    "answer_parts": [
+                        "A: ",
+                        {"use_agent_answer": "a"},
+                        "; B: ",
+                        {"use_agent_answer": "b"},
+                    ]
+                }
+            ),
+        ),
+        [_init(), _root_tool(), _root_text("draft"), _root_tool(), _root_text(_SELECTION)]
+        + [_event("result", result='{"use_agent_answer":"zzz-unknown"}')],
+    ],
+    ids=[
+        "no-directive",
+        "use-agent-answer",
+        "answer-parts",
+        "rejected-directive-after-tools",
+    ],
+)
+def test_stream_json_bytes_match_buffered_output_and_receipts(tmp_path, capfd, events):
+    rc = output.run(
+        _argv(tmp_path, _lines(events), "--output-format", "stream-json"),
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    captured = capfd.readouterr()
+    _, expected_receipts, _ = _deliver(events)
+    assert rc == (1 if expected_receipts and expected_receipts[0]["status"] == "rejected" else 0)
+    assert _newlines(captured.out) == _buffered_stdout(events)
+    receipts = json.loads((tmp_path / "claude-answer-delivery-receipts.json").read_text())
+    assert receipts == expected_receipts
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--output-format", "text"],
+        ["--output-format", "json"],
+        ["--output-format", "json", "--verbose"],
+    ],
+    ids=["text", "json", "json-verbose"],
+)
+def test_text_and_json_output_stay_buffered_until_the_child_exits(tmp_path, monkeypatch, flags):
+    sink = _sink(monkeypatch)
+    events = _transcript(final=_FREE)
+    steps = _lines([_init(), _root_text("draft")]) + [None] + _lines(events[-1:])
+    thread, outcome = _start(
+        lambda: output.run(
+            _argv(tmp_path, steps, *flags), session_path=tmp_path / "e.json", stdin_prompt=None
+        )
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert sink.getvalue() == ""
+    finally:
+        (tmp_path / "gate").touch()
+        thread.join(30)
+    assert not thread.is_alive()
+    assert "exc" not in outcome and outcome["rc"] == 0
+    if "text" in flags:
+        assert sink.getvalue() == _FREE + "\n"
+    elif "--verbose" in flags:
+        assert [event["type"] for event in json.loads(sink.getvalue())] == [
+            "system",
+            "assistant",
+            "result",
+        ]
+    else:
+        assert json.loads(sink.getvalue())["result"] == _FREE
+
+
+def _consumed_lines(monkeypatch):
+    """Lines the live relay has fully processed; a line is recorded once the relay asks for the next."""
+    seen: list[bytes] = []
+    relay = output._stream_live
+
+    def tracking(stdout, captured):
+        def lines():
+            for raw in stdout:
+                yield raw
+                seen.append(raw)
+
+        return relay(lines(), captured)
+
+    monkeypatch.setattr(output, "_stream_live", tracking)
+    return seen
+
+
+_CHILD_PROGRESS = _message(
+    "assistant", [{"type": "text", "text": "child progress"}], parent_tool_use_id="t1"
+)
+
+
+@pytest.mark.parametrize(
+    ("released", "held"),
+    [
+        ([_init(), _root_tool()], [_root_text("working")]),
+        ([_init(), _root_text("let me check"), _root_tool()], []),
+        ([_init(), _root_text("delegating"), _CHILD_PROGRESS, _root_tool()], []),
+    ],
+    ids=["held-root-text", "released-by-root-tool-use", "released-before-child-events"],
+)
+def test_live_stream_emits_released_events_while_the_child_is_paused(
+    tmp_path, monkeypatch, released, held
+):
+    sink = _sink(monkeypatch)
+    consumed = _consumed_lines(monkeypatch)
+    before_pause = [*released, *held]
+    steps = _lines(before_pause) + [None] + _lines([_RESULT.copy()])
+    thread, outcome = _start(
+        lambda: output.run(
+            _argv(tmp_path, steps, "--output-format", "stream-json"),
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        # Every line before the pause is processed, so a held event is withheld, not unread.
+        assert _wait_until(lambda: len(consumed) >= len(before_pause))
+        assert sink.getvalue() == "".join(line + "\n" for line in _lines(released))
+    finally:
+        (tmp_path / "gate").touch()
+        thread.join(30)
+    assert not thread.is_alive()
+    assert "exc" not in outcome and outcome["rc"] == 0
+
+
+def test_newer_root_text_releases_a_superseded_directive_batch(tmp_path, monkeypatch):
+    sink = _sink(monkeypatch)
+    consumed = _consumed_lines(monkeypatch)
+    events = [
+        _init(),
+        _root_text(_SELECTION),
+        _CHILD_PROGRESS,
+        _root_text("later draft"),
+        _RESULT.copy(),
+    ]
+    steps = _lines(events[:4]) + [None] + _lines(events[4:])
+    thread, outcome = _start(
+        lambda: output.run(
+            _argv(tmp_path, steps, "--output-format", "stream-json"),
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        assert _wait_until(lambda: len(consumed) >= 4)
+        # The superseded directive is no longer the last root text, so it and the child event
+        # held behind it are released in order; the newer, undirected root text stays held
+        # until more output arrives.
+        assert sink.getvalue() == "".join(line + "\n" for line in _lines(events[:3]))
+    finally:
+        (tmp_path / "gate").touch()
+        thread.join(30)
+    assert not thread.is_alive()
+    assert "exc" not in outcome and outcome["rc"] == 0
+    assert sink.getvalue() == _buffered_stdout(events)
+
+
+@pytest.mark.parametrize("tail", ["no-result", "invalid-json", "non-object"])
+def test_failures_match_buffered_message_and_emit_nothing_after_them(tmp_path, capfd, tail):
+    early = [_init(), _root_tool()]
+    held = _root_text("never released")
+    junk = (
+        ["x" * 1000] * 3000 if tail == "invalid-json" else ['{"type": "system", "pad": "x"}'] * 3000
+    )
+    if tail == "no-result":
+        steps = _lines([*early, held])
+    else:
+        bad = "{not json" if tail == "invalid-json" else "[1, 2]"
+        steps = _lines([*early, held]) + [bad, *junk]
+    text = "\n".join(steps)
+    with pytest.raises(ValueError) as expected:
+        output.deliver_events(text)
+    rc = output.run(
+        _argv(tmp_path, steps, "--output-format", "stream-json"),
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    captured = capfd.readouterr()
+    assert rc == 1
+    assert _newlines(captured.err) == f"Claude answer delivery failed: {expected.value}\n"
+    assert _newlines(captured.out) == "".join(line + "\n" for line in _lines(early))
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+def test_rejected_selection_emits_remaining_events_from_the_returned_list(tmp_path, capfd):
+    events = [_init(), _root_text("draft without selection"), _message("user", [])]
+    events.append(_event("result", result='{"use_agent_answer":"zzz-unknown"}'))
+    rewritten, _, failed = _deliver(events)
+    assert failed
+    rc = output.run(
+        _argv(tmp_path, _lines(events), "--output-format", "stream-json"),
+        session_path=tmp_path / "env.json",
+        stdin_prompt=None,
+    )
+    out_lines = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+    assert rc == 1
+    assert out_lines[:3] == events[:3]
+    # The released draft is emitted again, rewritten to carry the rejection and marked as a
+    # replacement of the event already emitted.
+    replacement = out_lines[3]
+    assert replacement.pop("ug_answer_delivery") == {
+        **out_lines[-1]["ug_answer_delivery"],
+        "replaces": True,
+    }
+    assert replacement == rewritten[1] and replacement != events[1]
+    assert "Answer delivery rejected" in json.dumps(replacement)
+    assert len(out_lines) == 5
+    assert out_lines[-1]["is_error"] is True and out_lines[-1]["errors"] == rewritten[-1]["errors"]
+    assert out_lines[-1]["ug_answer_delivery"]["status"] == "rejected"
+
+
+def test_child_exiting_before_reading_its_prompt_is_not_an_error(tmp_path, capfd):
+    script = (
+        "import json, sys\n"
+        "print(json.dumps({'type': 'result', 'result': 'done', 'session_id': 's'}))\n"
+    )
+    rc = output.run(
+        [sys.executable, "-c", script, "--output-format", "stream-json"],
+        session_path=tmp_path / "env.json",
+        stdin_prompt=b"p" * (8 * 1024 * 1024),
+    )
+    assert rc == 0 and capfd.readouterr().err == ""
+
+
+def test_stdin_write_error_fails_the_launch(tmp_path, monkeypatch):
+    class _FailingPipe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, data):
+            raise OSError(errno.EIO, "io")
+
+    spawn = output.subprocess_cross_os.popen
+
+    def popen(*args, **kwargs):
+        proc = spawn(*args, **kwargs)
+        proc.stdin = _FailingPipe()
+        return proc
+
+    monkeypatch.setattr(output.subprocess_cross_os, "popen", popen)
+    with pytest.raises(OSError) as failure:
+        output.run(
+            [sys.executable, "-c", "import sys; sys.exit(0)", "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=b"prompt",
+        )
+    assert failure.value.errno == errno.EIO
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [BrokenPipeError(), OSError(errno.EINVAL, "Invalid argument")],
+    ids=["broken-pipe", "windows-einval"],
+)
+def test_broken_stdout_keeps_draining_so_the_child_finishes(tmp_path, monkeypatch, closed):
+    class _BrokenStdout:
+        def write(self, text):
+            raise closed
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "__stdout__", _BrokenStdout())
+    done = tmp_path / "child-finished"
+    plan = tmp_path / "plan.json"
+    padding = json.dumps({"type": "system", "subtype": "noise", "pad": "x" * 200})
+    plan.write_text(
+        json.dumps(_lines([_init()]) + [padding] * 2000 + _lines([_RESULT.copy()])),
+        encoding="utf-8",
+    )
+    script = (
+        "import json, sys; from pathlib import Path\n"
+        "for line in json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')):\n"
+        "    sys.stdout.write(line + '\\n')\n"
+        "sys.stdout.flush()\n"
+        f"Path({str(done)!r}).touch()\n"
+    )
+    with pytest.raises(type(closed)):
+        output.run(
+            [sys.executable, "-c", script, str(plan), "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    assert done.exists()
+    assert (tmp_path / "claude-answer-delivery-receipts.json").exists()
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill(pid, 0) sends CTRL_C_EVENT on Windows")
+def test_unexpected_emit_failure_stops_the_child(tmp_path, monkeypatch):
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import os, sys, time; from pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "sys.stdout.write(sys.argv[1] + '\\n'); sys.stdout.flush()\n"
+        "time.sleep(60)\n"
+    )
+
+    class _FullStdout:
+        def write(self, text):
+            raise OSError(errno.ENOSPC, "full")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "__stdout__", _FullStdout())
+    with pytest.raises(OSError):
+        output.run(
+            [sys.executable, "-c", script, json.dumps(_init()), "--output-format", "stream-json"],
+            session_path=tmp_path / "env.json",
+            stdin_prompt=None,
+        )
+    child = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+
+
+_LAUNCHER = """
+import json, signal, sys
+from pathlib import Path
+from ucode import claude_answer_delivery as output
+signal.signal(signal.SIGINT, signal.default_int_handler)
+prompt = Path(sys.argv[3]).read_bytes() if len(sys.argv) > 3 else None
+sys.exit(output.run(json.loads(sys.argv[1]), session_path=Path(sys.argv[2]), stdin_prompt=prompt))
+"""
+
+
+def _interrupt_launch(tmp_path, child_argv):
+    """Interrupt the launcher, in its own process, while the child is paused; return its status
+    and stderr."""
+    launcher = subprocess.Popen(
+        [sys.executable, "-c", _LAUNCHER, json.dumps(child_argv), str(tmp_path / "env.json")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert _wait_until(lambda: (tmp_path / "paused").exists())
+        launcher.send_signal(signal.SIGINT)
+        _, stderr = launcher.communicate(timeout=60)
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
+            launcher.communicate()
+    return launcher.returncode, stderr.decode("utf-8")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="os.kill(SIGINT) terminates the process on Windows"
+)
+def test_sigint_during_a_held_event_keeps_the_interrupt_status(tmp_path):
+    steps = (
+        _lines([_init(), _root_text("held when interrupted")]) + [None] + _lines([_RESULT.copy()])
+    )
+    rc, _ = _interrupt_launch(tmp_path, _argv(tmp_path, steps, "--output-format", "stream-json"))
+    assert rc == 130
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
+def test_interrupt_does_not_block_on_child_output_written_during_shutdown(tmp_path):
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(_lines([_init(), _root_text("held when interrupted")])), encoding="utf-8"
+    )
+    script = """
+import json, os, signal, sys, time
+from pathlib import Path
+def on_interrupt(signum, frame):
+    sys.stdout.write("x" * (1 << 20))
+    sys.stdout.flush()
+    os._exit(0)
+signal.signal(signal.SIGINT, on_interrupt)
+for line in json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")):
+    print(line, flush=True)
+Path(sys.argv[2]).with_name("paused").touch()
+time.sleep(60)
+"""
+    child = [sys.executable, "-c", script, str(plan), str(tmp_path / "gate")]
+    rc, stderr = _interrupt_launch(tmp_path, [*child, "--output-format", "stream-json"])
+    assert rc == 130 and stderr == ""
+    assert not (tmp_path / output.CAPABILITY_FILE).exists()
+
+
+def test_large_prompt_with_chatty_child_does_not_deadlock(tmp_path):
+    prompt = b"p" * (4 * 1024 * 1024)
+    (tmp_path / "prompt").write_bytes(prompt)
+    script = (
+        "import sys, json\n"
+        "for i in range(20000):\n"
+        "    sys.stdout.write(json.dumps({'type': 'system', 'subtype': 'noise', 'i': i, 'pad': 'x' * 200}) + '\\n')\n"
+        "data = sys.stdin.buffer.read()\n"
+        "print(json.dumps({'type': 'result', 'result': str(len(data)), 'session_id': 's'}))\n"
+    )
+    child = [sys.executable, "-c", script, "--output-format", "stream-json"]
+    launcher = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _LAUNCHER,
+            json.dumps(child),
+            str(tmp_path / "env.json"),
+            str(tmp_path / "prompt"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = launcher.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("stdin prompt and child stdout deadlocked") from None
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
+            launcher.communicate()
+    assert launcher.returncode == 0, stderr.decode("utf-8")
+    lines = stdout.decode("utf-8").splitlines()
+    assert len(lines) == 20001 and json.loads(lines[-1])["result"] == str(len(prompt))

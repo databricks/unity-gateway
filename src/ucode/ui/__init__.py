@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 import textwrap
 import threading
@@ -31,8 +32,36 @@ from ucode.ui.interactive_picker import merge_new_choices as merge_new_choices
 from ucode.ui.interactive_picker import picker_style as picker_style
 from ucode.ui.interactive_picker import scrolling_checkbox as scrolling_checkbox
 
-console = Console(highlight=False)
-err_console = Console(stderr=True, highlight=False)
+# Set by a Sandbox launcher to its local terminal's width, so a headless run's output wraps as it
+# would there. Read and removed here, like QUIET_STARTUP_ENV, so the agent never inherits it.
+COLUMNS_ENV = "UCODE_COLUMNS"
+_MIN_COLUMNS = 20
+_MAX_COLUMNS = 1000
+
+
+def _requested_columns(raw: str | None) -> int | None:
+    try:
+        columns = int(raw) if raw else None
+    except ValueError:
+        return None
+    return columns if columns is not None and _MIN_COLUMNS <= columns <= _MAX_COLUMNS else None
+
+
+_columns_requested = _requested_columns(os.environ.pop(COLUMNS_ENV, None))
+console = Console(highlight=False, width=_columns_requested)
+err_console = Console(stderr=True, highlight=False, width=_columns_requested)
+
+# Set to "1" by a Sandbox launcher for the remote ug it starts. Routine status is hidden; warnings,
+# errors and prompts still print, and the agent's own terminal output is untouched.
+QUIET_STARTUP_ENV = "UCODE_QUIET_STARTUP"
+
+# Read once and removed, so the agent this ug hands off to, and any ug run in the agent's shell,
+# print normally.
+_quiet_startup_requested = os.environ.pop(QUIET_STARTUP_ENV, None) == "1"
+
+
+def is_quiet_startup() -> bool:
+    return _quiet_startup_requested or os.environ.get(QUIET_STARTUP_ENV) == "1"
 
 
 def redirect_output_to_stderr() -> None:
@@ -115,16 +144,22 @@ def is_low_verbosity() -> bool:
 
 
 def print_section(title: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel(title, style="bold blue", expand=False))
 
 
 def print_heading(text: str) -> None:
+    if is_quiet_startup():
+        return
     console.print()
     console.print(f"[bold]{text}[/bold]")
 
 
 def print_kv(key: str, val: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"  [bold]{key}:[/bold] [cyan]{val}[/cyan]")
 
 
@@ -146,6 +181,8 @@ def print_panel(title: str, lines: list[str]) -> None:
     should be read as one unit (a config summary an admin is about to publish) reads as one, rather
     than as loose lines that blend into whatever the flow printed before it.
     """
+    if is_quiet_startup():
+        return
     console.print()
     console.print(Panel("\n".join(lines), title=title, style="blue", expand=False))
 
@@ -164,7 +201,16 @@ def print_warning_panel(message: str, *, title: str = "Warning") -> None:
 
 
 def print_note(text: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"[dim]•[/dim] {text}")
+
+
+def print_important(text: str, *, stderr: bool = False) -> None:
+    """A note quiet startup keeps: fail-open fallbacks must stay visible in Sandboxes too.
+    ``stderr`` keeps it off a stdout that a headless launch hands to its agent; otherwise it follows
+    the status stream, which a child that owns stdout redirects."""
+    (err_console if stderr else console).print(f"[dim]•[/dim] {escape(text)}")
 
 
 def encodable_glyph(glyph: str, fallback: str) -> str:
@@ -177,6 +223,8 @@ def encodable_glyph(glyph: str, fallback: str) -> str:
 
 
 def print_success(message: str) -> None:
+    if is_quiet_startup():
+        return
     console.print(f"[bold green]{encodable_glyph('✔', '+')}[/bold green] {message}")
 
 
@@ -380,6 +428,11 @@ def normalize_workspace_url(workspace: str) -> str:
     return workspace.rstrip("/")
 
 
+def _mark_prompt_wait() -> None:
+    if sys.stdin.isatty():
+        metrics.mark_interactive_wait()
+
+
 def prompt_for_workspace(
     description: str,
     profiles: list[tuple[str, str]] | None = None,
@@ -393,6 +446,7 @@ def prompt_for_workspace(
     ``(url, profile_name)``; profile_name is ``None`` when the user typed a
     URL manually.
     """
+    _mark_prompt_wait()
     console.print()
 
     if profiles:
@@ -506,6 +560,7 @@ def prompt_for_tools(
         instruction="\n  (↑/↓ move, space to toggle, enter to confirm; [✓] selected, [ ] not selected)",
     )
     _set_checkbox_markers(question)
+    _mark_prompt_wait()
     answer = question.ask()
     return list(answer) if answer else []
 
@@ -554,6 +609,7 @@ def prompt_for_multi_selection(
         use_jk_keys=not searchable,
     )
     _cap_choice_viewport(question, len(options))
+    _mark_prompt_wait()
     answer = question.ask()
     return None if answer is None else list(answer)
 
@@ -580,6 +636,7 @@ def prompt_for_text(
     word-like default vanished from the prompt entirely — numeric ones like ``[80]`` are not valid
     tags and survived, which is why this looked fine wherever it was checked.
     """
+    _mark_prompt_wait()
     hint = f" {escape(f'[{default}]')} (enter to accept)" if default else ""
     while True:
         try:
@@ -609,6 +666,7 @@ def prompt_for_percentage(prompt: str, *, default: float | None = None) -> float
 
     Raises ``KeyboardInterrupt`` on closed stdin when there is no default — see the handler below.
     """
+    _mark_prompt_wait()
     hint = f" {escape(f'[{default * 100:g}]')} (enter to accept)" if default is not None else ""
     while True:
         try:
@@ -667,13 +725,13 @@ def prompt_for_selection(
         use_jk_keys=not searchable,
     )
     _cap_choice_viewport(question, len(options))
+    _mark_prompt_wait()
     answer = question.ask()
     return answer
 
 
 def prompt_yes_no(prompt: str) -> bool:
-    if sys.stdin.isatty():
-        metrics.mark_interactive_wait()
+    _mark_prompt_wait()
     while True:
         response = console.input(f"{label(prompt)} {muted('(y/n)')} {muted('›')} ").strip().lower()
         if response in {"y", "yes"}:
@@ -685,8 +743,7 @@ def prompt_yes_no(prompt: str) -> bool:
 
 def prompt_yes_no_default(prompt: str, *, default: bool) -> bool:
     """Empty answer or closed stdin (EOF) takes ``default`` (no abort on piped runs)."""
-    if sys.stdin.isatty():
-        metrics.mark_interactive_wait()
+    _mark_prompt_wait()
     hint = "(Y/n)" if default else "(y/N)"
     while True:
         try:
@@ -703,6 +760,7 @@ def prompt_yes_no_default(prompt: str, *, default: bool) -> bool:
 
 
 def prompt_for_choice(prompt: str, options: list[tuple[str, str]]) -> str:
+    _mark_prompt_wait()
     console.print()
     for index, (_, option_label) in enumerate(options, start=1):
         console.print(f"  [bold]{index}.[/bold] [cyan]{option_label}[/cyan]")
@@ -717,6 +775,7 @@ def prompt_for_choice(prompt: str, options: list[tuple[str, str]]) -> str:
 
 
 def prompt_for_client_id() -> str:
+    _mark_prompt_wait()
     while True:
         client_id = console.input(f"{label('OAuth client ID')} {muted('›')} ").strip()
         if client_id:
@@ -725,6 +784,7 @@ def prompt_for_client_id() -> str:
 
 
 def prompt_for_client_secret() -> str:
+    _mark_prompt_wait()
     while True:
         client_secret = console.input(f"{label('OAuth client secret')} {muted('›')} ").strip()
         if client_secret:

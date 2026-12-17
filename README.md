@@ -17,13 +17,26 @@ package is still named `ucode` for compatibility.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ug --help
 ```
 
-Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) so uv trusts the
-operating system's certificates; see
+Upgrade later with `ug upgrade` or `uv tool install --reinstall unity-gateway`. If you
+installed from `main` and want to keep tracking it, use `ug upgrade --from-git`;
+plain `ug upgrade` switches the installation to the latest PyPI release — which can be older
+than a `main` build, and behind a cooldown proxy may lag the newest PyPI release.
+
+New releases can take some time to reach environments behind a PyPI proxy with a release
+cooldown (for example Databricks' internal PyPI proxy). To install the newest build from
+`main` instead:
+
+```bash
+uv tool install git+https://github.com/databricks/unity-gateway
+```
+
+Behind a TLS-inspection proxy, add `--system-certs` (`--native-tls` on older uv) to either
+command so uv trusts the operating system's certificates; see
 [TLS certificates behind an inspection proxy](#tls-certificates-behind-an-inspection-proxy).
 
 `--version` reports installed package metadata without loading the CLI. Use
@@ -37,7 +50,7 @@ Reinstall under the new distribution name:
 
 ```bash
 uv tool uninstall ucode
-uv tool install git+https://github.com/databricks/unity-gateway
+uv tool install unity-gateway
 ug --version
 ucode --version
 ug --help
@@ -45,6 +58,12 @@ ucode --help
 ```
 
 Future upgrades can use `ug upgrade` or `uv tool upgrade unity-gateway`.
+
+### Uninstall
+
+For a full uninstall (running `ug revert`, removing `ug`-owned directories and managed files, and
+uninstalling `ug`) on macOS or Windows—for both local and MDM deployments—see
+[scripts/uninstall/README.md](scripts/uninstall/README.md).
 
 ## Launch Agents
 
@@ -60,11 +79,30 @@ ug copilot
 ug pi
 ug antigravity   # Google Antigravity CLI; `ug agy` is an alias
 ug cursor   # Cursor Agent, MCP-only
+ug genie    # Genie Code CLI
 ```
 
 On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
+
+`ug genie` starts [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
+and forwards its arguments, for example `ug genie resume --last`. If Genie is missing,
+UG offers its official installer. Run `ug configure --agents genie --profile <oauth-profile>`
+to register workspace MCP servers. UG also makes its
+downloaded home skills available in Genie's skills directory, preserving existing
+same-name skills. Project skills use `.agents/skills`. Genie uses its own
+Databricks-provided models and Genie billing. UG's model selection, smart routing and
+managed agent model settings do not configure Genie. Genie independently selects its model
+workspace and requires OAuth user login. UG cannot set or verify that workspace. Its MCP
+servers use UG's selected workspace, so check both selections when switching workspaces.
+`ug --workspace … genie` is unsupported. `--global` skips Genie because its configuration
+is user-scoped. Use `ug genie -- --help` for its options.
+
+UG excludes `system.ai.genie_one_mcp` from Genie's managed MCP registrations to avoid
+duplicating Genie's native Genie One integration. Other agents still receive that service.
+Genie Code CLI v0.5.1 predates the native integration, so this setup does not provide
+Genie One to that version; use a Genie release with native Genie One support when available.
 
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
@@ -73,6 +111,9 @@ without asking, for example from a launcher that manages the agent install.
 Codex smart routing now requires 0.171.0, including existing managed-enabled
 workspaces. See the [compatibility and upgrade note](#codex-smart-routing-compatibility)
 for upgrade offers and automatic fallback when managed routing is unavailable.
+
+OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
+models that `ug configure` discovers, except gpt-oss.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -214,6 +255,11 @@ With both flags, `--workspace` is the target UG saves and uses; `--profile` sele
 An existing profile must belong to the same host. Login preserves the profile's saved workspace;
 `--use-pat` also rejects a profile that specifies a different workspace ID.
 
+When a workspace publishes a coding agent config, `--agents` configures only the listed agents the
+admin enabled and warns about any that are not enabled; if none remain, it reconciles shared
+workspace settings and exits successfully without configuring agents. Without `--agents`, configure
+applies the config to every enabled agent.
+
 `--model-location <catalog>.<schema>` and `--provider <catalog>.<schema>.<name>` pick the model
 source without the interactive picker, so a script can configure it. `--model-location` applies to
 Claude Code, Codex, and Copilot (CLI, VS Code and app); `--provider` also applies to Gemini CLI. Either
@@ -223,8 +269,9 @@ source fails before anything is saved. A managed config that enables agents name
 and rejects both flags.
 
 By default, `ug configure` writes both the per-user settings and the machine-wide Claude Code and
-Codex managed settings with sudo, with or without a terminal: run headless as root (or with
-passwordless sudo), since a write that can't be authorized fails the command.
+Codex managed settings. On Linux and macOS it uses `sudo`, with or without a terminal: run headless
+as root (or with passwordless `sudo`), since a write that can't be authorized fails the command. On
+Windows it writes directly and requires an elevated (Run as administrator) process.
 `ug configure` (without `--global`) also applies published agent native settings pass-through
 (`agent_native_config`). When Claude Code sets `agent_native_config.claude_code.managed_settings`,
 it takes over completely and ignores legacy `agent_native_settings`. On Linux and macOS, Codex
@@ -238,42 +285,48 @@ removes them. Machines already provisioned with `--global` continue to use their
 an administrator updates those machines with `--global`.
 `--global` writes only the machine-wide managed settings and leaves every per-user setting alone:
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
-servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code and Codex
-(0.134.0 or newer) have machine-wide CLI settings; macOS also supports Desktop MDM provisioning.
+servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
+machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
+Desktop MDM provisioning.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
 first, as `scripts/mdm/macos-provision.sh` does with `UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`, and
-`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold, the
-web_search MCP server, and a static Codex model list are skipped with a warning. ug still saves its
-own state in `~/.ucode` and your Databricks login. Only that run is limited: each user's first
-launch writes their per-user settings as usual.
-`--user` skips them, like `UG_SKIP_OS_SETTINGS`, and needs no sudo; use it when you launch through
-`ug`. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-managed files: ug trusts whatever is
-there and the agents apply their native precedence. Configure fails while a managed file for the agent exists, since managed settings take
-precedence; later launches use whatever files are present.
+`UV_PYTHON_INSTALL_DIR`. Workspace MCP servers that only user settings can hold and a static Codex
+model list without a managed catalog are skipped with a warning (the `web_search` MCP server is
+skipped with a note). ug still saves its own state in `~/.ucode` and your Databricks login. Only that run is limited: each
+user's first launch writes their per-user settings as usual.
+`--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
+rights; use it when you launch through `ug`. Unless an installed published-config marker is already
+present on the machine, `--user` fails while a managed file for the agent exists (since managed
+settings take precedence) or for a workspace that publishes a managed config (which must be
+installed machine-wide: run `ug configure` without `--user`, or ask your administrator to run
+`ug configure --global`). Later launches use whatever files are present. `UG_SKIP_OS_SETTINGS=1`
+neither writes nor checks the OS-managed files: ug trusts whatever is there and the agents apply
+their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
-`--user` also fails for a workspace that publishes a managed config, which must be installed
-machine-wide: run `ug configure` without `--user`, or ask your administrator to run
-`ug configure --global`.
 
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave
 root files untouched. Explicit `--global` skips those user-level Desktop writers; machine
-policy and plugin provisioning use the macOS MDM path. CLI-agent scope handling is
+policy and plugin provisioning use the macOS and Windows MDM paths. CLI-agent scope handling is
 unchanged. If Desktop has not initialized a Cowork account directory, ordinary configure
 skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
-For macOS MDM deployment, run `ug configure --agents claude --global --workspace <url>`
-with a preinstalled shared runtime. Machine writes request sudo when needed. This publishes Desktop's managed plist with
-connectors/tool search and an organization plugin containing skills/hooks. Desktop loads
-the plugin directly; no LaunchAgent or per-user marketplace refresh is installed.
-It leaves Desktop's user profile and marketplace source unchanged. Windows and Linux skip
-Desktop under `--global`.
+For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
+with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on
+Windows, run from an elevated terminal or SYSTEM deployment script). On macOS this publishes
+Desktop's managed plist with connectors/tool search and an organization plugin containing
+skills/hooks; on Windows it publishes policy under `HKLM\SOFTWARE\Policies\Claude` and an
+organization plugin under `%ProgramFiles%\Claude\org-plugins\ug` (workspace-skill delivery on
+Windows is deferred). Desktop loads the plugin directly; no LaunchAgent or per-user marketplace
+refresh is installed. It leaves Desktop's user profile and marketplace source unchanged. Linux
+skips Desktop under `--global`.
 Desktop provisioning failures warn without failing CLI setup. Ordinary `ug revert` attempts
-user and MDM cleanup, requesting sudo for machine files when needed.
+user and MDM cleanup, requesting `sudo` on macOS or requiring an elevated process on Windows for
+machine files when needed.
 Provisioning credentials stay separate from users' Desktop authentication.
 See [MDM prerequisites, deployment, and validation](docs/claude-desktop-mdm.md).
 
@@ -310,6 +363,15 @@ omitting the flag keeps the saved choice). An explicit `ug configure` then also 
 restores it only if that deny list wasn't edited since. ug never writes the deny to the managed file.
 Relayed launches are unaffected.
 
+### Default-model reporting for Claude Code
+
+A `ug claude` launch sends `default_model` to the gateway, routed or not. It requires the managed
+recipe mod, which bare or `--global` `ug configure` (or a managed run) installs; `--user` and
+`UG_SKIP_OS_SETTINGS=1` runs install no machine-wide files. The field is the session's configured
+default model — the workspace's managed default, else what Claude's own settings files set — absent
+when none resolves, and a `--model` never feeds it. Relayed launches send it too. The resolution
+rules live in [docs/claude-mod.md](docs/claude-mod.md).
+
 ### TLS certificates behind an inspection proxy
 
 `ug`'s own HTTPS requests verify servers against the operating system's trust store (Keychain on
@@ -337,7 +399,7 @@ certificate to list the server-authentication usage); `python` is the way out.
 
 With `os` in effect, `ug upgrade` also has uv read the OS trust store (`UV_SYSTEM_CERTS=1`, and
 `UV_NATIVE_TLS=1` for older uv). The first install runs before `ug` exists, so behind an inspection
-proxy pass it yourself: `uv tool install --system-certs git+https://github.com/databricks/unity-gateway`
+proxy pass it yourself: `uv tool install --system-certs unity-gateway`
 (`--native-tls` on older uv).
 
 Agents and the Databricks CLI are separate programs with their own trust settings. An agent built
@@ -461,9 +523,15 @@ Claude-only setup also discovers GPT models for its generated `web_search`
 server; installing or configuring Codex is not required. Search registration
 requires an available Responses-capable model. Automatic selection prefers
 `system.ai.gpt-6-luna`, then `system.ai.gpt-5-mini`, then the first discovered
-model. This applies to both regular and provider-mode setup. A saved search-model
-override takes precedence when resolving the model; provider-mode configuration
-refreshes that saved value from discovery.
+model. UG saves this automatic choice in `web_search_model`; it is not a persistent
+user override. `ug configure`, full-discovery launches, and provider-mode cache misses
+replace it when discovery selects a model. If discovery selects no model, UG keeps
+the saved value. Eligible warm launches reuse it through the seven-day gateway cache.
+
+Migration: older versions documented `web_search_model` as an override. If you
+set it by hand, the next `ug configure` or full-discovery launch that selects a
+model replaces it with UG's automatic choice. Empty or failed discovery that
+selects no replacement keeps the saved value.
 
 Claude's generated `web_search` server uses the same saved custom OAuth CLI
 profile as its harness, when configured. It stores the profile name, not an
@@ -620,7 +688,7 @@ the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
 ### Auto in Claude Code
 
-A workspace with managed smart routing enabled for Claude uses `subagent_auto_savings_v0` for both configure and launch unless `SMART_ROUTER_CONFIG_VERSION` names another known version. Any other launch selects an Auto version explicitly, for configure and launch:
+Auto requires an explicit Auto version for both configure and launch, including workspaces with managed smart routing enabled:
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug configure --agent claude
@@ -632,13 +700,13 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_auto_savings_v0` when no known version is set.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings_v1_blind_subagent_model` when no known version is set; savings are on, the router policy layer is on, and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
 one row inside it, listed first after Claude's native Default row. The row uses the
-default variant's alias, with its `modelOverrides` mapping and aliases and targets
-in `availableModels`. With the Auto version but no managed routing, configure exposes
+default variant's alias, with its `modelOverrides` mapping and (when an admin sets
+`availableModels`) aliases and targets in `availableModels`. With the Auto version but no managed routing, configure exposes
 Auto through the native custom-model slot. With an explicitly selected non-Auto version,
 configure keeps the ordinary replacement picker.
 
@@ -706,10 +774,9 @@ is supplied by routed UG launches; a saved alias outside that flow maps to its
 configured real model without enabling routing.
 The Auto flow hides the old `/smart-router` command. The Smart Router band and
 footer show ON in Auto and OFF after an ordinary model selection.
-Codex uses the same default version; its Auto picker is described below.
+Codex supports the same explicit Auto versions; its Auto picker is described below.
 
-Fresh launches using the Auto version start in Auto with the managed default model. Because
-`subagent_auto_savings_v0` is now the default, `--model`, `--resume` and `--continue` start on the pinned or
+Fresh launches using the Auto version start in Auto with the managed default model. With an Auto version, `--model`, `--resume` and `--continue` start on the pinned or
 saved model instead of Auto (Codex skips its Auto picker but keeps subagent routing on), and
 launchers that always pass `--model`, such as Omnigent, do not see Auto by default. Resume uses
 Claude's native model precedence without UG injecting a new Auto selection. A configured
@@ -730,8 +797,8 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_auto_savings_v0`. That routes subagents, enables Smart Router Orchestrator and the Auto
-picker and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Saved Model Provider Services
+`subagent_orch_savings_v1_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
+and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Auto is off. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
 Routing requests offer at most 128 models; oversized catalogs prioritize current Claude family
@@ -794,14 +861,39 @@ arguments include `app-server` as an app-server launch, so other Codex options b
 `app-server` don't turn routing off. Without it, UG recognizes the launch only when
 `app-server` comes first or follows `-c` settings. Set it only on the app-server command.
 
-To disable smart routing without Isaac feedback, launch with
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1`. This applies to Claude's
-`/smart-router off`, Codex's `$smart-router off`, and leaving Auto through the
-model picker. The default is `0`: unset or any value other than exactly `1`
-keeps the existing feedback behavior. Manual `/isaac-feedback` remains available.
-Like `ISAAC_SMART_ROUTER_FEEDBACK`, this feedback-policy setting is independent
-of routing presets and session on/off flags. Omnigent's Codex CLI menu-state
-marker is still required independently of feedback.
+### Routing-off feedback
+
+Claude's native `/smart-router off` and Codex's native `$smart-router off` need
+no feedback text or upload wait. When feedback is enabled,
+they hand off session context to `isaac feedback --automatic-observation`, subject
+to Isaac's collection permissions, sampling audience, launch opt-in and limits.
+Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` from its rollout setting or the user's
+override. Values `1`, `true`, `yes`, and `on` enable it, ignoring case and surrounding
+whitespace; other values disable it. Routing presets and on/off toggles leave it unchanged.
+
+Collection requires an Isaac build supporting `feedback --automatic-observation`. Builds
+without that option still turn routing off but do not capture these events.
+Capture failures never prevent off. Disabled or unavailable collection does not
+open a feedback form.
+Set `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` before launch to suppress the automatic
+handoff in UG as well as capture in Isaac. UG also accepts `true`, `yes`, and `on`
+for this opt-out, ignoring case and surrounding whitespace.
+
+The model picker and direct CLI retain their existing feedback rules.
+`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips their feedback requirement;
+unset or any other value preserves it. The model picker and CLI do not collect
+automatic observations. The prompt exemption does not disable manual `/isaac-feedback`.
+
+Earlier prompt-exempt launches sent no feedback on off. With automatic capture,
+their native off commands can collect session context when the permissions above
+allow it. The prompt exemption alone does not opt out of sampling; use the sampling
+opt-out above. Updating UG does not expand Isaac's audience or grant launch opt-in.
+
+Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from the manual-reason
+requirement. Codex's direct CLI still requires `--feedback-collected`, regardless
+of the feedback setting. After Omnigent has saved feedback, Claude's native
+`/smart-router off --feedback-collected` suppresses duplicate automatic capture in
+Omni mode; other launch modes ignore the marker.
 
 Smart Router toggles keep every conversation loaded and do not interrupt any turn.
 The toggle turn finishes normally with its original routing attribution; the next
@@ -810,9 +902,16 @@ Existing subagents keep running with their original attribution; new children,
 including descendants spawned by an old child, get the latest state through the
 spawn hook. Repeating the current state leaves session controls unchanged.
 
-Backend attribution uses JSON in `x-codex-turn-metadata`. Every routed launch adds
-`smart_router_recipe_name`; main turns add `smart_router_state` (`on` or `off`),
-except under a routed `ug codex app-server`, which has no interposer.
+Backend attribution uses JSON in `x-codex-turn-metadata`. A `ug codex` launch adds
+`default_model` — the default model set in Codex's settings: the workspace's published
+default, or the `model` key in Codex's config files (managed config, then ug's profile
+file, then the user's `~/.codex/config.toml`). It is fixed at launch as a static `-c`
+entry (a native `/model` switch never rewrites it), and it is absent when no settings
+model exists — a caller's `-m`/`--model`, a `-c model=` override, a `-p` profile and ug's
+own pins never feed it.
+Every routed launch also adds `smart_router_recipe_name`.
+Main turns add `smart_router_state` (`on` or `off`), except under a routed
+`ug codex app-server`, which has no interposer.
 The hook stamps child task names with `__sr_on` or `__sr_off`, which Codex places in
 `agent_name`. Parse only the final path segment: `/root/old__sr_on/new__sr_off`
 means off for that grandchild. A child's marker takes precedence over main state.
@@ -846,24 +945,32 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On |
-| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On |
+| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
+| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On |
+| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
+| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
+| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
+| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | On |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
+| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off | Off |
+| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off | Off |
+| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
+| `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
+| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
+| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -881,7 +988,8 @@ flags with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, so the main agent starts on the
 from the first prompt with the orchestrator workflow. A routed `ug codex app-server` gets its
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
-routing flags off for Codex. Every other version routes subagents only;
+routing flags off for Codex. The first-prompt policy and routed-effort revisions
+also route the first prompt; other versions route subagents only.
 `subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
 
 `subagent_orch_v2` is an alias of `subagent_orch_v1`: it keeps those routing flags for
@@ -905,12 +1013,78 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. For Auto with savings
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
+`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
+reasoning effort. Before a level is applied, it is checked against the selected model's
+levels and clamps to the nearest one listed; a custom endpoint gets none. Codex applies
+the result to its spawned agent. On the Claude route, levels clamp to `low`, `medium` or
+`high`, so a routed `max` arrives as `high`. This preset hides subagent details, so it
+does not show the effort on a routing card. Claude's legacy hook records the routed level
+without applying it. The native mod applies the routed level whenever the call sets
+no effort of its own and the spawn runs the selected model, replacing an inherited
+effort on any target, GPT included; an effort in the spawned agent's definition
+still wins, because Claude Code applies it. An effort explicitly set on the call
+wins over the router's; unlike the Claude mod, Codex preserves an effort already set on its
+spawn.
+Launch with
+`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
+or `ug claude`.
+
+Where a level applies:
+
+- The router currently proposes only `high` or `max`; other values leave native effort unchanged.
+- Codex spawns send the level only for hosted models listed in the catalog.
+- Claude's legacy hook records `high` without applying it. The native mod applies
+  the routed level when the call sets no effort of its own and the spawn runs the
+  selected model; a routed `max` arrives as `high` on the Claude route.
+- Cowork never applies the routed effort.
+
+A preset owns the flag at launch, so opting back out means launching the preset
+without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
+version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
+`--enable-smart-routing` or managed routing selects the default preset. With the revision
+selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
+`first_prompt_and_subagent_orch_v0_routed_effort_v0` and
+`subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
+otherwise preserving their respective base versions. Every preset without
+`routed_effort` in its name turns effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+
+The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
+`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
+per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
+cheaper owner, or run it natively. A native turn still honors an explicit request for a
+subagent, a named agent or a named model. A route that gets no router verdict falls
+back to the standing orchestrator workflow; a route whose pick cannot be published runs
+the turn natively. The root model is never rerouted, and the first-prompt routing column
+stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
+instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
+turns the route on for orchestrated sessions. Launch with
+`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
+or `ug claude`.
+
+`subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
+policy layer on subagent selects, and it is the default.
+
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
+version preset sets it to `0`, so with a version selected it is turned on through the session
+controls (session overrides apply after the version); with no version selector an inherited
+`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
+resolver's metadata for the prompt's links and files as
+`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
+routing hooks and receives the prompt text, so only install one you trust. It gets at
+most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
+silent resolver just leaves the field out. Without the flag, no resolver code runs.
+
+For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
 `subagent_auto_savings_v0_claude_only`; its baseline is the real main model selected
 in Auto, including a saved static-catalog choice. It leaves Codex routing off.
-Claude shows the estimate above the prompt; Codex shows it in the existing Smart
-Router footer. Both use accepted token usage and cached endpoint prices. All other
+In Claude, `/smart-router usage` shows costs, savings and the request log; `/usage`
+keeps Claude's original screen. Codex shows the estimate in the existing Smart
+Router footer and offers the same report through `$smart-router usage`. The Codex
+report covers completed turns and excludes its own command. Both use accepted
+token usage and cached endpoint prices. All other
 presets set savings to `"0"`, overriding an
 inherited `"1"`. Without a selector, `ENABLE_SMART_ROUTING_SAVINGS=1` works with
 legacy routing flags (`ENABLE_SMART_ROUTING_V2=1` or
@@ -943,15 +1117,35 @@ prompt. Explicit routing requests still require a supported version and direct p
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
-`subagent_orch_v1`, `subagent_orch_v2`, and
-`subagent_orch_savings_v0_blind_subagent_model` versions also activate
-the bundled `smart-router-orchestrator` skill.
+`subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
+`first_prompt_and_subagent_orch_v0` and its routed-effort revision,
+`subagent_orch_v0_router_policies_v1` and its routed-effort revision,
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`,
+`first_prompt_and_subagent_orch_v0_router_policies_v1`, and
+`subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
+versions also activate the bundled `smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_auto_savings_v0`, which installs both skills for Claude and Codex. An explicit
+select `subagent_orch_savings_v1_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
 SMART_ROUTER_CONFIG_VERSION=subagent_orch_v2 ug codex
+```
+
+Spawns that name a model are no longer routed: a subagent spawn that names a model in its
+tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
+route.
+
+The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
+`subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
+`first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
+server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
+selects for the first two, and both first-prompt and subagent selects for the third. The
+default `subagent_orch_savings_v1_blind_subagent_model` attaches it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
+reviews to Opus/Sol or a user's explicit model request):
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_v0_router_policies_v1 ug claude
 ```
 
 The version takes precedence over conflicting legacy flags. Once the agent is selected,
@@ -1020,7 +1214,7 @@ preferences are ignored and their files are left untouched. See the bundled
 
 | Tool | Managed files |
 |------|---------------|
-| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml` and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml` (Windows, written only from an elevated terminal; enforced by Codex 0.156.0 and later) |
+| Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml`, `/etc/codex/config.toml`, and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`, and `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` (Windows, written only from an elevated terminal; `requirements.toml` enforced by Codex 0.156.0 and later) |
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
@@ -1047,7 +1241,7 @@ Managed policy headers must not contain secrets: the policy is readable by all l
 ### Codex desktop ChatGPT relay
 
 When `ug configure` sets up Codex with a relayed OpenAI provider, it also points the Codex app's
-`~/.codex/config.toml` at a loopback relay served by the same login service below (plain `codex`
+`~/.codex/config.toml` at a loopback relay served by the same background service below (plain `codex`
 then uses it too). Like Claude Desktop, `ug codex --provider` doesn't change the app. Restart the
 app and sign in with ChatGPT. A provider you already set is left alone; `ug revert` removes ug's
 entries.
@@ -1056,15 +1250,17 @@ entries.
 
 With workspace tracing enabled, run `ug configure --agents codex` on the machine
 where Codex desktop's app server runs, then restart the app server once. This points
-Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, run
-as a per-user service that starts at login; `ug codex` sessions keep their own proxy.
-An exporter you already set is left alone. Disabling tracing or `ug revert` removes both.
+Codex's trace exporter in `~/.codex/config.toml` at the existing CLI OTEL proxy, served
+by ug's per-user background service that starts at login; `ug codex` sessions keep their own proxy.
+An exporter you already set is left alone. Disabling tracing or `ug revert` removes both. The
+service runs once for every ug feature that needs it, on one loopback port, and stops when the
+last one is removed; ug moves a `ug-codex-otel` service from an earlier version onto it.
 
 | OS | Service | Diagnostics |
 |----|---------|-------------|
-| Linux | systemd user service `ug-codex-otel.service` | `journalctl --user -u ug-codex-otel.service` |
-| macOS | LaunchAgent `com.databricks.ug-codex-otel` | `launchctl print gui/$(id -u)/com.databricks.ug-codex-otel` |
-| Windows | Scheduled task `com.databricks.ug-codex-otel` | `schtasks /Query /TN com.databricks.ug-codex-otel /V /FO LIST` |
+| Linux | systemd user service `ug-background.service` | `journalctl --user -u ug-background.service` |
+| macOS | LaunchAgent `com.databricks.ug-background` | `launchctl print gui/$(id -u)/com.databricks.ug-background` |
+| Windows | Scheduled task `com.databricks.ug-background` | `schtasks /Query /TN com.databricks.ug-background /V /FO LIST` |
 
 ## Development
 
@@ -1131,7 +1327,7 @@ opening a public issue.
 
 ## License
 
-See [LICENSE.md](./LICENSE.md) and [NOTICE.md](./NOTICE.md).
+Licensed under the [Apache License, Version 2.0](./LICENSE). See [NOTICE.md](./NOTICE.md) for attribution.
 
 ## Publish skills from GitHub
 
@@ -1150,3 +1346,7 @@ authentication and UC permissions, add this step to your workflow:
 The [setup guide](actions/publish-skills/README.md) includes complete OIDC and OAuth
 workflows, custom folder mappings, sharing permissions, and verification steps.
 Use `@main` for automatic updates or pin a reviewed commit for reproducible runs.
+
+### Cloud Agents (preview)
+
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).

@@ -11,7 +11,6 @@ from ucode.config_io import (
     ToolSpec,
     write_text_file,
 )
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_opencode_base_urls,
     get_databricks_token,
@@ -20,11 +19,9 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.workspace import workspace_headers
 
 from . import opencode_family
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
-from .request_tags import request_tags_header_value
 
 OPENCODE_XDG_CONFIG_HOME = APP_DIR / "opencode-xdg"
 OPENCODE_CONFIG_DIR = OPENCODE_XDG_CONFIG_HOME / "opencode"
@@ -53,12 +50,6 @@ _SETTINGS = opencode_family.FamilySettings(
     default_model_state_key="opencode_default_model",
     empty_models_hint=None,
     tool="opencode",
-    stale_provider_ids=(
-        "databricks-anthropic",
-        "databricks-google",
-        "databricks-openai",
-        "databricks-oss",
-    ),
 )
 
 _parse_version = opencode_family.parse_version
@@ -103,20 +94,6 @@ def resolve_explicit_model(model: str, state: dict) -> str:
     return opencode_family.resolve_explicit_model(_SETTINGS, model, state)
 
 
-def _oss_model_overlay(model: str, ua_header: dict[str, str]) -> dict:
-    """Per-model overlay for an OSS model entry.
-
-    All OSS models carry the User-Agent header; models with known token limits
-    also pin `limit` (context + output) so OpenCode clamps `max_tokens` to a
-    value the gateway accepts. OpenCode's schema requires both fields together,
-    so the limits table always supplies both."""
-    overlay: dict = {"headers": ua_header}
-    limits = model_token_limits(model)
-    if limits is not None:
-        overlay["limit"] = limits
-    return overlay
-
-
 def render_overlay(
     model: str,
     token: str,
@@ -124,78 +101,14 @@ def render_overlay(
     opencode_models: dict[str, list[str]],
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for opencode.json."""
-    auth_headers = {"Authorization": f"Bearer {token}"}
-    # OpenCode hardcodes `User-Agent: opencode/<ver>` in session/llm.ts for
-    # every provider, after the AI SDK's combineHeaders. The provider-level
-    # `headers` are clobbered by that injection, but per-model `headers` are
-    # merged AFTER and win — so the UA must live on each model entry.
-    # Per-model headers. Like the UA, request tags must ride here (not on the
-    # provider `options`), since OpenCode's per-model `headers` win over the
-    # provider-level ones after its own UA injection.
-    ua_header = {
-        "User-Agent": ucode_user_agent(ug_version(), f"opencode/{agent_version('opencode')}"),
-    }
-    request_tags = request_tags_header_value()
-    if request_tags:
-        ua_header[AI_GATEWAY_REQUEST_TAGS_HEADER] = request_tags
-    gateway_url = next(iter(opencode_base_urls.values()), None)
-    selector = workspace_headers(gateway_url) if gateway_url else {}
-    auth_headers.update(selector)
-    ua_header.update(selector)
-
-    anthropic_models = opencode_models.get("anthropic") or []
-    gemini_models = opencode_models.get("gemini") or []
-    oss_models = opencode_models.get("oss") or []
-
-    providers: dict = {}
-    keys: list[list[str]] = [["model"]]
-    if anthropic_models:
-        # @ai-sdk/anthropic injects `eager_input_streaming: true` on tool defs;
-        # the Databricks gateway's strict validator rejects it. opencode's
-        # auto-disable in transform.ts skips models whose id contains "claude",
-        # so we opt out per-model. The setting lives in per-call providerOptions,
-        # which opencode reads from `models.<m>.options`, not provider `options`.
-        anthropic_model_overlay = {
-            "headers": ua_header,
-            "options": {"toolStreaming": False},
-        }
-        providers["databricks-anthropic"] = {
-            "npm": "@ai-sdk/anthropic",
-            "options": {
-                "baseURL": opencode_base_urls["anthropic"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": dict.fromkeys(anthropic_models, anthropic_model_overlay),
-        }
-        keys.append(["provider", "databricks-anthropic"])
-    if gemini_models:
-        providers["databricks-google"] = {
-            "npm": "@ai-sdk/google",
-            "options": {
-                "baseURL": opencode_base_urls["gemini"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": {m: {"headers": ua_header} for m in gemini_models},
-        }
-        keys.append(["provider", "databricks-google"])
-    if oss_models:
-        providers["databricks-oss"] = {
-            "npm": "@ai-sdk/openai",
-            "options": {
-                "baseURL": opencode_base_urls["oss"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": {m: _oss_model_overlay(m, ua_header) for m in oss_models},
-        }
-        keys.append(["provider", "databricks-oss"])
-
-    overlay: dict = {"model": _resolve_model_selector(model, opencode_models)}
-    if providers:
-        overlay["provider"] = providers
-    return overlay, keys
+    return opencode_family.render_overlay(
+        model,
+        token,
+        opencode_base_urls,
+        opencode_models,
+        user_agent=ucode_user_agent(ug_version(), f"opencode/{agent_version('opencode')}"),
+        limits={"oss": model_token_limits},
+    )
 
 
 def write_tool_config(

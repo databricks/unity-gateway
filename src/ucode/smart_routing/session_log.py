@@ -12,14 +12,19 @@ import shutil
 import textwrap
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from ucode.config_io import APP_DIR
 from ucode.constants import COWORK_HARNESS
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
-from ucode.smart_routing.routing import ROUTING_BOX_WIDTH, RoutingDecision, draw_box
+from ucode.smart_routing.routing import (
+    ROUTING_BOX_WIDTH,
+    RoutingDecision,
+    draw_box,
+    unwrap_anthropic_gateway_model,
+)
 
 SCHEMA_VERSION = 1
 DECISION_TYPE = "decision"
@@ -89,6 +94,7 @@ def append_decision(
     *,
     routing_ms: int,
     display_model: str | None = None,
+    candidate_display_names: Mapping[str, str] | None = None,
 ) -> None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
@@ -100,6 +106,13 @@ def append_decision(
             preview = preview[:PREVIEW_CHARS] + "…"
         original = payload.get("tool_input")
         original = original if isinstance(original, dict) else {}
+        candidates = []
+        for model, candidate_harness in decision.route_options:
+            candidate = {"model": model, "harness": candidate_harness}
+            candidate_display_name = (candidate_display_names or {}).get(model)
+            if isinstance(candidate_display_name, str) and candidate_display_name.strip():
+                candidate["display_model"] = candidate_display_name[:240]
+            candidates.append(candidate)
         record = {
             "v": SCHEMA_VERSION,
             "type": DECISION_TYPE,
@@ -123,10 +136,8 @@ def append_decision(
             },
             "selected_model": decision.model,
             "requested_model": requested_model,
-            "candidates": [
-                {"model": model, "harness": candidate_harness}
-                for model, candidate_harness in decision.route_options
-            ],
+            **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
+            "candidates": candidates,
             **({"explanation": decision.explanation} if decision.explanation is not None else {}),
             "router_name": decision.router_name,
             "routing_ms": routing_ms,
@@ -283,8 +294,32 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "kind": record.get("kind"),
         "preview": preview,
         "selected_model": record.get("selected_model"),
+        "selected_model_display_name": _short_model(record.get("selected_model")),
+        **({"effort": record.get("effort")} if record.get("effort") else {}),
         "routing_ms": record.get("routing_ms"),
     }
+
+
+def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
+    """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
+    projected = dict(record)
+    if record.get("type") == DECISION_TYPE:
+        projected["selected_model_display_name"] = _short_model(record.get("selected_model"))
+    for key in (
+        "candidates",
+        "eligible_route_options",
+        "ineligible_route_options",
+        "available_route_options",
+    ):
+        options = record.get(key)
+        if isinstance(options, list):
+            projected[key] = [
+                {**option, "display_name": _short_model(option.get("model"))}
+                if isinstance(option, dict)
+                else option
+                for option in options
+            ]
+    return projected
 
 
 def _age(at: object, now: float) -> str:
@@ -319,9 +354,16 @@ def _truncate(text: str, width: int) -> str:
 def _short_model(model: object) -> str:
     if not isinstance(model, str):
         return "?"
+    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
     for prefix in MODEL_PREFIXES:
         model = model.removeprefix(prefix)
     return _clean(model)
+
+
+def _display_model(model: object, display_name: object = None, *, harness: object = None) -> str:
+    if harness == COWORK_HARNESS and isinstance(display_name, str) and display_name.strip():
+        return _clean(display_name.removeprefix("system.ai."))
+    return _short_model(model)
 
 
 def _is_number(value: object) -> bool:
@@ -386,7 +428,9 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
         _clean(" ".join((summary["preview"] or PROMPT_PLACEHOLDER).split())),
-        _short_model(summary["selected_model"]),
+        _display_model(
+            summary["selected_model"], record.get("display_model"), harness=record.get("harness")
+        ),
         f"{round(summary['routing_ms'])} ms",
     )
 
@@ -539,13 +583,25 @@ def render_detail(
     if isinstance(subagent, str):
         fields.append(("Agent type:", _clean(subagent)))
     fields += [
-        ("Selected:", _short_model(selected)),
+        (
+            "Selected:",
+            _display_model(selected, record.get("display_model"), harness=record.get("harness")),
+        ),
         ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
-        ("Rationale:", _clean(" ".join(rationale.split()))),
     ]
+    # Only the router's effort request is shown; a spawn or turn that kept its own
+    # level is reconciled by its receipt, not by this record.
+    if isinstance(record.get("effort"), str) and record["effort"]:
+        fields.append(("Routed effort:", record["effort"]))
+    fields.append(("Rationale:", _clean(" ".join(rationale.split()))))
     if markdown:
         rows = [(label.removesuffix(":"), value) for label, value in fields]
-        lines = [f"### {_markdown_text(title)}", "", _markdown_table(("Field", "Value"), rows)]
+        heading = (
+            f"**{_markdown_text(title)}**"
+            if record.get("harness") == COWORK_HARNESS
+            else f"### {_markdown_text(title)}"
+        )
+        lines = [heading, "", _markdown_table(("Field", "Value"), rows)]
     else:
         lines = [title, "", *(line for label, value in fields for line in _labeled(label, value))]
     if record["candidates"]:
@@ -553,10 +609,13 @@ def render_detail(
         for candidate in record["candidates"]:
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
+            display_model = _display_model(
+                candidate["model"], candidate.get("display_model"), harness=record.get("harness")
+            )
             if markdown:
-                lines.append(f"- {_markdown_text(_short_model(candidate['model']))}{suffix}")
+                lines.append(f"- {_markdown_text(display_model)}{suffix}")
                 continue
-            line = f"  {'●' if is_selected else '○'} {_short_model(candidate['model'])}{suffix}"
+            line = f"  {'●' if is_selected else '○'} {display_model}{suffix}"
             lines.append(_truncate(line, ROUTING_BOX_WIDTH))
     if markdown:
         return "\n".join([*lines, "", "Back to the list: `/smart-router logs`"])

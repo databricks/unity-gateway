@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 from ucode import gateway_proxy, launcher
 from ucode.agents import LaunchOptions, claude
 from ucode.agents.claude_auto import apply_auto_context_windows, auto_variant
+from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR
 from ucode.databricks import AnthropicModelCatalog
 from ucode.managed_files import OS
 
@@ -58,7 +60,7 @@ def large_settings(tmp_path, monkeypatch):
     path.write_text(json.dumps(settings), encoding="utf-8")
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", path)
     monkeypatch.setattr(claude, "current_os", lambda: OS.WINDOWS)
-    monkeypatch.setattr(launcher, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(launcher, "os", SimpleNamespace(name="nt", environ={}))
     monkeypatch.setattr(
         claude.shutil, "which", lambda name: str(tmp_path / "Claude Code" / "claude.exe")
     )
@@ -286,3 +288,133 @@ def test_short_windows_launch_keeps_inline_settings(large_settings):
         assert json.loads(argv[argv.index("--settings") + 1]) == {
             "env": {"USER_SETTING": "keep", "ANTHROPIC_MODEL": PINNED_MODEL}
         }
+
+
+def _launch_for_sandbox(
+    monkeypatch,
+    tmp_path,
+    tool_args,
+    *,
+    requested=True,
+    user_settings=None,
+    ucode_settings=None,
+):
+    """Launch Claude as a headless Sandbox run would, and report the argv and env it execs with."""
+    ucode_path = tmp_path / "ucode-settings.json"
+    user_path = tmp_path / "user-settings.json"
+    if ucode_settings is not None:
+        ucode_path.write_text(json.dumps(ucode_settings), encoding="utf-8")
+    if user_settings is not None:
+        user_path.write_text(json.dumps(user_settings), encoding="utf-8")
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_path)
+    monkeypatch.setattr(claude, "native_settings_paths", lambda: (user_path,))
+    monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
+    monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
+    monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
+    monkeypatch.setattr(claude, "_external_web_search_args", lambda _state, args: args)
+    if requested:
+        monkeypatch.setenv(CLOUD_HEADLESS_AUTO_ENV_VAR, "1")
+    else:
+        monkeypatch.delenv(CLOUD_HEADLESS_AUTO_ENV_VAR, raising=False)
+    seen: dict = {}
+
+    def capture(argv):
+        seen["argv"] = list(argv)
+        seen["env_has_request"] = CLOUD_HEADLESS_AUTO_ENV_VAR in os.environ
+
+    monkeypatch.setattr(claude, "exec_or_spawn", capture)
+    claude.launch({}, tool_args, options=LaunchOptions())
+    return seen
+
+
+def test_headless_sandbox_claude_defaults_to_auto_permission_mode(monkeypatch, tmp_path):
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "fix the parser"])
+    argv = seen["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert argv[-2:] == ["-p", "fix the parser"]
+
+
+@pytest.mark.parametrize(
+    "caller_flags",
+    [
+        ["--permission-mode", "plan"],
+        ["--permission-mode=acceptEdits"],
+        ["--dangerously-skip-permissions"],
+    ],
+)
+def test_headless_sandbox_claude_keeps_a_permission_mode_the_caller_chose(
+    monkeypatch, tmp_path, caller_flags
+):
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, [*caller_flags, "-p", "task"])
+    assert "auto" not in seen["argv"]
+    assert all(flag in seen["argv"] for flag in caller_flags)
+
+
+def test_headless_sandbox_claude_allow_bypass_still_defaults_to_auto(monkeypatch, tmp_path):
+    caller_args = ["--allow-dangerously-skip-permissions", "-p", "task"]
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, caller_args)
+    argv = seen["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
+    assert argv[-len(caller_args) :] == caller_args
+
+
+@pytest.mark.parametrize("source", ["ucode", "user", "caller"])
+def test_headless_sandbox_claude_keeps_a_default_mode_set_by_settings(
+    monkeypatch, tmp_path, source
+):
+    mode = {"permissions": {"defaultMode": "acceptEdits"}}
+    settings = {"ucode_settings": None, "user_settings": None}
+    tool_args = ["-p", "task"]
+    if source == "caller":
+        tool_args = ["--settings", json.dumps(mode), *tool_args]
+    else:
+        settings[f"{source}_settings"] = mode
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, tool_args, **settings)
+    assert "auto" not in seen["argv"]
+
+
+@pytest.mark.parametrize("filename", ["user-settings.json", "ucode-settings.json"])
+def test_headless_sandbox_claude_preserves_bom_permission_settings(monkeypatch, tmp_path, filename):
+    path = tmp_path / filename
+    path.write_text(json.dumps({"permissions": {"defaultMode": "plan"}}), encoding="utf-8-sig")
+    original = path.read_bytes()
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"])
+    assert "--permission-mode" not in seen["argv"]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("contents", ["invalid JSON", "[]", "directory", "invalid-utf8"])
+def test_headless_sandbox_claude_leaves_unreadable_native_settings_authoritative(
+    monkeypatch, tmp_path, contents
+):
+    path = tmp_path / "user-settings.json"
+    if contents == "directory":
+        path.mkdir()
+    elif contents == "invalid-utf8":
+        path.write_bytes(b"\xff")
+    else:
+        path.write_text(contents, encoding="utf-8")
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"])
+    assert "--permission-mode" not in seen["argv"]
+
+
+def test_headless_sandbox_claude_ignores_settings_without_a_default_mode(monkeypatch, tmp_path):
+    seen = _launch_for_sandbox(
+        monkeypatch,
+        tmp_path,
+        ["-p", "task"],
+        ucode_settings={"permissions": {"deny": ["Read(private/**)"]}},
+        user_settings={"permissions": {"allow": ["Bash(ls)"]}},
+    )
+    assert seen["argv"][seen["argv"].index("--permission-mode") + 1] == "auto"
+
+
+def test_auto_mode_is_not_added_without_the_sandbox_request(monkeypatch, tmp_path):
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"], requested=False)
+    assert "--permission-mode" not in seen["argv"]
+
+
+def test_auto_mode_request_is_consumed_before_the_agent_starts(monkeypatch, tmp_path):
+    seen = _launch_for_sandbox(monkeypatch, tmp_path, ["-p", "task"])
+    assert seen["env_has_request"] is False
+    assert CLOUD_HEADLESS_AUTO_ENV_VAR not in os.environ

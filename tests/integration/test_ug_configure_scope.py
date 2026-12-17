@@ -7,15 +7,13 @@ OS-managed file. A launch never changes the OS-managed file.
 
 import json
 import os
-import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
 from utils.constants import CODEX_TEST_MODEL
-from utils.evidence import FileTask, fresh_id
+from utils.evidence import FileTask
 
 pytestmark = [pytest.mark.live]
 
@@ -26,61 +24,6 @@ CLAUDE_MANAGED = Path(
     else "/etc/claude-code/managed-settings.json"
 )
 CODEX_MANAGED = Path("/etc/codex/managed_config.toml")
-
-
-@pytest.fixture(scope="module")
-def shared_ug(installed_binary):
-    """The version under test installed outside every home folder, as `--global` requires.
-
-    Like `scripts/mdm`, the Python goes in the shared location too. The runner's interpreter
-    is copied there when it lives in a home folder, and the runner's frozen package set is
-    installed into a new environment.
-    """
-    sudo = shutil.which("sudo")
-    assert sudo, "The --global journey needs sudo to create a shared installation."
-    root = Path("/opt") / f"ug-integration-{fresh_id()}"
-    subprocess.run(
-        [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
-        check=True,
-        timeout=30,
-    )
-    try:
-        base = (installed_binary.parent / "python").resolve()
-        if any(base.is_relative_to(home) for home in (Path("/home"), Path("/Users"))):
-            shutil.copytree(base.parent.parent, root / "python", symlinks=True)
-            base = root / "python" / "bin" / base.name
-        venv = root / "venv"
-        subprocess.run([str(base), "-m", "venv", str(venv)], check=True, timeout=120)
-        frozen = Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "installed.txt"
-        subprocess.run(
-            [
-                str(venv / "bin/python"),
-                "-m",
-                "pip",
-                "install",
-                "--no-deps",
-                "--no-cache-dir",
-                "--disable-pip-version-check",
-                "--index-url",
-                os.environ["UV_DEFAULT_INDEX"],
-                "-r",
-                str(frozen),
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            timeout=600,
-        )
-        binary = venv / "bin" / installed_binary.name
-        versions = [
-            subprocess.run(
-                [str(path), "--version"], capture_output=True, text=True, check=True, timeout=60
-            ).stdout
-            for path in (installed_binary, binary)
-        ]
-        assert versions[0] == versions[1], versions
-        yield binary
-    finally:
-        subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
 
 def _snapshot(path: Path) -> bytes | None:

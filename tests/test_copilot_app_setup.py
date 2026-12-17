@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import shutil
 import sys
@@ -17,7 +18,7 @@ import pytest
 from tests.test_copilot_app import CATALOG, FakeApp, seed
 from ucode import agents as agents_mod
 from ucode import databricks, state
-from ucode.agents.desktop import copilot_app
+from ucode.agents.desktop import copilot_app, copilot_inference_url
 from ucode.agents.desktop import copilot_app_plugin as plugin
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.agents.vscode import copilot_models as real_copilot_models
@@ -26,6 +27,10 @@ from ucode.workspace import SELECTOR_HEADER_NAMES, selector_headers
 
 WS = "https://example.cloud.databricks.com"
 STATE = {"workspace": WS, "profile": "dev"}
+# The conftest stubs these out so that no test finds the developer's app.
+_APP_VERSION = desktop_setup.copilot_app_version
+_APP_RUNTIME_VERSION = desktop_setup.copilot_app_runtime_version
+_MANAGED_BLOCKS = desktop_setup.copilot_app_managed_blocks
 
 
 @pytest.fixture(autouse=True)
@@ -96,9 +101,11 @@ class TestConfigure:
         assert config["tokenCommand"][1] == "auth-token"
         assert "/opt/databricks/bin" in config["pathDirs"]
         out = _out(capsys)
-        assert (
-            "In the GitHub Copilot app: open it (or restart it), then open the model picker" in out
-        )
+        rows = sum(len(p.models) for p in desired.app)
+        assert f"the app adds {rows} Databricks models the next time it starts the plugin" in out
+        assert "(Databricks)" in out
+        assert "quit and reopen it if it's open" in out
+        assert "`ug status`" in out
         assert "Settings -> Model providers" not in out
 
     def test_never_talks_to_the_running_app(self, app):
@@ -259,7 +266,7 @@ class TestSeatRelayProvider:
             "GitHub Copilot app: installed ug's plugin, routing Copilot through copilot-seats"
             in out
         )
-        assert "In the GitHub Copilot app: open it (or restart it), then start a chat" in out
+        assert "In the GitHub Copilot app: open it, or quit and reopen it if it's open" in out
         assert self.checked == [("copilot-seats", "vscode")]
 
     def test_another_provider_service_gets_rows_and_no_relay(self, capsys):
@@ -293,6 +300,100 @@ class TestSeatRelayProvider:
 
         assert result.notes == (f"Diagnostics: {log}",)
         assert result.warnings == ()
+
+    def test_an_app_that_refuses_the_redirect_gets_the_managed_inference_url(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.119-3")
+        configured = []
+        monkeypatch.setattr(desktop_setup, "_seat_relay_serves", lambda provider: True)
+        monkeypatch.setattr(copilot_inference_url, "configure", lambda: configured.append(1))
+        monkeypatch.setattr(
+            copilot_inference_url,
+            "status",
+            lambda: copilot_inference_url.InferenceStatus(
+                True, (), ("Last relayed turn: none yet",)
+            ),
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert configured == [1]
+        out = _out(capsys)
+        assert "GitHub Copilot seat relay: on, through copilot-seats" in out
+        assert "machine-wide" not in out
+        assert "Start a chat" not in out
+        result = desktop_setup.copilot_app_status(STATE, provider="copilot-seats", location=None)
+        assert result.row == "plugin installed, models through copilot-seats (copilotInferenceUrl)"
+        assert result.warnings == ()
+        assert result.notes == ("Last relayed turn: none yet",)
+
+    def test_an_app_that_refuses_the_redirect_says_why_the_url_isnt_set(self, monkeypatch, capsys):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.124-3")
+        monkeypatch.setattr(desktop_setup, "_seat_relay_serves", lambda provider: True)
+        monkeypatch.setattr(copilot_inference_url, "configure", lambda: "it needs sudo")
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        out = _out(capsys)
+        assert "installed ug's plugin, but the app can't use it yet" in out
+        assert "aren't routed through copilot-seats: it needs sudo." in out
+
+    def test_an_app_that_refuses_the_redirect_needs_the_seat_relay(self, monkeypatch, capsys):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.124-3")
+        monkeypatch.setattr(
+            copilot_inference_url, "configure", lambda: pytest.fail("no relay to point at")
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert "seat relay isn't set up" in _out(capsys)
+
+    def test_the_inference_url_stays_once_set_up_when_the_runtime_is_unknown(self, monkeypatch):
+        configured = []
+        monkeypatch.setattr(desktop_setup, "_seat_relay_serves", lambda provider: True)
+        monkeypatch.setattr(copilot_inference_url, "configure", lambda: configured.append(1))
+        monkeypatch.setattr(
+            copilot_inference_url,
+            "remove",
+            lambda: pytest.fail("an unknown runtime version must not drop the managed URL"),
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert configured == [1]
+        assert plugin.seat_relay_provider() is None
+
+    def test_an_older_app_keeps_the_plugins_redirect(self, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.118-0")
+        monkeypatch.setattr(
+            copilot_inference_url,
+            "configure",
+            lambda: pytest.fail("an older runtime takes the plugin's redirect"),
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+
+        assert plugin.seat_relay_provider() == "copilot-seats"
+
+    def test_revert_removes_the_inference_url_before_the_plugin(self, monkeypatch):
+        desktop_setup.configure_copilot_app(STATE, provider="copilot-seats", location=None)
+        monkeypatch.setattr(copilot_inference_url, "remove", lambda: "failed: sudo was denied")
+
+        assert desktop_setup.revert_copilot_app() == "failed: sudo was denied"
+        assert plugin.status() == "installed"
+
+        monkeypatch.setattr(copilot_inference_url, "remove", lambda: "removed")
+        assert desktop_setup.revert_copilot_app().startswith(("removed", "removal pending"))
+
+    def test_a_provider_without_the_seat_relay_removes_ugs_inference_url(self, monkeypatch):
+        removed = []
+        monkeypatch.setattr(copilot_inference_url, "managed_url", lambda: "http://127.0.0.1:1/x")
+        monkeypatch.setattr(copilot_inference_url, "remove", lambda: removed.append(1) or "removed")
+
+        desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
+
+        assert removed == [1]
 
     def test_status_warns_until_the_relay_is_configured(self):
         desktop_setup.configure_copilot_app(STATE, provider="team-models", location=None)
@@ -562,6 +663,94 @@ class TestRemove:
 class TestStatus:
     def _status(self, app_state=STATE):
         return desktop_setup.copilot_app_status(app_state, provider=None, location=None)
+
+    def _record(self, **state):
+        path = plugin._extension_dir(plugin.plugin_root()) / plugin.RUNTIME_STATE_FILE
+        path.write_text(json.dumps(state))
+
+    def test_a_running_app_without_ugs_rows_warns(self, app):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models not registered"
+        assert result.warnings == (desktop_setup._COPILOT_APP_NOT_REGISTERED,)
+
+    def test_an_app_whose_runtime_refused_the_models_says_so(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_version", lambda: "1.6.2")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        self._record(
+            runtimeVersion="1.0.119-3",
+            join="sync",
+            models="refused",
+            refused=["session.provider.sync"],
+        )
+
+        result = self._status()
+
+        assert (
+            result.row == "plugin installed, models not available in this app version (app 1.6.2)"
+        )
+        [warning] = result.warnings
+        assert warning.startswith(
+            "The GitHub Copilot app 1.6.2 doesn't let ug's plugin add the Databricks models"
+        )
+        assert "1.0.119-3" in warning
+        assert "`ug copilot`" in warning
+
+    def test_a_refusal_from_a_replaced_runtime_is_ignored(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.125-1")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        self._record(runtimeVersion="1.0.119-3", join="sync", models="refused", refused=["x"])
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models not registered"
+        assert result.warnings == (desktop_setup._COPILOT_APP_NOT_REGISTERED,)
+
+    def test_a_refused_join_alone_waits_for_the_next_start(self, app):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        self._record(join="options", models="refused", refused=["inference.models"])
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models not registered"
+        assert result.warnings == (desktop_setup._COPILOT_APP_NOT_REGISTERED,)
+
+    @pytest.mark.parametrize("models", ["no_token", "sync_failed"])
+    def test_registered_rows_whose_last_chat_has_no_models_warn(self, app, models):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(join="sync", models=models, error="no answer within 10000 ms")
+
+        result = self._status()
+
+        assert result.row == "plugin installed, models registered"
+        [warning] = result.warnings
+        assert "last chat" in warning
+        assert "no answer within 10000 ms" in warning
+
+    def test_a_synced_record_is_healthy(self, app):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(join="sync", models="synced")
+
+        assert self._status().warnings == ()
+
+    def test_a_pending_sync_from_a_replaced_runtime_is_ignored(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", lambda: "1.0.125-1")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+        self._record(runtimeVersion="1.0.119-3", join="sync", models="no_token")
+
+        assert self._status().warnings == ()
+
+    def test_the_app_version_is_shown(self, app, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_version", lambda: "1.6.2")
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        _register(app)
+
+        assert self._status().row == "plugin installed, models registered (app 1.6.2)"
 
     def test_a_moved_ug_warns(self, app):
         desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
@@ -1016,3 +1205,122 @@ def test_the_windows_tracing_flags_are_gone(flag):
 
     assert result.exit_code == 2
     assert "No such option" in result.output
+
+
+class TestConfigureMessage:
+    def test_a_recorded_refusal_says_the_app_cant_use_the_plugin(self, capsys):
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+        path = plugin._extension_dir(plugin.plugin_root()) / plugin.RUNTIME_STATE_FILE
+        path.write_text(json.dumps({"join": "sync", "models": "refused", "refused": ["x"]}))
+        capsys.readouterr()
+
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+
+        out = _out(capsys)
+        assert "installed ug's plugin, but the app can't use it yet" in out
+        assert "add the Databricks models" in out
+        assert "the app adds" not in out
+
+    def test_the_count_is_the_rows_the_app_gets(self, capsys, monkeypatch):
+        duplicate = next(m for m in CATALOG if m.id.startswith("system.ai.claude"))
+        monkeypatch.setattr(
+            "ucode.agents.vscode.copilot_models",
+            lambda *args, **kwargs: [*CATALOG, duplicate],
+        )
+
+        desktop_setup.configure_copilot_app(STATE, provider=None, location=None)
+
+        desired = copilot_app.desired_providers(WS, CATALOG)
+        rows = sum(len(p.models) for p in desired.app)
+        assert f"the app adds {rows} Databricks models" in _out(capsys)
+
+
+class TestAppVersion:
+    @pytest.fixture
+    def mac_app(self, tmp_path, monkeypatch):
+        bundle = tmp_path / "Applications" / "GitHub Copilot.app"
+        sdk = bundle / "Contents" / "Resources" / "copilot-sdk"
+        sdk.mkdir(parents=True)
+        with (bundle / "Contents" / "Info.plist").open("wb") as file:
+            plistlib.dump({"CFBundleShortVersionString": "1.6.2"}, file)
+        (sdk / "cliVersion.d.ts").write_text(
+            'export declare const COPILOT_CLI_VERSION = "1.0.119-3";\n'
+        )
+        monkeypatch.setattr(desktop_setup, "copilot_app_version", _APP_VERSION)
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", _APP_RUNTIME_VERSION)
+        monkeypatch.setattr(desktop_setup, "current_os", lambda: desktop_setup.OS.MACOS)
+        monkeypatch.setattr(desktop_setup, "copilot_app_location", lambda: bundle)
+        return bundle
+
+    def test_reads_the_mac_bundles_version_and_its_runtime(self, mac_app):
+        assert desktop_setup.copilot_app_version() == "1.6.2"
+        assert desktop_setup.copilot_app_runtime_version() == "1.0.119-3"
+
+    def test_an_unreadable_bundle_has_no_version(self, mac_app):
+        (mac_app / "Contents" / "Info.plist").write_text("not a plist")
+        (mac_app / "Contents" / "Resources" / "copilot-sdk" / "cliVersion.d.ts").unlink()
+
+        assert desktop_setup.copilot_app_version() is None
+        assert desktop_setup.copilot_app_runtime_version() is None
+
+    def test_no_app_no_version(self, monkeypatch):
+        monkeypatch.setattr(desktop_setup, "copilot_app_version", _APP_VERSION)
+        monkeypatch.setattr(desktop_setup, "copilot_app_runtime_version", _APP_RUNTIME_VERSION)
+        monkeypatch.setattr(desktop_setup, "copilot_app_location", lambda: None)
+
+        assert desktop_setup.copilot_app_version() is None
+        assert desktop_setup.copilot_app_runtime_version() is None
+
+
+class TestManagedBlocks:
+    def test_names_the_keys_that_can_stop_the_plugin(self, tmp_path, monkeypatch):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "strictKnownMarketplaces": [],
+                    "enabledPlugins": {plugin.PLUGIN_KEY: False},
+                    "model": "kept",
+                }
+            )
+        )
+        monkeypatch.setattr(desktop_setup, "copilot_app_managed_blocks", _MANAGED_BLOCKS)
+        monkeypatch.setattr(desktop_setup, "current_os", lambda: desktop_setup.OS.LINUX)
+        monkeypatch.setattr(desktop_setup, "copilot_managed_settings_path", lambda: path)
+
+        assert desktop_setup.copilot_app_managed_blocks() == [
+            "strictKnownMarketplaces",
+            "enabledPlugins",
+        ]
+        path.write_text("{")
+        assert desktop_setup.copilot_app_managed_blocks() == []
+
+
+class TestLinuxPackageVersion:
+    def test_reads_the_deb_that_installed_the_app(self, monkeypatch):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            assert kwargs.get("text") is True
+            out = {"-S": "github: /usr/bin/github\n", "-W": "1.6.2"}[argv[1]]
+            return SimpleNamespace(returncode=0, stdout=out)
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
+
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) == "1.6.2"
+        assert calls[1] == ["dpkg-query", "-W", "-f=${Version}", "github"]
+
+    def test_falls_back_to_rpm_and_never_raises(self, monkeypatch):
+        def run(argv, **kwargs):
+            if argv[0] == "dpkg-query":
+                return SimpleNamespace(returncode=1, stdout="")
+            return SimpleNamespace(returncode=0, stdout="1.6.2\n")
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(desktop_setup.subprocess_cross_os, "run", run)
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) == "1.6.2"
+
+        monkeypatch.setattr(desktop_setup.shutil, "which", lambda name: None)
+        assert desktop_setup._linux_package_version(Path("/usr/bin/github")) is None

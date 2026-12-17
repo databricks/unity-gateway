@@ -164,7 +164,7 @@ class _Harness:
 def harness(tmp_path, monkeypatch):
     h = _Harness(tmp_path)
     # No live managed config: fail the token fetch like an unauthenticated Databricks CLI.
-    monkeypatch.setattr(managed_config, "get_databricks_token", _unauthenticated)
+    monkeypatch.setattr(databricks, "_fetch_databricks_token", _unauthenticated)
 
     # --- Claude: real tmp private file; simulate the sudo-backed OS-managed write on tmp. ---
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", h.claude_settings)
@@ -261,10 +261,12 @@ def test_claude_model_lifecycle(harness):
     # State 1: managed config A -> the picker lists exactly A's models.
     harness.apply_claude(CLAUDE_CONFIG_A)
     private, managed = harness.claude_files()
-    assert managed["availableModels"] == CLAUDE_A, managed
-    assert private["availableModels"] == CLAUDE_A, private
     assert [o["model"] for o in managed["modelPicker"]["options"]] == CLAUDE_A, managed
-    assert managed["enforceAvailableModels"] is True
+    assert [o["model"] for o in private["modelPicker"]["options"]] == CLAUDE_A, private
+    assert "availableModels" not in managed
+    assert "enforceAvailableModels" not in managed
+    assert "availableModels" not in private
+    assert "enforceAvailableModels" not in private
     assert managed["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == CLAUDE_A[0] + "[1m]", managed
     assert managed["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == CLAUDE_A[1] + "[1m]", managed
     assert managed["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == CLAUDE_A[2], managed
@@ -273,10 +275,9 @@ def test_claude_model_lifecycle(harness):
     # State 2: managed config B -> the picker reconciles to B; opus is pruned from the list.
     harness.apply_claude(CLAUDE_CONFIG_B)
     private, managed = harness.claude_files()
-    assert managed["availableModels"] == CLAUDE_B, managed
-    assert private["availableModels"] == CLAUDE_B, private
-    assert "system.ai.claude-opus-4-8" not in managed["availableModels"], managed
     assert [o["model"] for o in managed["modelPicker"]["options"]] == CLAUDE_B, managed
+    assert [o["model"] for o in private["modelPicker"]["options"]] == CLAUDE_B, private
+    assert "availableModels" not in managed
     assert "ANTHROPIC_DEFAULT_OPUS_MODEL" not in managed["env"], managed
     assert managed["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == CLAUDE_B[0] + "[1m]", managed
     assert managed["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == CLAUDE_B[1], managed
@@ -327,7 +328,8 @@ def test_claude_model_source_mode_lifecycle(harness):
 
     harness.apply_claude(CLAUDE_CONFIG_A)
     _, managed = harness.claude_files()
-    assert managed["availableModels"] == CLAUDE_A
+    assert [o["model"] for o in managed["modelPicker"]["options"]] == CLAUDE_A
+    assert "availableModels" not in managed
 
     harness.apply_claude(CLAUDE_CONFIG_MPS)
     _, managed = harness.claude_files()

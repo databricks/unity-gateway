@@ -12,7 +12,7 @@ type Result = {
 } & ({ schema_version: 1 } | { schema_version: 2; question: string });
 type Saved = {
   id: string; sessionId: string; turnId: string; model: string; question: string;
-  history: string; revision: number; executing: boolean; executingQuestion?: string;
+  history: string[]; revision: number; executing: boolean; executingQuestion?: string;
   pending?: Result; environment: Record<string, string>; context?: string;
 };
 type Investigation = Saved & {
@@ -45,16 +45,19 @@ function validPending(value: unknown, revision: number): value is Result {
 function restore(value: unknown, sessionId: string): Investigation | undefined {
   const s = value as Saved | undefined;
   const environment = restoreFeedbackEnvironment(s?.environment, sessionId);
+  const history = typeof s?.history === 'string' ? [s.history] : s?.history;
   if (!s || !UUID.test(s.id) || s.sessionId !== sessionId || typeof s.turnId !== 'string'
-      || typeof s.model !== 'string' || typeof s.question !== 'string' || typeof s.history !== 'string'
+      || typeof s.model !== 'string' || typeof s.question !== 'string'
+      || !Array.isArray(history) || history.some(exchange => typeof exchange !== 'string')
+      || history.join('\n').length > 6000
       || typeof s.executing !== 'boolean'
       || s.executingQuestion !== undefined && typeof s.executingQuestion !== 'string'
       || !environment
       || !Number.isSafeInteger(s.revision) || s.revision < 0
       || s.context !== undefined && (typeof s.context !== 'string' || s.context.length > 65536)
       || s.pending !== undefined && !validPending(s.pending, s.revision)) return;
-  return { ...s, environment, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
-    note: 'Saved investigation. Ask a follow-up to continue.', answer: s.history };
+  return { ...s, environment, history, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
+    note: 'Saved investigation. Ask a follow-up to continue.', answer: history.join('\n') };
 }
 
 async function deliverResult($: EngineInterface, executable: string, s: Investigation): Promise<void> {
@@ -85,7 +88,8 @@ async function recordResult(
 ): Promise<void> {
   s.answer = clean(answer);
   // Bound model context independently of the complete exchanges saved as feedback.
-  s.history = `${s.history}\nUser: ${question}\nInvestigator: ${s.answer}`.slice(-6000);
+  s.history = [...s.history, `User: ${question}\nInvestigator: ${s.answer}`];
+  while (s.history.join('\n').length > 6000) s.history.shift();
   s.pending = { schema_version: 2, revision: ++s.revision, status, question,
     result: s.answer, model: s.model, elapsed_ms: elapsed };
   s.executing = false;
@@ -104,7 +108,7 @@ async function capture($: EngineInterface, executable: string, s: Investigation)
   $.ui.invalidate('ui.render');
   const result = await $.process.run([
     executable, 'feedback', '--debug-start', '--harness', 'claude', '--session-id', s.sessionId,
-    '--turn-id', s.turnId, '--feedback-id', s.id, '--input-json', '-',
+    ...(s.turnId ? ['--turn-id', s.turnId] : []), '--feedback-id', s.id, '--input-json', '-',
   ], { stdin: JSON.stringify({ message: s.question }), env: s.environment, timeoutMs: 30000 });
   if (result.exitCode !== 0 || result.isStdoutTruncated) {
     const unsupported = /(?:no such option|unknown (?:option|argument)|unrecognized arguments?)[^\n]*--debug-start/i.test(clean(result.stderr));
@@ -127,7 +131,6 @@ async function investigate(
   try {
     await checkpoint($, s);
     if (s.context === undefined) await capture($, executable, s);
-    if (s.pending) await deliverResult($, executable, s);
     if (s.executing) {
       await recordResult($, executable, s, s.executingQuestion ?? s.question, 'failed', 'The previous diagnostic request was interrupted; its outcome is unknown.', 0);
     }
@@ -138,22 +141,31 @@ async function investigate(
       await recordResult($, executable, s, question, 'cancelled', 'Investigation cancelled before an answer was available.', Date.now() - started);
       return;
     }
-    s.note = 'Investigating. The original session can keep working.';
+    s.note = 'Investigating. Closing this pane stops the investigation.';
     s.abort = new AbortController();
     $.ui.invalidate('ui.render');
     const answerStarted = Date.now();
     const result = await $.model.complete({
       model: s.model, system: instructions,
-      prompt: `Frozen evidence:\n${s.context}\n\nPrior diagnostic conversation:\n${s.history}\n\nUser question:\n${question}`,
+      prompt: `Frozen evidence:\n${s.context}\n\nPrior diagnostic conversation:\n${s.history.join('\n')}\n\nUser question:\n${question}`,
       maxTokens: 4096, effort: 'medium', timeoutMs: 45000,
     }, { signal: s.abort.signal });
     s.answerMs = Date.now() - answerStarted;
     s.outputTokens = result.usage.output_tokens;
     const answerText = result.isAnswered ? clean(result.text).trim() : '';
-    const status = s.cancelled ? 'cancelled' : answerText ? 'completed' : 'failed';
-    const answer = s.cancelled ? 'Investigation cancelled before an answer was available.'
-      : answerText || (result.isAnswered ? 'The diagnostic model returned no answer.'
-        : `No diagnostic answer was available (${result.reason}). This does not establish whether Smart Routing worked correctly.`);
+    let status: Result['status'] = 'failed';
+    let answer: string;
+    if (s.cancelled) {
+      status = 'cancelled';
+      answer = 'Investigation cancelled before an answer was available.';
+    } else if (answerText) {
+      status = 'completed';
+      answer = answerText;
+    } else if (result.isAnswered) {
+      answer = 'The diagnostic model returned no answer.';
+    } else {
+      answer = `No diagnostic answer was available (${result.reason}). This does not establish whether Smart Routing worked correctly.`;
+    }
     await recordResult($, executable, s, question, status, answer, Date.now() - started);
   } catch (error) {
     if (s.pending) {
@@ -216,17 +228,25 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
         ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
         ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
         ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
+        ENABLE_SMART_ROUTING_SAVINGS: await $.env.get('ENABLE_SMART_ROUTING_SAVINGS'),
+        ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
+        ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
+        ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+        ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
+        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: await $.env.get('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT'),
+        ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
         SMART_ROUTER_NAME: await $.env.get('SMART_ROUTER_NAME'),
         SMART_ROUTER_CONFIG_VERSION: await $.env.get('SMART_ROUTER_CONFIG_VERSION'),
         UCODE_SESSION_ENV_FILE: await $.env.get('UCODE_SESSION_ENV_FILE'),
       }, path => $.fs.read(path));
-      if (generation !== state.generation || environment.CLAUDE_CODE_SESSION_ID !== sessionId) {
+      if (generation !== state.generation || await $.session.id() !== sessionId) {
         state.note = 'Task selection was interrupted. Your question has not been submitted.';
         return;
       }
-      state.current = { id: crypto.randomUUID(), sessionId, turnId: turnId ?? 'no-prior-task',
+      // Isaac's debug-start saves metadata only when no turn ID is supplied.
+      state.current = { id: crypto.randomUUID(), sessionId, turnId: turnId ?? '',
         model: (state.auto && autoTarget(state.auto, selectedModel)) || selectedModel, question,
-        history: '', revision: 0, executing: false, busy: false, cancelled: false, environment, note: '', answer: '' };
+        history: [], revision: 0, executing: false, busy: false, cancelled: false, environment, note: '', answer: '' };
     }
     state.current.busy = true;
     state.current.cancelled = false;
@@ -266,7 +286,7 @@ export function registerSmartRouterDebug(
 
   const commandDetails = {
     description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
-    argumentHint: auto ? 'debug [question]' : 'on|off|logs|debug [question]',
+    argumentHint: auto ? 'debug [question]' : 'on|off|logs|usage|debug [question]',
   };
   on('session.start', { surface: 'terminal' }, async ($, e, next) => {
     if (!(await $.command.list()).some(command => command.name === 'smart-router')) {
@@ -334,7 +354,9 @@ export function registerSmartRouterDebug(
         }
       } }));
     } else if (s && s.context === undefined && s.revision === 0) {
-      children.push(Button({ key: 'retry-capture', label: 'Retry capture', onPress: () => submit($, state, s.question) }));
+      if (s.note !== ISAAC_DEBUG_UNSUPPORTED) {
+        children.push(Button({ key: 'retry-capture', label: 'Retry capture', onPress: () => submit($, state, s.question) }));
+      }
     } else {
       children.push(Input({ key: 'question', label: s ? 'Follow-up' : 'Question', value: state.input,
         autoFocus: true, submitLabel: 'Investigate', onInput: value => { state.input = value; }, onSubmit: value => submit($, state, value) }));
@@ -367,7 +389,7 @@ export function registerSmartRouterDebug(
       const timing = s.captureMs === undefined ? ''
         : `\nCapture ${(s.captureMs / 1000).toFixed(1)}s${s.answerMs === undefined ? '' : `; answer ${(s.answerMs / 1000).toFixed(1)}s`}.`;
       children.push(Box({ marginTop: 1, children: [Text({ dimColor: true, children: [
-        `Feedback ID: ${s.id}\nTask: ${s.turnId}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0}${timing}`,
+        `Feedback ID: ${s.id}\nTask: ${s.turnId || 'No prior task'}\nDiagnostic model: ${s.model}\nOutput tokens: ${s.outputTokens ?? 0}${timing}`,
       ] })] }));
     }
     return Box({ flexDirection: 'column', paddingLeft: 1, paddingRight: 1, children });

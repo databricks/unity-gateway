@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -24,9 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from ucode.agents.copilot import reasoning_effort_supports
 from ucode.config_io import atomic_write_json
 from ucode.custom_oauth import CustomOAuthConfig, build_custom_auth_token_argv
 from ucode.databricks import build_auth_token_argv
+from ucode.os_compatibility.system_cross_os import process_running
 
 MARKETPLACE = "databricks-unity-gateway"
 PLUGIN = "unity-gateway"
@@ -50,6 +53,7 @@ _SOURCE_FILES = (
     "extension.mjs",
     "ug-plugin.mjs",
     "app-rows.mjs",
+    "app-runtime.mjs",
     "app-remove.mjs",
     "app-restart.mjs",
     "app-state.mjs",
@@ -85,6 +89,7 @@ class PluginModel:
     vision: bool = False
     # False stops the runtime from sending `reasoning_effort`; None keeps its default.
     reasoning_effort: bool | None = None
+    reasoning_efforts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -211,7 +216,9 @@ def _model_entry(model: PluginModel, provider: PluginProvider) -> dict:
     supports: dict = {}
     if model.vision:
         supports["vision"] = True
-    if model.reasoning_effort is not None:
+    if model.reasoning_efforts:
+        supports.update(reasoning_effort_supports(model.reasoning_efforts))
+    elif model.reasoning_effort is not None:
         supports["reasoningEffort"] = model.reasoning_effort
     if supports:
         entry["capabilities"] = {"supports": supports}
@@ -264,6 +271,7 @@ def extension_config(config: PluginConfig) -> dict:
 _EXTENSION_STATE_FILES = (
     "app-sync.json",
     "app-restart.json",
+    "app-runtime.json",
     "app-restart.log",
     "seat-relay-sessions.json",
     "seat-relay-requests.json",
@@ -476,6 +484,71 @@ def _has_ug_keys(settings: dict, root: Path) -> bool:
     return bool(_ug_entries(settings, root))
 
 
+RUNTIME_STATE_FILE = "app-runtime.json"
+
+
+@dataclass(frozen=True)
+class RuntimeState:
+    """What the extension's last start found out about the app's Copilot runtime."""
+
+    runtime_version: str | None
+    # How the session took ug's models: "options" / "synced" when it has them, "no_token" when the
+    # extension had no Databricks token for them yet, "sync_failed" when the first sync failed and
+    # is being retried, "none" when there were none to give, "refused" when the runtime refused them.
+    models: str | None
+    refused: tuple[str, ...]
+    join: str | None
+    time: str | None
+    error: str | None = None
+
+    @property
+    def models_refused(self) -> bool:
+        """Whether the runtime refused every way the extension has to give the session ug's models.
+        A refused ``joinSession`` only makes the next start sync them instead."""
+        return self.models == "refused" and self.join == "sync"
+
+    @property
+    def seat_relay_refused(self) -> bool:
+        return "github.copilotUrl" in self.refused
+
+
+# The first Copilot runtime (app 1.6) that refuses an extension's redirect of the session's GitHub
+# Copilot calls.
+SEAT_RELAY_REFUSED_SINCE = (1, 0, 119)
+
+
+def runtime_refuses_seat_relay(version: str | None) -> bool:
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return bool(match) and tuple(map(int, match.groups())) >= SEAT_RELAY_REFUSED_SINCE
+
+
+def runtime_state(root: Path | None = None) -> RuntimeState | None:
+    """The installed extension's record of its last start under the app, if it wrote one."""
+    try:
+        path = _extension_dir(root or plugin_root()) / RUNTIME_STATE_FILE
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def text(name: str) -> str | None:
+        value = data.get(name)
+        return value if isinstance(value, str) else None
+
+    refused = data.get("refused")
+    return RuntimeState(
+        runtime_version=text("runtimeVersion"),
+        models=text("models"),
+        refused=tuple(item for item in refused if isinstance(item, str))
+        if isinstance(refused, list)
+        else (),
+        join=text("join"),
+        time=text("time"),
+        error=text("error"),
+    )
+
+
 def debug_log_path(root: Path | None = None) -> Path | None:
     """The installed extension's diagnostics log, when it has written one."""
     path = _extension_dir(root or plugin_root()) / "seat-relay-debug.log"
@@ -625,8 +698,18 @@ def remove(
 
 
 _SYNC_LOCK_FILE = "app-sync.lock"
-# As app-rows.mjs's LOCK_STALE_MS: an older lock is from an extension that died holding it.
+# As app-rows.mjs's LOCK_STALE_MS: an older lock, or one whose owner has exited, is from an
+# extension that died holding it.
 _SYNC_LOCK_STALE_S = 60.0
+
+
+def _lock_owner_gone(owner: str) -> bool:
+    """Whether the process named in a lock (``[ug-]<pid>-<random>``) has exited."""
+    match = re.match(r"(?:ug-)?(\d+)-", owner)
+    if not match:
+        return False
+    pid = int(match.group(1))
+    return pid > 0 and pid != os.getpid() and not process_running(pid)
 
 
 def _take_sync_lock(path: Path, owner: str) -> bool:
@@ -638,7 +721,7 @@ def _take_sync_lock(path: Path, owner: str) -> bool:
         pass
     try:
         stale = path.read_text(encoding="utf-8")
-        if time.time() - path.stat().st_mtime < _SYNC_LOCK_STALE_S:
+        if not _lock_owner_gone(stale) and time.time() - path.stat().st_mtime < _SYNC_LOCK_STALE_S:
             return False
         # Only one process can move a stale lock away; a lock replaced meanwhile goes back.
         moved = path.with_name(f"{path.name}.{owner}")

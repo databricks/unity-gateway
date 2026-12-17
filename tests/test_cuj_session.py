@@ -86,3 +86,17 @@ def test_integration_session_ignores_blank_credentials(tmp_path, monkeypatch, to
     text = "ordinary \t\r\n output"
 
     assert session.redact(text) == text
+
+
+def test_forget_claude_auto_main_model_keeps_other_mod_state(tmp_path):
+    session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "test-token")
+    assert session.forget_claude_auto_main_model() == 0
+    store = Path(session.env["CLAUDE_CONFIG_DIR"]) / "plugins/store"
+    store.mkdir(parents=True)
+    (store / "router.json").write_text(json.dumps({"main-model-0123": "opus", "open": True}))
+    (store / "other.json").write_text(json.dumps({"open": False}))
+
+    assert session.forget_claude_auto_main_model() == 1
+    assert json.loads((store / "router.json").read_text()) == {"open": True}
+    assert json.loads((store / "other.json").read_text()) == {"open": False}
+    assert session.forget_claude_auto_main_model() == 0

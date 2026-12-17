@@ -28,6 +28,19 @@ carries warnings — with or without findings — becomes "No recommendation": t
 note comment says why. The recommendation never approves or merges the PR, and
 the review job reaches it only after the completeness check passed.
 
+Before the model call, a deterministic gate blocks auto-approval of changes to
+the user-visible `ug` command surface. The workflow collects the pull request's
+changed files from the compare API pinned to the reviewed base and head into a
+file under `$RUNNER_TEMP`; `recommendation.py` returns "No recommendation"
+with a needs-human-review note when the diff touches `src/ucode/cli.py` at
+all — every command, group, flag, and help string is registered in that one
+file, and diff-content scanning cannot see past hunk context, so the file is
+gated whole rather than parsed. A truncated file list (the compare API caps
+the files array) or an unreadable list fails closed; a collection failure is
+non-fatal and the gate then fails closed on the missing file. The rubric and
+the recommendation prompt still treat changes to a command's visible flags or
+help as major findings on top of the file gate.
+
 The job retains the existing protected runner, workspace, service principal, and
 `UG_CLI_REVIEW_BOT_SP_CLIENT_SECRET`. `auth.py` uses the same OAuth
 `client_credentials` exchange with `scope=all-apis`, masks the result, and exposes

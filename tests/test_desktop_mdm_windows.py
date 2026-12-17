@@ -261,7 +261,7 @@ def workspace(machine, monkeypatch):
         "skills": {"names": ["main.team.deferred"]},
     }
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([manifest], None)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([manifest], None)
     )
     monkeypatch.setattr(
         setup,
@@ -350,7 +350,7 @@ def test_windows_setup_without_managed_config_discovers_models(
     if previously_managed:
         mdm.configure("https://workspace.example", "admin")
     monkeypatch.setattr(
-        managed_config, "fetch_managed_coding_agent_configs", lambda *a: ([], reason)
+        managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: ([], reason)
     )
     monkeypatch.setattr(setup, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(setup, "machine_wide_only", lambda: True)
@@ -405,7 +405,7 @@ def test_windows_config_errors_preserve_previous_deployment(
     before = dict(machine.registry.values)
     if failure == "fetch_denied":
         monkeypatch.setattr(
-            managed_config, "fetch_managed_coding_agent_configs", lambda *a: (None, "denied")
+            managed_config, "fetch_managed_coding_agent_configs", lambda *a, **_: (None, "denied")
         )
         error = "Could not read workspace configuration"
     else:

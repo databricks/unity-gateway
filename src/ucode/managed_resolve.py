@@ -23,6 +23,7 @@ import copy
 from collections.abc import Callable
 from typing import cast
 
+from ucode.agents import opencode_family
 from ucode.agents.model_sources import (
     SCHEMA_MODEL_CATALOGS,
     is_model_source_wildcard,
@@ -154,8 +155,8 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
     nothing and the developer's own models stand — so the caller can say why the admin's list had no
-    effect. opencode has no OpenAI provider and pi has no OSS provider, so each can be handed a
-    valid model FQN it cannot route, and copilot serves only Claude and GPT.
+    effect. opencode leaves out gpt-oss and pi has no OSS provider, so each can be handed a valid
+    model FQN it cannot route, and copilot serves only Claude and GPT.
     """
     if tool == "copilot":
         from ucode.agents.copilot import classify_copilot_model
@@ -200,17 +201,23 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
 def _bucket_by_provider(models: list[str]) -> dict[str, list[str]]:
     """Group model FQNs into OpenCode's provider buckets, mirroring how discovery builds them.
 
-    Discovery derives these from the per-family lists (claude -> anthropic, and gemini/oss as-is), so
-    the same family classification recovers them from a flat manifest list. Models whose family
-    can't be identified are dropped.
+    Discovery derives these from the per-family lists (claude -> anthropic, gemini/oss as-is, and
+    codex -> openai through `opencode_family.openai_models`), so the same family classification
+    recovers them from a flat manifest list. `openai` goes last, as in discovery. Models whose
+    family can't be identified are dropped.
     """
     buckets: dict[str, list[str]] = {}
+    codex: list[str] = []
     for model in models:
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
             buckets.setdefault("anthropic", []).append(model)
         elif family in ("gemini", "oss"):
             buckets.setdefault(family, []).append(model)
+        elif family == "codex":
+            codex.append(model)
+    if openai := opencode_family.openai_models(codex):
+        buckets["openai"] = openai
     return buckets
 
 
@@ -220,6 +227,27 @@ def managed_enabled_tools(managed: dict) -> list[str]:
     Every entry is an agent ucode recognizes: ``normalize_managed_config`` drops enum values this
     build doesn't know, so an unrecognized agent never reaches here."""
     return list(_as_dict(_as_dict(managed).get("enabled_agents")))
+
+
+def reject_disabled_agent(managed: dict | None, tool: str) -> None:
+    """Refuse to launch ``tool`` when the managed config enables other agents but not this one.
+
+    A soft default, not a restriction: the developer can opt out per agent with ``ug agents add``
+    (the launch paths skip this check for such a self-managed agent). Stopping by default keeps an
+    unlisted agent from silently running without the admin's models or provider. A config that
+    names no agents blocks nothing.
+    """
+    # Local import: the agents package imports this module while it loads.
+    from ucode.agents import TOOL_SPECS
+
+    enabled = managed_enabled_tools(managed or {})
+    if enabled and tool not in enabled:
+        names = ", ".join(TOOL_SPECS[name]["display"] for name in enabled)
+        raise RuntimeError(
+            f"Your workspace's managed config doesn't enable {TOOL_SPECS[tool]['display']}. "
+            f"Enabled: {names}. "
+            f"Run `ug agents add {tool}` to use it self-managed."
+        )
 
 
 def managed_supplies_models(managed: dict | None, tool: str) -> bool:

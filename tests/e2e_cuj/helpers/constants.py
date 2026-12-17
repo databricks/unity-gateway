@@ -49,8 +49,15 @@ CODING_AGENT_BY_CLI_NAME = {
 }
 
 MODEL_PROVIDER_SERVICE_FIXTURES = {
-    CLAUDE: ("ug_e2e.providers.anthropic", "claude-haiku-5-5"),
+    CLAUDE: ("ug_e2e.providers.bedrock_runtime", "us.anthropic.claude-haiku-5-5"),
     CODEX: ("ug_e2e.providers.openai", "gpt-6-luna"),
+}
+CLAUDE_PROVIDER_FIXTURES = {
+    "ug_e2e.providers.anthropic": ("claude-haiku-5-5", "EXTERNAL_MODEL_PROVIDER_TYPE_ANTHROPIC"),
+    "ug_e2e.providers.bedrock_runtime": (
+        "us.anthropic.claude-haiku-5-5",
+        "EXTERNAL_MODEL_PROVIDER_TYPE_AMAZON_BEDROCK",
+    ),
 }
 
 SANDBOX_MCP_SERVICE_NAME = "system.ai.sandbox"
@@ -77,10 +84,7 @@ SKILLS_LOCATION = "ug_e2e.skills"
 SOURCE_SCHEMA = "ug_e2e.other_models"
 SOURCE_CLAUDE_ALIAS = f"{SOURCE_SCHEMA}.claude_decoy"
 SOURCE_CODEX_ALIAS = f"{SOURCE_SCHEMA}.codex_decoy"
-SOURCE_ANTHROPIC_PROVIDER = "ug_e2e.providers.anthropic"
 SOURCE_OPENAI_PROVIDER = "ug_e2e.providers.openai"
-SOURCE_ANTHROPIC_TARGET = "claude-haiku-5-5"
 SOURCE_OPENAI_TARGET = "gpt-6-luna"
-SOURCE_CLAUDE_PROVIDER_MODEL = f"{SOURCE_ANTHROPIC_PROVIDER}.{SOURCE_ANTHROPIC_TARGET}"
 SOURCE_CODEX_PROVIDER_MODEL = f"{SOURCE_OPENAI_PROVIDER}.{SOURCE_OPENAI_TARGET}"
 SOURCE_COPILOT_DEFAULT_MODEL = "system.ai.gpt-6-luna"

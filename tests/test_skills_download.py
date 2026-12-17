@@ -11,6 +11,11 @@ from pathlib import Path
 import pytest
 
 import ucode.skills_download as sd
+from tests.conftest import (
+    CUSTOM_OAUTH_PROFILE,
+    custom_oauth_launch_state,
+    install_profile_token_cli,
+)
 from ucode import skills_state
 from ucode.skills_download import (
     SkillRef,
@@ -1533,6 +1538,21 @@ def _record_download(home, monkeypatch, *, uc_update_time="2026-01-01T00:00:00Z"
 
 
 class TestRefreshOnLaunch:
+    def test_refresh_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
+        # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth
+        # profile, so the launch refresh must authenticate with it, never the default one.
+        _record_download(tmp_path / "home", monkeypatch)
+        log = install_profile_token_cli(monkeypatch, tmp_path, CUSTOM_OAUTH_PROFILE)
+        monkeypatch.setattr(
+            sd, "get_skill", lambda ws, tok, fqn: _skill("triage", "2026-01-01T00:00:00Z")
+        )
+
+        sd.refresh_downloaded_skills_on_launch(custom_oauth_launch_state(WS))
+
+        assert [line for line in log.read_text().splitlines() if "auth token" in line] == [
+            f"auth token --host {WS} --profile {CUSTOM_OAUTH_PROFILE} --output json"
+        ]
+
     def test_interval_is_one_day(self):
         assert sd.SKILL_UPDATE_CHECK_INTERVAL == timedelta(hours=24)
 

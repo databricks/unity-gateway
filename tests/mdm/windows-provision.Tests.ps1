@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only helpers; never run the installer or modify machine settings in this test
-$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Get-AgentAliases', 'Update-AgentProfile')
+$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Get-AgentAliases', 'Update-AgentProfile', 'Get-OverrideArgs')
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
 }, $true)) {
@@ -27,6 +27,57 @@ function Assert-Throws($Action, $Message) {
   if (-not $caught) { throw "Expected an error containing '$Message'" }
 }
 
+# The override target is a parameter pair that defaults from the environment, validated early
+# and passed to ug configure through Get-OverrideArgs.
+$paramNames = $ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }
+Assert-Equal ($paramNames -contains 'Principal') $true
+Assert-Equal ($paramNames -contains 'Group') $true
+$defaults = @{
+  Principal = '$env:UG_PRINCIPAL'
+  Group = '$env:UG_GROUPS'
+}
+foreach ($name in 'Principal', 'Group') {
+  $param = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq $name }
+  Assert-Equal $param.DefaultValue.Extent.Text $defaults[$name]
+}
+$provisionText = Get-Content -Raw -LiteralPath $ProvisionScript
+# Validated before installing anything, and the same helper feeds the ug.exe call site.
+Assert-Equal ($provisionText.Contains('$null = Get-OverrideArgs $Principal $Group')) $true
+Assert-Equal ($provisionText.Contains('$override = Get-OverrideArgs $Principal $Group')) $true
+# Get-OverrideArgs must be defined before its first call, and nothing in the script body may clobber $Principal/$Group.
+Assert-Equal ($provisionText.IndexOf('function Get-OverrideArgs') -lt $provisionText.IndexOf('$null = Get-OverrideArgs')) $true
+$clobbers = $ast.FindAll({ param($n)
+  $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+  $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+  $n.Left.VariablePath.UserPath -in @('Principal', 'Group')
+}, $false)
+Assert-Equal $clobbers.Count 0
+Assert-Equal ((Get-OverrideArgs '' '') -join '|') ''
+Assert-Equal ((Get-OverrideArgs 'alice@example.com' '') -join '|') '--principal|alice@example.com'
+Assert-Equal ((Get-OverrideArgs '  alice@example.com  ' '') -join '|') '--principal|alice@example.com'
+Assert-Equal ((Get-OverrideArgs '' 'ml team, engineering') -join '|') '--group|ml team,engineering'
+Assert-Throws { Get-OverrideArgs 'a@example.com' 'eng' } 'not both'
+Assert-Throws { Get-OverrideArgs '  ' '' } 'not only whitespace'
+Assert-Throws { Get-OverrideArgs '' '  ' } 'not only whitespace'
+Assert-Throws { Get-OverrideArgs '' 'eng,' } 'non-empty group names'
+Assert-Throws { Get-OverrideArgs '' 'eng,,ml' } 'non-empty group names'
+Assert-Throws { Get-OverrideArgs '' ' , ' } 'non-empty group names'
+Write-Output 'PASS: Principal and Group default from the environment and Get-OverrideArgs validates and forwards them'
+
+Assert-Equal ($provisionText.Contains('$UgVersion = $UgVersion.Trim()')) $true
+Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgRef) { throw ''Set either UgVersion or UgRef, not both.'' }')) $true
+Assert-Equal ($provisionText.Contains('if ($UgVersion -and $UgVersion -notmatch ''^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'') {')) $true
+Assert-Equal ($provisionText.Contains('throw "UgVersion ''$UgVersion'' is not a release or pre-release version (e.g. 0.2.3, 0.2.3rc1)."')) $true
+Assert-Equal ($provisionText.Contains('$ugPackage = ''unity-gateway''')) $true
+Assert-Equal ($provisionText.Contains('if ($UgRef) { $ugPackage = "git+$UgRepo@$UgRef" }')) $true
+Assert-Equal ($provisionText.Contains('elseif ($UgVersion) { $ugPackage = "unity-gateway==$UgVersion" }')) $true
+Assert-Equal ($provisionText.Contains('--force --reinstall')) $true
+# Install defaults to the latest PyPI release; -UgVersion pins it and -UgRef is the
+# explicit git override; the two are mutually exclusive and provisioning records the
+# resolved version without failing over a parse problem.
+$ugParams = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -in 'UgVersion', 'UgRef' }
+Assert-Equal ($ugParams.Count) 2
+Assert-Equal ($provisionText.Contains('$installedVersion = $null')) $true
 $dir = Join-Path ([IO.Path]::GetTempPath()) "ug-mdm-test-$([guid]::NewGuid())"
 $oldSkip = $env:UG_SKIP_OS_SETTINGS
 New-Item -ItemType Directory -Path $dir | Out-Null

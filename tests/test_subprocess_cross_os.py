@@ -403,3 +403,10 @@ class TestShellCommand:
         assert subprocess_cross_os.shell_command(["/opt/my ug/ug", "route"]) == (
             "'/opt/my ug/ug' route"
         )
+
+
+def test_failure_detail_keeps_the_visible_text_of_terminal_hyperlinks():
+    link = "\x1b]8;;https://docs.example/mcp\x1b\\the MCP docs\x1b]8;;\x1b\\"
+    error = subprocess.CalledProcessError(1, ["claude"], stderr=f"\x1b[31mError:\x1b[0m see {link}")
+
+    assert subprocess_cross_os.failure_detail(error) == "Error: see the MCP docs."

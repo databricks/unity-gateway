@@ -2,9 +2,11 @@
 
 Runs once per CI run (the `quarantine-list` job): mints a one-hour Lakebase credential for
 the CI Databricks identity (M2M OAuth preferred, else the static bearer the integration tests
-use), runs one read-only psql query, and writes the JSON file the unit shards read. It always
-exits 0: a missing credential, a fork PR, or any error yields an empty list so the quarantine
-can never fail a build. See docs/flaky-test-quarantine.md.
+use), runs one read-only psql query, and writes the JSON file the unit shards read. It exits 0
+with an empty list on a missing credential, a fork PR, or any error so the quarantine can
+never fail a build. The Scheduled Flaky Test Runs workflow (scheduled-flaky-tests.yml) passes
+`--required` instead: there an empty run must never look like a pass, so a failed fetch fails
+the run. See docs/flaky-test-quarantine.md.
 """
 
 from __future__ import annotations
@@ -17,12 +19,45 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import urlparse
 
-QUERY = "SELECT test_id, reason FROM {table} WHERE repo = :'repo' AND active"
+if __package__:
+    from scripts.ci_http_retry import retry_on_dns_failure
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import retry_on_dns_failure
+    finally:
+        sys.path.pop(0)
+
+# The table keys rows by (repo, branch, test_id); CI always consumes main's rows, whatever
+# ref the run itself is on (the automation only maintains main's, docs/flaky-test-quarantine.md).
+QUERY = (
+    "SELECT test_id, reason, failing_lanes FROM {table} "
+    "WHERE repo = :'repo' AND branch = :'branch' AND active"
+)
+DEFAULT_BRANCH = "main"
 TIMEOUT_SECONDS = 15
+PSQL_ATTEMPTS = 3
+
+
+def retry_on_timeout(call, attempts=PSQL_ATTEMPTS, sleep=None):
+    """Run a read-only psql call, retrying TimeoutExpired with 2s/4s backoff: a timed-out
+    read has no side effects, so rerunning it is always safe."""
+    if sleep is None:
+        sleep = time.sleep
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except subprocess.TimeoutExpired:
+            if attempt == attempts:
+                raise
+            print(f"quarantine: psql timed out (attempt {attempt} of {attempts}), retrying")
+            sleep(2 * attempt)
 
 
 def workspace_base(host: str) -> str:
@@ -77,7 +112,8 @@ def mint_workspace_token(env: dict[str, str], source: str) -> str:
         },
         method="POST",
     )
-    body = _json_request("POST /oidc/v1/token (m2m)", request)
+    # A DNS failure precedes the request; every other failure stays single-attempt.
+    body = retry_on_dns_failure(lambda: _json_request("POST /oidc/v1/token (m2m)", request))
     return body["access_token"]
 
 
@@ -100,22 +136,42 @@ def mint_pg_password(base: str, token: str, endpoint: str) -> str:
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    return _json_request("POST /api/2.0/postgres/credentials", request)["token"]
+    return retry_on_dns_failure(
+        lambda: _json_request("POST /api/2.0/postgres/credentials", request)
+    )["token"]
 
 
-def parse_rows(csv_text: str) -> list[dict[str, str]]:
-    """Return [{test_id, reason}] from psql --csv output (one header row)."""
+def parse_lanes(value: str) -> list[str]:
+    """Read a psql --csv text[] cell: `{cowork-macos,cowork-windows}`, `{}` when empty and an
+    empty cell when NULL. Lane names are comma-free slugs, so brace stripping suffices."""
+    value = value.strip()
+    if not value or value == "{}":
+        return []
+    return [lane.strip() for lane in value.strip("{}").split(",") if lane.strip()]
+
+
+def parse_rows(csv_text: str) -> list[dict[str, object]]:
+    """Return [{test_id, reason, failing_lanes}] from psql --csv output (one header row).
+
+    `failing_lanes` feeds the Scheduled Flaky Test Runs planner; the pytest plugin and the
+    Cowork flag script read only test_id and reason and ignore the extra key."""
     rows = list(csv.reader(io.StringIO(csv_text)))
-    if rows and rows[0] == ["test_id", "reason"]:
+    if rows and rows[0] == ["test_id", "reason", "failing_lanes"]:
         rows = rows[1:]
     return [
-        {"test_id": row[0], "reason": row[1] or "no reason recorded"}
+        {
+            "test_id": row[0],
+            "reason": row[1] or "no reason recorded",
+            "failing_lanes": parse_lanes(row[2]) if len(row) > 2 else [],
+        }
         for row in rows
         if row and row[0]
     ]
 
 
-def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, str]]:
+def run_query(
+    env: dict[str, str], user: str, password: str, attempts: int = PSQL_ATTEMPTS
+) -> list[dict[str, object]]:
     """One read-only psql query; the repo is a psql variable, never interpolated into the SQL.
     The query goes over stdin because psql only expands :'var' in stdin/-f input, not in -c."""
     command = [
@@ -131,19 +187,25 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, s
         user,
         "--set",
         f"repo={env['QUARANTINE_REPO']}",
+        "--set",
+        f"branch={env.get('QUARANTINE_BRANCH') or DEFAULT_BRANCH}",
     ]
+
     # Runs in the ubuntu-only quarantine-list job with stdlib only, before UG is installed.
     # libpq defaults to sslmode=prefer, which an active MITM could downgrade to plaintext and
     # capture the minted token; require TLS for this connection.
-    result = subprocess.run(  # noqa: TID251
-        command,
-        input=QUERY.format(table=env["QUARANTINE_TABLE"]),
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_SECONDS,
-        env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
-        check=False,
-    )
+    def _attempt():
+        return subprocess.run(  # noqa: TID251
+            command,
+            input=QUERY.format(table=env["QUARANTINE_TABLE"]),
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            env={**os.environ, "PGPASSWORD": password, "PGSSLMODE": "require"},
+            check=False,
+        )
+
+    result = retry_on_timeout(_attempt, attempts=attempts)
     if result.returncode != 0:
         raise ValueError(
             f"psql on {env['LAKEBASE_PG_HOST']} -> exit {result.returncode}: {result.stderr.strip()}"
@@ -152,7 +214,7 @@ def run_query(env: dict[str, str], user: str, password: str) -> list[dict[str, s
     return parse_rows(result.stdout)
 
 
-def fetch(env: dict[str, str]) -> list[dict[str, str]]:
+def fetch(env: dict[str, str], psql_attempts: int = PSQL_ATTEMPTS) -> list[dict[str, object]]:
     """The whole chain, tried once per credential source (m2m first, then the static bearer)
     so a workspace the service principal cannot reach still works with the bearer."""
     host = env["LAKEBASE_WORKSPACE_HOST"]
@@ -177,7 +239,7 @@ def fetch(env: dict[str, str]) -> list[dict[str, str]]:
             user = env.get("LAKEBASE_PG_USER", "").strip() or identity_name(base, token)
             print(f"quarantine: CI identity {user} on {host}")
             password = mint_pg_password(base, token, env["LAKEBASE_ENDPOINT"])
-            return run_query(env, user, password)
+            return run_query(env, user, password, psql_attempts)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"quarantine: {source} credential chain failed: {type(error).__name__}: {error}")
             failures.append(error)
@@ -187,26 +249,32 @@ def fetch(env: dict[str, str]) -> list[dict[str, str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
-    parser.add_argument("--disabled", action="store_true", help="write an empty list")
+    parser.add_argument(
+        "--required",
+        action="store_true",
+        help="fail the run when the list cannot be fetched (Scheduled Flaky Test Runs; "
+        "an empty run must not look like a pass)",
+    )
     args = parser.parse_args(argv)
-    tests: list[dict[str, str]] = []
-    if args.disabled:
-        print("quarantine: disabled for this event; writing an empty list")
-    else:
-        try:
-            tests = fetch(dict(os.environ))
-            print(f"quarantine: {len(tests)} active quarantined test(s)")
-        except (
-            OSError,
-            ValueError,
-            KeyError,
-            subprocess.SubprocessError,
-            urllib.error.URLError,
-        ) as error:
-            # Fail open: an unreachable table must not block CI.
-            print(
-                f"quarantine: fetch failed, continuing with none: {type(error).__name__}: {error}"
-            )
+    tests: list[dict[str, object]] = []
+    # Fail-open runs skip the psql retries: an empty quarantine list is acceptable there, so
+    # a Lakebase outage should cost one 15s timeout, not minutes of retries.
+    psql_attempts = PSQL_ATTEMPTS if args.required else 1
+    try:
+        tests = fetch(dict(os.environ), psql_attempts)
+        print(f"quarantine: {len(tests)} active quarantined test(s)")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+        urllib.error.URLError,
+    ) as error:
+        if args.required:
+            print(f"quarantine: fetch failed, failing the run: {type(error).__name__}: {error}")
+            return 1
+        # Fail open: an unreachable table must not block CI.
+        print(f"quarantine: fetch failed, continuing with none: {type(error).__name__}: {error}")
     with open(args.output, "w", encoding="utf-8") as output:
         json.dump({"tests": tests}, output)
     return 0

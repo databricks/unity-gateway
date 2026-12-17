@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+
+from scripts.ci_time_budget import junit_has_retries
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -98,6 +101,136 @@ def test_job_over_budget_fails(tmp_path):
     )
     assert result.returncode != 0
     assert "over budget" in result.stdout.lower()
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "name", "seconds", "exit_code"),
+    [
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 215.952, 0),
+        (
+            "integration",
+            "dedicated-cuj",
+            "E2E CUJs · CUJ 8 · Second managed-settings writer",
+            305.115,
+            0,
+        ),
+        ("integration", "antigravity", "Full journeys · Antigravity · Linux", 630.908, 0),
+        ("ci", "unit-windows", "Unit tests · Windows · 6/64", 92.774, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 364.069, 0),
+        ("ci", "e2e-shards", "Agent launch tests · OpenCode · Linux", 356.023, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240, 0),
+        ("integration", "managed-opencode", "Managed OpenCode self-managed", 240.001, 1),
+    ],
+)
+@pytest.mark.parametrize("retried", [False, True])
+@pytest.mark.parametrize("report_count", [1, 2])
+def test_retry_budget_covers_recovered_runs_and_rejects_overruns(
+    tmp_path, workflow, job, name, seconds, exit_code, retried, report_count
+):
+    # JUnit suite time includes failed attempts and retry delays, even after recovery.
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    reports = []
+    for index in range(report_count):
+        report = tmp_path / f"junit-{index}.xml"
+        report.write_text(
+            f'<testsuites><testsuite time="{seconds / report_count}"><testcase>'
+            f"<properties>{marker}</properties></testcase></testsuite></testsuites>"
+        )
+        reports.extend(["--junit", str(report)])
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--budgets",
+            str(BUDGETS),
+            "--workflow",
+            workflow,
+            "--job",
+            job,
+            "--name",
+            name,
+            "--started",
+            "100",
+            "--run-started",
+            "110",
+            "--ended",
+            "1000",
+            "--run-seconds",
+            "0",
+            *reports,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    expected = exit_code if retried else 1
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert f"run: {seconds:g}s /" in result.stdout
+    if expected:
+        assert "::error::Over budget" in result.stdout
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("scenario", ["clean", "call", "setup", "teardown", "failed", "no_retry"])
+def test_real_pytest_retry_evidence_survives_junit_and_xdist(tmp_path, workers, scenario):
+    case = tmp_path / "test_attempt.py"
+    case.write_text(
+        textwrap.dedent(f"""\
+        import pytest
+        attempts = 0
+
+        @pytest.fixture
+        def attempt():
+            global attempts
+            attempts += 1
+            if {scenario!r} == 'setup':
+                assert attempts > 1
+            yield
+            if {scenario!r} == 'teardown':
+                assert attempts > 1
+
+        def test_attempt(attempt):
+            if {scenario!r} == 'call':
+                assert attempts > 1
+            assert {scenario!r} not in ('failed', 'no_retry')
+        """)
+    )
+    report = tmp_path / "junit.xml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tests.retry_budget",
+            "-o",
+            "addopts=",
+            "-n",
+            str(workers),
+            "--reruns",
+            "0" if scenario == "no_retry" else "1",
+            f"--confcutdir={tmp_path}",
+            f"--junitxml={report}",
+            str(case),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTEST_ADDOPTS": ""},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == (1 if scenario in ("failed", "no_retry") else 0), (
+        result.stdout + result.stderr
+    )
+    root = ET.parse(report).getroot()
+    assert junit_has_retries(root) == (scenario not in ("clean", "no_retry"))
+
+
+def test_duplicate_junit_cases_without_retry_marker_do_not_get_extra_time():
+    root = ET.fromstring(
+        '<testsuites><testsuite><testcase classname="a" name="b"><failure/></testcase>'
+        '<testcase classname="a" name="b"><error/></testcase></testsuite></testsuites>'
+    )
+    assert not junit_has_retries(root)
 
 
 def test_live_shard_setup_summary_shows_download_stalls_outside_test_budget(tmp_path):
@@ -324,9 +457,16 @@ def test_blocking_jobs_do_not_suppress_budget_failures():
         ({"setup": 10, "run": 20, "total": 19}, "total"),
     ],
 )
-def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase):
+@pytest.mark.parametrize("retried", [False, True])
+def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, phase, retried):
     budgets = tmp_path / "budgets.json"
     budgets.write_text(json.dumps({"ci": {"sample": {"sample": budget}}}))
+    report = tmp_path / "junit.xml"
+    marker = '<property name="ug_retried" value="true"/>' if retried else ""
+    report.write_text(
+        f'<testsuites><testsuite time="999"><testcase><properties>{marker}'
+        "</properties></testcase></testsuite></testsuites>"
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -344,7 +484,9 @@ def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, 
             "--run-started",
             "110",
             "--ended",
-            "130",
+            "150" if retried else "130",
+            "--retry-junit",
+            str(report),
         ],
         text=True,
         capture_output=True,
@@ -352,6 +494,8 @@ def test_each_work_phase_independently_fails_when_over_budget(tmp_path, budget, 
     )
     assert result.returncode != 0
     assert f"{phase} " in result.stdout.split("::error::", 1)[1]
+    assert f"run: {40 if retried else 20}s /" in result.stdout
+    assert "setup: 10s / 10s" in result.stdout
 
 
 def test_every_dynamic_ci_shard_has_a_budget():
@@ -504,12 +648,20 @@ def test_every_integration_matrix_variant_has_a_budget():
     assert "BUDGET_WORKFLOW: integration" in jobs["managed-smart"]
     assert "BUDGET_JOB_NAME: Managed config · Codex · Smart routing" in jobs["managed-smart"]
     assert "steps: *managed-steps" in jobs["managed-smart"]
-    for job, platform in (
-        ("cowork-inference-windows", "Windows"),
-        ("cowork-inference-macos", "macOS"),
+    # integration.yml calls the shared cowork.yml, whose leg tables are its input defaults.
+    cowork = (WORKFLOWS / "cowork.yml").read_text(encoding="utf-8")
+    for job, platform, sources_input in (
+        ("cowork-inference-windows", "Windows", "windows_sources"),
+        ("cowork-inference-macos", "macOS", "macos_sources"),
     ):
-        sources = re.findall(r"(?m)^            name: (.+)$", jobs[job])
-        expected[job] = {f"Cowork desktop tasks · {platform} · {name}" for name in sources}
+        default = re.search(
+            rf"(?m)^      {sources_input}:\n(?:        .+\n)*?        default: '(.+)'$", cowork
+        )
+        assert default, sources_input
+        expected[job] = {
+            f"Cowork desktop tasks · {platform} · {source['name']}"
+            for source in json.loads(default.group(1))
+        }
     for job, names in expected.items():
         assert names, job
         assert set(budgets["integration"][job]) == names
@@ -547,6 +699,8 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
             )
         )
         for job_id, job in jobs.items():
+            if re.search(r"(?m)^    uses: ", job):
+                continue
             header = job.split("\n    steps:", 1)[0]
             names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
             assert names <= cleared_at_start, (workflow, job_id, names - cleared_at_start)
@@ -559,6 +713,8 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
     assert action_cleared
     for workflow_name in ("integration.yml", "integration-advisory.yml"):
         for job_id, job in _workflow_jobs(workflow_name).items():
+            if re.search(r"(?m)^    uses: ", job):
+                continue
             header = job.split("\n    steps:", 1)[0]
             names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
             assert names <= action_cleared, (workflow_name, job_id, names - action_cleared)

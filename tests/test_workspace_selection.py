@@ -10,12 +10,14 @@ import io
 import json
 import subprocess
 import sys
+import urllib.error
 from email.message import Message
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from typer.testing import CliRunner
 
 import ucode.databricks as db_mod
 import ucode.workspace as workspace_mod
@@ -25,8 +27,9 @@ from tests.endpoint_rates_transport import (
     WORKSPACE,
     EndpointRatesTransport,
 )
-from ucode import gateway_proxy, mcp, mcp_connection_login, skills_usage
+from ucode import cli, gateway_proxy, mcp, mcp_connection_login, skills_usage
 from ucode.agents import claude, codex, copilot, gemini, kilo, opencode, pi, vscode
+from ucode.smart_routing import codex_first_prompt_util, codex_routing
 from ucode.smart_routing.codex_hooks import _routing_hook_argv
 from ucode.state import build_agent_state
 from ucode.workspace import (
@@ -231,6 +234,31 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
+        from ucode import managed_claude_relay
+
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        captured = []
+
+        def start(workspace, token, port, **kwargs):
+            captured.append((workspace, workspace_headers(workspace), token(False)))
+            raise OSError("occupied")
+
+        monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start)
+        monkeypatch.setattr(db_mod, "get_databricks_token", lambda *args, **kwargs: "synthetic")
+        try:
+            managed_claude_relay._serve(
+                {
+                    "identity": {"workspace": SHARED, "workspace_id": WSID, "profile": "p"},
+                    "key": "synthetic-key",
+                    "port": 24863,
+                    "directory": str(tmp_path),
+                }
+            )
+            assert captured == [(SHARED, SELECTOR, "synthetic")]
+        finally:
+            activate(None, None)
+
     def test_cowork_router_hook(self, selected):
         from ucode.agents.desktop.cowork_routing import hook_argv
 
@@ -254,15 +282,52 @@ class TestHelperArgv:
         argv = db_mod.build_mcp_proxy_argv(f"{SHARED}/api/2.0/mcp/x", SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_genie_mcp_proxy_preserves_workspace(self, selected):
+        from ucode.mcp import _managed_mcp_entry
+
+        entry = _managed_mcp_entry(
+            "genie",
+            f"{SHARED}/api/2.0/mcp/x",
+            SHARED,
+            "p",
+            use_pat=False,
+            always_load=False,
+            http_client=None,
+        )
+        argv = [entry["command"], *entry["args"]]
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
     def test_otel_headers(self, selected):
         argv = db_mod.build_otel_headers_argv(SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
+
+    def test_codex_app_background_service_listener(self, selected):
+        from ucode.state import save_state
+
+        listener = codex._relay_listener(
+            SHARED, codex._selected_workspace_id(SHARED), model_service=True
+        )
+        assert listener.args["workspace_id"] == WSID
+        save_state({"workspace": SHARED, "workspace_id": WSID, "profile": "p"})
+        activate(None, None)
+        # The background service's entry point pins the workspace its listener was registered for.
+        assert codex._saved_service_state(SHARED, listener.args["workspace_id"])["profile"] == "p"
+        assert workspace_headers(SHARED) == SELECTOR
+        assert codex._selected_workspace_id(CLASSIC) is None
 
     def test_copilot_seat_runtime(self, selected):
         from ucode.agents import vscode
 
         argv = vscode.seat_relay_command({"workspace": SHARED, "profile": "p"}, "svc")
         assert argv[argv.index("--workspace-id") + 1] == WSID
+
+    def test_copilot_seat_relay(self, selected):
+        from ucode import copilot_seat_relay
+
+        config = copilot_seat_relay.new_config(
+            SHARED, "p", "svc", state={"workspace_id": WSID, "profile": "p"}
+        )
+        assert config.listener().args["state"]["workspace_id"] == WSID
 
     def test_claude_router_hook_preserves_selection_and_launch_provider(self, selected):
         from ucode.smart_routing.claude_hooks import (
@@ -294,6 +359,142 @@ class TestHelperArgv:
         assert "--provider" not in _routing_hook_argv(state, "session-start")
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
+
+    def test_orchestrator_prompt_route_hook_preserves_selection(self, selected):
+        from shlex import split as shlex_split
+
+        from ucode.smart_routing.orchestrator import _prompt_route_hook
+
+        hook = _prompt_route_hook(
+            ["python", "-m", "ucode.smart_routing.orchestrator", "--agent", "codex"],
+            {"host": SHARED, "models": ["system.ai.glm-5-3-flash"]},
+            agent="codex",
+        )
+        argv = shlex_split(hook["command"])
+        assert argv[argv.index("--host") + 1] == SHARED
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
+    def test_orchestrator_main_pins_the_workspace_before_routing(self, monkeypatch, capsys):
+        """``orchestrator.main`` activates the launch's workspace before the hook runs."""
+        import io as io_module
+        import sys as sys_module
+
+        from ucode.smart_routing import orchestrator
+
+        order: list[str] = []
+        monkeypatch.setattr(
+            orchestrator, "pin", lambda host, workspace_id: order.append((host, workspace_id))
+        )
+        monkeypatch.setattr(
+            orchestrator,
+            "hook_output",
+            lambda *args, **kwargs: order.append("hook") or None,
+        )
+        monkeypatch.setattr(sys_module, "stdin", io_module.StringIO("{}"))
+        monkeypatch.setattr(
+            sys_module,
+            "argv",
+            [
+                "orchestrator",
+                "--agent",
+                "codex",
+                "--host",
+                SHARED,
+                "--workspace-id",
+                WSID,
+            ],
+        )
+        orchestrator.main()
+        assert order == [(SHARED, WSID), "hook"]
+        assert capsys.readouterr().out == ""
+
+    def test_refresh_token_child_argv_preserves_selection(self, selected):
+        from ucode.smart_routing.prompt_route import _refresh_token_child_argv
+
+        argv = _refresh_token_child_argv(SHARED, "pro", force_refresh=True)
+        assert argv[argv.index("--host") + 1] == SHARED
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+        assert argv[argv.index("--profile") + 1] == "pro"
+        assert "--force-refresh" in argv
+
+    def test_refresh_token_child_reads_the_selected_workspace_state(self, monkeypatch, capsys):
+        """The refresh child finds the launch's workspace state on a multi-workspace host."""
+        from ucode.smart_routing import prompt_route
+        from ucode.workspace_key import workspace_key
+
+        seen: dict = {}
+
+        def refresh(state, _workspace, **_kwargs):
+            seen.update(state)
+            return "minted"
+
+        monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", refresh)
+        monkeypatch.setattr(
+            prompt_route,
+            "load_full_state",
+            lambda: {
+                "workspaces": {
+                    workspace_key(SHARED, WSID): {
+                        "custom_oauth": {"client_id": "the-launch-client"}
+                    },
+                }
+            },
+        )
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
+        )
+        prompt_route.main()
+        assert json.loads(capsys.readouterr().out) == {"token": "minted"}
+        # The keyed entry — not some other workspace's or the host default — minted it.
+        assert seen["custom_oauth"]["client_id"] == "the-launch-client"
+
+    def test_refresh_token_child_pins_the_launch_workspace(self, monkeypatch, capsys):
+        """The refresh child re-activates the launch's workspace before refreshing."""
+        from ucode.smart_routing import prompt_route
+
+        def refresh(_state, _workspace, **_kwargs):
+            # The selection must already be active when the refresh starts.
+            assert workspace_mod.workspace_headers(SHARED) == SELECTOR
+            return "minted"
+
+        monkeypatch.setattr(prompt_route.custom_oauth, "launch_token", refresh)
+        monkeypatch.setattr(prompt_route, "load_full_state", lambda: {"workspaces": {}})
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["prompt_route", "--refresh-token", "--host", SHARED, "--workspace-id", WSID],
+        )
+        # The autouse _reset_selected_workspace fixture restores the selection and
+        # _pinned through monkeypatch, so no manual undo is needed here.
+        prompt_route.main()
+        assert json.loads(capsys.readouterr().out) == {"token": "minted"}
+
+    def test_codex_first_prompt_route_command(self, selected, tmp_path, monkeypatch):
+        routing_file = tmp_path / "routing.json"
+        monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+        codex_first_prompt_util.write_routing_file({"workspace": SHARED}, ["system.ai.gpt-5-6-sol"])
+        argv = json.loads(routing_file.read_text())["command"]
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+
+        # The client runs the command in a fresh process, which only its pin selects.
+        activate(None, None)
+        selections = []
+
+        def urlopen(request, timeout):
+            selections.append(request.get_header("X-databricks-workspace-id"))
+            raise urllib.error.URLError("stop")
+
+        monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "tok")
+        monkeypatch.setattr(codex_routing.urllib.request, "urlopen", urlopen)
+        args = argv[argv.index(codex_first_prompt_util.ROUTE_COMMAND) :]
+        result = CliRunner().invoke(cli.app, args, input="Fix the flaky test")
+
+        assert result.exit_code == 0, result.output
+        assert selections and set(selections) == {WSID}
 
     def test_cowork_hook(self, selected):
         from ucode.agents.desktop import cowork

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -16,6 +17,16 @@ from ucode.agents import claude
 WS = "https://example.databricks.com"
 CLAUDE_STATE = {"workspace": WS, "available_tools": ["claude"]}
 ALL_MCP_CLIENTS = ["claude", "codex", "gemini", "opencode", "copilot"]
+
+
+@pytest.fixture(autouse=True)
+def _healthy_mcp_service_connections(monkeypatch):
+    # Adding an mcp-service GETs its connection status; keep that lookup off the network.
+    monkeypatch.setattr(
+        mcp,
+        "mcp_service_connection_problem",
+        lambda *a, **k: mcp.McpConnectionCheck(None, None),
+    )
 
 
 class TestMcpChangeSummary:
@@ -217,6 +228,109 @@ class TestAddCodexMcpServer:
         assert args[:4] == ["codex", "mcp", "add", "github"]
         assert args[4] == "--"
         assert args[5:] == _proxy_argv()
+
+
+_ADD_MCP_SERVER_HELPERS = {
+    "claude": lambda: claude.add_claude_mcp_server("exa", _proxy_argv()),
+    "claude-http": lambda: claude.add_claude_http_mcp_server("exa", GH_URL),
+    "codex": lambda: mcp.add_codex_mcp_server("exa", _proxy_argv()),
+    "gemini": lambda: mcp.add_gemini_mcp_server("exa", _proxy_argv()),
+}
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_add_mcp_server_failure_includes_the_agent_cli_error(monkeypatch, add, stream):
+    cli_error = "MCP server exa already exists in user config"
+
+    def fail(args, **kwargs):
+        output = {"stderr": "", "stdout": ""}
+        output[stream] = f"\x1b[31mError: {cli_error}\x1b[0m\n"
+        raise subprocess.CalledProcessError(
+            1, args, output=output["stdout"], stderr=output["stderr"]
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert cli_error in str(raised.value)
+    assert "\x1b" not in str(raised.value)
+
+
+@pytest.mark.parametrize("add", _ADD_MCP_SERVER_HELPERS.values(), ids=_ADD_MCP_SERVER_HELPERS)
+def test_silent_add_mcp_server_failure_reports_the_exit_code(monkeypatch, add):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(3, args, output="", stderr="\n")
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        add()
+
+    assert "code 3" in str(raised.value)
+
+
+_TIMEOUT_SECRET = "timeout-secret-sentinel"
+_MCP_SERVER_CLI_HELPERS = {
+    **_ADD_MCP_SERVER_HELPERS,
+    "claude-add-json": lambda: claude.add_claude_mcp_server(
+        "exa", {"command": "x", "env": {"API_KEY": _TIMEOUT_SECRET}}
+    ),
+    "claude-always-load": lambda: claude.add_claude_mcp_server(
+        "exa", _proxy_argv(), always_load=True
+    ),
+    **{
+        f"claude-remove-{scope}": lambda scope=scope: claude.remove_claude_mcp_server("exa", scope)
+        for scope in mcp.MCP_CLEANUP_SCOPES
+    },
+    "codex-remove": lambda: mcp.remove_codex_mcp_server("exa"),
+    "gemini-remove": lambda: mcp.remove_gemini_mcp_server("exa"),
+}
+
+
+@pytest.mark.parametrize("call", _MCP_SERVER_CLI_HELPERS.values(), ids=_MCP_SERVER_CLI_HELPERS)
+def test_agent_cli_timeout_is_reported_as_an_error(monkeypatch, call):
+    def hang(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(mcp.subprocess, "run", hang)
+
+    with pytest.raises(RuntimeError, match="Timed out") as raised:
+        call()
+
+    assert "'exa'" in str(raised.value)
+    assert "mcp-proxy" not in str(raised.value)
+    assert GH_URL not in str(raised.value)
+    assert _TIMEOUT_SECRET not in str(raised.value)
+
+
+def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="Failed to add") as raised:
+        mcp.add_codex_mcp_server("exa", _proxy_argv())
+
+    assert "xxxx" in str(raised.value)
+    assert len(str(raised.value)) < 700
+
+
+def test_add_mcp_server_failure_prefers_the_agent_cli_stderr(monkeypatch):
+    def fail(args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, args, output="Adding server exa", stderr="Error: invalid server name"
+        )
+
+    monkeypatch.setattr(mcp.subprocess, "run", fail)
+
+    with pytest.raises(RuntimeError, match="invalid server name") as raised:
+        claude.add_claude_mcp_server("exa", _proxy_argv())
+
+    assert "Adding server exa" not in str(raised.value)
 
 
 class TestAddGeminiMcpServer:
@@ -1919,6 +2033,43 @@ def _stub_location_base(monkeypatch, state):
 
 
 class TestConfigureMcpFromLocation:
+    @pytest.mark.parametrize("scope", ["empty", "local", "project", "user", "invalid"])
+    def test_initial_pat_selection_preserves_scope_cleanup(self, monkeypatch, tmp_path, scope):
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "use_pat": True})
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        monkeypatch.chdir(workspace)
+        path = tmp_path / ".claude.json"
+        config = {"unrelated": True}
+        if scope == "local":
+            config["projects"] = {str(workspace): {"mcpServers": {"system-ai-example": {}}}}
+        elif scope == "project":
+            (tmp_path / ".mcp.json").write_text('{"mcpServers":{"system-ai-example":{}}}')
+        elif scope == "user":
+            config["mcpServers"] = {"existing": {}}
+        path.write_text(json.dumps(config) if scope != "invalid" else "{")
+        names = {"system.ai.example", "system.ai.other"}
+        monkeypatch.setattr(
+            mcp, "list_mcp_services", lambda workspace, token, parent: (sorted(names), None)
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda state: None)
+        configured = []
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: configured.append(name),
+        )
+        assert mcp.configure_mcp_command(services=names) == 0
+        expected = {"system-ai-example", "system-ai-other"}
+        if scope == "empty":
+            saved = json.loads(path.read_text())
+            assert saved["unrelated"] is True
+            assert set(saved["mcpServers"]) == expected
+            assert not configured
+        else:
+            assert set(configured) == expected
+
     def test_rejects_malformed_location(self, monkeypatch):
         _stub_location_base(monkeypatch, {**CLAUDE_STATE})
         monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: ([], None))
@@ -2143,6 +2294,184 @@ class TestConfigureMcpFromLocation:
                 "clients": ["claude", "codex"],
             }
         ]
+
+
+class TestAddWarnsAboutBrokenConnections:
+    """`ucode mcp add` still registers a service whose connection is broken, but says so."""
+
+    def _run(self, monkeypatch, problems, *, existing=(), **kwargs):
+        checked: list[str] = []
+        registered: list[str] = []
+        warnings: list[str] = []
+        notes: list[str] = []
+        saved: list[dict] = []
+
+        def fake_problem(workspace, token, full_name):
+            checked.append(full_name)
+            return mcp.McpConnectionCheck(*problems.get(full_name, (None, None)))
+
+        _stub_location_base(
+            monkeypatch,
+            {
+                **CLAUDE_STATE,
+                "mcp_servers": [
+                    {
+                        "name": name.replace(".", "-"),
+                        "url": f"{WS}/ai-gateway/mcp-services/{name}",
+                        "auth": "proxy",
+                        "clients": ["claude"],
+                    }
+                    for name in existing
+                ],
+            },
+        )
+        monkeypatch.setattr(
+            mcp,
+            "list_mcp_services",
+            lambda *a, **kw: (["main.tools.broken", "main.tools.linear"], None),
+        )
+        monkeypatch.setattr(mcp, "mcp_service_connection_problem", fake_problem)
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: registered.append(name) or [],
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+        monkeypatch.setattr(mcp, "print_note", notes.append)
+
+        assert mcp.add_mcp_command(**kwargs) == 0
+        return checked, registered, warnings, notes, saved
+
+    def test_warns_for_broken_connection_and_still_registers(self, monkeypatch):
+        checked, registered, warnings, _notes, saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection was deleted", None)},
+            location="main.tools",
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert [s["name"] for s in saved[-1]["mcp_servers"]] == [
+            "main-tools-broken",
+            "main-tools-linear",
+        ]
+        assert len(warnings) == 1
+        assert "main.tools.broken" in warnings[0] and "deleted" in warnings[0]
+
+    def test_names_selection_checks_only_the_named_service(self, monkeypatch):
+        checked, registered, warnings, _notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection is FAILED", None)},
+            services={"main.tools.broken"},
+        )
+
+        assert checked == ["main.tools.broken"]
+        assert registered == ["main-tools-broken"]
+        assert len(warnings) == 1 and "FAILED" in warnings[0]
+
+    def test_healthy_connections_print_no_warning(self, monkeypatch):
+        checked, registered, warnings, notes, _saved = self._run(
+            monkeypatch, {}, location="main.tools"
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert warnings == []
+        assert not any("connection status" in note for note in notes)
+
+    def test_already_registered_services_are_not_rechecked(self, monkeypatch):
+        checked, _registered, warnings, _notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": ("its connection was deleted", None)},
+            existing=("main.tools.broken",),
+            location="main.tools",
+        )
+
+        assert checked == ["main.tools.linear"]
+        assert warnings == []
+
+    @pytest.mark.parametrize("append", [True, False])
+    def test_picker_checks_only_newly_selected_services(self, monkeypatch, append):
+        checked: list[str] = []
+        warnings: list[str] = []
+        saved: list[dict] = []
+        existing = {
+            "name": "system-ai-github",
+            "url": f"{WS}/ai-gateway/mcp-services/system.ai.github",
+            "auth": "proxy",
+            "clients": ["claude"],
+        }
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [existing]})
+        monkeypatch.setattr(mcp, "discover_app_mcp_servers", lambda workspace, profile=None: [])
+        _patch_mcp_choices(
+            monkeypatch,
+            "system-ai-github",
+            f"{mcp.MCP_ADD_PREFIX}{mcp.MCP_SERVICE_SELECTION_PREFIX}main.tools.broken",
+        )
+
+        def fake_problem(workspace, token, full_name):
+            checked.append(full_name)
+            return mcp.McpConnectionCheck("its connection was deleted", None)
+
+        monkeypatch.setattr(mcp, "mcp_service_connection_problem", fake_problem)
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "remove_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_warning", warnings.append)
+
+        assert mcp.configure_mcp_command(append=append) == 0
+
+        assert checked == ["main.tools.broken"]
+        assert {s["name"] for s in saved[-1]["mcp_servers"]} == {
+            "system-ai-github",
+            "main-tools-broken",
+        }
+        assert len(warnings) == 1 and "main.tools.broken" in warnings[0]
+
+    def test_token_failure_still_registers_with_a_note(self, monkeypatch):
+        checked: list[str] = []
+        notes: list[str] = []
+        saved: list[dict] = []
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": []})
+        monkeypatch.setattr(mcp, "discover_app_mcp_servers", lambda workspace, profile=None: [])
+        _patch_mcp_choices(
+            monkeypatch,
+            f"{mcp.MCP_ADD_PREFIX}{mcp.MCP_SERVICE_SELECTION_PREFIX}main.tools.linear",
+        )
+
+        def no_token(workspace, profile=None):
+            raise RuntimeError("not logged in")
+
+        monkeypatch.setattr(mcp, "get_databricks_token", no_token)
+        monkeypatch.setattr(
+            mcp,
+            "mcp_service_connection_problem",
+            lambda workspace, token, name: (
+                checked.append(name) or mcp.McpConnectionCheck(None, None)
+            ),
+        )
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", lambda *a, **kw: [])
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state.copy()))
+        monkeypatch.setattr(mcp, "print_note", notes.append)
+
+        assert mcp.configure_mcp_command(append=True) == 0
+
+        assert checked == []
+        assert [s["name"] for s in saved[-1]["mcp_servers"]] == ["main-tools-linear"]
+        assert any("connection status" in note and "main.tools.linear" in note for note in notes)
+
+    def test_status_lookup_failure_still_registers(self, monkeypatch):
+        checked, registered, warnings, notes, _saved = self._run(
+            monkeypatch,
+            {"main.tools.broken": (None, "HTTP 500 Server Error")},
+            location="main.tools",
+        )
+
+        assert sorted(checked) == ["main.tools.broken", "main.tools.linear"]
+        assert sorted(registered) == ["main-tools-broken", "main-tools-linear"]
+        assert warnings == []
+        assert any("connection status" in note and "main.tools.broken" in note for note in notes)
 
 
 class TestAddMcpCommand:
@@ -4708,6 +5037,50 @@ class TestReconcileManagedMcpServers:
         assert applied["working"] == [
             {"name": "system-ai-github", "url": url, "clients": ["claude"]}
         ]
+
+    def test_codex_system_config_suppresses_duplicate_user_registration_on_published_configure(
+        self, monkeypatch, tmp_path
+    ):
+        gh_url = f"{WS}/ai-gateway/mcp-services/system.ai.github"
+        ws_url = f"{WS}/api/2.0/mcp/functions/system/ai"
+        sys_cfg = tmp_path / "config.toml"
+        sys_cfg.write_text(
+            f'[mcp_servers."system-ai-github"]\nurl = "{gh_url}"\n'
+            '[mcp_servers."system-ai-web_search"]\ncommand = "/opt/ug"\n'
+            f'args = ["mcp-proxy", "--url", "{ws_url}", "--host", "{WS}"]\n',
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "profile": None, "use_pat": True, "managed_mcp_servers": []}
+        applied: dict = {}
+        self._wire(
+            monkeypatch,
+            state=state,
+            configured=["codex"],
+            resolved=[
+                {"name": "system-ai-github", "url": gh_url},
+                {"name": "system-ai-web_search", "url": ws_url},
+            ],
+            applied=applied,
+            saved={},
+            setup_calls=[],
+        )
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            mcp.codex,
+            "published_agent_config_marker",
+            lambda: {
+                "agents": {"codex": {"mcp_servers": ["system-ai-github", "system-ai-web_search"]}}
+            },
+        )
+        monkeypatch.setattr(mcp.codex, "codex_system_config_path", lambda: sys_cfg)
+        monkeypatch.setattr(mcp.codex, "codex_managed_config_path", lambda: None)
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["system.ai.github", "system.ai.web_search"]}},
+            {"codex"},
+        )
+
+        assert applied["working"] == []
 
     def test_codex_machine_entry_for_another_workspace_blocks_user_fallback(self, monkeypatch):
         url = f"{WS}/ai-gateway/mcp-services/system.ai.github"

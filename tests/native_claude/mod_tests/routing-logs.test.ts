@@ -84,6 +84,87 @@ test('opens and refreshes session rows newest first', { options }, async ($, on)
   await ui.unmount();
 });
 
+test('uses reader display names while matching candidates by raw identity', { options }, async ($, on) => {
+  const desktopAlias = 'anthropic-aigw-115121115116101109.097105.103108109045053045051';
+  const hintedDesktopAlias = `${desktopAlias}[1m]`;
+  const customAlias = 'anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108';
+  const legacyAlias = 'anthropic-aigw-12345678-system.ai.databricks-gpt-5-6-sol';
+  const overview = [{ ...records[0], selected_model: desktopAlias, selected_model_display_name: 'reader-selected' }];
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: desktopAlias,
+      selected_model_display_name: 'reader-selected',
+      candidates: [
+        { model: desktopAlias, harness: 'claude', display_name: 'reader-selected' },
+        { model: hintedDesktopAlias, harness: 'claude', display_name: 'reader-selected' },
+        { model: customAlias, harness: 'claude', display_name: 'main.default.my_model' },
+        { model: legacyAlias, harness: 'claude', display_name: 'gpt-5-6-sol' },
+        { model: 'anthropic-aigw-999', harness: 'claude' },
+      ],
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: overview }),
+  } }));
+
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('reader-selected');
+  expect(tree).not.toContain(desktopAlias);
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"children":["reader-selected"]');
+  expect(tree).not.toContain('systemaiglm-5-3');
+  expect(tree).toContain('● reader-selected');
+  expect(tree).toContain('○ reader-selected');
+  expect(tree).toContain('main.default.my_model');
+  expect(tree).toContain('gpt-5-6-sol');
+  expect(tree).toContain('anthropic-aigw-999');
+  expect(tree).not.toContain(desktopAlias);
+  expect(tree).not.toContain(legacyAlias);
+  await ui.unmount();
+});
+
+test('invalid optional display fields retain prefix-only compatibility', { options }, async ($, on) => {
+  const alias = 'anthropic-aigw-12345678-system.ai.original';
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model_display_name: { invalid: true },
+      candidates: [
+        { model: decision.decision.selected_model, display_name: null },
+        { model: alias, display_name: '' },
+        { model: 'databricks-plain', display_name: 42 },
+        { model: 'system.ai.blank', display_name: '   ' },
+      ],
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision')
+      ? detailRecord : { v: 1, decisions: [{ ...records[0], selected_model_display_name: false }] }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  expect(JSON.stringify(await ui.drawn())).toContain('claude-sonnet');
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('● claude-sonnet');
+  expect(tree).toContain(`○ ${alias}`);
+  expect(tree).toContain('○ plain');
+  expect(tree).toContain('○ blank');
+  expect(tree).not.toContain('Could not load');
+  await ui.unmount();
+});
+
 const validation = {
   v: 1, type: 'route_validation', validation_id: 'c1', at: now - 120, harness: 'claude', session_id: 'session-one',
   router_name: 'stable', routing_unsupported_reason: 'insufficient_eligible_options',
@@ -128,6 +209,35 @@ test('a route validation row opens its detail without another read', { options }
   expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  glm-5'));
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('"key":"c1"');
+  await ui.unmount();
+});
+
+test('validation options use reader names and tolerate missing or invalid names', { options }, async ($, on) => {
+  const check = {
+    ...validation,
+    eligible_route_options: [{ model: 'encoded-eligible', harness: 'claude', display_name: 'reader-eligible' }],
+    ineligible_route_options: [{ model: 'encoded-ineligible', harness: 'claude', reason: 'model_not_in_recipe', display_name: 'reader-ineligible' }],
+    available_route_options: [
+      { model: 'encoded-available', harness: 'claude', display_name: 'reader-available' },
+      { model: 'system.ai.old', harness: 'claude' },
+      { model: 'databricks-invalid', harness: 'claude', display_name: [] },
+    ],
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', () => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify({ v: 1, decisions: [], route_validations: [check] }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'c1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('✓ reader-eligible');
+  expect(tree).toContain('✗ reader-ineligible  Not available in Smart Router');
+  expect(tree).toContain('  reader-available');
+  expect(tree).toContain('  old');
+  expect(tree).toContain('  invalid');
+  expect(tree).not.toContain('encoded-');
   await ui.unmount();
 });
 
@@ -218,7 +328,7 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   // shrinks, and each value fills the rest of the row so values align.
   expect(tree).toContain('"props":{"dimColor":true},"children":["Prompt preview: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Agent type: "]');
-  expect(tree).toContain('"props":{"width":17,"flexShrink":0}');
+  expect(tree).toContain('"props":{"width":19,"flexShrink":0}');
   expect(tree).toContain('"props":{"flexGrow":1}');
   expect(tree.indexOf('Prompt preview: ')).toBeLessThan(tree.indexOf('Agent type: '));
   expect(tree).not.toContain('SHA-256');
@@ -247,7 +357,15 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
 
 test('the decision detail compares only validated candidates and reveals estimates on request', { options }, async ($, on) => {
   const runs: (readonly string[])[] = [];
-  const explained = { ...decision, decision: { ...decision.decision, explanation } };
+  const explained = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model_display_name: 'shared label',
+      candidates: decision.decision.candidates.map(candidate => ({ ...candidate, display_name: 'shared label' })),
+      explanation,
+    },
+  };
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('process.run', ($, e) => {
@@ -266,6 +384,8 @@ test('the decision detail compares only validated candidates and reveals estimat
   expect(runs.length).toBe(2);
 
   let tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('● shared label');
+  expect(tree).toContain('○ shared label');
   expect(tree).toContain('Routing explanation');
   expect(tree).toContain('Sonnet is the best fit for this search task.');
   expect(tree).toContain('Search the source tree');
@@ -317,6 +437,25 @@ test('the comparison selector preserves gateway and full dotted catalog identiti
       selectedId: 'main.default.acme.model-b[1m]', otherId: 'main.default.acme.model-a',
     },
     {
+      selected: 'main.default.model-b[1m]',
+      candidates: ['main.default.model-a', 'main.default.model-b[1m]'],
+      ids: ['main.default.model-a', 'main.default.model-b'],
+      selectedId: 'main.default.model-b', otherId: 'main.default.model-a',
+    },
+    {
+      selected: 'main.default.model-c[1m]',
+      candidates: ['main.default.model-c', 'main.default.model-c[1m]'],
+      ids: ['main.default.model-c', 'main.default.model-c[1m]'],
+      selectedId: 'main.default.model-c[1m]', otherId: 'main.default.model-c',
+    },
+    {
+      // Both literal names are offered, so the bare winner names the other model.
+      selected: 'main.default.model-c[1m]',
+      candidates: ['main.default.model-c', 'main.default.model-c[1m]'],
+      ids: ['main.default.model-c', 'main.default.model-c[1m]'],
+      selectedId: 'main.default.model-c', otherId: 'main.default.model-c[1m]', rejected: true,
+    },
+    {
       selected: 'anthropic-aigw-01234567-system.ai.model-b[1m]',
       candidates: ['system.ai.model-a', 'anthropic-aigw-01234567-system.ai.model-b[1m]'],
       ids: ['model-a', 'model-b'], selectedId: 'model-b', otherId: 'model-a',
@@ -352,6 +491,12 @@ test('the comparison selector preserves gateway and full dotted catalog identiti
   for (caseIndex = 0; caseIndex < cases.length; caseIndex++) {
     await ui.press({ key: 'd1' });
     let tree = JSON.stringify(await ui.drawn());
+    if ('rejected' in cases[caseIndex]) {
+      expect(tree).toContain('No detailed routing explanation is available.');
+      expect(tree).not.toContain('The selected model matches the offered catalog.');
+      if (caseIndex + 1 < cases.length) await ui.press({ key: 'back' });
+      continue;
+    }
     expect(tree).toContain('The selected model matches the offered catalog.');
     expect(tree).not.toContain('No detailed routing explanation is available.');
     await ui.select({ key: 'compare-model', value: cases[caseIndex].otherId });
@@ -771,7 +916,7 @@ test('turn completion and status cleanup do not wait for the open-pane reader', 
 
 test('unrouted launch declines logs and usage includes logs', { options: { ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '0' } }, async ($) => {
   expect((await $.command.run(command)).text).toContain('was not enabled');
-  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toBe('Usage: /smart-router on|off|logs');
+  expect((await $.command.run({ command: 'smart-router', args: 'wrong' })).text).toBe('Usage: /smart-router on|off|logs|usage');
 });
 
 test('a UG route agent type is not shown as the prompt label', { options }, async ($, on) => {
@@ -803,3 +948,169 @@ for (const [routingDisabled, row] of [[true, ROUTE_VALIDATION_ROW], [false, ROUT
     await ui.unmount();
   });
 }
+
+test('optional effort is validated independently of the routing detail', { options }, async ($, on) => {
+  let effort: unknown = { invalid: true };
+  on('ui.log', () => ({ value: undefined }));
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', () => ({ value: '/labels' }));
+  on('fs.exists', () => ({ value: true }));
+  on('fs.read', () => ({ value: JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'high', routed: true }) }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort } } : { v: 1, decisions: records },
+  ) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  let tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Recorded prompt preview');
+  expect(tree).not.toContain('Requested Effort:');
+  await ui.press({ key: 'back' });
+  effort = 'turbo';
+  await ui.press({ key: 'd1' });
+  tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Recorded prompt preview');
+  expect(tree).not.toContain('Requested Effort:');
+  await ui.unmount();
+});
+
+test('decision detail reports the routed effort requested on the spawn', { options }, async ($, on) => {
+  const receipts: any[] = [];
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ agentId: 'child', model: 'gpt-6-2-sol[1m]' }));
+  on('fs.write', ($, e) => { receipts.push(e); return { value: undefined }; });
+  on('ui.log', () => ({ value: undefined }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('route-subagent-mod')
+      ? { model: 'gpt-6-2-sol[1m]', rationale: 'Task', effort: 'high' }
+      : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'max' } }
+      : { v: 1, decisions: records },
+  ) } }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore' });
+  await $.agent.spawn({
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'gpt-6-2-sol[1m]',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  // The mocked record's gated `high` replaces the native `low`, and the detail renders the level it requested.
+  expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Requested Effort:');
+  expect(tree).not.toContain('Routed Effort:');
+  expect(tree).toContain('high');
+  expect(tree).not.toContain('"max"');
+  expect(tree).not.toContain('"low"');
+  await ui.unmount();
+});
+
+test('decision detail uses a saved spawn effort after session restore', { options }, async ($, on) => {
+  let routed = false;
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/labels' : undefined }));
+  on('fs.exists', ($, e) => ({ value: e.path === '/labels/session-one/effort-t1.json' }));
+  on('fs.read', ($, e) => ({ value: e.path === '/labels/session-one/effort-t1.json'
+    ? JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'low', routed }) : '' }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } } : { v: 1, decisions: records },
+  ) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Effort:');
+  expect(tree).not.toContain('Requested Effort:');
+  expect(tree).toContain('low');
+  expect(tree).not.toContain('"high"');
+  await ui.press({ key: 'back' });
+  routed = true;
+  await ui.press({ key: 'd1' });
+  const routedTree = JSON.stringify(await ui.drawn());
+  expect(routedTree).toContain('Requested Effort:');
+  expect(routedTree).toContain('low');
+  await ui.unmount();
+});
+
+test('a proposed effort without a spawn receipt is not presented as applied', { options }, async ($, on) => {
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } } : { v: 1, decisions: records },
+  ) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Recorded prompt preview');
+  expect(tree).not.toContain('Requested Effort:');
+  await ui.unmount();
+});
+
+test('a receipt from another session cannot supply a decision effort', { options }, async ($, on) => {
+  let sessionId = 'session-one';
+  on('session.id', () => ({ value: sessionId }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', () => ({ agentId: 'child', model: 'claude-sonnet' }));
+  on('env.get', () => ({ value: '/labels' }));
+  on('fs.write', () => ({ value: undefined }));
+  on('fs.exists', () => ({ value: true }));
+  on('fs.read', () => ({ value: JSON.stringify({ session_id: 'session-one', tool_use_id: 't1', effort: 'low', routed: true }) }));
+  on('ui.log', () => ({ value: undefined }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('route-subagent-mod') ? { model: 'system.ai.claude-sonnet', rationale: 'Task', effort: 'high' }
+      : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, session_id: sessionId, effort: 'high' } }
+      : { v: 1, decisions: records },
+  ) } }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore' });
+  await $.agent.spawn({
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'claude-opus',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  sessionId = 'session-two';
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Recorded prompt preview');
+  expect(tree).not.toContain('Requested Effort:');
+  await ui.unmount();
+});
+
+test('explicit call effort without a routed override is not shown as routed', { options }, async ($, on) => {
+  let spawned: any;
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => { spawned = e; return { agentId: 'child', model: e.model }; });
+  on('env.get', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('route-subagent-mod') ? { model: 'system.ai.claude-sonnet-5', rationale: 'Task', effort: 'high' }
+      : e.argv.includes('--decision') ? { ...decision, decision: { ...decision.decision, effort: 'high' } }
+      : { v: 1, decisions: records },
+  ) } }));
+  await $.tool.call({ tool: 'Agent', tool_use_id: 't1', prompt: 'Task', description: 'Task', subagent_type: 'Explore', effort: 'low' });
+  await $.agent.spawn({
+    tool_use_id: 't1', prompt: 'Task', description: 'Task', subagentType: 'Explore', parentModel: 'system.ai.claude-sonnet-5',
+    provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
+    permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
+  });
+  expect(spawned.effort).toBe('low');
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Recorded prompt preview');
+  expect(tree).not.toContain('Effort:');
+  await ui.unmount();
+});

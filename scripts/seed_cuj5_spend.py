@@ -13,6 +13,16 @@ import sys
 import urllib.parse
 import urllib.request
 from decimal import Decimal
+from pathlib import Path
+
+if __package__:
+    from scripts.ci_http_retry import retry_on_dns_failure
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from ci_http_retry import retry_on_dns_failure
+    finally:
+        sys.path.pop(0)
 
 HOST = "https://dbc-497adeef-62c0.cloud.databricks.com"
 BUDGET_ID = "25c4ce5c-fcd6-4d00-8266-69030cc1a236"
@@ -54,7 +64,10 @@ def _token(client_id, client_secret):
         "client_id": client_id,
         "client_secret": client_secret,
     }
-    token = _request("POST", "/oidc/v1/token", form=form)["access_token"]
+    # A DNS failure precedes the request; every other failure stays single-attempt.
+    token = retry_on_dns_failure(lambda: _request("POST", "/oidc/v1/token", form=form))[
+        "access_token"
+    ]
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::add-mask::{token}")
     return token
@@ -132,9 +145,7 @@ def spend_gap(recommendation, tier_percentage):
 
 
 def estimated_cost(usage):
-    return (
-        usage.get("input_tokens", 0) * INPUT_PRICE + usage.get("output_tokens", 0) * OUTPUT_PRICE
-    )
+    return usage.get("input_tokens", 0) * INPUT_PRICE + usage.get("output_tokens", 0) * OUTPUT_PRICE
 
 
 def seed(send, target):

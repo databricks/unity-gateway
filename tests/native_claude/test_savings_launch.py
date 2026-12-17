@@ -20,7 +20,7 @@ from tests.endpoint_rates_transport import SYNTHETIC_BEARER, WORKSPACE, Endpoint
 from tests.native_claude.messages_api import messages_api
 from tests.native_claude.session import Session
 from tests.native_claude.test_mod import _recorded_usage
-from ucode.smart_routing import orchestrator, pricing, routing, savings
+from ucode.smart_routing import pricing, routing, savings
 from ucode.workspace import workspace_key
 
 MAIN_MODEL = "system.ai.claude-opus-4-8"
@@ -28,6 +28,52 @@ DEFAULT_MODEL = "system.ai.claude-opus-4-6"
 ROUTABLE_MODELS = ["system.ai.claude-sonnet-4-6", "system.ai.claude-haiku-4-5"]
 MODEL_SERVICES = sorted([MAIN_MODEL, DEFAULT_MODEL, *ROUTABLE_MODELS])
 WORKSPACE_ID = "111"
+
+
+class SavingsRatesEndpoint(EndpointRatesTransport):
+    def __init__(self, *args, route_selection, **kwargs):
+        super().__init__(*args, **kwargs)
+        handler = self.server.RequestHandlerClass
+        original_post = handler.do_POST
+
+        def do_post(request):
+            if request.path != "/ai-gateway/routing/v1/routes:select":
+                return original_post(request)
+            request.rfile.read(int(request.headers.get("Content-Length", "0")))
+            body = json.dumps(route_selection).encode()
+            request.send_response(200)
+            request.send_header("Content-Type", "application/json")
+            request.send_header("Content-Length", str(len(body)))
+            request.end_headers()
+            request.wfile.write(body)
+            request.wfile.flush()
+            request.close_connection = True
+
+        handler.do_POST = do_post
+
+
+def test_savings_rates_endpoint_serves_route_selection(tmp_path, monkeypatch):
+    import ssl
+    import urllib.request
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    with SavingsRatesEndpoint(
+        tmp_path / "tls", {"model_service_rates": []}, route_selection={"route_selection": []}
+    ) as transport:
+        proxy = f"http://127.0.0.1:{transport.server.server_port}"
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"https": proxy}),
+            urllib.request.HTTPSHandler(
+                context=ssl.create_default_context(cafile=str(transport.ca))
+            ),
+        )
+        request = urllib.request.Request(
+            WORKSPACE + "/ai-gateway/routing/v1/routes:select", data=b"{}", method="POST"
+        )
+        with opener.open(request) as response:
+            assert json.load(response) == {"route_selection": []}
+
 
 _LAUNCH = """
 import sys, threading
@@ -169,8 +215,6 @@ def _assert_launch_options(session):
         savings.usage_directory(session.root / ".ucode", workspace_key(WORKSPACE, WORKSPACE_ID))
     )
     assert Path(options["savings_usage_dir"]) != path.parent
-    assert options["orchestrator_version"]
-    assert options["orchestrator_version"] == orchestrator.skill_version(agent="claude")
     assert settings["env"]["ENABLE_SMART_ROUTING_SAVINGS"] == "1"
     assert settings["env"]["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     return options
@@ -233,7 +277,9 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         },
     ]
     with (
-        EndpointRatesTransport(tmp_path / "tls", payload, hold=True) as transport,
+        SavingsRatesEndpoint(
+            tmp_path / "tls", payload, hold=True, route_selection={"route_selection": []}
+        ) as transport,
         messages_api(replies) as (api, requests),
         SavingsLaunch(native_binary, root, transport, api) as session,
     ):
@@ -252,15 +298,13 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         deadline = time.monotonic() + 10
         while not cache_path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        cache = json.loads(cache_path.read_text())
-        assert cache["version"] == 2
-        assert {
-            model: {key: value for key, value in price.items() if key != "fetched_at"}
-            for model, price in cache["models"].items()
-        } == {
-            model.removeprefix("system.ai."): {"input": "1", "output": "5"}
+        assert pricing.read_price_cache(cache_path) == {
+            model.removeprefix("system.ai."): pricing.ModelPrice(
+                input=Decimal("1"), output=Decimal("5")
+            )
             for model in MODEL_SERVICES
         }
+        cache = json.loads(cache_path.read_text())
         for price in cache["models"].values():
             assert released_at <= price["fetched_at"] <= time.time()
         assert session.send("Reply with after rates.")["result"] == "after rates"
@@ -289,8 +333,13 @@ def test_savings_launch_survives_failed_rate_refresh(native_binary, tmp_path, di
         }
     ]
     with (
-        EndpointRatesTransport(
-            tmp_path / "tls", {}, status=503, disconnect=disconnect, hold=True
+        SavingsRatesEndpoint(
+            tmp_path / "tls",
+            {},
+            status=503,
+            disconnect=disconnect,
+            hold=True,
+            route_selection={"route_selection": []},
         ) as transport,
         messages_api(replies) as (api, requests),
         SavingsLaunch(native_binary, root, transport, api) as session,
@@ -345,7 +394,9 @@ def test_savings_survive_native_exit_and_new_ug_resume_process(
     ]
     # Accounting must survive even when no prices can be shown.
     with (
-        EndpointRatesTransport(tmp_path / "tls", {"model_service_rates": []}) as transport,
+        SavingsRatesEndpoint(
+            tmp_path / "tls", {"model_service_rates": []}, route_selection={"route_selection": []}
+        ) as transport,
         messages_api(replies) as (api, requests),
     ):
         with SavingsLaunch(native_binary, root, transport, api) as first:

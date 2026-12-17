@@ -1,7 +1,9 @@
 """CUJ authentication and cleanup on the existing integration session."""
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +75,21 @@ class UserSession(IntegrationSession):
         Like an interactive run, this writes the machine-wide agent settings and workspace policy;
         the `cuj` fixture's teardown reverts them and asserts nothing is left behind."""
         self.run(*args, timeout=240)
+
+    def forget_claude_auto_main_model(self):
+        """Forget the Auto main model Claude saved, so the next launch starts on the default.
+
+        The mod keeps it in Claude's plugin store, which `ug revert` leaves alone, and a rerun
+        reuses this class-shared home. Returns how many saved preferences were removed.
+        """
+        removed = 0
+        for path in (Path(self.env["CLAUDE_CONFIG_DIR"]) / "plugins/store").glob("*.json"):
+            store = json.loads(path.read_text(encoding="utf-8"))
+            kept = {key: value for key, value in store.items() if not key.startswith("main-model-")}
+            if len(kept) < len(store):
+                removed += len(store) - len(kept)
+                path.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
+        return removed
 
     def revert_machine_wide(self, name, message):
         state_dir = self.home / ".ucode"

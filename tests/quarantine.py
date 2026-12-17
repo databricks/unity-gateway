@@ -2,8 +2,14 @@
 
 Quarantined tests are marked skip, not deselected, so every collected case still appears exactly
 once in JUnit reports that count cases. The file is UG_QUARANTINE_FILE, else the artifact the
-`quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. The scheduled CI run's list is
-empty, so quarantined tests keep running there. Every pytest root loads this module: the root
+`quarantine-list` CI job downloads to $RUNNER_TEMP/quarantine/. Every run type applies the
+list; quarantined tests run for real only in the Scheduled Flaky Test Runs workflow, which sets
+UG_QUARANTINE_ONLY to invert the plugin: everything not quarantined is deselected and the
+quarantined cases run without skip markers, producing real PASS/FAIL outcomes. The inverted
+mode applies only to that session pytest run (its xdist workers included): the plugin claims
+UG_QUARANTINE_ONLY at configure time and removes it from os.environ, and hands the decision
+to its xdist workers through workerinput, so nested pytest processes a test starts never
+inherit it and keep the default skip policy. Every pytest root loads this module: the root
 conftest.py, tests/integration/conftest.py and tests/e2e_cuj/conftest.py.
 See docs/flaky-test-quarantine.md.
 """
@@ -18,6 +24,10 @@ from pathlib import Path
 import pytest
 
 REASON_PREFIX = "quarantined (flaky)"
+ONLY_ENV = "UG_QUARANTINE_ONLY"
+# The workerinput key carrying the controller's inverted-mode decision to an xdist worker.
+_ONLY_WORKER_KEY = "ug_quarantine_only"
+_ONLY_SESSION = pytest.StashKey[bool]()
 
 
 @functools.cache
@@ -69,8 +79,44 @@ def load_quarantine(path: str | None) -> dict[str, str]:
         return {}
 
 
+def pytest_configure(config):
+    """Claim inverted mode for this session only: a nested pytest that inherited the var would
+    deselect its own targets (exit 5), and xdist workers spawn from the cleaned env, so they
+    get the decision through workerinput instead."""
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        only = bool(workerinput.get(_ONLY_WORKER_KEY))
+        # The controller cleans the environment before spawning workers; scrub the var
+        # here too so it can never escape a worker into a test's subprocess.
+        os.environ.pop(ONLY_ENV, None)
+    else:
+        only = bool(os.environ.get(ONLY_ENV))
+        if only:
+            os.environ.pop(ONLY_ENV, None)
+    if only:
+        config.stash[_ONLY_SESSION] = True
+
+
+# Optional: the hook exists only when xdist is loaded; pluggy rejects it otherwise.
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Forward the controller's inverted-mode decision to the worker being configured."""
+    if node.config.stash.get(_ONLY_SESSION, False):
+        node.workerinput[_ONLY_WORKER_KEY] = True
+
+
 def pytest_collection_modifyitems(config, items):
     quarantined = load_quarantine(quarantine_path())
+    if config.stash.get(_ONLY_SESSION, False):
+        # Inverted mode (Scheduled Flaky Test Runs): run exactly the quarantined cases
+        # for real — no skip markers — and deselect everything else. An empty list runs
+        # nothing, which pytest reports as "no tests ran" rather than a green full pass.
+        kept = [item for item in items if canonical_test_id(item) in quarantined]
+        deselected = [item for item in items if canonical_test_id(item) not in quarantined]
+        items[:] = kept
+        if deselected:
+            config.hook.pytest_deselected(items=deselected)
+        return
     if not quarantined:
         return
     for item in items:

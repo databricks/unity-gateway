@@ -190,6 +190,78 @@ class TestCopilotModelsCheck:
         assert "ug configure --agents copilot" in check.detail
 
 
+class TestCopilotAppCheck:
+    STATE = {"workspace": "https://ws.databricks.com", "available_tools": ["copilot"]}
+
+    def _check(self, app_status, *, runtime=None, blocks=()):
+        from ucode.agents.desktop import setup as desktop_setup
+
+        with (
+            patch.object(doctor_mod, "load_state", return_value=self.STATE),
+            patch.object(doctor_mod, "load_managed_state", return_value=None),
+            patch.object(desktop_setup, "copilot_app_status", return_value=app_status),
+            patch.object(desktop_setup, "copilot_app_runtime_version", return_value=runtime),
+            patch.object(desktop_setup, "copilot_app_managed_blocks", return_value=list(blocks)),
+        ):
+            return doctor_mod._check_copilot_app()
+
+    def test_skipped_without_the_app_or_copilot(self):
+        assert self._check(None) is None
+        with patch.object(doctor_mod, "load_state", return_value={"available_tools": ["claude"]}):
+            assert doctor_mod._check_copilot_app() is None
+
+    def test_registered_models_are_ok(self):
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        check = self._check(
+            CopilotAppStatus("plugin installed, models registered (app 1.6.2)"), runtime="1.0.119-3"
+        )
+
+        assert check.status == "ok"
+        assert check.detail == (
+            "plugin installed, models registered (app 1.6.2), Copilot runtime 1.0.119-3"
+        )
+
+    def test_the_managed_inference_url_says_it_is_machine_wide(self):
+        from ucode.agents.desktop import copilot_inference_url
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        check = self._check(
+            CopilotAppStatus(
+                "plugin installed, models through copilot-seats (copilotInferenceUrl)",
+                notes=(copilot_inference_url.MACHINE_WIDE_NOTE,),
+            )
+        )
+
+        assert check.status == "ok"
+        assert check.detail.endswith(copilot_inference_url.MACHINE_WIDE_NOTE)
+        assert "every user of this machine" in check.detail
+
+    def test_a_refusal_warns_with_its_reason(self):
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        warning = "The GitHub Copilot app 1.6.2 doesn't let ug's plugin add the Databricks models."
+        check = self._check(
+            CopilotAppStatus(
+                "plugin installed, models not available in this app version", (warning,)
+            )
+        )
+
+        assert check.status == "warn"
+        assert check.detail.endswith(warning)
+
+    def test_managed_settings_that_can_block_the_plugin_warn(self):
+        from ucode.agents.desktop.setup import CopilotAppStatus
+
+        check = self._check(
+            CopilotAppStatus("plugin installed, models unknown (app closed)"),
+            blocks=["strictKnownMarketplaces"],
+        )
+
+        assert check.status == "warn"
+        assert "strictKnownMarketplaces" in check.detail
+
+
 class TestDatabricksAuthCheck:
     def test_none_when_no_workspace(self):
         with patch.object(doctor_mod, "load_state", return_value={}):

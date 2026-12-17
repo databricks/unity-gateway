@@ -26,14 +26,12 @@ from tests.integration.utils.terminal import AgentTerminal
 from .base import BaseCujTest
 from .helpers.constants import (
     CLAUDE,
+    CLAUDE_PROVIDER_FIXTURES,
     CLAUDE_SONNET_MODEL_SERVICE,
     CODEX,
     CODEX_LUNA_MODEL_SERVICE,
     COPILOT,
-    SOURCE_ANTHROPIC_PROVIDER,
-    SOURCE_ANTHROPIC_TARGET,
     SOURCE_CLAUDE_ALIAS,
-    SOURCE_CLAUDE_PROVIDER_MODEL,
     SOURCE_CODEX_ALIAS,
     SOURCE_CODEX_PROVIDER_MODEL,
     SOURCE_COPILOT_DEFAULT_MODEL,
@@ -48,15 +46,18 @@ from .helpers.evidence import (
     assert_served,
     claude_file_task,
     message_text,
+    served_inference_request,
 )
 from .helpers.terminal import Terminal
+from .helpers.workspace import Workspace
 
 CUJ_NAME = "CUJ 9 · Model sources"
 pytestmark = [pytest.mark.live, pytest.mark.managed, pytest.mark.workspace_isolated]
 
 ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
+CLAUDE_PROVIDER_CASE = "claude-provider"
 CLAUDE_MODELS = {
-    SOURCE_CLAUDE_PROVIDER_MODEL: "Claude Haiku 5.5",
+    CLAUDE_PROVIDER_CASE: "Claude Haiku 5.5",
     CLAUDE_SONNET_MODEL_SERVICE: "Claude_Sonnet",
     SOURCE_CLAUDE_ALIAS: "Claude_Decoy",
     SOURCE_CODEX_ALIAS: "Codex_Decoy",
@@ -67,22 +68,38 @@ CODEX_MODELS = {
     SOURCE_CODEX_ALIAS: "Codex_Decoy",
 }
 COPILOT_MODELS = {
-    SOURCE_CLAUDE_PROVIDER_MODEL: "databricks",
+    CLAUDE_PROVIDER_CASE: "databricks",
     SOURCE_COPILOT_DEFAULT_MODEL: "databricks-responses",
     SOURCE_CODEX_PROVIDER_MODEL: "databricks-responses",
 }
 
 
-@pytest.fixture(scope="class")
-def source_contract(cuj):
-    """Validate the workspace's published sources and independent upstream catalogs."""
-    _, workspace, _ = cuj
-    published = workspace.config()
+def _resolved_model(model, source_contract):
+    return source_contract[0] if model == CLAUDE_PROVIDER_CASE else model
+
+
+def _resolved_models(models, source_contract):
+    return {_resolved_model(model, source_contract): value for model, value in models.items()}
+
+
+def _selected_claude_source(configs):
+    claude_source = configs["CODING_AGENT_CLAUDE_CODE"]["models"]["sources"][0]
+    providers = {
+        f"{provider}.{target}": (provider, target)
+        for provider, (target, _) in CLAUDE_PROVIDER_FIXTURES.items()
+    }
+    assert claude_source in providers, claude_source
+    assert configs["CODING_AGENT_GITHUB_COPILOT"]["models"]["sources"][0] == claude_source
+    return claude_source, *providers[claude_source]
+
+
+def _assert_source_config(published):
     assert published["default_agent"] == "CODING_AGENT_CLAUDE_CODE", published
-    configs = workspace.agent_configs(published)
+    configs = Workspace.agent_configs(published)
+    claude_source, claude_provider, claude_target = _selected_claude_source(configs)
     sources_and_defaults = {
         "CODING_AGENT_CLAUDE_CODE": (
-            [SOURCE_CLAUDE_PROVIDER_MODEL, CLAUDE_SONNET_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
+            [claude_source, CLAUDE_SONNET_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
             CLAUDE_SONNET_MODEL_SERVICE,
             True,
         ),
@@ -93,7 +110,7 @@ def source_contract(cuj):
         ),
         "CODING_AGENT_GITHUB_COPILOT": (
             [
-                SOURCE_CLAUDE_PROVIDER_MODEL,
+                claude_source,
                 SOURCE_COPILOT_DEFAULT_MODEL,
                 f"{SOURCE_OPENAI_PROVIDER}.*",
             ],
@@ -109,10 +126,18 @@ def source_contract(cuj):
         assert config["smart_routing"]["enabled"] is routing, (agent, config)
         assert config["tracing"]["enabled"] is False, (agent, config)
     assert configs["CODING_AGENT_GITHUB_COPILOT"]["vscode_integration"]["enabled"] is False
+    return claude_source, claude_provider, claude_target
+
+
+@pytest.fixture(scope="class")
+def source_contract(cuj):
+    """Validate the workspace's published sources and independent upstream catalogs."""
+    _, workspace, _ = cuj
+    claude_source, claude_provider, claude_target = _assert_source_config(workspace.config())
     assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
     provider_targets = {}
     for provider, target in (
-        (SOURCE_ANTHROPIC_PROVIDER, SOURCE_ANTHROPIC_TARGET),
+        (claude_provider, claude_target),
         (SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET),
     ):
         service = workspace.client.ai_gateway.get_model_provider_service(
@@ -140,7 +165,7 @@ def source_contract(cuj):
     }
     payload = workspace.client.api_client.do("GET", "/ai-gateway/codex/v1/models", headers=headers)
     assert set(parse_codex_provider_catalog(payload)) == {SOURCE_CODEX_ALIAS}
-    return provider_targets
+    return claude_source, provider_targets
 
 
 @pytest.fixture(autouse=True)
@@ -172,9 +197,9 @@ def _copilot_request_contains_task(request, agent, task):
     return False
 
 
-def _assert_copilot_inference(recorder, checkpoint, task, model):
+def _assert_copilot_inference(recorder, checkpoint, task, model, models):
     """The shared CUJ inference helper only knows Claude/Codex endpoint paths."""
-    anthropic = COPILOT_MODELS[model] == "databricks"
+    anthropic = models[model] == "databricks"
     path = "/ai-gateway/anthropic/v1/messages" if anthropic else "/ai-gateway/mlflow/v1/responses"
     requests = [
         request
@@ -185,10 +210,12 @@ def _assert_copilot_inference(recorder, checkpoint, task, model):
     ]
     assert requests, f"No Copilot inference at {path} contained the exact task prompt"
     for request in requests:
-        assert_served(recorder, request, model)
+        assert request.payload["model"] == model, request.payload
+        served = served_inference_request(recorder, requests, request, COPILOT)
+        assert_served(recorder, served, model)
 
 
-def _assert_copilot_selection(session, task, model):
+def _assert_copilot_selection(session, task, model, models):
     records = [
         records
         for records in agent_sessions(session, COPILOT).values()
@@ -197,7 +224,7 @@ def _assert_copilot_selection(session, task, model):
     assert len(records) == 1, "Expected exactly one Copilot session completing this file task"
     # Copilot labels a hosted service without its `system.ai.` prefix and records the selection
     # at session start and again on the model change, so compare the distinct refs.
-    ref = f"{COPILOT_MODELS[model]}/{model.removeprefix('system.ai.')}"
+    ref = f"{models[model]}/{model.removeprefix('system.ai.')}"
     assert set(copilot.selected_models(records[0])) == {ref}
 
 
@@ -206,13 +233,16 @@ class TestModelSources(BaseCujTest):
 
     @pytest.mark.claude
     @pytest.mark.tui
-    def test_sources_claude_discovers_mixed_models_and_uses_custom_default(self, cuj):
+    def test_sources_claude_discovers_mixed_models_and_uses_custom_default(
+        self, cuj, source_contract
+    ):
         """Scenario: configure Claude, inspect /model, and complete a default-model file task.
 
         Expected: the exact mixed-source picker includes the MPS deep link, custom service,
         and both schema-wildcard models. The custom default serves the completed task.
         """
         session, _, recorder = cuj
+        models = _resolved_models(CLAUDE_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = claude_file_task(session)
         task.prompt += " Do not delegate."
@@ -223,14 +253,10 @@ class TestModelSources(BaseCujTest):
             tui.boot()
             screen = tui.open_model_picker(
                 model_visible=lambda text: all(
-                    claude.model_in_picker(text, model, label)
-                    for model, label in CLAUDE_MODELS.items()
+                    claude.model_in_picker(text, model, label) for model, label in models.items()
                 )
             )
-            # Managed Claude routing is on (see source_contract), so the picker adds one Auto row.
-            assert_picker_inventory(
-                screen, CLAUDE, dict[str, str | None](CLAUDE_MODELS), auto_row=True
-            )
+            assert_picker_inventory(screen, CLAUDE, dict[str, str | None](models))
             tui.submit(task.prompt)
             tui.task(evidence, task)
             tui.exit_normally()
@@ -282,6 +308,8 @@ class TestModelSources(BaseCujTest):
         no routing occurs, and the credential-bearing registry is removed on exit.
         """
         session, _, recorder = cuj
+        _, provider_targets = source_contract
+        expected_models = _resolved_models(COPILOT_MODELS, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
         checkpoint = recorder.checkpoint()
@@ -303,9 +331,9 @@ class TestModelSources(BaseCujTest):
                 for row in registry["models"]
             ]
             session.record("sources-copilot-models.json", models)
-            expected = COPILOT_MODELS | {
+            expected = expected_models | {
                 f"{SOURCE_OPENAI_PROVIDER}.{target}": "databricks-responses"
-                for target in source_contract[SOURCE_OPENAI_PROVIDER]
+                for target in provider_targets[SOURCE_OPENAI_PROVIDER]
             }
             assert len(models) == len(expected), models
             # A hosted service is listed under its label, without the `system.ai.` prefix.
@@ -324,20 +352,23 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         task.assert_completed(session, COPILOT)
         assert_completed_task_model(session, COPILOT, task.value, SOURCE_COPILOT_DEFAULT_MODEL)
-        _assert_copilot_selection(session, task, SOURCE_COPILOT_DEFAULT_MODEL)
-        _assert_copilot_inference(recorder, checkpoint, task, SOURCE_COPILOT_DEFAULT_MODEL)
+        _assert_copilot_selection(session, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models)
+        _assert_copilot_inference(
+            recorder, checkpoint, task, SOURCE_COPILOT_DEFAULT_MODEL, expected_models
+        )
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
 
     @pytest.mark.claude
     @pytest.mark.parametrize("model", CLAUDE_MODELS)
-    def test_sources_claude_inference_on_each_source_model(self, cuj, model):
+    def test_sources_claude_inference_on_each_source_model(self, cuj, model, source_contract):
         """Scenario: configure and run a Claude print file task on each mixed-source model.
 
         Expected: the native final answer contains the hidden value, reports output tokens,
         and the exact requested provider or service receives successful gateway inference.
         """
         session, _, recorder = cuj
+        model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = claude_file_task(session)
         checkpoint = recorder.checkpoint()
@@ -395,13 +426,15 @@ class TestModelSources(BaseCujTest):
     @pytest.mark.skip(reason="TODO(AIGTWY-5588): investigate Copilot GPT luna 400")
     @pytest.mark.copilot
     @pytest.mark.parametrize("model", COPILOT_MODELS)
-    def test_sources_copilot_inference_on_each_source_model(self, cuj, model):
+    def test_sources_copilot_inference_on_each_source_model(self, cuj, model, source_contract):
         """Scenario: configure and run a Copilot headless file task on every registered source.
 
         Expected: the MPS deep link, hosted service, and provider-wildcard model each serve
         a completed native answer on the exact model, without routing or leftover registries.
         """
         session, _, recorder = cuj
+        models = _resolved_models(COPILOT_MODELS, source_contract)
+        model = _resolved_model(model, source_contract)
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
         task = FileTask(session)
         checkpoint = recorder.checkpoint()
@@ -411,14 +444,14 @@ class TestModelSources(BaseCujTest):
         )
         task.assert_headless_answer(COPILOT, result)
         assert_completed_task_model(session, COPILOT, task.value, model)
-        _assert_copilot_selection(session, task, model)
-        _assert_copilot_inference(recorder, checkpoint, task, model)
+        _assert_copilot_selection(session, task, model, models)
+        _assert_copilot_inference(recorder, checkpoint, task, model, models)
         _assert_no_routes(recorder, checkpoint)
         assert_no_session_registry_left(session)
 
     @pytest.mark.claude
     @pytest.mark.tui
-    def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj):
+    def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj, source_contract):
         """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
 
         Expected: at least one routing request occurs, every routes:select response is HTTP 200
@@ -454,7 +487,10 @@ class TestModelSources(BaseCujTest):
         requests = recorder.requests_after(checkpoint)
         routes = [request for request in requests if request.path == ROUTING_PATH]
         assert routes, "No routing request was recorded for the delegated file task"
-        expected_options = {claude.discovery_model_id(model) for model in CLAUDE_MODELS}
+        expected_options = {
+            claude.discovery_model_id(model)
+            for model in _resolved_models(CLAUDE_MODELS, source_contract)
+        }
         for route in routes:
             route_prompt = route.payload["task"]["prompt"]
             assert task.filename in route_prompt, route_prompt

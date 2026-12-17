@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
@@ -19,9 +21,32 @@ PROFILE = "cowork-profile"
 CLI = "/opt/databricks/bin/databricks"
 
 
-def _result(returncode: int = 0, *, token: str | None = None, stderr: str = ""):
-    stdout = json.dumps({"access_token": token}) if token is not None else ""
+def _result(
+    returncode: int = 0,
+    *,
+    token: str | None = None,
+    expiry: str | None = None,
+    expires_in: int | None = None,
+    stderr: str = "",
+):
+    if token is not None:
+        payload: dict[str, object] = {"access_token": token}
+        if expiry is not None:
+            payload["expiry"] = expiry
+        if expires_in is not None:
+            payload["expires_in"] = expires_in
+        stdout = json.dumps(payload)
+    else:
+        stdout = ""
     return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+
+
+def _iso_offset(seconds_from_now: float) -> str:
+    return (
+        datetime.fromtimestamp(time.time() + seconds_from_now, tz=UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -320,19 +345,315 @@ def test_malformed_token_is_rejected_without_leaking_value(cli, monkeypatch, cap
     assert "token\nwith-newline" not in output.out + output.err
 
 
-def test_force_refresh_is_forwarded_to_token_command(cli, monkeypatch):
-    seen = {}
+@pytest.mark.parametrize("expiry_offset", [None, 600], ids=["no-expiry", "short-expiry"])
+def test_force_refresh_is_forwarded_to_token_command(cli, monkeypatch, expiry_offset):
+    calls = []
 
     def run(argv, **kwargs):
-        seen["argv"] = argv
-        return _result(token="fresh-token")
+        calls.append(argv)
+        expiry = _iso_offset(expiry_offset) if expiry_offset is not None else None
+        return _result(token="fresh-token", expiry=expiry)
 
     monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
     assert (
         desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE, force_refresh=True)
         == "fresh-token"
     )
-    assert seen["argv"][-1] == "--force-refresh"
+    assert len(calls) == 1
+    assert calls[0][-1] == "--force-refresh"
+
+
+def test_fresh_token_expiry_does_not_force_refresh(cli, monkeypatch):
+    calls = []
+    # Match Go's RFC3339Nano format (9 fractional digits) emitted by `databricks auth token`.
+    nano_expiry = datetime.fromtimestamp(int(time.time()) + 3600, tz=UTC).strftime(
+        "%Y-%m-%dT%H:%M:%S.982056946Z"
+    )
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(token="fresh-token", expiry=nano_expiry)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "fresh-token"
+    assert len(calls) == 1
+    assert "--force-refresh" not in calls[0]
+
+
+def test_expiring_token_forces_refresh_under_lock(cli, monkeypatch, tmp_path):
+    lock_path = tmp_path / "auth.lock"
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", lock_path)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return _result(token="short-token", expiry=_iso_offset(600))
+        with lock_path.open("a+b") as other_lock:
+            with pytest.raises(TimeoutError):
+                desktop_auth.acquire_exclusive_file_lock(other_lock, timeout=0)
+        if "--force-refresh" not in argv:
+            return _result(token="short-token", expiry=_iso_offset(599))
+        return _result(token="refreshed-token", expiry=_iso_offset(3600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "refreshed-token"
+    assert sum("--force-refresh" in argv for argv in calls) == 1
+
+
+def test_expiring_token_recheck_inside_lock_avoids_duplicate_force_refresh(
+    cli, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return _result(token="short-token", expiry=_iso_offset(600))
+        return _result(token="other-helper-fresh-token", expiry=_iso_offset(3600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert (
+        desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+        == "other-helper-fresh-token"
+    )
+    assert [("--force-refresh" in argv) for argv in calls] == [False, False]
+
+
+def test_failed_force_refresh_falls_back_to_still_valid_token_without_login(
+    cli, monkeypatch, tmp_path
+):
+    monkeypatch.setenv(desktop_auth.CLAUDE_HELPER_CONTEXT_ENV, "interactive")
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--force-refresh" in argv:
+            return _result(1, stderr="Error: unknown flag: --force-refresh")
+        return _result(token="still-valid-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+    failure = Mock()
+    monkeypatch.setattr(desktop_auth.metrics, "failure", failure)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "still-valid-token"
+    assert all(argv[2] == "token" for argv in calls)
+    failure.assert_called_once()
+    assert failure.call_args.kwargs["continued_with_fallback"] is True
+
+
+def test_failed_in_lock_recheck_falls_back_to_still_valid_token(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return _result(token="still-valid-token", expiry=_iso_offset(600))
+        return _result(1, stderr="Could not resolve host")
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "still-valid-token"
+    assert not any("--force-refresh" in argv for argv in calls)
+
+
+def test_failed_force_refresh_prefers_later_expiring_rechecked_token(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--force-refresh" in argv:
+            return _result(1, stderr="invalid_grant")
+        if len(calls) == 1:
+            return _result(token="initial-token", expiry=_iso_offset(400))
+        return _result(token="rechecked-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "rechecked-token"
+
+
+def test_expiring_token_falls_back_fast_when_auth_lock_is_held(cli, monkeypatch, tmp_path):
+    lock_path = tmp_path / "auth.lock"
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", lock_path)
+    monkeypatch.setattr(desktop_auth, "_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS", 0.2)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(token="still-valid-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with lock_path.open("a+b") as other_helper_lock:
+        desktop_auth.acquire_exclusive_file_lock(other_helper_lock, timeout=0)
+        try:
+            started = time.monotonic()
+            token = desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+            elapsed = time.monotonic() - started
+        finally:
+            desktop_auth.release_file_lock(other_helper_lock)
+
+    assert token == "still-valid-token"
+    assert elapsed < 2
+    assert len(calls) == 1
+
+
+def test_expired_token_waits_for_auth_lock_held_by_another_helper(cli, monkeypatch, tmp_path):
+    lock_path = tmp_path / "auth.lock"
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", lock_path)
+    monkeypatch.setattr(desktop_auth, "_PROACTIVE_REFRESH_LOCK_WAIT_SECONDS", 0.1)
+
+    def run(argv, **kwargs):
+        if "--force-refresh" in argv:
+            return _result(token="refreshed-token", expiry=_iso_offset(3600))
+        return _result(token="expired-token", expiry=_iso_offset(-10))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with lock_path.open("a+b") as other_helper_lock:
+        desktop_auth.acquire_exclusive_file_lock(other_helper_lock, timeout=0)
+        releaser = threading.Timer(0.5, desktop_auth.release_file_lock, args=(other_helper_lock,))
+        releaser.start()
+        try:
+            token = desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+        finally:
+            releaser.join()
+
+    assert token == "refreshed-token"
+
+
+def test_failed_force_refresh_raises_when_cached_token_expires_during_refresh(
+    cli, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    now = 1_800_000_000.0
+    monkeypatch.setattr(desktop_auth.time, "time", lambda: now)
+    expiry = datetime.fromtimestamp(now + 10, tz=UTC).isoformat().replace("+00:00", "Z")
+
+    def run(argv, **kwargs):
+        nonlocal now
+        if "--force-refresh" in argv:
+            now += 20
+            return _result(1, stderr="invalid_grant")
+        return _result(token="expiring-token", expiry=expiry)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with pytest.raises(desktop_auth.ClaudeDesktopAuthError):
+        desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+
+
+def test_failed_force_refresh_raises_when_cached_token_is_already_expired(
+    cli, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+
+    def run(argv, **kwargs):
+        if "--force-refresh" in argv:
+            return _result(1, stderr="invalid_grant")
+        return _result(token="expired-token", expiry=_iso_offset(-10))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    with pytest.raises(desktop_auth.ClaudeDesktopAuthError):
+        desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE)
+
+
+@pytest.mark.parametrize(
+    ("expiry", "expires_in"),
+    [
+        (None, None),
+        (None, 300),
+        ("", None),
+        ("not-a-timestamp", None),
+        ("2026-12-15T12:00:00", None),
+        ("0001-01-01T00:00:00Z", None),
+    ],
+    ids=["missing", "expires-in-only", "empty", "unparseable", "naive", "go-zero-time"],
+)
+def test_non_actionable_expiry_does_not_force_refresh(cli, monkeypatch, expiry, expires_in):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(token="cached-token", expiry=expiry, expires_in=expires_in)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "cached-token"
+    assert len(calls) == 1
+    assert "--force-refresh" not in calls[0]
+
+
+def test_short_lived_forced_token_records_hint_and_skips_repeat_force_refresh(
+    cli, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(
+            token="forced-short" if "--force-refresh" in argv else "initial-short",
+            expiry=_iso_offset(600),
+        )
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "forced-short"
+    assert sum("--force-refresh" in argv for argv in calls) == 1
+
+    # Subsequent helper call for the same short-TTL IdP skips forced refresh while valid.
+    calls.clear()
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "initial-short"
+    assert len(calls) == 1
+    assert "--force-refresh" not in calls[0]
+
+
+def test_short_issued_lifetime_skips_proactive_force_refresh(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return _result(token="short-ttl-app-token", expiry=_iso_offset(400), expires_in=600)
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    assert desktop_auth.get_claude_desktop_databricks_token(HOST, PROFILE) == "short-ttl-app-token"
+    assert len(calls) == 1
+    assert "--force-refresh" not in calls[0]
+
+
+def test_relay_credential_force_refreshes_expiring_databricks_token(cli, monkeypatch, tmp_path):
+    monkeypatch.setattr(desktop_auth, "_AUTH_LOCK_PATH", tmp_path / "auth.lock")
+    monkeypatch.setenv(desktop_auth.CLAUDE_CODE_OAUTH_TOKEN_ENV, "claude-sub-token")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if "--force-refresh" in argv:
+            return _result(token="refreshed-db-token", expiry=_iso_offset(3600))
+        return _result(token="expiring-db-token", expiry=_iso_offset(600))
+
+    monkeypatch.setattr(desktop_auth.subprocess_cross_os, "run", run)
+
+    credential = desktop_auth.get_claude_desktop_relay_credential(
+        HOST, PROFILE, "/opt/claude/bin/claude"
+    )
+    assert credential == {
+        "token": "claude-sub-token",
+        "headers": {desktop_auth.AI_GATEWAY_TOKEN_HEADER: "Bearer refreshed-db-token"},
+    }
+    assert sum("--force-refresh" in argv for argv in calls) == 1
 
 
 def test_token_rechecked_under_lock_avoids_second_browser(cli, monkeypatch, tmp_path):

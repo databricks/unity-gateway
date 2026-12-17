@@ -11,27 +11,86 @@ import pytest
 from tests.e2e_cuj.helpers import tui_request_recorder
 from tests.e2e_cuj.helpers.constants import CLAUDE, CODEX, INFERENCE_PATHS
 from tests.e2e_cuj.helpers.evidence import (
+    ROUTING_PATH,
     BaseCujHelper,
     ClaudeCujHelper,
     CodexCujHelper,
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
+    assert_subagent_routing_evidence,
     canonical_model,
+    completed_codex_usage_reports,
     completed_turn,
     get_cuj_helper,
+    record_custom_main_accounting,
     task_inference_request,
 )
 from tests.e2e_cuj.helpers.tui_request_recorder import RecordedRequest, RecordedResponse
 from tests.e2e_cuj.test_cuj4_smart_routing import (
-    _claude_savings_matches_selection,
+    _claude_usage_report_is_visible,
     _codex_savings_matches_selection,
     _smart_router_band_hidden,
     _smart_router_band_shown,
     _smart_router_hint_shown,
 )
+from tests.e2e_cuj.test_cuj7_model_discovery import _codex_delegation_prompt
 from tests.integration.utils.evidence import FileTask, read_jsonl
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
+
+
+def test_custom_main_prompt_assigns_only_the_plain_file_task_to_child():
+    file_task = (
+        "Read the local file input-abcdef.txt in the current directory using a tool. "
+        "Reply with only its contents."
+    )
+
+    prompt = _codex_delegation_prompt(file_task)
+    assignment = prompt.split("\nBEGIN\n", 1)[1].split("\nEND\n", 1)[0]
+
+    assert assignment == file_task
+    assert "Delegate" not in assignment
+
+
+@pytest.mark.parametrize("body", [b"<html>Service unavailable</html>", b"upstream error: \xff"])
+def test_custom_main_accounting_preserves_errors_without_waiting_for_pending_requests(
+    tmp_path, body
+):
+    records = {}
+    session = SimpleNamespace(home=tmp_path, record=records.__setitem__)
+    request = RecordedRequest(
+        1, "POST", "/api/ai-gateway/v2/endpoint-rates:batchGet", {}, b'{"model_services": []}'
+    )
+    pending = RecordedRequest(
+        2, "GET", "/api/2.1/unity-catalog/model-services/team.models.worker", {}, b""
+    )
+    response = RecordedResponse(503, {}, body)
+
+    def response_for(item):
+        assert item is not pending, "Timed out waiting for response to request 2"
+        return response
+
+    recorder = SimpleNamespace(
+        requests_after=lambda _checkpoint: [pending, request],
+        response_for=response_for,
+        recorded_response=lambda item: None if item is pending else response,
+    )
+    usage = tmp_path / ".ucode/codex-savings/workspace/session.json"
+    usage.parent.mkdir(parents=True)
+    usage.write_text('{"entries": []}')
+
+    record_custom_main_accounting(session, recorder, 0, tmp_path / "launch", [])
+
+    evidence = records["custom-main-savings-accounting-before-usage.json"]
+    assert evidence["exchanges"] == [
+        {
+            "path": request.path,
+            "request": {"model_services": []},
+            "status": 503,
+            "response": body.decode("utf-8", errors="replace"),
+        }
+    ]
+    assert evidence["usage"] == {str(usage.relative_to(tmp_path)): {"entries": []}}
 
 
 @pytest.mark.parametrize(
@@ -151,35 +210,114 @@ def test_cuj4_savings_matches_the_selection_in_the_native_footer_not_quoted_pros
         )
 
 
-def test_cuj4_claude_savings_requires_numeric_native_band_or_cost_line():
-    footer = "❯ \n────────────────────\nAuto (Sonnet) · smart router ON\n"
-    band = "💰 Est. saved with smart routing $0.53 (53%) — Unity Gateway Smart Router v1\n"
-    for row in (
-        band,
-        band.replace("$0.53", "<$0.01").replace("53%", "0%"),
-        band.replace("$0.53", "$0.00"),
-        band.replace("💰 Est. saved with smart routing", "Smart routing cost").replace(
-            "(53%)", "more (53%)"
-        ),
+def test_cuj4_codex_usage_requires_a_fresh_root_result_and_its_completed_answer(tmp_path):
+    session = SimpleNamespace(home=tmp_path)
+    path = tmp_path / ".codex/sessions/root.jsonl"
+    report = " Model  Cost   \n demo   $0.10  "
+    result = {
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "turn_id": "usage",
+            "item": {
+                "type": "DynamicToolCall",
+                "tool": "ug_smart_router",
+                "arguments": {"action": "usage"},
+                "status": "completed",
+                "success": True,
+                "content_items": [{"type": "inputText", "text": json.dumps({"report": report})}],
+            },
+        },
+    }
+    answer = {
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": "other",
+            "last_agent_message": f"```text\n{report}\n```",
+        },
+    }
+    write_rows(path, [result, answer])
+    assert completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["turn_id"] = "usage"
+    write_rows(path, [result, answer])
+    assert completed_codex_usage_reports(session, {}) == [report]
+    assert completed_codex_usage_reports(session, {"root.jsonl": 2}) == []
+    write_rows(path, [answer])
+    assert completed_codex_usage_reports(session, {}) == []
+    answer["payload"]["last_agent_message"] = "An invented estimate"
+    write_rows(path, [result, answer])
+    with pytest.raises(AssertionError):
+        completed_codex_usage_reports(session, {})
+    for displayed in (
+        " Model  Cost\n demo   $0.11",
+        " Model  Cost\ndemo   $0.10",
+        " Model  Cost demo   $0.10",
     ):
-        screen = row + "────────────────────\n" + footer
-        assert _claude_savings_matches_selection(screen, model_changed=True)
-        assert not _claude_savings_matches_selection(screen, model_changed=False)
-    for label in ("savings", "extra cost"):
-        assert _claude_savings_matches_selection(
-            footer + f"Total cost: $0.80 · {label}: $0.53\n", model_changed=True
-        )
-        assert _claude_savings_matches_selection(footer + f" {label}: <$0.01\n", model_changed=True)
-    assert _claude_savings_matches_selection(footer, model_changed=False)
+        answer["payload"]["last_agent_message"] = f"```text\n{displayed}\n```"
+        write_rows(path, [result, answer])
+        with pytest.raises(AssertionError):
+            completed_codex_usage_reports(session, {})
+    answer["payload"]["last_agent_message"] = "```text\n Model  Cost\n demo   $0.10\n```"
+    write_rows(path, [result, answer])
+    assert completed_codex_usage_reports(session, {}) == [report]
+    write_rows(
+        path,
+        [{"type": "session_meta", "payload": {"source": {"subagent": {}}}}, result, answer],
+    )
+    assert completed_codex_usage_reports(session, {}) == []
+
+
+def test_cuj4_claude_usage_requires_numeric_costs_and_request_pane():
+    pane = (
+        "Usage\nActual estimated cost: $0.4700\nBaseline estimated cost: $1.0000\n"
+        "Smart Routing   Est. saved $0.53 (53%)\nOpen Claude's Usage screen\n"
+        "Requests (completed responses; newest last)\nWhen Model Baseline Would cost Actual Saved\n"
+        "1s claude-sonnet-5 claude-opus-4-8 $1.0000 $0.4700 $0.5300\n"
+        "Usage by model\nclaude-sonnet-5 ($0.4700)\n"
+    )
+    routed_models = {"system.ai.claude-sonnet-5"}
+    docked_pane = (
+        "\n".join(f"❯ Earlier request about claude-sonnet-5 │{line}" for line in pane.splitlines())
+        + "\n❯ "
+    )
     for screen in (
-        band,
-        footer,
-        band + "The assistant quoted a savings row.\n" + footer,
-        band.replace("$0.53", "$unknown") + "────────────────────\n" + footer,
-        (band + "────────────────────\n" + footer).replace("router ON", "router OFF"),
-        band + "❯ old prompt\nAssistant reply\n" + footer,
+        pane,
+        docked_pane,
+        pane.replace("$0.53", "<$0.01").replace("53%", "0%"),
+        pane.replace("$0.53", "$0.00").replace("53%", "0%"),
+        pane.replace("Est. saved", "Est. extra cost"),
+        pane.replace("cost: ", "cost:\n"),
     ):
-        assert not _claude_savings_matches_selection(screen, model_changed=True)
+        assert _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
+    unchanged = (
+        pane.replace("$0.53", "$0.00")
+        .replace("53%", "0%")
+        .replace("$0.4700", "$1.0000")
+        .replace("claude-opus-4-8", "claude-sonnet-5")
+    )
+    assert _claude_usage_report_is_visible(
+        unchanged, model_changed=False, routed_models=routed_models
+    )
+    assert not _claude_usage_report_is_visible(
+        pane, model_changed=False, routed_models=routed_models
+    )
+    for screen in (
+        pane + "❯ Ask Claude\n",
+        pane.replace("$0.53", "$unknown"),
+        pane.replace("$0.4700", "unavailable"),
+        pane.replace("$1.0000", "unavailable"),
+        pane.replace("Requests (completed responses; newest last)", ""),
+        pane.replace("Open Claude's Usage screen", ""),
+        pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
+        docked_pane.replace("1s claude-sonnet-5", "1s claude-sonnet-5-5"),
+        "💰 Est. saved with smart routing $0.53 (53%)\n❯ \nAuto · smart router ON\n",
+    ):
+        assert not _claude_usage_report_is_visible(
+            screen, model_changed=True, routed_models=routed_models
+        )
 
 
 @pytest.mark.parametrize("enabled, first_prompt", [(True, True), (True, False), (False, False)])
@@ -734,6 +872,75 @@ def test_cuj_inference_evidence_requires_exact_task_model_schema_and_response(ag
             assert_inference_evidence(
                 recorder, 0, agent, task, model, parent_schema="ug_e2e.models"
             )
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX])
+@pytest.mark.parametrize("failure", [None, "missing-route", "route-status", "selection"])
+def test_subagent_routing_evidence_checks_each_correlated_request(agent, failure):
+    model = "claude-sonnet-4-6" if agent == CLAUDE else "gpt-6-astra"
+    option = {"model": f"system.ai.{model}"}
+    other = {"model": "system.ai.other"}
+    prompts = ["Read the first task file", "Read the second task file"]
+    decisions = [
+        {
+            "task_name": prompt,
+            "task_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "router_model": option["model"],
+            "requested_model": model,
+        }
+        for prompt in prompts
+    ]
+    # Ignore unrelated malformed tasks, but inspect every matching route, including
+    # multiple routes for one decision rather than accepting its first success.
+    requests = [RecordedRequest(0, "POST", ROUTING_PATH, {}, b'{"task": null}')]
+    responses = {}
+    for index, prompt in enumerate([*prompts, prompts[-1]]):
+        route = RecordedRequest(
+            2 * index + 1,
+            "POST",
+            ROUTING_PATH,
+            {},
+            json.dumps({"task": {"prompt": prompt}, "route_options": [option, other]}).encode(),
+        )
+        inference = RecordedRequest(
+            route.sequence + 1,
+            "POST",
+            INFERENCE_PATHS[agent],
+            {},
+            json.dumps(
+                {
+                    "model": model,
+                    "messages" if agent == CLAUDE else "input": [
+                        {"role": "user", "content": prompt}
+                    ],
+                    "tools": [{"name": "read_file"}],
+                }
+            ).encode(),
+        )
+        requests.extend([route, inference])
+        responses[route.sequence] = RecordedResponse(
+            503 if failure == "route-status" and index == 2 else 200,
+            {},
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": other if failure == "selection" and index == 2 else option}
+                    ]
+                }
+            ).encode(),
+        )
+        responses[inference.sequence] = RecordedResponse(200, {}, b"completed response")
+    if failure == "missing-route":
+        decisions[-1]["task_name"] = "Missing task"
+        decisions[-1]["task_sha256"] = hashlib.sha256(b"Missing task").hexdigest()
+    recorder = SimpleNamespace(response_for=lambda request, **_kwargs: responses[request.sequence])
+    if failure is None:
+        matched = assert_subagent_routing_evidence(recorder, requests, agent, decisions)
+        assert {route.sequence for _, route, _ in matched} == {1, 3, 5}
+        assert {inference.sequence for _, _, inference in matched} == {2, 4, 6}
+    else:
+        with pytest.raises(AssertionError):
+            assert_subagent_routing_evidence(recorder, requests, agent, decisions)
 
 
 @pytest.mark.parametrize("failure", [None, "model", "tokens", "error", "side_model"])

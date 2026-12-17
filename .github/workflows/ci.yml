@@ -5,6 +5,8 @@ on:
   schedule:
     - cron: '5 * * * *'
   workflow_dispatch:
+  # Callable so a release runs this exact gate before building (release.yml).
+  workflow_call:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
@@ -16,7 +18,9 @@ env:
   PYTHONUTF8: 1
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
@@ -82,7 +86,9 @@ jobs:
           key: python-env-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
       - &setup-uv
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        uses: ./.github/actions/setup-test-tools
+        with:
+          uv: 'true'
       - &install
         name: Install dependencies
         if: ${{ steps.python-cache.outputs.cache-hit != 'true' }}
@@ -143,7 +149,7 @@ jobs:
           python=python3
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           reports=()
-          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
+          for report in "$RUNNER_TEMP/junit.xml" "$RUNNER_TEMP/diagnostics-junit.xml" "$RUNNER_TEMP/ug-integration/junit.xml" "$RUNNER_TEMP/cuj-junit.xml"; do
             if [ -f "$report" ]; then reports+=(--junit "$report"); fi
           done
           if [ -f "$RUNNER_TEMP/ug-integration/versions.json" ]; then
@@ -172,9 +178,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - uses: ./.github/actions/setup-test-tools
         with:
-          version: 0.13.5
+          uv: 'true'
+          uv-version: 0.13.5
       - *budget-setup-done
       - name: Inspect limits and run the bounded probe
         shell: bash
@@ -190,8 +197,8 @@ jobs:
 
   # Fetches the flaky-test quarantine list once per run, in a job of its own so the unit shards that
   # run PR code never hold credentials. It never fails the run: without secrets (fork PRs) or on any
-  # error the list is empty. The hourly schedule writes an empty list on purpose so quarantined tests
-  # still run there (docs/flaky-test-quarantine.md).
+  # error the list is empty. Every event type applies the skips; quarantined tests run for real only
+  # in the Scheduled Flaky Test Runs workflow (scheduled-flaky-tests.yml).
   quarantine-list:
     name: Quarantine list
     needs: security-gate
@@ -217,6 +224,8 @@ jobs:
           LAKEBASE_PG_DATABASE: databricks_postgres
           QUARANTINE_TABLE: quarantined_tests
           QUARANTINE_REPO: ${{ github.repository }}
+          # Rows are keyed (repo, branch, test_id); every run consumes main's list.
+          QUARANTINE_BRANCH: main
           DATABRICKS_CLIENT_ID: ${{ secrets.E2E_ADMIN_SP_CLIENT_ID }}
           DATABRICKS_CLIENT_SECRET: ${{ secrets.E2E_ADMIN_SP_CLIENT_SECRET }}
           DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
@@ -228,9 +237,7 @@ jobs:
           # psql ships with the runner image; keep a cheap fallback in case a future image drops it.
           command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
           mkdir -p "$RUNNER_TEMP/quarantine"
-          disabled=()
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then disabled=(--disabled); fi
-          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json" "${disabled[@]}"
+          python3 scripts/quarantine_fetch.py "$RUNNER_TEMP/quarantine/quarantine.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: quarantine-list
@@ -285,8 +292,9 @@ jobs:
         # Only this shard's files, so it imports and collects only what it runs.
         run: |
           mapfile -t files < "$RUNNER_TEMP/files.txt"
-          # Skips quarantined tests (tests/quarantine.py); the file is absent when the download
-          # failed and holds an empty list on the hourly schedule, so those runs execute every test.
+          # Skips quarantined tests (tests/quarantine.py); every event type applies the skips,
+          # and an absent file (failed download) or an empty list leaves nothing to skip, so
+          # those runs execute every test.
           if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
             export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           fi
@@ -363,6 +371,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
@@ -375,6 +384,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
           try {
             ./tests/mdm/windows-provision.Tests.ps1
+            if (-not $LASTEXITCODE) { ./tests/mdm/windows-uninstall.Tests.ps1 }
           } finally {
             if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
               $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
@@ -386,7 +396,7 @@ jobs:
 
   # Checks every shard's slice added up to the whole collected suite and records per-file timings.
   # It runs wherever the shards do, and `test` requires it, so every run proves each unit test
-  # ran exactly once. Commit main's artifact to tests/unit_test_times.json when shards drift.
+  # ran exactly once. Refresh tests/unit_test_times.json from the artifact when case counts drift.
 
   unit-test-times:
     name: Unit test times
@@ -412,6 +422,7 @@ jobs:
           fi
           python3 scripts/unit_test_times.py "$RUNNER_TEMP/shards" "$RUNNER_TEMP/unit_test_times.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ !cancelled() }}
         with:
           name: unit-test-times
           path: ${{ runner.temp }}/unit_test_times.json
@@ -429,10 +440,12 @@ jobs:
           - claude-version: '2.1.290'
             os: ubuntu-latest
             managed-policy: false
+            run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
             os: ubuntu-22.04
             managed-policy: true
+            run-diagnostics: false
     env:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: Claude mod · ${{ matrix.claude-version }}
@@ -444,10 +457,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+          uv: 'true'
       - name: Install Claude and prepare native tests
         env:
           MANAGED_POLICY: ${{ matrix.managed-policy }}
@@ -467,13 +481,35 @@ jobs:
       - *budget-setup-done
       - *quarantine-download
       - name: Validate and test the mod entry point
+        env:
+          # runner context is unavailable in job-level env, so set the
+          # diagnostics directory on the step that reads it.
+          UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()
           if [ "${{ matrix.managed-policy }}" = true ]; then
             cowork_tests+=(tests/native_claude/test_cowork_display.py)
           fi
-          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml"
+          # Separate invocation: collecting the tests-package diagnostics file in the
+          # same run as the path-based native_claude modules drops their conftest
+          # fixtures on some xdist workers. Run both and fail on either.
+          status=0
+          uv run pytest tests/native_claude/test_mod.py tests/native_claude/test_credentials.py tests/native_claude/test_savings_launch.py tests/native_claude/test_poll_hold.py "${cowork_tests[@]}" -q --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
+          if [ "${{ matrix.run-diagnostics }}" = true ]; then
+            uv run pytest tests/test_native_mod_diagnostics.py -q --junitxml="$RUNNER_TEMP/diagnostics-junit.xml" || status=$?
+          fi
+          exit "$status"
+      - name: Retain native mod timeout diagnostics
+        # Reruns can turn a timed-out test green, and a job cancelled at its
+        # timeout-minutes may already hold timeout JSON; upload whenever
+        # diagnostics exist, even after cancellation.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: native-mod-timeouts-${{ matrix.claude-version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-mod-diagnostics/
+          if-no-files-found: ignore
       - *budget-check
 
   vscode-extension:
@@ -493,11 +529,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22
-          cache: npm
-          cache-dependency-path: vscode-extension/package-lock.json
+          node-cache: npm
+          node-cache-dependency-path: vscode-extension/package-lock.json
       - run: npm ci --no-audit --no-fund
       - *budget-setup-done
       - run: |
@@ -650,25 +687,36 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-      - name: Expose the Databricks CLI on Windows
-        if: ${{ runner.os == 'Windows' }}
-        run: |
-          test -f "$RUNNER_TEMP/.bin/databricks.exe"
-          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          uv: 'true'
+          databricks-cli-version: 1.17.0
       - name: Install the shard's agent CLI
         id: agent-cli
         # The Gemini lane installs its pinned release below, once ucode can resolve it.
         if: ${{ matrix.package != '' && matrix.group != 'gemini' }}
         run: |
           npm install -g "$AGENT_PACKAGE"
+          if [ "$RUNNER_OS" = Windows ] && [ "$AGENT_BINARY" = codex ]; then
+            # npm can succeed without Codex's optional native binary; require the matching payload.
+            native_package=$(node -e '
+              const path = require("node:path");
+              const metadata = require(path.join(process.argv[1], "@openai/codex/package.json"));
+              const name = "@openai/codex-win32-" + process.arch;
+              const spec = metadata.optionalDependencies[name];
+              if (!spec) throw new Error("Missing Codex native dependency: " + name);
+              console.log(name + "@" + spec);
+            ' "$(npm root -g)")
+            npm install -g "$native_package"
+          fi
           agent_executable="$(command -v "$AGENT_BINARY")"
           version=$("$agent_executable" --version)
           printf '%s\n' "$version"
           if [ "$AGENT_BINARY" = opencode ]; then
             printf 'opencode-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
+          elif [ "$AGENT_BINARY" = pi ]; then
+            printf 'pi-version=%s\n' "${version//$'\r'/}" >> "$GITHUB_OUTPUT"
           fi
       - name: Prepare OpenCode plugin dependencies
         if: ${{ matrix.group == 'opencode' }}
@@ -708,6 +756,8 @@ jobs:
       # Show redacted first-attempt diagnostics when pytest retries a failed case.
       - env:
           UG_INTEGRATION_NPM_CACHE: ${{ steps.opencode-dependencies.outputs.path }}
+          UG_CI_OPENCODE_VERSION: ${{ steps.agent-cli.outputs.opencode-version }}
+          UG_CI_PI_VERSION: ${{ steps.agent-cli.outputs.pi-version }}
         run: |
           if [ "$AGENT_BINARY" = opencode ] && [ -n "$UG_INTEGRATION_NPM_CACHE" ]; then
             export NPM_CONFIG_CACHE="$UG_INTEGRATION_NPM_CACHE"
@@ -737,6 +787,24 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/e2e-shard-report.json
+      - name: Upload OpenCode launch diagnostics
+        if: ${{ always() && matrix.group == 'opencode' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: opencode-launch-diagnostics-${{ matrix.os }}-${{ matrix.shard_index || 'all' }}
+          path: ${{ runner.temp }}/opencode-launch-diagnostics.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Upload Pi launch diagnostics
+        if: ${{ always() && matrix.group == 'pi' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: pi-launch-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/pi-launch-diagnostics.jsonl
+          if-no-files-found: warn
+          retention-days: 3
       - name: Save public OpenCode npm downloads
         if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && !cancelled() && matrix.group == 'opencode' && steps.opencode-dependencies.outcome == 'success' && steps.opencode-dependencies.outputs.hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

@@ -1,5 +1,5 @@
 import type { On, PluginOptions } from 'claude-code'
-import { matchesAutoModel } from './auto-model.ts'
+import { autoTarget, matchesAutoModel, type AutoPicker } from './auto-model.ts'
 import { isRoutingEnabled } from './routing-state.ts'
 
 type NumericDetails = Record<string, number>
@@ -14,13 +14,144 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  spawned?: { agentId: string; model?: string; background: boolean }
+  sessionId?: string; effort?: string
+  prompt?: string
+  spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
+  exactLaunch?: true
+}
+
+function discardBrief(record: RoutingRecord | undefined): void {
+  if (!record) return
+  delete record.prompt
 }
 
 const MAX_EXPLANATION_BYTES = 64 * 1024
+// Effort levels Claude's Agent input accepts; a router value outside this set is
+// dropped rather than risking the child launch with an unknown level.
+const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
+// The levels the mod itself forwards: the Python gate emits only these, so a
+// record from any other source leaves the spawn untouched.
+const ROUTED_SPAWN_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high']
+export const claudeEffort = (value: unknown): string | undefined =>
+  typeof value === 'string' && CLAUDE_EFFORT_LEVELS.includes(value) ? value : undefined
+const MAX_BRIEF_CHARS = 200_000
+export const VERBATIM_BRIEF_NOTE = 'Parent note:'
+// The task must be the user's own request as recorded by this session's prompt events.
+// The task file's UserPromptSubmit runs when the model takes the prompt, never
+// mid-turn, so submissions queue in the order the engine will take them and each
+// main turn begins by taking the next one: a completion notice or the watchdog's
+// inspection holds the queue's place without displacing the request, and a user
+// request becomes the remembered request on the turn that takes it.
+type SessionSubmission = { request: boolean; text?: string }
+let sessionUserPrompt: string | undefined
+let queuedSubmissions: SessionSubmission[] = []
+let activeMainTurn: string | undefined
+let mainTurnActive = false
+export function resetSessionUserPrompt(): void {
+  sessionUserPrompt = undefined
+  queuedSubmissions = []
+  mainTurnActive = false
+  activeMainTurn = undefined
+}
+// A whole, well-formed notification envelope whose tool-use id names a spawn this
+// session routed, matching the task file's synthetic_prompt rule: it answers an
+// earlier request rather than starting one, so it never becomes the remembered
+// request. Text a person types or pastes never matches a routed spawn.
+const ROUTED_TASK_NOTIFICATION = /^\s*<task-notification>\s*<task-id>[^<]+<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]+)<\/tool-use-id>[\s\S]*<\/task-notification>\s*$/
+// Every main-thread orchestrated spawn's tool-use id, noted before routing decides
+// anything, matching the task file's note_spawn: a fork or resume spawn, or one the
+// routing gates skip, still has its completion notice recognised.
+const spawnedToolUses = new Set<string>()
+export function noteSpawnedToolUse(toolUseId: unknown): void {
+  if (typeof toolUseId !== 'string' || !toolUseId) return
+  spawnedToolUses.delete(toolUseId)
+  spawnedToolUses.add(toolUseId)
+  if (spawnedToolUses.size > 256) spawnedToolUses.delete(spawnedToolUses.values().next().value!)
+}
+export function isRoutedTaskNotification(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  const routed = ROUTED_TASK_NOTIFICATION.exec(text)
+  return routed !== null && spawnedToolUses.has(routed[1])
+}
+export function rememberSessionUserPrompt(text: unknown): void {
+  const clean = typeof text === 'string' ? text.trim() : ''
+  if (!clean) return
+  if (mainTurnActive) queuedSubmissions.push({ request: true, text: clean })
+  else {
+    // A submission with no running turn starts its own; queued entries were never
+    // taken by a turn, so the fresh request replaces them rather than going stale.
+    sessionUserPrompt = clean
+    queuedSubmissions.length = 0
+  }
+}
+export function rememberSessionAuxPrompt(): void {
+  // A completion notice or the watchdog's inspection turn runs between user turns;
+  // it never becomes the request, but mid-turn it still holds the queue's order.
+  if (mainTurnActive) queuedSubmissions.push({ request: false })
+}
+export function beginSessionUserTurn(turnId: string | undefined, agentId?: string): void {
+  if (agentId) return
+  if (mainTurnActive && activeMainTurn === turnId) return
+  activeMainTurn = turnId
+  mainTurnActive = true
+  const next = queuedSubmissions.shift()
+  if (next?.request && next.text !== undefined) sessionUserPrompt = next.text
+}
+export async function readSessionUserTask(io: {
+  sessionId: () => Promise<string>; controls: () => Promise<string | undefined>; read: (path: string) => Promise<string>
+}): Promise<string | undefined> {
+  try {
+    const sessionId = await io.sessionId()
+    const controls = await io.controls()
+    if (!controls || !sessionId) return undefined
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sessionId))
+    const suffix = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)
+    const parent = controls.slice(0, Math.max(controls.lastIndexOf('/'), controls.lastIndexOf('\\')) + 1)
+    return (await io.read(`${parent}orchestrator-task-${suffix}`)).trim()
+  } catch {
+    return undefined
+  }
+}
+const routedBrief = (brief: unknown, original: unknown, task: unknown): string | undefined => {
+  if (typeof brief !== 'string' || brief.length > MAX_BRIEF_CHARS
+      || typeof original !== 'string' || !original.trim() || typeof task !== 'string' || !task.trim()) return undefined
+  const suffix = `\n\n${VERBATIM_BRIEF_NOTE} ${original.trim()}`
+  return brief.endsWith(suffix) && brief.slice(0, -suffix.length).trim() === task.trim() ? brief : undefined
+}
 const isObject = (value: unknown): value is Record<string, any> =>
   Boolean(value && typeof value === 'object' && !Array.isArray(value))
-const safeText = (value: unknown, limit: number): string | undefined => {
+function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
+  if (!isObject(settings) || settings.disableAllHooks === true || !isObject(settings.hooks)) return false
+  const groups = settings.hooks.PreToolUse
+  return Array.isArray(groups) && groups.some(group => {
+    if (!isObject(group) || !Array.isArray(group.hooks)) return false
+    if (typeof group.matcher === 'string' && group.matcher && group.matcher !== '*') {
+      try { if (!new RegExp(group.matcher).test(tool)) return false } catch { return false }
+    }
+    return group.hooks.some((hook: unknown) => isObject(hook) && hook.type === 'command'
+      && typeof hook.command === 'string'
+      && /(?:^|\s)['"]?claude-router-hook['"]?\s+['"]?route-subagent['"]?(?=\s|$)/.test(hook.command))
+  })
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+  let timer: { cancel: () => void } | undefined
+  try {
+    if (typeof $.settings?.read !== 'function') return true
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = $.clock.after(5000, () => resolve(undefined))
+    })
+    const read = Promise.resolve().then(() => $.settings.read())
+    const settings = await Promise.race([read, deadline])
+    return isObject(settings) ? hasLegacyRoutingHook(settings, tool) : true
+  } catch {
+    return true
+  } finally {
+    timer?.cancel()
+  }
+}
+
+export const safeText = (value: unknown, limit: number): string | undefined => {
   if (typeof value !== 'string') return undefined
   const clean = value
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
@@ -60,6 +191,27 @@ const canonicalModel = (model: string): string => {
   return original.split('.').length === 3 ? original : original.replace(/\[1m\]$/, '')
 }
 
+// A catalog name may contain literal brackets, so exact IDs win; otherwise a trailing [1m]
+// is Claude Code's 1M-context hint, which the gateway's explanation omits.
+const explanationAliases = (models: readonly string[]): Map<string, string> => {
+  const ids = models.map(explanationModelId)
+  const aliases = new Map(ids.map((id) => [id, id]))
+  for (const id of ids) {
+    const bare = id.replace(/\[1m\]$/, '')
+    if (!aliases.has(bare)) aliases.set(bare, id)
+  }
+  return aliases
+}
+
+// Claude Code drops a trailing [1m] as a context-size tag, so a receipt names the selection
+// without it and never adds one. An exact match is required when the route reports a literal
+// `<name>[1m]` service offered beside `<name>`: that launch reached the other service.
+const launchedSelected = (selected: string, launched: string, exact = false): boolean => {
+  if (exact) return unwrapGatewayModel(launched) === unwrapGatewayModel(selected)
+  const [want, got] = [canonicalModel(selected), canonicalModel(launched)]
+  return got === want || got === want.replace(/\[1m\]$/, '')
+}
+
 function matchesIdentityFields(value: Record<string, any>, sessionId?: string, toolUseId?: string): boolean {
   for (const [field, expected] of [['session_id', sessionId], ['tool_use_id', toolUseId]] as const) {
     const actual = value[field]
@@ -83,9 +235,10 @@ export function parseRoutingExplanation(
       || !matchesRequestIdentity(value, sessionId, toolUseId)) return undefined
   const selectedModel = value.selected_model
   const summary = safeText(value.summary, 2000)
+  const aliases = explanationAliases([routedModel, ...(offeredModels ?? [])])
   if (typeof selectedModel !== 'string' || selectedModel.trim() !== selectedModel
       || !/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,159}$/.test(selectedModel)
-      || selectedModel !== explanationModelId(routedModel) || !summary
+      || aliases.get(selectedModel) !== explanationModelId(routedModel) || !summary
       || !Array.isArray(value.models) || value.models.length < 1
       || !Array.isArray(value.task_understanding) || value.task_understanding.length > 8) return undefined
 
@@ -121,7 +274,8 @@ export function parseRoutingExplanation(
       || !models.some((model) => model.id === selectedModel && model.selected)) return undefined
   if (offeredModels) {
     const offeredIds = new Set(offeredModels.map(explanationModelId))
-    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !ids.has(id))) return undefined
+    const resolved = new Set([...ids].map((id) => aliases.get(id)))
+    if (ids.size !== offeredIds.size || [...offeredIds].some((id) => !resolved.has(id))) return undefined
   }
   const formula = value.formula === undefined ? undefined : safeText(value.formula, 500)
   if (value.formula !== undefined && !formula) return undefined
@@ -135,26 +289,31 @@ export const routedModels = {
   model(agentId?: string) {
     const child = agentId ? children.get(agentId) : undefined
     const resolved = child?.spawned?.model
-    return child && resolved && canonicalModel(resolved) === canonicalModel(child.model)
-      ? resolved : child?.model
+    // Child requests use the receipt only when it names the selection; an exact route keeps
+    // the selected literal name.
+    const same = child && resolved && (child.exactLaunch
+      ? launchedSelected(child.model, resolved, true) : canonicalModel(resolved) === canonicalModel(child.model))
+    return same ? resolved : child?.model
   },
   reset() { children.clear() },
 }
 
-const ANIMALS = [
-  'Otter', 'Panda', 'Alpaca', 'Fox', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel', 'Caribou',
-  'Cheetah', 'Chipmunk', 'Cougar', 'Coyote', 'Deer', 'Dingo', 'Dolphin', 'Donkey', 'Elephant', 'Elk',
-  'Ferret', 'Gazelle', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hare', 'Hedgehog', 'Hippo',
-  'Horse', 'Hyena', 'Ibex', 'Impala', 'Jaguar', 'Kangaroo', 'Koala', 'Lemur', 'Leopard', 'Lion',
-  'Lynx', 'Marmot', 'Meerkat', 'Mink', 'Mole', 'Mongoose', 'Moose', 'Mouse', 'Narwhal', 'Ocelot',
-  'Okapi', 'Orca', 'Pangolin', 'Platypus', 'Porcupine', 'Possum', 'Puma', 'Quokka', 'Rabbit', 'Raccoon',
-  'Reindeer', 'Rhino', 'Seal', 'Sloth', 'Squirrel', 'Tapir', 'Tiger', 'Vole', 'Walrus', 'Warthog',
-  'Weasel', 'Whale', 'Wolf', 'Wombat', 'Yak', 'Zebra', 'Albatross', 'Crane', 'Crow', 'Dove',
-  'Eagle', 'Falcon', 'Finch', 'Flamingo', 'Heron', 'Ibis', 'Jay', 'Kestrel', 'Kiwi', 'Lark',
-  'Magpie', 'Osprey', 'Owl', 'Parrot', 'Pelican', 'Penguin', 'Puffin', 'Raven', 'Robin', 'Swan',
+// Names that read as human first names or common surnames are excluded: they sit
+// next to real collaborators in a transcript and read as people, not labels.
+export const ANIMALS: readonly string[] = [
+  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
+  'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
+  'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
+  'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',
+  'Mongoose', 'Moose', 'Mouse', 'Narwhal', 'Ocelot', 'Okapi', 'Orca', 'Osprey', 'Otter', 'Owl',
+  'Panda', 'Pangolin', 'Parrot', 'Pelican', 'Penguin', 'Platypus', 'Porcupine', 'Possum', 'Puffin', 'Puma',
+  'Quokka', 'Rabbit', 'Raccoon', 'Reindeer', 'Rhino', 'Seal', 'Sloth', 'Squirrel', 'Tapir', 'Tiger',
+  'Toucan', 'Vole', 'Walrus', 'Warthog', 'Weasel', 'Whale', 'Wildebeest', 'Wombat', 'Yak', 'Zebra',
 ]
 
-const shortModel = (model: string): string => {
+export const shortModel = (model: string): string => {
   const unwrapped = unwrapGatewayModel(model)
   const parts = unwrapped.split('.')
   const name = parts.length > 3 ? parts.slice(3).join('.')
@@ -162,22 +321,22 @@ const shortModel = (model: string): string => {
   return name.replace(/^databricks-/, '').replace(/\[1m\]$/, '')
 }
 // The selected model is only a prediction until the spawn receipt names the launched one.
-const differs = (selected: string, launched: string): boolean =>
-  canonicalModel(launched) !== canonicalModel(selected)
+const differs = (selected: string, launched: string, exact: boolean | undefined): boolean =>
+  !launchedSelected(selected, launched, exact)
 // The launch line of a card: the launched model, flagged when it is not the selected one.
-const launchNote = (selected: string, launched?: string): string => {
+const launchNote = (selected: string, launched: string | undefined, exact: boolean | undefined): string => {
   if (!launched) return 'Launch model not reported; labels cannot be verified'
-  return differs(selected, launched)
+  return differs(selected, launched, exact)
     ? `⚠ Launched Model: ${shortModel(launched)} (differs from the selected model)`
     : `Launched Model: ${shortModel(launched)}`
 }
 // Flags a launch that is not the selected model.
-const mismatchNote = (selected: string, launched: string): string =>
-  differs(selected, launched) ? ` ⚠ selected ${shortModel(selected)}` : ''
+const mismatchNote = (selected: string, launched: string, exact: boolean | undefined): string =>
+  differs(selected, launched, exact) ? ` ⚠ selected ${shortModel(selected)}` : ''
 const taskLabel = (record: RoutingRecord): string => {
   const launched = record.spawned?.model
   if (!launched) return `${record.name} — ${shortModel(record.model)} (selected, launch pending)`
-  return `${record.name} — ${shortModel(launched)}${mismatchNote(record.model, launched)}`
+  return `${record.name} — ${shortModel(launched)}${mismatchNote(record.model, launched, record.exactLaunch)}`
 }
 // The selection label is only a prediction until the spawn receipt arrives.
 const heading = (record: RoutingRecord): string =>
@@ -189,11 +348,11 @@ const taskTitle = (input: Record<string, any>): string =>
   || safeText(input.description, 60) || 'Subagent task'
 type RoutedDisplay = {
   session_id: string; agent_id: string; name: string; description: string
-  animal: string; title: string; selected: string; launched: string
+  animal: string; title: string; selected: string; launched: string; exact?: true
 }
 // The receipt-backed label: the launched model, flagged when the selection differs.
-const receiptLabel = (d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched'>): string =>
-  `${d.animal} · ${shortModel(d.launched)} · ${d.title}${mismatchNote(d.selected, d.launched)}`
+const receiptLabel = (d: Pick<RoutedDisplay, 'animal' | 'title' | 'selected' | 'launched' | 'exact'>): string =>
+  `${d.animal} · ${shortModel(d.launched)} · ${d.title}${mismatchNote(d.selected, d.launched, d.exact)}`
 const quotedDescriptionEnd = (text: string, description: string): number => {
   const prefix = 'Agent "'
   if (!text.startsWith(prefix)) return -1
@@ -224,7 +383,8 @@ export const savedRoutedDisplay = (value: unknown, sessionId: string): RoutedDis
   const [name, description, animal, title, selected, launched] = ['name', 'description', 'animal', 'title', 'selected', 'launched']
     .map((key) => safeText((value as Record<string, unknown>)[key], key === 'description' ? 1000 : 240))
   return name && description && animal && title && selected && launched
-    ? { session_id: sessionId, agent_id: value.agent_id, name, description, animal, title, selected, launched } : undefined
+    ? { session_id: sessionId, agent_id: value.agent_id, name, description, animal, title, selected, launched,
+        ...('exact' in value && value.exact === true ? { exact: true as const } : {}) } : undefined
 }
 // Claude's own spinner glyphs, played forwards then back as Claude does.
 const SPINNER_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽']
@@ -258,11 +418,21 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
+  // Show an effort only after it was passed to a successful spawn.
+  if (record.spawned?.effort) {
+    lines.push(Box({
+      paddingLeft: reasonPadding,
+      children: [Text({ children: [
+        Text({ dimColor: true, children: ['Effort: '] }),
+        record.spawned.effort,
+      ] })],
+    }))
+  }
   if (record.spawned) {
     const launched = record.spawned.model
     lines.push(Box({ paddingLeft: reasonPadding, children: [Text({
-      color: launched && !differs(record.model, launched) ? undefined : 'red',
-      children: [launchNote(record.model, launched)],
+      color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
+      children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
   }
   if (record.rationale) {
@@ -289,7 +459,7 @@ const card = ($: any, e: any, record: RoutingRecord) => {
   })
 }
 
-const routing: { options?: PluginOptions; autoModels?: readonly string[] } = {}
+const routing: { options?: PluginOptions; autoModels?: readonly string[]; auto?: AutoPicker; waitForRoot?: ($: any) => Promise<void> | undefined } = {}
 const names = new Map<string, string>()
 const unusedNames = [...ANIMALS]
 // Calls waiting on the router, by when routing started, shown with a spinner and timer.
@@ -299,8 +469,26 @@ const pending = new Map<string, number | undefined>()
 // A lone call keeps its decision under its own row.
 const grouped = new Set<string>()
 const records = new Map<string, RoutingRecord>()
+type SpawnEffortLookup =
+  | { kind: 'unknown' }
+  | { kind: 'none' }
+  | { kind: 'spawned'; effort?: string }
+export const routedSpawnEffort = (sessionId: string, toolUseId: string): SpawnEffortLookup => {
+  const record = records.get(toolUseId)
+  if (record?.sessionId !== sessionId) return { kind: 'unknown' }
+  return record.spawned?.effort
+    ? { kind: 'spawned', effort: record.spawned.effort }
+    : { kind: 'none' }
+}
+export const routedSessionDir = (root: string, sessionId: string): string =>
+  `${root}/${encodeURIComponent(sessionId)}`
+export const effortReceiptPath = (root: string, sessionId: string, toolUseId: string): string =>
+  `${routedSessionDir(root, sessionId)}/effort-${encodeURIComponent(toolUseId)}.json`
 // Calls the router has already been asked about, so a failed answer is not asked for again.
 const attempted = new Set<string>()
+// Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
+// each goes with its `attempted` mark when the calling agent's turn ends.
+const denials = new Map<string, { reason: string; owner: string }>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -313,23 +501,82 @@ const cards = { unplaced: [] as string[] }
 
 // An aborted turn draws no reply, so its calls must not reach a later turn. A turn that
 // merely ends, as when the reply waits on a background agent, keeps them.
-export function endSubagentRoutingTurn(aborted: boolean): void {
-  if (aborted) cards.unplaced = []
+export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void {
+  // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
+  // agent's refusals go, together with their attempted marks, so a retry is routed again.
+  const owner = agentId ?? ''
+  for (const [id, denial] of denials) {
+    if (denial.owner !== owner) continue
+    denials.delete(id)
+    attempted.delete(id)
+  }
+  if (!agentId) {
+    // A queued submission can still run after an abort, but the interrupted
+    // request must not carry into a later turn.
+    mainTurnActive = false
+    activeMainTurn = undefined
+    if (aborted) sessionUserPrompt = undefined
+  }
+  if (!aborted) return
+  cards.unplaced = []
+}
+
+const hasExplicitEffort = (input: Record<string, unknown>): boolean =>
+  [input.effort, input.reasoning_effort].some(value => typeof value === 'string' && Boolean(value.trim()))
+
+export function servingRootModel(selected: string, auto?: AutoPicker): string | null {
+  if (!selected) return null
+  const target = auto ? autoTarget(auto, selected) : undefined
+  if (target) return target
+  return selected.startsWith('ug-auto-') ? null : selected
+}
+
+// The harness surface routeCall needs, narrowed from the runtime's $. `$` stays
+// `any`: Claude Code does not export the runtime handle's type for mods.
+export function routeIo($: any) {
+  return {
+    session: { id: () => $.session.id(), model: () => $.session.model() },
+    settings: { read: () => $.settings.read() },
+    readTask: () => readSessionUserTask({
+      sessionId: () => $.session.id(), controls: () => $.env.get('UCODE_SESSION_ENV_FILE'), read: (path: string) => $.fs.read(path),
+    }),
+    routingEnabled: async () => isRoutingEnabled({
+      ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+      ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    }),
+    process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
+    clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick), after: (ms: number, tick: () => void) => $.clock.after(ms, tick) },
+    ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
+  }
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<void> {
+async function routeCall($: any, e: any): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
-  const selected = autoModels ? await $.session.model() : ''
-  if (autoModels && (
-    !autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()
-  )) return
+  await routing.waitForRoot?.($)
+  if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
+  let selected = ''
+  try { selected = await $.session.model() } catch {}
+  const rootModel = servingRootModel(selected, routing.auto)
+  if (autoModels) {
+    try {
+      if (!autoModels.some(model => matchesAutoModel(model, selected)) || !await $.routingEnabled()) {
+        if (tool_use_id) attempted.delete(tool_use_id)
+        return
+      }
+    } catch (error) {
+      if (tool_use_id) attempted.delete(tool_use_id)
+      throw error
+    }
+  }
   let route
+  let sessionId: string | undefined
+  let refusal: string | undefined
   let spinner: { cancel: () => void } | undefined
   if (tool_use_id) {
     if (!names.has(tool_use_id)) {
@@ -360,13 +607,24 @@ async function routeCall($: any, e: any): Promise<void> {
   }
   try {
     const session_id = await $.session.id()
+    sessionId = session_id
+    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // An empty response means routing is disabled or no model could be selected.
     route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    if (typeof route?.deny === 'string' && route.deny) {
+      refusal = route.deny
+      if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
+      route = undefined
+    }
+    if (!route) {
+      const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
+      if (warning) $.ui.log(warning[0])
+    }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
         typeof route.rationale !== 'string')) {
@@ -382,29 +640,37 @@ async function routeCall($: any, e: any): Promise<void> {
   if (tool_use_id) {
     pending.delete(tool_use_id)
     if (route) {
+      const brief = typeof route.prompt === 'string' ? routedBrief(route.prompt, input.prompt, await $.readTask()) : undefined
+      const effort = hasExplicitEffort(input)
+        ? undefined
+        : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
+          ? route.effort : undefined
       records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
         seconds,
+        sessionId,
+        ...(effort ? { effort } : {}),
+        ...(route.requires_exact_launch === true ? { exactLaunch: true as const } : {}),
+        ...(brief ? { prompt: brief } : {}),
       })
     }
     $.ui.invalidate('ui.render')
   }
+  return refusal
 }
 
-// The recorded call is what auto mode reviews and what the grouped heading draws, so only
-// the label-only description is rewritten, before either sees it.
+// Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
-  // Rewriting the reply would void a server-side auto-mode verdict, so that review keeps its input.
-  if (await $.serverReview()) return yield* source
-  // With the local fallback check off, a rewrite would leave the call with no usable verdict
-  // and auto mode blocks it, so the stream passes through untouched; tool.call routes instead.
-  if (await $.fallbackOff()) return yield* source
-  // Nothing to head when routing is off, so the reply streams untouched. An Auto launch keeps
-  // the model's heading too: its session model is a picker alias, which cannot stand in as
-  // the fallback reviewer once the server-side verdict is void.
+  let reviewable = false
+  try {
+    reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
+  } catch {}
+  if (!reviewable) return yield* source
+  // Auto keeps the original input: its picker alias cannot identify the serving root
+  // for a local review fallback.
   if (!(routing.options?.routeCommand as readonly string[] | undefined)?.length || routing.autoModels
       || routing.options?.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI === '0') {
     return yield* source
@@ -414,13 +680,29 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
   const release = async function* (): AsyncGenerator<any> {
     const inputs = new Map<number, Record<string, any>>()
     for (const [index, call] of calls) {
+      // Streamed orchestrated spawns are noted before any routing gate, like the
+      // tool.call path, so their completion notices are recognised either way.
+      if (!step.agentId && (call.tool === 'Agent' || call.tool === 'Task')) noteSpawnedToolUse(call.id)
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
-    // A call that cannot be routed goes on as the model wrote it; it must not cost the reply.
+    const rewritten = new Map<number, string>()
+    // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
-      if (!inputs.has(index)) return
+      const input = inputs.get(index)
+      if (!input) return
       try {
-        await routeCall($, { ...inputs.get(index), tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const record = records.get(call.id)
+        if (!record) return
+        const brief = record.prompt
+        const label = { ...input, description: heading(record) }
+        let changed = label
+        if (brief && typeof $.reviewableRewrite === 'function') {
+          const candidate = { ...label, prompt: brief }
+          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+        }
+        discardBrief(record)
+        rewritten.set(index, JSON.stringify(changed))
       } catch {
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
@@ -431,10 +713,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (!call) { yield chunk; continue }
       if (written.has(chunk.index)) continue
       written.add(chunk.index)
-      const record = records.get(call.id)
-      const input = inputs.get(chunk.index)
-      yield record && input ? { ...chunk, json: JSON.stringify({ ...input, description: heading(record) }) }
-        : { ...chunk, json: call.json }
+      yield { ...chunk, json: rewritten.get(chunk.index) ?? call.json }
     }
     held.length = 0
     calls.clear()
@@ -452,6 +731,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       if (chunk.kind === 'stop') yield* release()
     }
   } finally {
+    for (const call of calls.values()) discardBrief(records.get(call.id))
     await source.return?.(undefined)
   }
 }
@@ -459,31 +739,40 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
 export const registerSubagentRouting = (
   on: On,
   options: PluginOptions,
-  autoModels?: readonly string[],
+  auto?: AutoPicker,
+  waitForRoot?: ($: any) => Promise<void> | undefined,
 ): void => {
   routedModels.reset()
   const showModel = options.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI !== '0'
   routing.options = options
-  routing.autoModels = autoModels
+  routing.auto = auto
+  routing.waitForRoot = waitForRoot
+  routing.autoModels = auto?.models.map(row => row.autoModel)
+  // A fresh registration is a fresh session: no remembered or queued user request.
+  resetSessionUserPrompt()
+  spawnedToolUses.clear()
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
+  denials.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
-    await routeCall({
-      session: { id: () => $.session.id(), model: () => $.session.model() },
-      routingEnabled: async () => isRoutingEnabled({
-        ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
-        ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
-      }),
-      process: { run: (command: readonly string[], init: { stdin: string; timeoutMs: number }) => $.process.run(command, init) },
-      clock: { now: () => $.clock.now(), every: (ms: number, tick: () => void) => $.clock.every(ms, tick) },
-      ui: { invalidate: (name: 'ui.render') => $.ui.invalidate(name), log: (text: string) => $.ui.log(text) },
-    }, e)
+    noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
+    const refusal = await routeCall(routeIo($), e)
     const { tool_use_id } = e
-    // Auto mode reviewed this input; model identity belongs in the result, not its arguments.
-    const result = await next(e)
     const record = tool_use_id ? records.get(tool_use_id) : undefined
+    // The stream rewrite may have routed this call and recorded the refusal already.
+    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
+    if (denied !== undefined) {
+      discardBrief(record)
+      return { deny: denied }
+    }
+    let result
+    try {
+      result = await next(e)
+    } finally {
+      discardBrief(record)
+    }
     if (result.deny !== undefined || result.isError || !record?.spawned) return result
     const identity = JSON.stringify({
       agent_id: record.spawned.agentId,
@@ -502,10 +791,41 @@ export const registerSubagentRouting = (
     // permission decision, never on the reviewed call. On the rewrite path the recorded
     // description is already this heading; this is what labels the task in every other mode.
     const label = route && showModel ? heading(route) : undefined
-    const result = await next(route ? { ...e, model: route.model, ...(label ? { description: label } : {}) } : e)
+    // The routed level is added when the spawn carries no effort of its own and
+    // replaces an inherited one; an agent definition that pins a level still wins,
+    // because Claude Code applies it over the spawn input.
+    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
+      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    const effort = routedEffort ? { effort: routedEffort } : {}
+    let result
+    try {
+      result = await next(route ? { ...e, model: route.model, ...effort, ...(label ? { description: label } : {}) } : e)
+    } finally {
+      discardBrief(route)
+    }
     if (route && result.agentId && !result.deny) {
-      route.spawned = { agentId: result.agentId, model: result.model || undefined, background: e.background }
+      route.spawned = {
+        agentId: result.agentId,
+        model: result.model || undefined,
+        background: e.background,
+        effort: effort.effort,
+      }
       routedModels.started(route)
+      // The decision predates the spawn. The receipt records the level the mod
+      // requested on the spawn input: an agent definition may override it, which
+      // the mod cannot see.
+      if (effort.effort && route.sessionId) {
+        try {
+          const sessionId = route.sessionId
+          const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
+          if (root) await $.fs.write(effortReceiptPath(root, sessionId, e.tool_use_id), JSON.stringify({
+            session_id: sessionId, tool_use_id: e.tool_use_id, effort: route.spawned.effort,
+            routed: true,
+          }))
+        } catch {
+          $.ui.log('Could not save the subagent effort receipt.', { to: 'debug' })
+        }
+      }
       $.ui.invalidate('ui.render')
     }
     if (showModel && route && result.agentId && !result.deny && !result.model) {
@@ -516,6 +836,7 @@ export const registerSubagentRouting = (
         const saved = savedRoutedDisplay({ session_id, agent_id: result.agentId, name: taskLabel(route),
           description: safeText(e.description, 1000) || heading(route),
           animal: route.name, title: route.title, selected: route.model, launched: result.model,
+          ...(route.exactLaunch ? { exact: true } : {}),
         }, session_id)
         if (!saved) throw new Error('Invalid subagent display metadata')
         routedDisplays.sessionId ??= session_id
@@ -523,7 +844,7 @@ export const registerSubagentRouting = (
         const root = routedDisplays.root ??= await $.env.get('UCODE_AGENT_LABELS_DIR')
         if (!root) throw new Error('Subagent display directory is unavailable')
         const filename = `agent-${encodeURIComponent(result.agentId)}.json`
-        await $.fs.write(`${root}/${encodeURIComponent(session_id)}/${filename}`, JSON.stringify(saved))
+        await $.fs.write(`${routedSessionDir(root, session_id)}/${filename}`, JSON.stringify(saved))
         // The native bottom bar is outside ui.render; join its task ID to this call.
         await $.fs.write(`${$.plugin.root}/agent-names/${filename}`, JSON.stringify(saved))
       } catch {
@@ -546,7 +867,7 @@ export const registerSubagentRouting = (
       quotedDescriptionEnd(e.props.text, spawnedLabel))
     const text = closingQuote >= 0
       ? `Agent "${receiptLabel(saved)}"${e.props.text.slice(closingQuote + 1)}` : e.props.text
-    const flagged = differs(saved.selected, saved.launched) && text === e.props.text
+    const flagged = differs(saved.selected, saved.launched, saved.exact) && text === e.props.text
       ? `${text}\n⚠ Launched on ${shortModel(saved.launched)}, not the selected ${shortModel(saved.selected)}` : text
     return flagged === e.props.text ? next(e) : next({ ...e, props: { ...e.props, text: flagged } })
   })
@@ -557,7 +878,8 @@ export const registerSubagentRouting = (
     const live = routedModels.record(e.requestId)
     const saved = routedDisplays.records.get(e.requestId)
     const display = live?.spawned?.model
-      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model } : saved
+      ? { animal: live.name, title: live.title, selected: live.model, launched: live.spawned.model,
+        exact: live.exactLaunch } : saved
     return next(display ? { ...e, props: { ...e.props, label: receiptLabel(display) } } : e)
   })
 
@@ -570,7 +892,8 @@ export const registerSubagentRouting = (
       props: { ...e.props, tool: name,
         ...(showModel && record && input !== null && typeof input === 'object' && !Array.isArray(input)
           ? { input: { ...input, description: record.spawned?.model
-            ? receiptLabel({ animal: record.name, title: record.title, selected: record.model, launched: record.spawned.model })
+            ? receiptLabel({ animal: record.name, title: record.title, selected: record.model, launched: record.spawned.model,
+              exact: record.exactLaunch })
             : heading(record) } } : {}),
       },
     } : e)
@@ -627,6 +950,8 @@ export const registerSubagentRouting = (
     return Box({ flexDirection: 'column', children: [...ids.map((id) => card($, e, records.get(id)!)), original] })
   })
   on('session.end', {reason: ['clear', 'resume', 'logout', 'prompt_input_exit', 'other']}, async ($, e, next) => {
+    resetSessionUserPrompt()
+    spawnedToolUses.clear()
     routedModels.reset()
     if (e.reason === 'clear') {
       routedDisplays.records.clear()

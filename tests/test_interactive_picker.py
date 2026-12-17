@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
 import questionary
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
+from tests.conftest import metric_observations as observations
+from ucode import metrics
+from ucode.ui import interactive_picker
 from ucode.ui.interactive_picker import (
     _DESCRIPTION_PREVIEW_CHARS,
     CatalogChoice,
@@ -92,3 +99,32 @@ class TestDescriptionFooterTokens:
         assert _description_footer_tokens(
             "Routes tickets.\n\nSeverity from the body.\tEscalates."
         ) == [("class:instruction", "Routes tickets. Severity from the body. Escalates.")]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_checkbox_input_labels_startup_and_configuration(
+    metrics_recorder, monkeypatch, interactive
+):
+    monkeypatch.setattr(interactive_picker.sys.stdin, "isatty", lambda: interactive)
+    metrics.start_agent("claude")
+    with (
+        create_pipe_input() as pipe,
+        create_app_session(input=pipe, output=DummyOutput()),
+        metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, interactive_wait=False) as labels,
+    ):
+        question = interactive_picker.scrolling_checkbox(
+            "Services:",
+            choices=[questionary.Choice("Service", value="service")],
+            instruction="Space to toggle, Enter to save",
+            style=interactive_picker.picker_style(),
+        )
+        assert labels["interactive_wait"] is False
+        assert question.skip_if(True, default=[]).ask() == []
+        assert labels["interactive_wait"] is False
+        question.skip_if(False)
+        pipe.send_text(" \r")
+        assert question.ask() == ["service"]
+    metrics.finish()
+    for name in (metrics.AGENT_CONFIGURATION_DURATION_MS, metrics.UG_STARTUP_DURATION_MS):
+        [(_, labels)] = observations(metrics_recorder, name)
+        assert labels["interactive_wait"] is interactive

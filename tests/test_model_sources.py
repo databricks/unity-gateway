@@ -42,14 +42,16 @@ class TestProviderWildcardCatalogSelection:
                         ],
                     },
                 }, None
-            assert kwargs["headers"][db_mod.MODEL_PROVIDER_SERVICE_HEADER] == service
             if "/anthropic/" in url:
+                headers = {name.lower(): value for name, value in kwargs["headers"].items()}
+                assert headers[db_mod.MODEL_PROVIDER_SERVICE_HEADER.lower()] == service
                 return {
                     "data": [
                         {"id": name} for name in ("claude-a", "claude-b", f"{service}.claude-c")
                     ]
                 }, None
             assert "/codex/" in url
+            assert kwargs["headers"][db_mod.MODEL_PROVIDER_SERVICE_HEADER] == service
             return {"models": codex_catalog}, None
 
         monkeypatch.setattr(db_mod, "_http_get_json", get_json)
@@ -65,7 +67,9 @@ class TestSchemaWildcardOutcomes:
     @pytest.fixture
     def listing(self, monkeypatch):
         monkeypatch.setattr(
-            db_mod, "_get_anthropic_models_json", lambda *_a, **_k: ({"data": []}, None)
+            db_mod,
+            "_get_anthropic_models_json",
+            lambda *_a, **_k: ({"data": []}, None, "fixture-digest"),
         )
 
         def codex_empty(*_a, **_k):

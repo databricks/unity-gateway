@@ -21,8 +21,15 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX
-from ucode.smart_routing import orchestrator, route_validation, routing, session_log
+from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.smart_routing import (
+    orchestrator,
+    route_validation,
+    routing,
+    session_env,
+    session_log,
+)
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.routing import RoutingDecision
 
 ROUTER_NAME = routing.ROUTER_NAME
@@ -82,6 +89,9 @@ def request_routing_decision(
     log: Callable[[str], None] | None = None,
     attribution_headers: Mapping[str, str] | None = None,
     provider: str | None = None,
+    policy_version: str | None = None,
+    latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """Ask the router for a servable Codex model."""
     route_options = codex_route_options(available_models)
@@ -93,15 +103,21 @@ def request_routing_decision(
         )
     router_name = routing.configured_router_name()
     if log is not None:
+        # latest_user_instruction is user content, so it stays out of the logged body.
+        # attachment_context is user content too and stays out of the logged body.
         payload = {
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in route_options
             ],
             "task": {"prompt": task},
-            "route_selector": {"router_name": router_name},
+            "route_selector": routing.route_selector(router_name, policy_version=policy_version),
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
+    environment = session_env.effective_environment(agent=AGENT_CODEX)
+    effort_enabled = (
+        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    )
     return routing.select_route(
         workspace,
         token,
@@ -110,8 +126,26 @@ def request_routing_decision(
         router_name=router_name,
         timeout=timeout,
         attribution_headers=attribution_headers,
+        attachment_context=attachment_context,
+        **({"accept_reasoning_effort": True} if effort_enabled else {}),
         **({"provider": provider} if provider else {}),
+        **(
+            {
+                "policy_version": policy_version,
+                "latest_user_instruction": latest_user_instruction,
+            }
+            if policy_version
+            else {}
+        ),
     )
+
+
+def _latest_user_instruction() -> str | None:
+    """The human's latest turn, shared by the interposer through the session controls."""
+    try:
+        return session_env.read_latest_user_instruction(session_env.session_env_path())
+    except (OSError, RuntimeError):
+        return None
 
 
 def route_pre_tool_use(
@@ -127,6 +161,7 @@ def route_pre_tool_use(
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
+    decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -139,40 +174,90 @@ def route_pre_tool_use(
 
         def record(payload, task, decision, requested):
             routing_ms = round((time.monotonic() - started) * 1000)
+            logged = (
+                replace(decision, rationale="(declined) " + decision.rationale)
+                if decline is not None
+                else decision
+            )
             # Bound diagnostic text without changing the router input or native hook output.
             audit = replace(
-                decision,
-                rationale=decision.rationale[:MAX_AUDIT_RATIONALE_CHARS],
-                raw_rationale=decision.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
-                if decision.raw_rationale is not None
+                logged,
+                rationale=logged.rationale[:MAX_AUDIT_RATIONALE_CHARS],
+                raw_rationale=logged.raw_rationale[:MAX_AUDIT_RATIONALE_CHARS]
+                if logged.raw_rationale is not None
                 else None,
             )
-            routing.write_decision_record(
-                DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
-            )
+            # The decisions file is the pending store subagent starts reconcile
+            # against, and a declined reviewer never starts: writing its pick
+            # would leave a decision pending that a later spawn in the session
+            # gets attributed to. The declined pick and the router call it cost
+            # stay visible in the session log, marked "(declined)".
+            if decline is None:
+                routing.write_decision_record(
+                    DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
+                )
             session_log.append_decision(
-                AGENT_CODEX, payload, task, decision, requested, routing_ms=routing_ms
+                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
+    orchestrator.note_spawn(payload, agent=AGENT_CODEX)
+    payload = orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CODEX
+    )
     name_suffix = " [orchestrator on]" if orchestrator.enabled(agent=AGENT_CODEX) else ""
-    return routing.route_spawn_tool(
+    # The interposer records the human's latest turn beside the session controls;
+    # hook subprocesses read it there. The shared state is only read when the
+    # policy layer is opted into; missing state just leaves the field out.
+    policy_version = routing.configured_policy_version()
+    user_instruction = _latest_user_instruction() if policy_version else None
+
+    def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
+        nonlocal decline
+        pinned = orchestrator.pinned_pick(
+            payload, agent=AGENT_CODEX
+        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        if pinned is not None:
+            decision, reason = pinned, None
+        else:
+            # The spawn's own task text drives the attachment payload; the
+            # child's Codex session is not born yet, so the routing hook's
+            # session id is the parent the child inherits items from.
+            attachments, request_timeout = routing_payload_within(
+                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
+            )
+            decision, reason = request_routing_decision(
+                workspace,
+                token,
+                task,
+                available_models,
+                timeout=request_timeout,
+                attribution_headers=attribution,
+                policy_version=policy_version,
+                latest_user_instruction=user_instruction,
+                attachment_context=attachments,
+                **({"provider": provider} if provider else {}),
+            )
+        # An unknown price does not establish that the pick costs at least the root;
+        # a failed router call likewise leaves the original delegation unchanged.
+        decline = (
+            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+            if decision is not None
+            else None
+        )
+        return decision, reason
+
+    output = routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
-        decision_fn=lambda task: request_routing_decision(
-            workspace,
-            token,
-            task,
-            available_models,
-            timeout=timeout,
-            attribution_headers=attribution,
-            **({"provider": provider} if provider else {}),
-        ),
+        decision_fn=decide,
         model_id_mapper=codex_model_id,
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
     )
+    return orchestrator.deny_output(decline) if decline else output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

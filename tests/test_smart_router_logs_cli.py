@@ -2,7 +2,9 @@
 
 import hashlib
 import html
+import io
 import json
+import sys
 import uuid
 
 import pytest
@@ -27,6 +29,37 @@ def decision(model="selected"):
 
 def write(payload, task="inspect parser"):
     session_log.append_decision("claude", payload, task, decision(), "requested", routing_ms=840)
+
+
+@pytest.mark.parametrize("detail", [False, True])
+def test_cowork_markdown_output_uses_utf8_and_a_portable_heading(log_dir, monkeypatch, detail):
+    session_log.append_decision(
+        "cowork",
+        {"session_id": "s1"},
+        "Read résumé 日本語 " + "x" * 180,
+        decision(),
+        "selected",
+        routing_ms=840,
+        display_model="Modèle 日本語",
+        candidate_display_names={"selected": "Modèle 日本語"},
+    )
+    record = session_log.read_decisions("cowork", "s1")[0]
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252", errors="replace", write_through=True)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sys, "stdout", stream)
+        cli.smart_router_logs_cmd(
+            "s1", record["decision_id"][:8] if detail else None, "cowork", "markdown", None
+        )
+        stream.flush()
+    output = buffer.getvalue().decode("utf-8")
+    if detail:
+        assert output.startswith("**Routing decision ")
+        assert "###" not in output.splitlines()[0]
+        assert "| Prompt preview |" in output
+    assert "Read résumé 日本語" in output
+    assert "Modèle 日本語" in output
+    assert "…" in output and "�" not in output
 
 
 def payload(session_id="s1", **extra):
@@ -56,6 +89,7 @@ def test_overview_shape_and_order(log_dir):
         "kind",
         "preview",
         "selected_model",
+        "selected_model_display_name",
         "routing_ms",
     }
     assert overviews[0]["kind"] == "subagent"
@@ -63,6 +97,78 @@ def test_overview_shape_and_order(log_dir):
     assert overviews[0]["routing_ms"] == 840
     assert uuid.UUID(hex=overviews[0]["decision_id"]).version == 4
     assert overviews[0]["at"] <= overviews[1]["at"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "cowork"])
+@pytest.mark.parametrize(
+    ("model", "display_name"),
+    [
+        ("anthropic-aigw-115121115116101109.097105.103108109045053045051", "glm-5-3"),
+        ("anthropic-aigw-115121115116101109.097105.103108109045053045051[1m]", "glm-5-3[1m]"),
+        ("anthropic-aigw-1234567-system.ai.databricks-gpt-5-6-sol", "gpt-5-6-sol"),
+        ("anthropic-aigw-12345678-system.ai.claude-sonnet[200k]", "claude-sonnet[200k]"),
+        (
+            "anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108",
+            "main.default.my_model",
+        ),
+        ("team.models.my_model[custom]", "team.models.my_model[custom]"),
+        ("anthropic-aigw-999", "anthropic-aigw-999"),
+        ("anthropic-aigw-12.097", "anthropic-aigw-12.097"),
+        ("anthropic-aigw-255", "anthropic-aigw-255"),
+    ],
+)
+def test_json_projects_decoded_names_without_changing_identity_or_history(
+    log_dir, harness, model, display_name
+):
+    session_log.append_decision(
+        harness,
+        payload(),
+        "inspect parser",
+        decision(model),
+        model,
+        routing_ms=840,
+        display_model="Profile label",
+        candidate_display_names={model: "Profile label"},
+    )
+    options = [{"model": model, "harness": "claude"}]
+    session_log.append_route_validation(
+        harness,
+        "s1",
+        {
+            "eligible_route_options": options,
+            "ineligible_route_options": [{**options[0], "reason": "excluded_by_policy"}],
+            "available_route_options": options,
+            "validation_ms": 100,
+        },
+    )
+    path = log_dir / f"{harness}-s1.jsonl"
+    original = path.read_bytes()
+    args = ["smart-router-logs", "--harness", harness, "--session", "s1"]
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.output)
+    [overview] = document["decisions"]
+    assert overview["selected_model"] == model
+    assert overview["selected_model_display_name"] == display_name
+    [validation] = document["route_validations"]
+    for key in ("eligible_route_options", "ineligible_route_options", "available_route_options"):
+        [option] = validation[key]
+        assert option["model"] == model
+        assert option["display_name"] == display_name
+    assert validation["ineligible_route_options"][0]["reason"] == "excluded_by_policy"
+    result = runner.invoke(cli.app, [*args, "--decision", overview["decision_id"]])
+    assert result.exit_code == 0, result.output
+    detail = json.loads(result.output)["decision"]
+    assert detail["selected_model"] == detail["requested_model"] == model
+    assert detail["selected_model_display_name"] == display_name
+    assert detail["display_model"] == "Profile label"
+    assert detail["candidates"][0] == {
+        "model": model,
+        "harness": "claude",
+        "display_model": "Profile label",
+        "display_name": display_name,
+    }
+    assert path.read_bytes() == original
 
 
 def test_empty_task_has_null_preview(log_dir):
@@ -135,7 +241,14 @@ def test_decision_hit_returns_full_record(log_dir, harness):
     assert result.exit_code == 0
     document = json.loads(result.output)
     assert document["v"] == 1
-    assert document["decision"] == record
+    projected = document["decision"]
+    assert projected.pop("selected_model_display_name") == "selected"
+    assert [candidate.pop("display_name") for candidate in projected["candidates"]] == [
+        "selected",
+        "other",
+    ]
+    assert projected == record
+    assert json.loads(path.read_text()) == record
     assert record["routing_ms"] == 840
     assert record["requested_model"] == "requested"
     assert record["prompt"] == {
@@ -207,6 +320,82 @@ def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     assert "gpt-5-6-sol" in lines[3]
     assert "system.ai" not in lines[3]
     assert "1234 ms" in lines[3]
+
+
+def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
+    alias = "anthropic-aigw-115121115116101109.097105.103108109045053045051"
+    session_log.append_decision(
+        "codex", payload("c1"), "inspect parser", decision(alias), "requested", routing_ms=1234
+    )
+    record = json.loads((log_dir / "codex-c1.jsonl").read_text())
+
+    listed = table()
+    detail_output = detail(record["decision_id"])
+
+    assert "glm-5-3" in listed.output
+    assert "anthropic-aigw-115121" not in listed.output
+    assert "Selected:        glm-5-3" in detail_output.output
+    assert "● glm-5-3  (selected)" in detail_output.output
+
+
+def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
+    alias = "anthropic-aigw-115121115116101109.097105.103108109045053045051"
+    session_log.append_decision(
+        "cowork", payload(), "inspect parser", decision(alias), "requested", routing_ms=840
+    )
+    record = json.loads((log_dir / "cowork-s1.jsonl").read_text())
+    args = ["smart-router-logs", "--session", "s1", "--harness", "cowork", "--format", "markdown"]
+
+    listed = runner.invoke(cli.app, args)
+    detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
+
+    assert listed.exit_code == 0, listed.output
+    assert "glm-5-3" in listed.output
+    assert "anthropic-aigw-115121" not in listed.output
+    assert detail_output.exit_code == 0, detail_output.output
+    assert "glm-5-3" in detail_output.output
+    assert "anthropic-aigw-115121" not in detail_output.output
+
+
+@pytest.mark.parametrize(
+    ("harness", "session"),
+    [pytest.param("claude", "s1", id="claude-code"), pytest.param("codex", "c1", id="codex")],
+)
+def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_labels(
+    log_dir, harness, session
+):
+    model = "system.ai.claude-sonnet-5"
+    session_log.append_decision(
+        harness,
+        payload(session),
+        "inspect parser",
+        routing.RoutingDecision(model, "reason", ((model, harness),), "stable"),
+        "requested",
+        routing_ms=840,
+        display_model="Claude Sonnet 5",
+        candidate_display_names={model: "Claude Sonnet 5"},
+    )
+    record = json.loads((log_dir / f"{harness}-{session}.jsonl").read_text())
+    args = [
+        "smart-router-logs",
+        "--session",
+        session,
+        "--harness",
+        harness,
+        "--format",
+        "table",
+    ]
+
+    overview = runner.invoke(cli.app, args)
+    detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
+
+    assert overview.exit_code == 0, overview.output
+    assert "claude-sonnet-5" in overview.output
+    assert "Claude Sonnet 5" not in overview.output
+    assert detail_output.exit_code == 0, detail_output.output
+    assert "Selected:        claude-sonnet-5" in detail_output.output
+    assert "  ● claude-sonnet-5  (selected)" in detail_output.output
+    assert "Claude Sonnet 5" not in detail_output.output
 
 
 def test_table_caps_rows_and_truncates_task(log_dir):
@@ -568,6 +757,9 @@ def test_record_route_validation_lists_it_beside_decisions(log_dir, tmp_path, ch
     assert len(document["decisions"]) == 1
     [row] = document["route_validations"]
     assert row.pop("validation_id") and row.pop("at")
+    for key in ("eligible_route_options", "ineligible_route_options", "available_route_options"):
+        for option in row[key]:
+            assert option.pop("display_name") == option["model"]
     assert row == {
         "v": session_log.SCHEMA_VERSION,
         "type": session_log.ROUTE_VALIDATION_TYPE,

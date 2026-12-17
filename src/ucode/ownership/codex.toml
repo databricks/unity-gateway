@@ -29,7 +29,7 @@ note = "Unity Gateway defines the gateway provider."
 path = "model_catalog_json"
 class = "reserved"
 in_managed_file = false
-note = "Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml."
+note = "Use `models.sources`. Unity Gateway names its model catalog in config.toml."
 
 [[requirements]]
 path = "models.new_thread"
@@ -79,7 +79,7 @@ note = "Unity Gateway sets it in requirements.toml, so a value here has no effec
 path = "model_providers.Databricks"
 class = "reserved"
 in_managed_file = false
-note = "Unity Gateway sets it in requirements.toml, so a value here has no effect."
+note = "Unity Gateway sets it in requirements.toml, so a value here has no effect. For a model list containing subscription relay destinations, configure can relax unchanged provider-selection locks ug introduced before the user signs in, retaining gateway authentication, unrelated settings and independently managed policy."
 
 [[config]]
 path = "model"
@@ -89,10 +89,9 @@ note = "The default model comes from `default_models.default_model`."
 [[config]]
 path = "model_catalog_json"
 class = "reserved"
-in_managed_file = false
-note = "Use `models.sources`. Unity Gateway names its model catalog in managed_config.toml."
+note = "Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it."
 
 [[config]]
 path = "mcp_servers"
 class = "shared_table"
-note = "Unity Gateway registers its MCP servers for each developer. Your entries with the same names are dropped."
+note = "Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped."

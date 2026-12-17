@@ -11,12 +11,13 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from ucode import gateway_proxy
+from ucode import databricks, gateway_proxy
 
 
 def _make_jwt(exp: float | None) -> str:
@@ -532,8 +533,10 @@ class _RefreshFailsCache:
 def _handle_handler(client, cache, wfile) -> gateway_proxy._ProxyHandler:
     h = object.__new__(gateway_proxy._ProxyHandler)
     h.client = client
+    h.upstream_base = httpx.URL("https://workspace.example/ai-gateway/anthropic/")
+    h.server = SimpleNamespace(server_port=1234)
     h.cache = cache
-    h.headers = {}
+    h.headers = {"Host": "127.0.0.1:1234"}
     h.rfile = io.BytesIO(b"")
     h.path = "/v1/messages"
     h.command = "POST"
@@ -628,7 +631,11 @@ class TestRetryOn401:
         output = _Collect()
         handler = _handle_handler(client, TimedCache(), output)
         handler.headers = TimedHeaders(
-            {"Authorization": "Bearer private-token", "Content-Length": "15"}
+            {
+                "Host": "127.0.0.1:1234",
+                "Authorization": "Bearer private-token",
+                "Content-Length": "15",
+            }
         )
         handler.rfile = io.BytesIO(b"private-request")
         started_ms = int(time.time() * 1000)
@@ -845,9 +852,11 @@ def _relayed_oss_handler(
     h = object.__new__(gateway_proxy._RelayProxyHandler)
     h.routes_to_subscription_relay = routes_to_subscription_relay
     h.client = client
+    h.upstream_base = httpx.URL("https://workspace.example/ai-gateway/anthropic/")
+    h.server = SimpleNamespace(server_port=1234)
     h.cache = cache
     h.token_header = gateway_proxy.AI_GATEWAY_TOKEN_HEADER
-    hdrs = dict(headers)
+    hdrs = {"Host": "127.0.0.1:1234", **headers}
     hdrs["Content-Length"] = str(len(body))
     h.headers = hdrs
     h.rfile = io.BytesIO(body)
@@ -981,12 +990,37 @@ class TestClaudeRelayProxyWiring:
 
 
 class TestCodexRelayProxy:
-    def test_relays_chatgpt_login_to_codex_upstream(self, monkeypatch):
+    @pytest.mark.parametrize("source", ["model-service", "saved-provider", "pinned-provider"])
+    def test_codex_proxy_credentials(self, monkeypatch, source):
+        pinned = source == "pinned-provider"
+        saved = source == "saved-provider"
         cache = Mock(token="tok1")
         cache.token_snapshot.return_value = ("tok1", 1)
         monkeypatch.setattr(gateway_proxy, "TokenCache", lambda *_a, **_k: cache)
+
+        def lookup(workspace, token, name, *, use_cache):
+            assert use_cache
+            assert (workspace, token) == ("https://w", "tok1")
+            return (
+                databricks.RelayLookup.RELAYED
+                if name == "cat.s.seat"
+                else databricks.RelayLookup.NOT_RELAYED
+            )
+
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", lookup)
         server, _cache, upstream = gateway_proxy.start_relay_proxy(
-            "https://w", lambda _f: "t", 0, agent="codex"
+            "https://w",
+            lambda _f: "t",
+            0,
+            agent="codex",
+            routes_to_subscription_relay=(
+                None
+                if pinned
+                else lambda model, token: (
+                    lookup("https://w", token, model, use_cache=True)
+                    is databricks.RelayLookup.RELAYED
+                )
+            ),
         )
         server.server_close()
         upstream.close()
@@ -994,25 +1028,50 @@ class TestCodexRelayProxy:
         url = upstream.build_request("POST", "v1/responses").url
         assert str(url) == "https://w/ai-gateway/codex/v1/responses"
 
-        client = _FakeClient([_FakeResp(200, b"ok")])
-        h = object.__new__(server.RequestHandlerClass)
-        h.client = client  # the bound class keeps the real cache, token header, and handler
-        h.wfile, h.request_version, h._headers_buffer = _Collect(), "HTTP/1.1", []
-        body = b'{"model": "claude-opus-4-1"}'  # not rerouted: no Anthropic hybrid logic
-        h.headers = {
-            "Authorization": "Bearer chatgpt-token",
-            "ChatGPT-Account-ID": "acct",
-            "Databricks-Model-Provider-Service": "cat.s.mps",
-            "Content-Length": str(len(body)),
-        }
-        h.rfile = io.BytesIO(body)
-        h.path, h.command, h.requestline = "/v1/responses", "POST", "POST /v1/responses HTTP/1.1"
-        h._handle()
-        sent = client.sent_headers[0]
-        assert sent["Authorization"] == "Bearer chatgpt-token"
-        assert sent["ChatGPT-Account-ID"] == "acct"
-        assert sent[gateway_proxy.AI_GATEWAY_TOKEN_HEADER] == "Bearer tok1"
-        assert sent["Databricks-Model-Provider-Service"] == "cat.s.mps"
+        # Switch models within one running proxy, including returning to the saved native model.
+        provider_headers = {"seat", "mps"} if pinned or saved else set()
+        stored_headers = {"seat", "mps"} if pinned else set()
+        seat_headers = {"seat", "mps"} if pinned else {"seat"}
+        requests = [
+            ("gpt-5.2", provider_headers),
+            ("cat.s.seat", seat_headers),
+            ("cat.s.foundry", stored_headers),
+            ("system.ai.gpt-5.2", stored_headers),
+            ("databricks-gpt", stored_headers),
+            (None, provider_headers),
+            ("gpt-5.2", provider_headers),
+        ]
+        client = _FakeClient([_FakeResp(200, b"ok") for _ in requests])
+        for model, expected in requests:
+            seat = "seat" in expected
+            h = object.__new__(server.RequestHandlerClass)
+            h.client = client  # the bound class keeps the real cache, token header, and handler
+            h.server = server
+            h.wfile, h.request_version, h._headers_buffer = _Collect(), "HTTP/1.1", []
+            body = json.dumps({"model": model}).encode()
+            h.headers = {
+                "Host": f"127.0.0.1:{server.server_port}",
+                "Authorization": "Bearer chatgpt-token",
+                "ChatGPT-Account-ID": "acct",
+                **({"Databricks-Model-Provider-Service": "cat.s.mps"} if saved or pinned else {}),
+                "Content-Length": str(len(body)),
+            }
+            h.rfile = io.BytesIO(body)
+            h.path, h.command, h.requestline = (
+                "/v1/responses",
+                "POST",
+                "POST /v1/responses HTTP/1.1",
+            )
+            h._handle()
+            sent = client.sent_headers[-1]
+            assert sent["Authorization"] == ("Bearer chatgpt-token" if seat else "Bearer tok1")
+            assert sent.get("ChatGPT-Account-ID") == ("acct" if seat else None)
+            assert sent.get(gateway_proxy.AI_GATEWAY_TOKEN_HEADER) == (
+                "Bearer tok1" if seat else None
+            )
+            assert sent.get("Databricks-Model-Provider-Service") == (
+                "cat.s.mps" if "mps" in expected else None
+            )
 
 
 class TestProxyMetrics:
@@ -1192,7 +1251,8 @@ def _post(server, path=_STREAM_PATH):
     conn = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
     body = b"{}"
     conn.sendall(
-        f"POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+        f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n"
+        "Authorization: Bearer secret\r\n"
         f"Content-Length: {len(body)}\r\n\r\n".encode()
         + body
     )

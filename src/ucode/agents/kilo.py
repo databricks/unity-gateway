@@ -17,7 +17,6 @@ from ucode.config_io import (
     ToolSpec,
     write_text_file,
 )
-from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
 from ucode.databricks import (
     build_opencode_base_urls,
     get_databricks_token,
@@ -26,11 +25,9 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
-from ucode.workspace import workspace_headers
 
 from . import opencode_family
 from .args import LaunchOptions, explicit_model_arg_value, has_explicit_model_arg
-from .request_tags import request_tags_header_value
 
 KILO_XDG_CONFIG_HOME = APP_DIR / "kilo-xdg"
 KILO_CONFIG_DIR = KILO_XDG_CONFIG_HOME / "kilo"
@@ -61,7 +58,6 @@ _SETTINGS = opencode_family.FamilySettings(
         "discovered model id or pass a provider/model selector."
     ),
     tool="kilo",
-    stale_provider_ids=("databricks-anthropic", "databricks-google", "databricks-oss"),
 )
 
 _parse_version = opencode_family.parse_version
@@ -101,15 +97,6 @@ def resolve_explicit_model(model: str, state: dict) -> str:
     return opencode_family.resolve_explicit_model(_SETTINGS, model, state)
 
 
-def _oss_model_overlay(model: str, ua_header: dict[str, str]) -> dict:
-    """Per-model overlay for an OSS model entry."""
-    overlay: dict = {"headers": ua_header}
-    limits = model_token_limits(model)
-    if limits is not None:
-        overlay["limit"] = limits
-    return overlay
-
-
 def render_overlay(
     model: str,
     token: str,
@@ -117,69 +104,14 @@ def render_overlay(
     opencode_models: dict[str, list[str]],
 ) -> tuple[dict, list[list[str]]]:
     """Return (overlay, managed_key_paths) for kilo.json."""
-    auth_headers = {"Authorization": f"Bearer {token}"}
-    # The User-Agent must be set on each per-model `headers` entry; a
-    # provider-level `headers["User-Agent"]` does not take effect.
-    ua_header = {
-        "User-Agent": ucode_user_agent(ug_version(), f"kilo/{agent_version('kilo')}"),
-    }
-    # Request tags go on the per-model headers with the User-Agent.
-    request_tags = request_tags_header_value()
-    if request_tags:
-        ua_header[AI_GATEWAY_REQUEST_TAGS_HEADER] = request_tags
-    gateway_url = next(iter(opencode_base_urls.values()), None)
-    selector = workspace_headers(gateway_url) if gateway_url else {}
-    auth_headers.update(selector)
-    ua_header.update(selector)
-
-    anthropic_models = opencode_models.get("anthropic") or []
-    gemini_models = opencode_models.get("gemini") or []
-    oss_models = opencode_models.get("oss") or []
-
-    providers: dict = {}
-    keys: list[list[str]] = [["model"]]
-    if anthropic_models:
-        anthropic_model_overlay = {
-            "headers": ua_header,
-            "options": {"toolStreaming": False},
-        }
-        providers["databricks-anthropic"] = {
-            "npm": "@ai-sdk/anthropic",
-            "options": {
-                "baseURL": opencode_base_urls["anthropic"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": dict.fromkeys(anthropic_models, anthropic_model_overlay),
-        }
-        keys.append(["provider", "databricks-anthropic"])
-    if gemini_models:
-        providers["databricks-google"] = {
-            "npm": "@ai-sdk/google",
-            "options": {
-                "baseURL": opencode_base_urls["gemini"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": {m: {"headers": ua_header} for m in gemini_models},
-        }
-        keys.append(["provider", "databricks-google"])
-    if oss_models:
-        providers["databricks-oss"] = {
-            "npm": "@ai-sdk/openai",
-            "options": {
-                "baseURL": opencode_base_urls["oss"],
-                "apiKey": token,
-                "headers": auth_headers,
-            },
-            "models": {m: _oss_model_overlay(m, ua_header) for m in oss_models},
-        }
-        keys.append(["provider", "databricks-oss"])
-
-    overlay: dict = {"model": _resolve_model_selector(model, opencode_models)}
-    if providers:
-        overlay["provider"] = providers
-    return overlay, keys
+    return opencode_family.render_overlay(
+        model,
+        token,
+        opencode_base_urls,
+        opencode_models,
+        user_agent=ucode_user_agent(ug_version(), f"kilo/{agent_version('kilo')}"),
+        limits={"oss": model_token_limits},
+    )
 
 
 def write_tool_config(

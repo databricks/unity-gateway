@@ -1,0 +1,25 @@
+name: PR Push Signal
+
+# A bare synchronize-only run: workflow_run consumers cannot tell a push from
+# other PR actions on a shared CI run, so this run is the push event itself.
+# It computes nothing; remove-ready-to-approve-on-push.yml reacts to it via
+# workflow_run, which carries a repo token with write access for fork PRs.
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-push-signal-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  signal:
+    name: Signal a PR head push
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No-op signal
+        run: 'true'

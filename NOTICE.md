@@ -2,7 +2,7 @@
 
 Copyright (2026) Databricks, Inc.
 
-This Software includes software developed at Databricks (<https://www.databricks.com/>) and its use is subject to the included [LICENSE](./LICENSE.md) file.
+This Software includes software developed at Databricks (<https://www.databricks.com/>) and its use is subject to the included [LICENSE](./LICENSE) file.
 
 ---
 

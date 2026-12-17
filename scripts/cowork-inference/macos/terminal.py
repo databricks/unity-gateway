@@ -10,11 +10,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from diagnostics import redact
+from diagnostics import process_group_members, redact
+from guest_boot import GuestBootObserver
 
 from ucode.os_compatibility import subprocess_cross_os as process
 
-PROBE_TIMEOUT_SECONDS = 900
+VM_STARTUP_TIMEOUT_SECONDS = 1500
+VM_WARMUP_TIMEOUT_SECONDS = 240
+PROBE_TIMEOUT_SECONDS = 900 + VM_STARTUP_TIMEOUT_SECONDS + VM_WARMUP_TIMEOUT_SECONDS
 PROBE_CLEANUP_SECONDS = 90
 REQUIRED_PROBE_ENVIRONMENT = (
     "UCODE_TEST_WORKSPACE",
@@ -29,7 +32,15 @@ OPTIONAL_PROBE_ENVIRONMENT = (
     "UG_COWORK_VERIFY_MODEL",
     "UG_COWORK_RELAY",
     "UG_COWORK_MCP",
+    "UG_COWORK_ROUTING_BOOTSTRAP",
+    "UG_COWORK_REUSE_DESKTOP",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "GITHUB_SHA",
+    "GITHUB_SERVER_URL",
+    "GITHUB_REPOSITORY",
 )
 TERMINAL_TIMEOUT_SECONDS = PROBE_TIMEOUT_SECONDS + PROBE_CLEANUP_SECONDS + 30
 
@@ -96,12 +107,48 @@ def cleanup(private, failure, capability="inference"):
         evidence /= capability
     try:
         evidence.mkdir(parents=True, exist_ok=True)
+        if errors:
+            snapshot = {
+                "time_unix": time.time(),
+                "runner_uid": os.getuid() if os.name == "posix" else None,
+            }
+            try:
+                group = int((private / "pid.txt").read_text())
+                snapshot["probe_pgid"] = group
+                processes = process.run(
+                    ["/bin/ps", "-axo", "pid=,ppid=,pgid=,uid=,ruid=,stat=,comm="],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=3,
+                )
+                snapshot.update(process_group_members(processes.stdout, group))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                snapshot["inspection_error"] = type(exc).__name__
+            try:
+                (evidence / "cleanup-processes.json").write_text(json.dumps(snapshot, indent=2))
+            except OSError as exc:
+                print(
+                    f"Cleanup process snapshot unavailable: {type(exc).__name__}", file=sys.stderr
+                )
         for source, destination in (("output.txt", "terminal.txt"), ("native.log", "native.log")):
             try:
                 path = private / source
                 if path.exists():
-                    (evidence / destination).write_text(redact(path.read_text(errors="replace")))
-            except OSError as exc:
+                    offset_path = private / "native-offset.txt"
+                    offset = (
+                        int(offset_path.read_text())
+                        if source == "native.log"
+                        and capability != "inference"
+                        and offset_path.exists()
+                        else 0
+                    )
+                    data = path.read_bytes()
+                    if offset < 0 or offset > len(data):
+                        raise ValueError("Invalid native log phase offset")
+                    text = data[offset:].decode("utf-8", errors="replace")
+                    (evidence / destination).write_text(redact(text))
+            except (OSError, ValueError) as exc:
                 errors.append(str(exc))
         if failure or errors:
             with (evidence / "terminal.txt").open("a") as log:
@@ -125,7 +172,16 @@ def main():
     parser.add_argument("--child", type=Path)
     parser.add_argument(
         "--capability",
-        choices=("inference", "file", "skill", "mcp", "routing-on", "routing-off"),
+        choices=(
+            "inference",
+            "inference-file",
+            "inference-mcp",
+            "file",
+            "skill",
+            "mcp",
+            "routing-on",
+            "routing-off",
+        ),
         default="inference",
     )
     args = parser.parse_args()
@@ -147,7 +203,22 @@ def main():
         )
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("Use a disposable macOS GitHub Actions runner")
-    return run_terminal(args.capability)
+    observer = GuestBootObserver(
+        Path.home() / "Library/Logs/Claude-3p/coworkd.log",
+        Path(os.environ["RUNNER_TEMP"])
+        / "macos-cowork-evidence"
+        / f"guest-boot-{args.capability}.json",
+        args.capability,
+    )
+    return run_observed(args.capability, observer, run_terminal)
+
+
+def run_observed(capability, observer, run):
+    observer.start()
+    try:
+        return run(capability)
+    finally:
+        observer.stop()
 
 
 def run_terminal(capability="inference"):
@@ -157,6 +228,7 @@ def run_terminal(capability="inference"):
     status = private / "status.txt"
     command = private / "probe.command"
     failure = ""
+    capability_started = False
     try:
         environment.write_text(
             json.dumps(
@@ -190,21 +262,40 @@ def run_terminal(capability="inference"):
         )
         deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
         reported = set()
+        seen_lines = 0
         stages = {
             "UG gateway profile configured",
             "Gateway onboarding accepted",
+            "Cowork VM warm-up requested",
             "Cowork task screen ready",
             "Cowork model selected",
             "Start task requested",
             "Cowork inference passed",
+            "Cowork file passed",
+            "Cowork mcp passed",
             "Cowork probe failed; see evidence",
         }
         while time.monotonic() < deadline:
             if output.exists():
-                for line in output.read_text(errors="replace").splitlines():
-                    if line in stages and line not in reported:
+                lines = output.read_text(errors="replace").splitlines(keepends=True)
+                lines = [line.rstrip("\r\n") for line in lines if line.endswith("\n")]
+                for line in lines[seen_lines:]:
+                    starts_capability = (
+                        capability in {"inference-file", "inference-mcp"}
+                        and line == "Cowork inference passed"
+                        and not capability_started
+                    )
+                    if starts_capability:
+                        capability_started = True
+                        deadline = time.monotonic() + TERMINAL_TIMEOUT_SECONDS
+                    if (
+                        line in stages or line.startswith(("Cowork wait: ", "Cowork probe error: "))
+                    ) and line not in reported:
                         print(line, flush=True)
                         reported.add(line)
+                    if starts_capability:
+                        reported.clear()
+                seen_lines = len(lines)
             if status.exists():
                 result = status.read_text().strip()
                 if result:
@@ -212,14 +303,17 @@ def run_terminal(capability="inference"):
                     break
             time.sleep(2)
         else:
-            raise RuntimeError(
-                f"Terminal probe did not finish within {TERMINAL_TIMEOUT_SECONDS} seconds"
-            )
+            raise RuntimeError("Terminal probe did not finish within its phase time limits")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         failure = str(exc)
         raise
     finally:
-        errors = cleanup(private, failure, capability)
+        phase_capability = capability
+        if capability in {"inference-file", "inference-mcp"}:
+            phase_capability = (
+                capability.removeprefix("inference-") if capability_started else "inference"
+            )
+        errors = cleanup(private, failure, phase_capability)
     if errors:
         raise RuntimeError("Terminal probe cleanup failed; see diagnostics")
     return result

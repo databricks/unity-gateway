@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from ucode.agents import kilo, opencode
+from ucode.agents import kilo, opencode, opencode_family
 
 AGENTS = [pytest.param(opencode, "OpenCode", id="opencode"), pytest.param(kilo, "Kilo", id="kilo")]
-MODELS = {"anthropic": ["claude-sonnet"], "gemini": ["gemini-2"], "oss": ["kimi-k2"]}
+MODELS = {
+    "anthropic": ["claude-sonnet"],
+    "gemini": ["gemini-2"],
+    "oss": ["kimi-k2"],
+    "openai": ["gpt-5-6-sol"],
+}
 CHOOSE = "Choose a discovered model id or pass a provider/model selector."
 KILO_HINT = (
     "Run `ug configure --agent kilo` to discover models, then choose a "
@@ -79,6 +84,7 @@ class TestExplicitModel:
             ("claude-sonnet", "databricks-anthropic/claude-sonnet"),
             (" gemini-2 ", "databricks-google/gemini-2"),
             ("kimi-k2", "databricks-oss/kimi-k2"),
+            ("gpt-5-6-sol", "databricks-openai/gpt-5-6-sol"),
         ],
     )
     def test_bare_id_gets_its_managed_provider(self, module, model, resolved):
@@ -122,24 +128,28 @@ class TestExplicitModel:
         assert str(error.value) == f"{display} model selector must use provider/model form."
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
-    def test_managed_provider_with_a_model_it_does_not_list(self, module, display):
+    @pytest.mark.parametrize(
+        ("selector", "provider"),
+        [
+            ("databricks-google/claude-sonnet", "databricks-google"),
+            ("databricks-openai/gpt-5", "databricks-openai"),
+        ],
+    )
+    def test_managed_provider_with_a_model_it_does_not_list(
+        self, module, display, selector, provider
+    ):
         with pytest.raises(RuntimeError) as error:
-            module.resolve_explicit_model(
-                "databricks-google/claude-sonnet", {"opencode_models": MODELS}
-            )
+            module.resolve_explicit_model(selector, {"opencode_models": MODELS})
 
         assert str(error.value) == (
-            f"{display} model 'databricks-google/claude-sonnet' is not configured "
-            "for managed provider 'databricks-google'."
+            f"{display} model '{selector}' is not configured for managed provider '{provider}'."
         )
 
     @pytest.mark.parametrize("module", [opencode, kilo])
     @pytest.mark.parametrize(
-        "selector",
-        ["databricks-oss/kimi-k2", "openrouter/anthropic/claude-sonnet", "databricks-openai/gpt-5"],
+        "selector", ["databricks-oss/kimi-k2", "openrouter/anthropic/claude-sonnet"]
     )
     def test_selectors_that_pass_through(self, module, selector):
-        # databricks-openai passes through because it is not a managed provider.
         assert module.resolve_explicit_model(selector, {"opencode_models": MODELS}) == selector
 
 
@@ -153,6 +163,11 @@ class TestDefaultModel:
             module.default_model({"opencode_models": {"gemini": ["gemini-2", "g-3"]}}) == "gemini-2"
         )
         assert module.default_model({"opencode_models": {"anthropic": ["a", "b"]}}) == "a"
+        oss_and_openai = {"oss": ["kimi-k2"], "openai": ["gpt-5-6-sol"]}
+        assert module.default_model({"opencode_models": oss_and_openai}) == "kimi-k2"
+        assert (
+            module.default_model({"opencode_models": {"openai": ["gpt-5-6-sol"]}}) == "gpt-5-6-sol"
+        )
         assert module.default_model({}) is None
 
     @pytest.mark.parametrize(
@@ -174,3 +189,17 @@ class TestDefaultModel:
             module._configure_launch({})
 
         assert str(error.value) == f"No {display} model is configured."
+
+
+class TestOpenaiBucket:
+    def test_gpt_oss_is_left_out_whether_or_not_it_is_qualified(self):
+        listed = ["system.ai.gpt-oss-120b", "gpt-oss-20b", "system.ai.gpt-5-6-sol", "gpt-6-luna"]
+
+        assert opencode_family.openai_models(listed) == ["system.ai.gpt-5-6-sol", "gpt-6-luna"]
+
+    def test_discovery_leaves_out_an_empty_openai_bucket(self):
+        buckets = opencode_family.discovered_models(
+            {"opus": "claude-opus"}, ["system.ai.gpt-oss-120b"], ["gemini-2"], ["kimi-k2"]
+        )
+
+        assert list(buckets) == ["anthropic", "gemini", "oss"]

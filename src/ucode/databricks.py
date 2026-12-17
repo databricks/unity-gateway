@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import contextvars
 import functools
+import hashlib
 import io
 import json
 import logging
@@ -22,7 +23,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -144,6 +147,32 @@ class AnthropicModelCatalog:
     # (max_input_tokens, max_tokens) for the models the gateway reports limits for; it reports 0
     # for unknown ones.
     model_id_to_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
+    raw_models: list[dict] | None = field(default=None, repr=False, compare=False)
+    request_identity: str | None = field(default=None, repr=False, compare=False)
+
+
+def _anthropic_request_identity(url: str, headers: dict[str, str]) -> str:
+    # The models metadata endpoint does not use the inference coding-agent-mode header.
+    request = urllib_request.Request(url, headers=headers)
+    normalized_headers = sorted(
+        (name.lower(), value)
+        for name, value in request.header_items()
+        if name.lower() != "x-databricks-use-coding-agent-mode"
+    )
+    identity = json.dumps((request.full_url, normalized_headers), separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(identity).hexdigest()
+
+
+def _anthropic_request_headers(url: str, token: str, headers: dict[str, str]) -> dict[str, str]:
+    return {
+        **ug_headers(),
+        **workspace_headers(url),
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        **headers,
+    }
 
 
 class CodexMpsModelCatalogUnavailable(RuntimeError):
@@ -715,7 +744,10 @@ def _http_get_json(
     )
     if body is None:
         return None, reason
-    text = body.decode("utf-8")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "response was not valid UTF-8"
     if _debug_enabled():
         _debug("body", text[:4000])
     try:
@@ -731,7 +763,7 @@ def _http_send_json(
     token: str,
     payload: dict | None,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     allow_empty_body: bool = False,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
@@ -804,7 +836,7 @@ def _http_send_json(
             (time.perf_counter() - request_started) * 1000,
             api_operation=metrics.api_operation(url),
             http_method=method,
-            attempt=1,
+            attempt=metrics.attempt_number(1),
             http_status_code=status,
         )
         metrics.annotate(http_status_code=status)
@@ -815,7 +847,7 @@ def _http_post_json(
     token: str,
     payload: dict,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
     """POST a JSON body to an endpoint. Returns (payload, None) on success,
@@ -2396,6 +2428,28 @@ def fetch_databricks_token_untimed(
     )
 
 
+@metrics.timed(
+    metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
+    token_source="cli",
+    in_process_cache_hit=False,
+    continued_with_fallback=True,
+)
+def fetch_databricks_token_without_reauth(
+    workspace: str,
+    profile: str | None = None,
+) -> str:
+    """The best-effort token fetch: it never re-auths or opens a browser, and a credential
+    failure raises :class:`DatabricksLoginRequiredError` as a recovered error."""
+    return _fetch_databricks_token(
+        workspace,
+        profile,
+        force_refresh=False,
+        browser_login=False,
+        allow_reauth=False,
+        untimed=False,
+    )
+
+
 def _fetch_databricks_token(
     workspace: str,
     profile: str | None,
@@ -2462,7 +2516,8 @@ def get_databricks_token(
     :func:`fetch_databricks_token_untimed` instead, so a recovered speculation is not
     counted as a hard token-fetch failure and reports no duration observation of its
     own; the timed caller that reuses its token reports the fetch's duration as the
-    launch's cache miss. Only the untimed path skips the non-interactive re-auth."""
+    launch's cache miss. Only the untimed path and
+    :func:`fetch_databricks_token_without_reauth` skip the non-interactive re-auth."""
     return _fetch_databricks_token(
         workspace,
         profile,
@@ -2714,10 +2769,11 @@ _MODEL_SERVICE_REQUIRED_PREFIX = "system.ai."
 # (`schemas/{catalog}.{schema}`). Without it the endpoint walks the ENTIRE
 # metastore — hundreds of unrelated services across dozens of ~2s pages, then
 # discards all but `system.ai.*` client-side (a ~50s walk on a busy workspace).
-# Parent-scoped, the same set comes back in a single page (~1s). The endpoint
-# ignores the other filters (`catalog_name`/`schema_name`/`filter`), so `parent`
-# is the only server-side narrowing that works.
+# Parent-scoped, the same set comes back in a single page (~1s).
 _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
+# Without it the listing returns every service the caller can read, including ones they can't
+# invoke, and a default picked from those fails every request with 403.
+_INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2836,6 +2892,18 @@ _MODEL_SERVICES_PAGE_RETRIES = 4
 _NOT_FOUND_REASON_MARKERS = ("http 404", "not_found")
 
 
+def _is_rejected_filter(reason: str | None) -> bool:
+    """True when a model-services request failed because the server rejected its `filter`."""
+    lowered = (reason or "").lower()
+    # Other bad parameters (e.g. a custom `parent_schema`) also fail with INVALID_PARAMETER_VALUE;
+    # only the filter rejection ("Unsupported filter. ...") justifies retrying unfiltered.
+    return (
+        lowered.startswith("http 400")
+        and "invalid_parameter_value" in lowered
+        and "unsupported filter" in lowered
+    )
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
@@ -2857,6 +2925,8 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
+        if _is_rejected_filter(reason):
+            break
     return payload, reason
 
 
@@ -2887,6 +2957,7 @@ def clear_model_services_cache() -> None:
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
+    _CODEX_RELAY_LOOKUP_CACHE.clear()
 
 
 def has_cached_model_provider_services(workspace: str, parent: str | None = None) -> bool:
@@ -2952,15 +3023,37 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
             "page_size": str(page_size),
         }
+        if service_filter:
+            params["filter"] = service_filter
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
         payload, reason = _get_model_services_page(url, token)
+        if (
+            payload is None
+            and service_filter
+            and page_token is None
+            and _is_rejected_filter(reason)
+        ):
+            # Deployments from before the `InvokeModelService` operation name reject this filter.
+            # Listing unfiltered keeps setup working (the gateway still checks EXECUTE on each
+            # request) but brings back defaults the caller may not invoke, so it is reported.
+            _debug("model-services", f"invoke filter rejected; listing unfiltered: {reason}")
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                "model_services_invoke_filter_rejected",
+                continued_with_fallback=True,
+            )
+            del params["filter"]
+            service_filter = None
+            url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
+            payload, reason = _get_model_services_page(url, token)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
@@ -3151,9 +3244,13 @@ def _managed_config_user_agent() -> str:
 @metrics.timed(
     metrics.CODING_AGENT_CONFIG_FETCH_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
-def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list[dict], str | None]:
+def fetch_managed_coding_agent_configs(
+    workspace: str, token: str, *, include_opt_in: bool = False
+) -> tuple[list[dict], str | None]:
     """List the workspace's managed CodingAgentConfig(s) via the Unity Gateway."""
     url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}"
+    if include_opt_in:
+        url = f"{url}?include_opt_in=true"
     payload, reason = _http_get_json(
         url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
     )
@@ -3168,6 +3265,49 @@ def fetch_managed_coding_agent_configs(workspace: str, token: str) -> tuple[list
     if not isinstance(configs, list):
         return [], "coding-agent-configs listing returned an unexpected response shape"
     return [c for c in configs if isinstance(c, dict)], None
+
+
+# Untimed here: the caller in managed_config times the resolve under its own fallback semantics
+# (an explicit --principal/--group failure is terminal, a self-resolve falls back to the listing).
+def resolve_managed_coding_agent_config(
+    workspace: str,
+    token: str,
+    *,
+    principal: str | None = None,
+    groups: Sequence[str] | None = None,
+    include_opt_in: bool = False,
+) -> tuple[dict | None, str | None]:
+    """Resolve the CodingAgentConfig with overrides applied for a principal, groups, or the caller.
+
+    ``principal`` takes precedence over ``groups``; with neither, the server resolves for the
+    authenticated caller. Returns ``(config, None)``, ``(None, None)`` when the response carries no
+    config, or ``(None, reason)`` on failure.
+    """
+    url = f"{workspace_origin(workspace)}{_CODING_AGENT_CONFIGS_API_PATH}:resolveCodingAgentConfig"
+    target = (principal or "").strip()
+    cleaned_groups = [g.strip() for g in groups or [] if g and g.strip()]
+    query_params: list[tuple[str, str]] = []
+    if target:
+        query_params.append(("principal", target))
+    elif cleaned_groups:
+        query_params.extend(("groups", g) for g in cleaned_groups)
+    if include_opt_in:
+        query_params.append(("include_opt_in", "true"))
+    if query_params:
+        url = f"{url}?{urlencode(query_params)}"
+    payload, reason = _http_get_json(
+        url, token, timeout=30, headers={"User-Agent": _managed_config_user_agent()}
+    )
+    if reason is not None:
+        return None, reason
+    if not isinstance(payload, dict):
+        return None, "coding-agent-configs resolve returned an unexpected response shape"
+    config = payload.get("coding_agent_config")
+    if config is None:
+        return None, None
+    if not isinstance(config, dict):
+        return None, "coding-agent-configs resolve returned an unexpected response shape"
+    return config, None
 
 
 def fetch_model_recommendation(workspace: str, token: str) -> tuple[dict, str | None]:
@@ -3234,7 +3374,7 @@ _SYSTEM_AI_MODEL_PREFIX = "system.ai."
 
 
 def fetch_endpoint_rates(
-    workspace: str, token: str, model_services: list[str]
+    workspace: str, token: str, model_services: list[str], timeout: float = 30
 ) -> tuple[list[dict], str | None]:
     """Batch-fetch per-token rates for ``system.ai`` model services.
 
@@ -3247,7 +3387,7 @@ def fetch_endpoint_rates(
         return [], "no system.ai model services to price"
     query = urlencode([("databricks_hosted_model_services", name) for name in names])
     url = f"{workspace_origin(workspace)}{_ENDPOINT_RATES_API_PATH}?{query}"
-    payload, reason = _http_get_json(url, token, timeout=30)
+    payload, reason = _http_get_json(url, token, timeout=timeout)
     if reason is not None:
         return [], reason
     if not isinstance(payload, dict):
@@ -3372,15 +3512,12 @@ _MCP_SERVICE_NAME_PREFIX = "mcp-services/"
 
 def _mcp_service_full_name(service: dict, required_prefix: str | None) -> str | None:
     """Extract the full UC name from one mcp-service entry, or None if it
-    doesn't live under ``required_prefix`` or isn't ACTIVE."""
+    doesn't live under ``required_prefix``."""
     name = service.get("name")
     if not isinstance(name, str):
         return None
     name = name.strip().removeprefix(_MCP_SERVICE_NAME_PREFIX)
     if required_prefix is not None and not name.startswith(required_prefix):
-        return None
-    status = ((service.get("config") or {}).get("connection") or {}).get("status")
-    if status is not None and status != "ACTIVE":
         return None
     return name
 
@@ -3556,6 +3693,38 @@ def mcp_service_needs_connection_login(workspace: str, token: str, full_name: st
         return False
     kind = ((details.get("config") or {}).get("source_connection") or {}).get("securable_kind")
     return kind in OAUTH_U2M_CONNECTION_KINDS
+
+
+# PROVISIONING and UPDATING are transient, so only these states mean tool calls will fail.
+_BROKEN_MCP_CONNECTION_STATES = frozenset({"FAILED", "DEGRADED", "DELETING"})
+
+
+class McpConnectionCheck(NamedTuple):
+    """``problem`` describes a deleted or broken source connection; ``lookup_error`` is set when
+    the status couldn't be read. Both are ``None`` for a usable connection or none at all."""
+
+    problem: str | None
+    lookup_error: str | None
+
+
+def mcp_service_connection_problem(
+    workspace: str, token: str, full_name: str
+) -> McpConnectionCheck:
+    """Check an mcp-service's source connection via a per-service GET (the ``BASIC`` listing
+    omits it). A service without one (e.g. ``system.ai.web_search``) has no problem."""
+    details, reason = get_mcp_service(workspace, token, full_name)
+    if not isinstance(details, dict):
+        return McpConnectionCheck(None, reason or "unexpected MCP service response")
+    config = details.get("config")
+    source = config.get("source_connection") if isinstance(config, dict) else None
+    if not isinstance(source, dict):
+        return McpConnectionCheck(None, None)
+    if source.get("is_deleted"):
+        return McpConnectionCheck("its connection was deleted", None)
+    status = source.get("status")
+    if status in _BROKEN_MCP_CONNECTION_STATES:
+        return McpConnectionCheck(f"its connection is in state {status}", None)
+    return McpConnectionCheck(None, None)
 
 
 def build_skills_mcp_url(workspace: str, locations: list[str]) -> str:
@@ -3835,6 +4004,21 @@ def model_service_primary_providers(service: dict) -> list[str]:
     return providers
 
 
+def _model_service_providers(service: dict) -> list[str]:
+    """Model providers that can receive traffic from this service."""
+    providers: list[str] = []
+    destinations = _model_service_primary_destinations(service, strict=False) or []
+    destinations.extend(_model_service_fallback_destinations(service) or [])
+    for destination in destinations:
+        if not isinstance(destination, dict) or destination.get("is_deleted"):
+            continue
+        external = destination.get("external_model_config")
+        provider = external.get("model_provider_service") if isinstance(external, dict) else None
+        if isinstance(provider, str) and provider:
+            providers.append(provider.removeprefix("model-provider-services/"))
+    return list(dict.fromkeys(providers))
+
+
 def _model_service_primary_destinations(service: dict, *, strict: bool = True) -> list[dict] | None:
     config = service.get("config")
     routing = config.get("routing") if isinstance(config, dict) else None
@@ -3863,16 +4047,15 @@ def _model_service_primary_destinations(service: dict, *, strict: bool = True) -
     return destinations
 
 
-def model_service_destination_models(service: dict) -> list[str] | None:
-    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
-    destinations = _model_service_primary_destinations(service)
-    if destinations is None:
+def _model_service_fallback_destinations(service: dict) -> list | None:
+    config = service.get("config")
+    routing = config.get("routing") if isinstance(config, dict) else None
+    if not isinstance(routing, dict):
         return None
-    routing = service["config"]["routing"]
     fallback = routing.get("fallback") or {}
     if not isinstance(fallback, dict) or not isinstance(fallback.get("destinations", []), list):
         return None
-    destinations.extend(fallback.get("destinations", []))
+    destinations = list(fallback.get("destinations", []))
     budget_fallbacks = routing.get("budget_fallbacks") or []
     if not isinstance(budget_fallbacks, list):
         return None
@@ -3880,6 +4063,18 @@ def model_service_destination_models(service: dict) -> list[str] | None:
         if not isinstance(entry, dict):
             return None
         destinations.append(entry.get("destination"))
+    return destinations
+
+
+def model_service_destination_models(
+    service: dict, *, pay_per_token_only: bool = False
+) -> list[str] | None:
+    """Backing IDs for every primary and fallback, optionally requiring hosted billing."""
+    destinations = _model_service_primary_destinations(service)
+    fallbacks = _model_service_fallback_destinations(service)
+    if destinations is None or fallbacks is None:
+        return None
+    destinations.extend(fallbacks)
     models = []
     for destination in destinations:
         if not isinstance(destination, dict):
@@ -3896,6 +4091,8 @@ def model_service_destination_models(service: dict) -> list[str] | None:
         ]
         if len(configs) != 1 or not isinstance(configs[0], dict):
             return None
+        if pay_per_token_only and "pay_per_token_config" not in destination:
+            return None
         target = configs[0]
         if "external_model_config" in destination:
             target = target.get("target")
@@ -3907,7 +4104,7 @@ def model_service_destination_models(service: dict) -> list[str] | None:
 
 
 class RelayLookup(Enum):
-    """Whether a model service routes to a Claude subscription relay."""
+    """Whether a model service routes to the requested subscription provider."""
 
     RELAYED = "relayed"
     NOT_RELAYED = "not_relayed"
@@ -3969,7 +4166,9 @@ def model_service_relay_lookup(workspace: str, token: str, model: str) -> RelayL
     failed_at = _RELAY_LOOKUP_FAILED_AT.get(key)
     if failed_at is not None and time.monotonic() - failed_at < _RELAY_LOOKUP_RETRY_AFTER_S:
         return RelayLookup.UNKNOWN
-    lookup = _fetch_model_service_relay_lookup(name, workspace, token)
+    lookup = _fetch_model_service_relay_lookup(
+        name, workspace, token, ANTHROPIC_PROVIDER_TYPE, False
+    )
     if lookup is RelayLookup.UNKNOWN:
         _RELAY_LOOKUP_FAILED_AT[key] = time.monotonic()
     else:
@@ -3987,14 +4186,47 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
     )
 
 
-def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> RelayLookup:
+CODEX_RELAY_LOOKUP_MAX_AGE_S = 24 * 60 * 60
+_CODEX_RELAY_LOOKUP_CACHE: dict[tuple[str, str, str], tuple[RelayLookup, float]] = {}
+
+
+def codex_model_service_relay_lookup(
+    workspace: str, token: str, model: str, *, use_cache: bool
+) -> RelayLookup:
+    """Check primary and fallback destinations for a ChatGPT subscription relay."""
+    parts = _custom_model_parts(model)
+    if not parts:
+        return RelayLookup.NOT_RELAYED
+    name = ".".join(parts)
+    service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
+    key = (workspace, service_kind, ".".join(parts[:3]))
+    cached = _CODEX_RELAY_LOOKUP_CACHE.get(key)
+    if use_cache and cached and time.monotonic() < cached[1]:
+        return cached[0]
+    result = _fetch_model_service_relay_lookup(name, workspace, token, OPENAI_PROVIDER_TYPE, True)
+    ttl = (
+        _RELAY_LOOKUP_RETRY_AFTER_S
+        if result is RelayLookup.UNKNOWN
+        else CODEX_RELAY_LOOKUP_MAX_AGE_S
+    )
+    _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
+    return result
+
+
+def _fetch_model_service_relay_lookup(
+    name: str, workspace: str, token: str, provider_type: str, include_fallbacks: bool
+) -> RelayLookup:
     parts = _custom_model_parts(name)
     if len(parts) == 3:
         service, reason = get_model_service(name, workspace, token, timeout=_RELAY_LOOKUP_TIMEOUT_S)
         if service is None:
             _debug("relay detection", f"{name}: {reason}")
             return RelayLookup.UNKNOWN
-        providers = model_service_primary_providers(service)
+        providers = (
+            _model_service_providers(service)
+            if include_fallbacks
+            else model_service_primary_providers(service)
+        )
     else:
         providers = [".".join(parts[:3])]
     lookup = RelayLookup.NOT_RELAYED
@@ -4005,7 +4237,7 @@ def _fetch_model_service_relay_lookup(name: str, workspace: str, token: str) -> 
         if entry is None:
             _debug("relay detection", f"{provider}: {reason}")
             lookup = RelayLookup.UNKNOWN
-        elif entry.get("relayed") and entry.get("provider_type") == "anthropic":
+        elif entry.get("relayed") and entry.get("provider_type") == provider_type:
             return RelayLookup.RELAYED
     return lookup
 
@@ -4551,25 +4783,115 @@ def list_all_mcp_services(
     return sorted(names), None
 
 
+def _anthropic_models_url(workspace: str, params: dict[str, str] | None = None) -> str:
+    return f"{workspace_origin(workspace)}{ANTHROPIC_MODELS_PATH}?{urlencode(params or {'limit': '1000'})}"
+
+
 def _get_anthropic_models_json(
     workspace: str,
     token: str,
     *,
     parent_schema: str | None = None,
     provider: str | None = None,
-) -> tuple[dict | list | None, str | None]:
-    origin = workspace_origin(workspace)
-    headers = None
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    timeout: float = 10,
+    max_retries: int = _ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
+) -> tuple[dict | list | None, str | None, str]:
     if provider is not None:
-        headers = {MODEL_PROVIDER_SERVICE_HEADER: provider}
+        headers = {**(headers or {}), MODEL_PROVIDER_SERVICE_HEADER: provider}
     elif parent_schema is not None:
-        headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
-    return _http_get_json(
-        f"{origin}{ANTHROPIC_MODELS_PATH}?limit=1000",
+        headers = {**(headers or {}), MODEL_SERVICE_PARENT_SCHEMA_HEADER: parent_schema}
+    url = _anthropic_models_url(workspace, params)
+    headers = _anthropic_request_headers(url, token, headers or {})
+    identity = _anthropic_request_identity(url, headers)
+    payload, reason = _http_get_json(
+        url,
         token,
-        max_retries=_ANTHROPIC_MODEL_DISCOVERY_SETUP_MAX_RETRIES,
-        **({"headers": headers} if headers is not None else {}),
+        max_retries=max_retries,
+        headers=headers,
+        **({"timeout": timeout} if timeout != 10 else {}),
     )
+    return payload, reason, identity
+
+
+@metrics.timed(
+    metrics.CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS,
+    reason_result=True,
+    continued_with_fallback=True,
+    cache_hit=False,
+)
+def fetch_anthropic_gateway_models(
+    workspace: str,
+    token: str,
+    *,
+    headers: dict[str, str],
+    catalog: AnthropicModelCatalog | None = None,
+) -> tuple[list[dict] | None, str | None]:
+    """Fetch every page without holding launch beyond the refresh deadline."""
+    if catalog is not None and catalog.raw_models is not None:
+        url = _anthropic_models_url(workspace)
+        request_headers = _anthropic_request_headers(url, token, headers)
+        if catalog.request_identity == _anthropic_request_identity(url, request_headers):
+            metrics.annotate(cache_hit=True)
+            return catalog.raw_models, None
+    deadline = time.monotonic() + 2.0
+    result: Future[tuple[list[dict] | None, str | None]] = Future()
+
+    def fetch() -> None:
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(
+                    _fetch_anthropic_gateway_models(workspace, token, headers, deadline)
+                )
+            except BaseException as exc:
+                result.set_exception(exc)
+
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(fetch,), daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeoutError:
+        return None, "Claude gateway model catalog refresh deadline exceeded"
+
+
+def _valid_anthropic_models(models: list) -> list[dict]:
+    return [
+        model
+        for model in models
+        if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+    ]
+
+
+def _fetch_anthropic_gateway_models(
+    workspace: str, token: str, headers: dict[str, str], deadline: float
+) -> tuple[list[dict] | None, str | None]:
+    models: list[dict] = []
+    cursors: set[str] = set()
+    params = {"limit": "1000"}
+    for _ in range(100):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "Claude gateway model catalog refresh deadline exceeded"
+        payload, reason, _ = _get_anthropic_models_json(
+            workspace, token, headers=headers, params=params, timeout=remaining, max_retries=0
+        )
+        if payload is None:
+            return None, reason
+        data = payload if isinstance(payload, dict) else {}
+        page = data.get("data")
+        if not isinstance(page, list):
+            return None, "AI Gateway returned an invalid Anthropic model catalog"
+        models.extend(_valid_anthropic_models(page))
+        if not data.get("has_more"):
+            return (models, None) if models else (None, "AI Gateway returned no Anthropic models")
+        cursor = data.get("last_id")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            return None, "AI Gateway returned an invalid Anthropic pagination cursor"
+        cursors.add(cursor)
+        params["after_id"] = cursor
+
+    return None, "Unity Gateway Anthropic model catalog exceeded 100 pages"
 
 
 def list_anthropic_models(workspace: str, token: str) -> tuple[list[str], str | None]:
@@ -4598,7 +4920,7 @@ def list_anthropic_model_catalog(
     provider: str | None = None,
 ) -> AnthropicModelCatalog:
     """Return advertised Anthropic model ids and their optional display metadata."""
-    payload, reason = _get_anthropic_models_json(
+    payload, reason, identity = _get_anthropic_models_json(
         workspace,
         token,
         parent_schema=parent_schema,
@@ -4608,12 +4930,23 @@ def list_anthropic_model_catalog(
         return AnthropicModelCatalog(model_ids=[], model_id_to_display_name={}, error_msg=reason)
 
     data = cast(dict, payload) if isinstance(payload, dict) else {}
+    page = data.get("data", [])
+    catalog = anthropic_model_catalog_from_models(page)
+    if isinstance(page, list) and not data.get("has_more"):
+        models = _valid_anthropic_models(page)
+        if models:
+            return replace(catalog, raw_models=models, request_identity=identity)
+    return catalog
+
+
+def anthropic_model_catalog_from_models(models: list) -> AnthropicModelCatalog:
+    """Convert gateway model entries into the catalog used by routed launches."""
     model_ids: list[str] = []
     display_names: dict[str, str] = {}
     descriptions: dict[str, str] = {}
     limits: dict[str, tuple[int, int]] = {}
     seen: set[str] = set()
-    for model in data.get("data", []):
+    for model in models:
         if not isinstance(model, dict):
             continue
         model_id = model.get("id")
@@ -4650,7 +4983,7 @@ def discover_claude_models(workspace: str, token: str) -> tuple[dict[str, str], 
     describes why the dict is empty (HTTP error, network error, or no models
     matching the expected naming convention).
     """
-    payload, reason = _get_anthropic_models_json(workspace, token)
+    payload, reason, _ = _get_anthropic_models_json(workspace, token)
     if payload is None:
         return {}, reason
 
@@ -5110,6 +5443,7 @@ def build_opencode_base_urls(workspace: str) -> dict[str, str]:
         "anthropic": build_tool_base_url("claude", workspace) + "/v1",
         "gemini": build_tool_base_url("gemini", workspace) + "/v1beta",
         "oss": f"{workspace}/ai-gateway/mlflow/v1",
+        "openai": build_tool_base_url("codex", workspace),
     }
 
 

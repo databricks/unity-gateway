@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -30,6 +31,7 @@ def pytest_configure(config):
     if root not in sys.path:
         sys.path.insert(0, root)
     config.pluginmanager.import_plugin("tests.quarantine")
+    config.pluginmanager.import_plugin("tests.retry_budget")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -317,6 +319,24 @@ def claude_relayed_provider():
 
 
 @pytest.fixture(scope="session")
+def copilot_seat_provider():
+    # A Model Provider Service that relays each developer's own GitHub Copilot seat.
+    value = os.environ.get("UG_INTEGRATION_COPILOT_SEAT_PROVIDER", "").strip()
+    if not value:
+        pytest.fail("Seat relay journeys need UG_INTEGRATION_COPILOT_SEAT_PROVIDER.")
+    return value
+
+
+@pytest.fixture(scope="session")
+def copilot_seat_github_token():
+    # A GitHub token for an account with a Copilot seat; Copilot CLI reads it from GH_TOKEN.
+    value = os.environ.get("UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN", "").strip()
+    if not value:
+        pytest.fail("Seat relay journeys need UG_INTEGRATION_COPILOT_SEAT_GITHUB_TOKEN.")
+    return value
+
+
+@pytest.fixture(scope="session")
 def claude_bedrock_provider():
     # A Bedrock MPS that restricts its allowed models to an explicit set (Sonnet + Opus).
     return os.environ["UG_INTEGRATION_CLAUDE_BEDROCK_PROVIDER"]
@@ -330,6 +350,61 @@ def claude_foundry_provider():
 @pytest.fixture(scope="session")
 def claude_foundry_provider_model():
     return os.environ["UG_INTEGRATION_CLAUDE_FOUNDRY_PROVIDER_MODEL"]
+
+
+@pytest.fixture(scope="session")
+def shared_ug(installed_binary):
+    """The version under test installed outside every home folder, as ``--global`` requires.
+
+    Like ``scripts/mdm``, the Python goes in the shared location too. The runner's interpreter
+    is copied there when it lives in a home folder, and the runner's frozen package set is
+    installed into a new environment.
+    """
+    sudo = shutil.which("sudo")
+    assert sudo, "The --global journey needs sudo to create a shared installation."
+    root = Path("/opt") / f"ug-integration-{fresh_id()}"
+    subprocess.run(
+        [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
+        check=True,
+        timeout=30,
+    )
+    try:
+        base = (installed_binary.parent / "python").resolve()
+        if any(base.is_relative_to(home) for home in (Path("/home"), Path("/Users"))):
+            shutil.copytree(base.parent.parent, root / "python", symlinks=True)
+            base = root / "python" / "bin" / base.name
+        venv = root / "venv"
+        subprocess.run([str(base), "-m", "venv", str(venv)], check=True, timeout=120)
+        frozen = Path(os.environ["UG_INTEGRATION_RUN_DIR"]) / "installed.txt"
+        subprocess.run(
+            [
+                str(venv / "bin/python"),
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--no-cache-dir",
+                "--disable-pip-version-check",
+                "--index-url",
+                os.environ["UV_DEFAULT_INDEX"],
+                "-r",
+                str(frozen),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=600,
+        )
+        binary = venv / "bin" / installed_binary.name
+        versions = [
+            subprocess.run(
+                [str(path), "--version"], capture_output=True, text=True, check=True, timeout=60
+            ).stdout
+            for path in (installed_binary, binary)
+        ]
+        assert versions[0] == versions[1], versions
+        yield binary
+    finally:
+        subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
 
 @pytest.fixture(scope="session")

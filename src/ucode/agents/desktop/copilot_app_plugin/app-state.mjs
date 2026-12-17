@@ -1,7 +1,7 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { tryLock } from "./app-rows.mjs";
+import { releaseHeldLocks, tryLock } from "./app-rows.mjs";
 
 export const STATE_LOG_LIMIT = 50;
 export const STATE_LOCK_WAIT_MS = 50;
@@ -51,12 +51,13 @@ export function createStateLog(
 }
 
 // The CLI stops an extension with SIGTERM, whose default would end the process with work still in
-// flight. The steps run together within `ms`, and the signal is raised again afterwards, so the
-// process still ends the way it would have.
-export function shutdownBeforeTerminating(steps, proc = process, ms = TERMINATE_WAIT_MS) {
+// flight. The steps run together within `ms`, the locks this process holds are released, and the
+// signal is raised again afterwards, so the process still ends the way it would have.
+export function shutdownBeforeTerminating(steps, proc = process, ms = TERMINATE_WAIT_MS, release = releaseHeldLocks) {
   proc.once("SIGTERM", () => {
-    Promise.allSettled(steps.map((step) => Promise.resolve().then(() => step(ms)))).finally(() =>
-      proc.kill(proc.pid, "SIGTERM"),
-    );
+    Promise.allSettled(steps.map((step) => Promise.resolve().then(() => step(ms)))).finally(() => {
+      release();
+      proc.kill(proc.pid, "SIGTERM");
+    });
   });
 }

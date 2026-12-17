@@ -1,32 +1,40 @@
 """Loopback relay for GitHub Copilot signed in with the developer's own Copilot seat.
 
-Copilot sends every Copilot API call to ``COPILOT_API_URL``, which ug sets to
-``http://127.0.0.1:<port>/<session secret>``. Inference, the model catalog and Fusion's model
+ug's background service runs one of these for every Copilot client on the machine
+(:mod:`ucode.copilot_seat_relay`), at ``http://127.0.0.1:<port>/copilot-seat-relay``: Copilot CLI
+and VS Code send every Copilot API call there (``COPILOT_API_URL``), and the GitHub Copilot app its
+inference (the managed ``copilotInferenceUrl``). Inference, the model catalog and Fusion's model
 choice go to the workspace's AI Gateway: the caller's GitHub token stays in ``Authorization`` and a
 Databricks token rides the swap header, with the Model Provider Service and the caller's Copilot
 API host. Every other Copilot API call goes straight to that Copilot API host with the caller's
-own headers. Copilot's OTLP export posts below the same secret: traces go to the gateway's OTel
+own headers. Copilot's OTLP export posts below the same base path: traces go to the gateway's OTel
 route with a Databricks token in ``Authorization``, and metrics, which the gateway doesn't take,
 get an empty success. Responses are relayed as they arrive, except that a gateway 403 becomes a 400
 carrying the gateway's message, because Copilot hides 401 and 403 bodies but shows 400 bodies.
 
 Security invariants:
-  - Binds 127.0.0.1 and serves only requests addressed to it, from no browser origin, whose first
-    path segment is the session secret. GitHub MCP, which Copilot sends without the base path, is
-    the one exception and only ever goes direct.
+  - The background service passes it only connections addressed to ``127.0.0.1:<port>``, from no
+    browser origin, by processes of the user it runs as. The relay checks the address and origin
+    again, and serves only paths below its base path segment (``session_secret``, a fixed name,
+    not a secret: the managed settings file that names it is readable by every local user).
   - A Databricks token is added only on the exact gateway routes and the OTel trace route. A
-    direct call carries no Databricks header and goes only to a GitHub Copilot API host, without
-    following redirects.
+    direct call, GitHub MCP below ``/github-mcp/`` included, carries no Databricks header and goes
+    only to a GitHub Copilot API host, without following redirects.
   - Never logs header values or bodies.
 """
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import hmac
 import json
+import os
 import re
 import socket
+import ssl
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -34,6 +42,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+from urllib import request as urllib_request
 from urllib.parse import urlsplit
 
 import httpx
@@ -49,6 +58,8 @@ from ucode.gateway_proxy import (
     log_proxy_diagnostic,
     log_token_refresh_failure,
 )
+from ucode.os_compatibility import subprocess_cross_os
+from ucode.os_compatibility.system_cross_os import windows_system32_dir
 
 GITHUB_COPILOT_API_HOST_HEADER = "x-databricks-github-copilot-api-host"
 
@@ -77,8 +88,9 @@ _RESERVED_ADDED_HEADERS = frozenset(
         GITHUB_COPILOT_API_HOST_HEADER,
     )
 )
-# Copilot joins GitHub MCP to the bare host and port, dropping the session secret.
-_SECRETLESS_DIRECT_CALLS = frozenset({("POST", "/mcp/readonly")})
+# Below the base path: GitHub MCP, which Copilot reaches here through GITHUB_MCP_URL_OVERRIDE and
+# the relay sends straight to the caller's Copilot API host below `/mcp/`.
+GITHUB_MCP_PATH = "/github-mcp/"
 
 _GITHUB_TOKEN_PREFIXES = ("gho_", "ghu_", "github_pat_", "tid=")
 _COPILOT_API_HOST = re.compile(
@@ -91,6 +103,26 @@ _GITHUB_COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
 _GITHUB_LOOKUP_TIMEOUT = httpx.Timeout(10.0)
 # A GitHub lookup that failed isn't retried for this long, so every request doesn't wait on it.
 _GITHUB_MISS_TTL_S = 60.0
+_GITHUB_UNREACHABLE_MISS_TTL_S = 10.0
+_GITHUB_ORIGIN = "https://api.github.com/"
+_WINDOWS_PROXY_TIMEOUT_S = 10.0
+_WINDOWS_PROXY_SCRIPT = (
+    f"$u=[Uri]'{_GITHUB_ORIGIN}';$p=[System.Net.WebRequest]::GetSystemWebProxy();"
+    "@{Proxy=$p.GetProxy($u).AbsoluteUri;Bypassed=$p.IsBypassed($u)}|ConvertTo-Json -Compress"
+)
+_NO_COPILOT_HOST_MESSAGE = (
+    "Unity Gateway couldn't find your GitHub Copilot API host. Sign in to GitHub "
+    "Copilot again, then restart it."
+)
+_GITHUB_UNREACHABLE_MESSAGE = (
+    "Unity Gateway couldn't reach GitHub to find your GitHub Copilot API host. If this machine "
+    "reaches GitHub through a proxy, set HTTPS_PROXY (and NO_PROXY for hosts that should bypass "
+    "it), then run ug copilot again."
+)
+_GITHUB_PROXY_AUTH_MESSAGE = (
+    "Unity Gateway couldn't reach GitHub to find your GitHub Copilot API host: the proxy requires "
+    "authentication. Set HTTPS_PROXY with the proxy's credentials, then run ug copilot again."
+)
 
 
 def copilot_api_host(url: object) -> str | None:
@@ -117,8 +149,23 @@ def copilot_api_host(url: object) -> str | None:
     return host if _COPILOT_API_HOST.fullmatch(host) else None
 
 
+def _copilot_cache_dir(platform: str, env: Mapping[str, str], home: Path) -> Path:
+    # Copilot CLI's copilotCacheHome, in the same order, so the user cache is found where Copilot
+    # wrote it (%LOCALAPPDATA%\copilot on Windows).
+    if override := env.get("COPILOT_CACHE_HOME"):
+        return Path(override)
+    if platform == "darwin":
+        return home / "Library" / "Caches" / "copilot"
+    if platform == "win32":
+        local_app_data = env.get("LOCALAPPDATA")
+        return Path(local_app_data) / "copilot" if local_app_data else home / ".cache" / "copilot"
+    if xdg := env.get("XDG_CACHE_HOME"):
+        return Path(xdg) / "copilot"
+    return home / ".cache" / "copilot"
+
+
 def _copilot_user_cache_file() -> Path:
-    return Path.home() / ".cache" / "copilot" / "copilot-user-cache.json"
+    return _copilot_cache_dir(sys.platform, os.environ, Path.home()) / "copilot-user-cache.json"
 
 
 def _retrieved_at(entry: Mapping[str, object]) -> float:
@@ -157,13 +204,100 @@ def cached_copilot_api_host(cache_file: Path | None = None) -> str | None:
     return best[1] if best else None
 
 
+class GitHubUnreachableError(Exception):
+    """GitHub couldn't be asked for the Copilot API host, and the local cache names none."""
+
+    def __init__(self, *, proxy_auth: bool = False) -> None:
+        super().__init__()
+        self.proxy_auth = proxy_auth
+
+
+def _http_proxy_url(proxy: str) -> str | None:
+    if "://" not in proxy:
+        # httpx and urllib read a scheme-less proxy such as proxy.corp:8080 as plain HTTP.
+        proxy = f"http://{proxy}"
+    return proxy.rstrip("/") if proxy.startswith(("http://", "https://")) else None
+
+
+def _ask_windows_system_proxy() -> tuple[str | None, bool]:
+    """The .NET system proxy, and whether that answer is definite (a failed probe is not)."""
+    # .NET's system proxy evaluates PAC files and auto-detect, which urllib can't.
+    powershell = windows_system32_dir() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    try:
+        completed = subprocess_cross_os.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PROXY_SCRIPT],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_WINDOWS_PROXY_TIMEOUT_S,
+            check=False,
+        )
+        reply = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None, False
+    if not isinstance(reply, dict):
+        return None, False
+    if reply.get("Bypassed") is True:
+        return None, True
+    proxy = reply.get("Proxy")
+    if not isinstance(proxy, str) or not proxy or proxy.rstrip("/") == _GITHUB_ORIGIN.rstrip("/"):
+        return None, True
+    return _http_proxy_url(proxy), True
+
+
+_WINDOWS_PROXY_RETRY_S = 30.0
+_windows_proxy_lock = threading.Lock()
+# The last answer, and when it was a failed probe (None once it is definite).
+_windows_proxy_memo: tuple[str | None, float | None] | None = None
+
+
+def _windows_system_proxy() -> str | None:
+    global _windows_proxy_memo
+    with _windows_proxy_lock:
+        if _windows_proxy_memo is not None:
+            proxy, failed_at = _windows_proxy_memo
+            if failed_at is None or time.monotonic() - failed_at < _WINDOWS_PROXY_RETRY_S:
+                return proxy
+        proxy, definite = _ask_windows_system_proxy()
+        _windows_proxy_memo = (proxy, None if definite else time.monotonic())
+        return proxy
+
+
+def _github_proxy() -> str | None:
+    """The proxy for api.github.com: urllib's environment and OS settings (HTTPS_PROXY, else
+    ALL_PROXY), honouring NO_PROXY. On Windows with neither set, the .NET system proxy."""
+    proxies = urllib_request.getproxies()
+    if proxy := proxies.get("https") or proxies.get("all"):
+        if urllib_request.proxy_bypass("api.github.com"):
+            return None
+        return _http_proxy_url(proxy)
+    if sys.platform == "win32":
+        return _windows_system_proxy()
+    return None
+
+
+class _GitHubMiss(enum.Enum):
+    NO_HOST = enum.auto()
+    UNREACHABLE = enum.auto()
+    PROXY_AUTH = enum.auto()
+
+
+def _is_tls_failure(exc: BaseException) -> bool:
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return True
+        cause = cause.__cause__
+    return False
+
+
 class CopilotHostResolver:
     """Finds the caller's Copilot API host, once per GitHub credential.
 
     Asks GitHub (``/copilot_internal/user``, which Copilot itself calls on every launch) with the
     caller's own credential. When that isn't possible (a GHE.com account, VS Code's short-lived
     token, GitHub unreachable), it falls back to the newest entry of Copilot's local user cache,
-    which Copilot writes before its first Copilot API call."""
+    which Copilot writes before its first Copilot API call. Raises GitHubUnreachableError when
+    GitHub couldn't be reached and the cache names no host."""
 
     def __init__(
         self, *, client: httpx.Client | None = None, cache_file: Path | None = None
@@ -171,50 +305,88 @@ class CopilotHostResolver:
         self._client = client
         self._cache_file = cache_file
         self._hosts: dict[str, str] = {}
-        self._missed_at: dict[str, float] = {}
+        # Per credential: when GitHub last failed, how, and how long to remember that.
+        self._missed: dict[str, tuple[float, _GitHubMiss, float]] = {}
         self._lock = threading.Lock()
 
     def __call__(self, authorization: str) -> str | None:
         key = hashlib.sha256(authorization.encode()).hexdigest()
         with self._lock:
             known = self._hosts.get(key)
-            missed_at = self._missed_at.get(key)
+            missed = self._missed.get(key)
         if known:
             return known
-        if missed_at is not None and time.monotonic() - missed_at < _GITHUB_MISS_TTL_S:
-            return self._from_cache_file()
-        host = self._from_github(authorization)
-        if host is None:
-            # The cache file can hold another account's newest entry, so it is never remembered
-            # for this credential; a later GitHub answer can still replace it.
+        if missed is not None and time.monotonic() - missed[0] < missed[2]:
+            return self._answer_from_cache(missed[1], cached_copilot_api_host(self._cache_file))
+        answer = self._from_github(authorization)
+        if isinstance(answer, str):
             with self._lock:
-                self._missed_at[key] = time.monotonic()
-            return self._from_cache_file()
+                self._hosts[key] = answer
+                self._missed.pop(key, None)
+            return answer
+        host = cached_copilot_api_host(self._cache_file)
+        # The cache file can hold another account's newest entry, so it is never remembered
+        # for this credential; a later GitHub answer can still replace it. A miss the cache
+        # answers is only a slow GitHub, so it is not asked again as soon.
+        ttl = _GITHUB_MISS_TTL_S if host is not None else _miss_ttl_s(answer)
         with self._lock:
-            self._hosts[key] = host
-            self._missed_at.pop(key, None)
-        return host
+            self._missed[key] = (time.monotonic(), answer, ttl)
+        return self._answer_from_cache(answer, host)
 
-    def _from_github(self, authorization: str) -> str | None:
+    def _from_github(self, authorization: str) -> str | _GitHubMiss:
+        """The host GitHub names, or how the lookup missed."""
         if not authorization.startswith(("Bearer gho_", "Bearer ghu_", "Bearer github_pat_")):
-            return None
+            return _GitHubMiss.NO_HOST
         headers = {AUTHORIZATION_HEADER: authorization, "Accept": "application/json"}
+        proxy: str | None = None
         try:
             if self._client is not None:
                 response = self._client.get(_GITHUB_COPILOT_USER_URL, headers=headers)
             else:
-                with httpx.Client(timeout=_GITHUB_LOOKUP_TIMEOUT, follow_redirects=False) as client:
+                proxy = _github_proxy()
+                # A transport given explicitly skips httpx's environment proxies (already resolved
+                # above) but keeps SSL_CERT_FILE / SSL_CERT_DIR.
+                with httpx.Client(
+                    timeout=_GITHUB_LOOKUP_TIMEOUT,
+                    follow_redirects=False,
+                    transport=httpx.HTTPTransport(proxy=proxy),
+                ) as client:
                     response = client.get(_GITHUB_COPILOT_USER_URL, headers=headers)
-            if response.status_code != 200:
-                return None
+        except httpx.TransportError as exc:
+            log_proxy_diagnostic(
+                "copilot_host_github", error=type(exc).__name__, proxied=proxy is not None
+            )
+            if _is_proxy_refusal(exc):
+                return _GitHubMiss.PROXY_AUTH
+            return _GitHubMiss.NO_HOST if _is_tls_failure(exc) else _GitHubMiss.UNREACHABLE
+        except httpx.HTTPError:
+            return _GitHubMiss.NO_HOST
+        if response.status_code == 407:
+            return _GitHubMiss.PROXY_AUTH
+        if response.status_code != 200:
+            return _GitHubMiss.NO_HOST
+        try:
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            return None
+        except ValueError:
+            return _GitHubMiss.NO_HOST
         endpoints = payload.get("endpoints") if isinstance(payload, dict) else None
-        return copilot_api_host(endpoints.get("api")) if isinstance(endpoints, dict) else None
+        host = copilot_api_host(endpoints.get("api")) if isinstance(endpoints, dict) else None
+        return host or _GitHubMiss.NO_HOST
 
-    def _from_cache_file(self) -> str | None:
-        return cached_copilot_api_host(self._cache_file)
+    @staticmethod
+    def _answer_from_cache(miss: _GitHubMiss, host: str | None) -> str | None:
+        if host is None and miss is not _GitHubMiss.NO_HOST:
+            raise GitHubUnreachableError(proxy_auth=miss is _GitHubMiss.PROXY_AUTH)
+        return host
+
+
+def _is_proxy_refusal(exc: httpx.TransportError) -> bool:
+    # A CONNECT the proxy refuses with 407 raises here instead of returning a 407 response.
+    return isinstance(exc, httpx.ProxyError) and str(exc).startswith("407")
+
+
+def _miss_ttl_s(miss: _GitHubMiss) -> float:
+    return _GITHUB_MISS_TTL_S if miss is _GitHubMiss.NO_HOST else _GITHUB_UNREACHABLE_MISS_TTL_S
 
 
 def _is_normalized(path: str) -> bool:
@@ -294,19 +466,20 @@ class _CopilotRelayHandler(_ProxyHandler):
         if authorization is None:
             self._reject(401, "Sign in to GitHub Copilot to use the Unity Gateway Copilot relay.")
             return
-        host = self.copilot_host(authorization)
-        if host is None:
+        try:
+            host = self.copilot_host(authorization)
+        except GitHubUnreachableError as exc:
             self._reject(
-                400,
-                "Unity Gateway couldn't find your GitHub Copilot API host. Sign in to GitHub "
-                "Copilot again, then restart it.",
+                400, _GITHUB_PROXY_AUTH_MESSAGE if exc.proxy_auth else _GITHUB_UNREACHABLE_MESSAGE
             )
             return
-        gateway_path = (
-            None
-            if (self.command, call) in _SECRETLESS_DIRECT_CALLS
-            else GATEWAY_ROUTES.get((self.command, call))
-        )
+        if host is None:
+            self._reject(400, _NO_COPILOT_HOST_MESSAGE)
+            return
+        if call.startswith(GITHUB_MCP_PATH):
+            self._forward_direct(host, "/mcp/" + call.removeprefix(GITHUB_MCP_PATH) + suffix)
+            return
+        gateway_path = GATEWAY_ROUTES.get((self.command, call))
         if gateway_path is None:
             self._forward_direct(host, call + suffix)
             return
@@ -335,8 +508,6 @@ class _CopilotRelayHandler(_ProxyHandler):
 
     def _relay_path(self, path: str) -> str | None:
         """The Copilot API path below the session secret, or None when the secret is missing."""
-        if (self.command, path) in _SECRETLESS_DIRECT_CALLS:
-            return path
         secret, sep, rest = path[1:].partition("/")
         if not sep or not hmac.compare_digest(secret.encode(), self.session_secret.encode()):
             return None
@@ -567,6 +738,9 @@ def start_copilot_relay_proxy(
     direct_base_url: Callable[[str], str] = _https_base_url,
     on_direct_request: Callable[[str, str], None] = _log_direct_request,
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    port: int = 0,
+    handler_type: type[_CopilotRelayHandler] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the seat relay for one Copilot session; Copilot's ``COPILOT_API_URL`` is
     ``http://127.0.0.1:<server.server_address[1]>/<session_secret>``, and its OTLP endpoint is that
@@ -578,14 +752,15 @@ def start_copilot_relay_proxy(
     Copilot API host that ``copilot_host(authorization)`` finds for the caller (a
     :class:`CopilotHostResolver` by default), at ``direct_base_url(host)``.
     ``on_direct_request(method, path)`` sees each direct call's method and path, never its headers
-    or body."""
+    or body. ``port`` 0 binds an OS-assigned port; any other port fails when it is taken. Without
+    ``bind``, ug's background service serves it on its shared ``port``."""
     return _start_proxy(
         workspace,
         token_provider,
-        0,
+        port,
         upstream_path="",
         token_header=AI_GATEWAY_TOKEN_HEADER,
-        handler_type=_CopilotRelayHandler,
+        handler_type=handler_type or _CopilotRelayHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
         handler_attrs={
@@ -602,4 +777,5 @@ def start_copilot_relay_proxy(
             "on_direct_request": staticmethod(on_direct_request),
         },
         on_refresh_failure=on_refresh_failure,
+        bind=bind,
     )

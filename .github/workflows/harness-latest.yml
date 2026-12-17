@@ -28,8 +28,12 @@ jobs:
       vscode: ${{ steps.versions.outputs.vscode }}
       vscode_sha256: ${{ steps.versions.outputs.vscode_sha256 }}
     steps:
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          node: 'true'
           node-version: 22.19.0
       - name: Resolve the latest agent versions
         id: versions
@@ -97,15 +101,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - uses: ./.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
+          uv: 'true'
+          uv-version: 0.13.5
+          databricks-cli-version: 1.17.0
       - name: Record the latest agent versions
         shell: bash
         run: |

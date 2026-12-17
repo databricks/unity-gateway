@@ -1,8 +1,12 @@
 export const RECIPE_FIELD = 'smart_router_recipe_name';
+// Root request field carrying the session's configured default model, which a ug launch
+// sends when one resolves.
+export const DEFAULT_MODEL_FIELD = 'default_model';
 export const DISABLED_RECIPE = 'DISABLED';
 // Matches `routing.ROUTER_NAME` in Python: the recipe when a launch carried none of its own.
 export const DEFAULT_RECIPE = 'stable';
 export const CLI_MODULE = 'ucode.cli';
+export const SESSION_ENV_MODULE = 'ucode.smart_routing.session_env';
 export const CLI_AGENT = 'claude';
 export const ENABLE_ROUTING_FLAG = '--enable-smart-routing';
 export const DISABLE_ROUTING_FLAG = '--disable-smart-routing';
@@ -19,6 +23,19 @@ export const UNSUPPORTED_ROUTER_STATE = `ERROR ${LOGS_DETAILS_HINT}`;
 export const OMNI_LAUNCH_MODE = 'omni';
 export const SMART_ROUTING_KEY = 'ENABLE_SMART_ROUTING_V2';
 export const SUBAGENT_ONLY_KEY = 'ENABLE_SMART_ROUTING_SUBAGENT_ONLY';
+export const ROUTER_POLICIES_VERSION_KEY = 'ROUTER_POLICIES_VERSION';
+export const ROUTING_CONTROL_KEYS: readonly string[] = [
+  SMART_ROUTING_KEY,
+  SUBAGENT_ONLY_KEY,
+  'ENABLE_SMART_ROUTER_ORCHESTRATOR',
+  'ENABLE_SMART_ROUTING_SAVINGS',
+  'ENABLE_SMART_ROUTER_AUTO_MODE',
+  'ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI',
+  'ENABLE_SMART_ROUTING_EFFORT',
+  'ENABLE_SMART_ROUTER_PROMPT_ROUTE',
+  'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT',
+  ROUTER_POLICIES_VERSION_KEY,
+];
 export const TRUE_ENV_VALUES: readonly string[] = ['1', 'true', 'yes', 'on'];
 
 export function envBool(value: string | undefined): boolean {

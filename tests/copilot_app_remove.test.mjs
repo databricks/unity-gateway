@@ -245,6 +245,7 @@ async function runExtension(t, options, { joinFails = false, config = {}, appPid
     "extension.mjs",
     "ug-plugin.mjs",
     "app-rows.mjs",
+    "app-runtime.mjs",
     "app-remove.mjs",
     "app-restart.mjs",
     "app-state.mjs",

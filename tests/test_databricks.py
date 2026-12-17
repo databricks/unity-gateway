@@ -25,6 +25,8 @@ from tests.conftest import (
     _reset_pooled_client,
     _stub_tls_apply,
     metric_observations,
+    write_fake_databricks_cli,
+    write_fake_executable,
 )
 from ucode import metrics
 from ucode.databricks import (
@@ -83,20 +85,6 @@ class _FakeResponse:
 
     def read(self):
         return self._body
-
-
-def _write_fake_executable(directory: Path, name: str, python_body: str) -> str:
-    """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
-    script = directory / f"{name}.py"
-    script.write_text("import json, os, sys\nfrom pathlib import Path\n" + python_body)
-    if os.name == "nt":
-        shim = directory / f"{name}.cmd"
-        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-        return str(shim)
-    wrapper = directory / name
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
-    wrapper.chmod(0o755)
-    return str(wrapper)
 
 
 class TestFetchCodexMpsModelCatalog:
@@ -348,6 +336,81 @@ class TestBuildSkillsMcpUrl:
         )
 
 
+class TestFetchAnthropicGatewayModels:
+    def test_stops_before_accepting_an_unbounded_catalog(self, monkeypatch):
+        pages = iter(range(101))
+
+        def fetch(*args, **kwargs):
+            cursor = str(next(pages))
+            return {"data": [{"id": cursor}], "has_more": True, "last_id": cursor}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert "100 pages" in reason
+
+    def test_preserves_metadata_and_scope_across_pages(self, monkeypatch):
+        first = {"id": "claude/first", "display_name": "First", "description": "Model"}
+        second = {"id": "claude-second"}
+        requests = []
+        pages = iter(
+            [
+                {"data": [first], "has_more": True, "last_id": first["id"]},
+                {"data": [second], "has_more": False},
+            ]
+        )
+
+        def fetch(url, token, **kwargs):
+            requests.append((url, token, kwargs))
+            return next(pages), None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fetch)
+        headers = {"Databricks-Model-Provider-Service": "main.default.mps"}
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers=headers) == (
+            [first, second],
+            None,
+        )
+        assert [request[0] for request in requests] == [
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
+            f"{WS}/ai-gateway/anthropic/v1/models?limit=1000&after_id=claude%2Ffirst",
+        ]
+        assert all(
+            request[1] == "token"
+            and {name.lower(): value for name, value in request[2]["headers"].items()}[
+                "databricks-model-provider-service"
+            ]
+            == headers["Databricks-Model-Provider-Service"]
+            and request[2]["max_retries"] == 0
+            and 0 < request[2]["timeout"] <= 2
+            for request in requests
+        )
+
+    def test_skips_malformed_entries_without_rejecting_the_catalog(self, monkeypatch):
+        valid = {"id": "claude-valid", "display_name": "Valid"}
+        payload = {"data": [valid, {"id": ""}, {"id": None}, {"name": "no id"}, "claude-bare"]}
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (payload, None))
+        assert db_mod.fetch_anthropic_gateway_models(WS, "token", headers={}) == ([valid], None)
+
+    @pytest.mark.parametrize(
+        "responses",
+        [
+            [({"data": []}, None)],
+            [({"data": [{"id": ""}]}, None)],
+            [({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None)] * 2,
+            [
+                ({"data": [{"id": "claude"}], "has_more": True, "last_id": "claude"}, None),
+                (None, "HTTP 403"),
+            ],
+        ],
+    )
+    def test_rejects_failed_or_invalid_catalog(self, monkeypatch, responses):
+        pages = iter(responses)
+        monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: next(pages))
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
+
+
 class TestDiscoverClaudeModels:
     def test_preserves_explicit_origin(self, monkeypatch):
         captured = {}
@@ -393,7 +456,10 @@ class TestDiscoverClaudeModels:
         assert captured["request"] == (
             f"{WS}/ai-gateway/anthropic/v1/models?limit=1000",
             "token",
-            {"max_retries": 2},
+            {
+                "max_retries": 2,
+                "headers": {"Authorization": "Bearer token", "Accept": "application/json"},
+            },
         )
 
     @pytest.mark.parametrize(
@@ -443,7 +509,11 @@ class TestDiscoverClaudeModels:
                 "token",
                 {
                     "max_retries": 2,
-                    "headers": expected_headers,
+                    "headers": {
+                        "Authorization": "Bearer token",
+                        "Accept": "application/json",
+                        **expected_headers,
+                    },
                 },
             )
         ]
@@ -777,6 +847,122 @@ class TestDiscoverModelServices:
 
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
         assert db_mod.cached_model_service_entries(WS) is None
+
+    def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        db_mod.list_model_service_entries(WS, "token")
+        db_mod.list_model_service_entries(WS, "token", parent_schema="main.team")
+
+        assert urls
+        for url in urls:
+            assert parse_qs(url.split("?", 1)[1])["filter"] == ['can_perform("InvokeModelService")']
+
+    def test_default_skips_a_model_the_caller_cannot_invoke(self, monkeypatch):
+        # The server drops services the caller lacks EXECUTE on only when asked to.
+        readable = ["system.ai.claude-opus-5-5", "system.ai.claude-opus-4-8"]
+        invocable = ["system.ai.claude-opus-4-8"]
+
+        def fake_page(url, token):
+            ids = invocable if "filter" in parse_qs(url.split("?", 1)[1]) else readable
+            return {"model_services": [_model_service(m) for m in ids]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        claude, _, _, _, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        assert claude == {"opus": "system.ai.claude-opus-4-8"}
+
+    def test_every_page_carries_the_invoke_filter(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            query = parse_qs(url.split("?", 1)[1])
+            if "page_token" not in query:
+                return {
+                    "model_services": [_model_service("system.ai.gpt-5")],
+                    "next_page_token": "page-2",
+                }, None
+            return {"model_services": [_model_service("system.ai.glm-5-2")]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
+        assert ids == ["system.ai.glm-5-2", "system.ai.gpt-5"]
+        assert len(urls) == 2
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_falls_back_to_unfiltered_listing_when_filter_is_rejected(
+        self, monkeypatch, metrics_recorder
+    ):
+        urls: list[str] = []
+
+        def fake_get(url, token, timeout=10):
+            urls.append(url)
+            if "filter" in parse_qs(url.split("?", 1)[1]):
+                return None, (
+                    'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+                    '"message":"Unsupported filter. Use can_perform with an operation supported '
+                    'by this List RPC."}'
+                )
+            return {"model_services": [_model_service("system.ai.gpt-5")]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        ids, reason = db_mod.list_model_services(WS, "token")
+
+        assert reason is None
+        assert ids == ["system.ai.gpt-5"]
+        # The rejection is deterministic, so it is not retried before falling back.
+        assert ["filter" in parse_qs(u.split("?", 1)[1]) for u in urls] == [True, False]
+        [(count, error_labels)] = [
+            observation
+            for observation in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if observation[1]["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert count == 1
+        assert error_labels["continued_with_fallback"] is True
+
+    def test_does_not_drop_the_filter_on_a_transient_failure(self, monkeypatch):
+        urls: list[str] = []
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, "HTTP 503 Service Unavailable"
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        assert db_mod.list_model_services(WS, "token") == ([], "HTTP 503 Service Unavailable")
+        assert all("filter" in parse_qs(u.split("?", 1)[1]) for u in urls)
+
+    def test_other_invalid_parameters_keep_the_filter(self, monkeypatch):
+        urls: list[str] = []
+        bad_parent = (
+            'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+            '"message":"Invalid parent: schemas/bad"}'
+        )
+
+        def fake_page(url, token):
+            urls.append(url)
+            return None, bad_parent
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token", parent_schema="bad")
+
+        assert (entries, reason) == ([], bad_parent)
+        assert len(urls) == 1
+        assert "filter" in parse_qs(urls[0].split("?", 1)[1])
 
 
 class TestModelServiceExists:
@@ -1969,12 +2155,18 @@ class TestListMcpServices:
         assert reason is None
         assert names == ["system.ai.atlassian", "system.ai.github", "system.ai.slack"]
 
-    def test_accepts_legacy_active_status(self, monkeypatch):
+    def test_keeps_services_whatever_their_connection_state(self, monkeypatch):
+        # A strict listing drives removal of managed servers, so connection health must not
+        # hide a service from it; `ug mcp add` warns about broken connections instead.
         payload = {
             "mcp_services": [
                 {
                     "name": "mcp-services/system.ai.github",
-                    "config": {"connection": {"status": "ACTIVE"}},
+                    "config": {"source_connection": {"status": "ACTIVE"}},
+                },
+                {
+                    "name": "mcp-services/system.ai.broken",
+                    "config": {"source_connection": {"status": "FAILED", "is_deleted": True}},
                 },
             ]
         }
@@ -1983,28 +2175,7 @@ class TestListMcpServices:
         names, reason = db_mod.list_mcp_services(WS, "token")
 
         assert reason is None
-        assert names == ["system.ai.github"]
-
-    def test_rejects_explicit_non_active_status(self, monkeypatch):
-        # If the field is present and non-ACTIVE, drop the entry — the
-        # backing connection is broken and the proxy will fail.
-        payload = {
-            "mcp_services": [
-                {
-                    "name": "mcp-services/system.ai.github",
-                    "config": {"connection": {"status": "ACTIVE"}},
-                },
-                {
-                    "name": "mcp-services/system.ai.broken",
-                    "config": {"connection": {"status": "FAILED"}},
-                },
-            ]
-        }
-        monkeypatch.setattr(db_mod, "_http_get_json", lambda url, token, **kwargs: (payload, None))
-
-        names, _reason = db_mod.list_mcp_services(WS, "token")
-
-        assert names == ["system.ai.github"]
+        assert names == ["system.ai.broken", "system.ai.github"]
 
     def test_ignores_non_system_ai_entries(self, monkeypatch):
         payload = {
@@ -2385,10 +2556,6 @@ class TestListAllMcpServices:
                 return {
                     "mcp_services": [
                         {"name": "mcp-services/main.tools.linear", "comment": "Linear"},
-                        {
-                            "name": "mcp-services/main.tools.inactive",
-                            "config": {"connection": {"status": "FAILED"}},
-                        },
                     ],
                     "next_page_token": "second",
                 }, None
@@ -3043,18 +3210,11 @@ class TestGetDatabricksToken:
         yield
         clear_databricks_cli_cache()
 
-    def _fake_databricks(self, tmp_path, script: str) -> dict:
-        # CLI discovery probes `--version` first; answer it so the scripts' call counts stay intact.
-        body = (
-            'if sys.argv[1:] == ["--version"]:\n'
-            '    print("Databricks CLI v1.20.0")\n'
-            "    sys.exit(0)\n"
-            f"{script}\n"
-        )
-        _write_fake_executable(tmp_path, "databricks", body)
+    def _fake_databricks(self, tmp_path, script: str, *, argv_log: Path | None = None) -> dict:
         # PATH holds only the fake script, not the developer's real PATH: with
         # both on PATH, discovery would find the real `databricks` too and may
         # prefer whichever is newer, defeating the fake.
+        write_fake_databricks_cli(tmp_path, f"{script}\n", argv_log=argv_log)
         env = {**os.environ, "PATH": str(tmp_path)}
         # Inert on POSIX; guarantees the `.cmd` shim is discoverable on win32.
         env.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
@@ -3063,13 +3223,7 @@ class TestGetDatabricksToken:
     def _logging_fake(self, tmp_path, script: str) -> tuple[dict, Path]:
         """Fake CLI that appends each invocation's argv (one line) to a log."""
         log = tmp_path / "argv.log"
-        env = self._fake_databricks(
-            tmp_path,
-            f"with Path({str(log)!r}).open('a') as fh:\n"
-            "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
-            f"{script}",
-        )
-        return env, log
+        return self._fake_databricks(tmp_path, script, argv_log=log), log
 
     # `auth login --help` of CLI v1.17-v1.19: no --no-browser.
     _HELP_WITHOUT_NO_BROWSER = (
@@ -5558,7 +5712,7 @@ class TestEnsureDatabricksCliVersion:
         clear_databricks_cli_cache()
 
     def _fake_databricks(self, tmp_path, version_output: str) -> dict:
-        _write_fake_executable(tmp_path, "databricks", f"print({version_output!r})\n")
+        write_fake_executable(tmp_path, "databricks", f"print({version_output!r})\n")
         # Only the fake script is on PATH — with the developer's real PATH also
         # present, discovery would find the real `databricks` too and might
         # prefer it over the fake, depending on which is newer.
@@ -6809,7 +6963,7 @@ class TestBearerCommand:
         is absent is asserting the OAuth path was never reached.
         """
         marker = tmp_path / "cli-calls"
-        _write_fake_executable(
+        write_fake_executable(
             tmp_path,
             "databricks",
             f"with Path({str(marker)!r}).open('a') as fh:\n"
@@ -6829,7 +6983,7 @@ class TestBearerCommand:
     def _broker(self, tmp_path, body: str) -> str:
         """A bearer-minting command; returns the DATABRICKS_BEARER_COMMAND string."""
         # cmd.exe mangles a quoted program paired with quoted args, so quote only when needed.
-        path = _write_fake_executable(tmp_path, "broker", body)
+        path = write_fake_executable(tmp_path, "broker", body)
         return f'"{path}"' if " " in path else path
 
     def test_serves_the_command_output_without_touching_the_cli(
@@ -7067,6 +7221,60 @@ class TestMcpServiceNeedsConnectionLogin:
         # Safe default: an unreachable API must not push a service into an OAuth flow.
         self._mock_http(monkeypatch, details=None, err="HTTP 500")
         assert db_mod.mcp_service_needs_connection_login(WS, "t", "system.ai.github") is False
+
+
+class TestMcpServiceConnectionProblem:
+    """`mcp_service_connection_problem` reports a deleted or broken source connection."""
+
+    def _mock_http(self, monkeypatch, details=None, err=None):
+        urls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            urls.append(url)
+            return details, err
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        return urls
+
+    def test_deleted_connection(self, monkeypatch):
+        urls = self._mock_http(
+            monkeypatch,
+            details={"config": {"source_connection": {"status": "ACTIVE", "is_deleted": True}}},
+        )
+        problem, reason = db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear")
+        assert problem is not None and "deleted" in problem
+        assert reason is None
+        assert urls == [f"{WS}/api/2.1/unity-catalog/mcp-services/main.tools.linear"]
+
+    @pytest.mark.parametrize("status", ["FAILED", "DEGRADED", "DELETING"])
+    def test_broken_status(self, monkeypatch, status):
+        self._mock_http(monkeypatch, details={"config": {"source_connection": {"status": status}}})
+        problem, reason = db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear")
+        assert problem is not None and status in problem
+        assert reason is None
+
+    @pytest.mark.parametrize("status", ["ACTIVE", "PROVISIONING", "UPDATING", "STATE_UNSPECIFIED"])
+    def test_usable_or_transient_status(self, monkeypatch, status):
+        self._mock_http(monkeypatch, details={"config": {"source_connection": {"status": status}}})
+        assert db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear") == (None, None)
+
+    @pytest.mark.parametrize(
+        "details",
+        [{"config": {"source_connection": {}}}, {"config": {"internal": {}}}, {}],
+    )
+    def test_missing_status_or_connection(self, monkeypatch, details):
+        self._mock_http(monkeypatch, details=details)
+        assert db_mod.mcp_service_connection_problem(WS, "t", "system.ai.web_search") == (
+            None,
+            None,
+        )
+
+    def test_lookup_failure_returns_reason(self, monkeypatch):
+        self._mock_http(monkeypatch, details=None, err="HTTP 500 Server Error")
+        assert db_mod.mcp_service_connection_problem(WS, "t", "main.tools.linear") == (
+            None,
+            "HTTP 500 Server Error",
+        )
 
 
 class TestRunDecodesUtf8:
@@ -7626,6 +7834,85 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", f"{name}.claude-haiku-5-5") is db_mod.RelayLookup.RELAYED
         assert lookup("https://ws", "tok", name) is db_mod.RelayLookup.NOT_RELAYED
 
+    def test_codex_and_claude_relay_caches_are_independent(self, monkeypatch):
+        self._patch(
+            monkeypatch,
+            {
+                "main.default.gpt": self._service(
+                    "main.default.gpt", self._external("main.default.chatgpt")
+                )
+            },
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert not db_mod.model_services_need_subscription_relay(
+            "https://ws", "tok", ["main.default.gpt"]
+        )
+
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    @pytest.mark.parametrize("budget", [False, True])
+    def test_codex_seat_only_in_fallback(self, monkeypatch, budget):
+        service = self._service("main.default.gpt", self._hosted("system.ai.gpt"))
+        fallback = self._external("main.default.chatgpt")
+        routing = service["config"]["routing"]
+        if budget:
+            routing["budget_fallbacks"] = [{"destination": fallback}]
+        else:
+            routing["fallback"] = {"destinations": [fallback]}
+        self._patch(
+            monkeypatch,
+            {"main.default.gpt": service},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert (
+            db_mod.codex_model_service_relay_lookup(
+                "https://ws",
+                "tok",
+                "main.default.gpt",
+                use_cache=True,
+            )
+            is db_mod.RelayLookup.RELAYED
+        )
+
+    def test_codex_refreshes_relay_detection_on_expiry_or_configure(self, monkeypatch):
+        from ucode.agents import codex
+
+        monkeypatch.setattr(codex, "_launch_token", lambda *_: "tok")
+        name = "main.default.gpt"
+        provider = "main.default.chatgpt"
+        relayed = set()
+        services = {name: self._service(name, self._external(provider))}
+        calls = self._patch(monkeypatch, services, relayed, openai=frozenset({provider}))
+        now = 1000.0
+        monkeypatch.setattr(db_mod.time, "time", lambda: now)
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: now)
+        state = {"workspace": "https://ws"}
+
+        def discover(configuring):
+            return codex.relay_model_services(state, [name], configuring=configuring)
+
+        assert discover(False) == []
+        relayed.add(provider)
+        now += 24 * 60 * 60 - 1
+        assert discover(False) == []
+        assert len(calls) == 1
+        now += 1
+        assert discover(False) == [name]
+        assert len(calls) == 2
+        relayed.clear()
+        assert discover(True) == []
+        assert len(calls) == 3
+
 
 def test_model_service_backing_model_reads_the_first_live_foundation_model():
     from ucode.databricks import model_service_backing_model
@@ -8157,3 +8444,32 @@ class TestWindowsUgExe:
         assert db_mod.windows_ug_exe(r"C:\tools\ug.cmd", r"C:\uv\bin\UG.EXE") == r"C:\uv\bin\UG.EXE"
         assert db_mod.windows_ug_exe("ug", r"C:\tools\ug.cmd") is None
         assert db_mod.windows_ug_exe("ug", None) is None
+
+
+def test_gateway_catalog_refresh_is_bounded_when_request_stalls(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(db_mod, "_http_get_json", lambda *args, **kwargs: (release.wait(10), None))
+    started = time.monotonic()
+    try:
+        models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+        assert models is None
+        assert reason
+        assert time.monotonic() - started < 3
+    finally:
+        release.set()
+
+
+def test_gateway_catalog_refresh_has_its_own_duration_metric(monkeypatch, metrics_recorder):
+    monkeypatch.setattr(
+        db_mod, "_http_get_json", lambda *args, **kwargs: ({"data": [{"id": "a"}]}, None)
+    )
+    db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert metric_observations(metrics_recorder, "claude_gateway_catalog_refresh_duration_ms")
+    assert not metric_observations(metrics_recorder, metrics.MODEL_SERVICE_DISCOVERY_DURATION_MS)
+
+
+def test_gateway_catalog_invalid_utf8_returns_failure(monkeypatch):
+    monkeypatch.setattr(db_mod, "_http_get_bytes", lambda *args, **kwargs: (b"\xff", None))
+    models, reason = db_mod.fetch_anthropic_gateway_models(WS, "token", headers={})
+    assert models is None
+    assert reason and "UTF-8" in reason

@@ -46,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 
 from ucode import metrics
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, CLAUDE_RELAY_PATH
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
 
@@ -287,6 +287,13 @@ def is_uc_model_service(model: str | None) -> bool:
     return model.count(".") >= 2
 
 
+def _uses_openai_provider_model(model: str | None) -> bool:
+    """A missing model uses the provider default. Native OpenAI IDs may contain a version dot."""
+    return not model or not (
+        is_uc_model_service(model) or model.startswith(("system.", "databricks-"))
+    )
+
+
 def _request_model(body: bytes | None) -> str | None:
     """The ``model`` field of a JSON request body, or None when absent/unparseable."""
     if not body:
@@ -319,6 +326,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # Set by the server factory.
     cache: TokenCache
     client: httpx.Client
+    upstream_base: httpx.URL
+    allowed_path_prefixes: tuple[str, ...] = ("/",)
+    allowed_methods: frozenset[str] | None = None
+    allow_node_fetch_mode = True
     token_header = AI_GATEWAY_TOKEN_HEADER
     # Applied last so neither the agent nor an admin header can select another workspace.
     workspace_selector: Mapping[str, str] = {}
@@ -361,7 +372,42 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         log_token_refresh_failure(exc)
         return False
 
+    def _is_local_non_browser_client(self) -> bool:
+        port = cast(ThreadingHTTPServer, self.server).server_port
+        hosts = [self.headers[name] for name in self.headers.keys() if name.lower() == "host"]
+        if len(hosts) != 1 or hosts[0] not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        fetch_modes = [
+            self.headers[name] for name in self.headers.keys() if name.lower() == "sec-fetch-mode"
+        ]
+        has_node_fetch_mode = (
+            self.allow_node_fetch_mode
+            and len(fetch_modes) == 1
+            and fetch_modes[0].strip().lower() == "cors"
+        )
+        return not any(
+            name.lower() in _BROWSER_REQUEST_HEADERS
+            or (
+                name.lower().startswith(_BROWSER_REQUEST_HEADER_PREFIX)
+                and not (has_node_fetch_mode and name.lower() == "sec-fetch-mode")
+            )
+            for name in self.headers.keys()
+        )
+
+    def _reject(self, status: int, message: str) -> None:
+        self.close_connection = True
+        self._safe_send_error(status, message)
+
     def _handle(self) -> None:
+        if not _is_allowed_gateway_path(self.path, self.allowed_path_prefixes):
+            self._reject(404, "Not found")
+            return
+        if self.allowed_methods is not None and self.command not in self.allowed_methods:
+            self._reject(405, "Method not allowed")
+            return
+        if not self._is_local_non_browser_client():
+            self._reject(403, "Forbidden")
+            return
         self._metric_started = time.monotonic()
         self._metric_labels: dict[str, object] = {
             "proxy_mode": self.metrics_proxy_mode,
@@ -461,11 +507,22 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 self._metric_disconnected = True
 
     def _forward(self) -> None:
+        url = self.upstream_base.join(self.path.lstrip("/"))
+        upstream_path_prefixes = tuple(
+            self.upstream_base.path.rstrip("/") + prefix for prefix in self.allowed_path_prefixes
+        )
+        if (url.scheme, url.host, url.port) != (
+            self.upstream_base.scheme,
+            self.upstream_base.host,
+            self.upstream_base.port,
+        ) or not _is_allowed_gateway_path(url.path, upstream_path_prefixes):
+            self._reject(404, "Not found")
+            return
         diagnostic_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self._request_body(self.rfile.read(length) if length else None)
-        url = self.path.lstrip("/")
+        url = str(url)
         token_header, extra_strip, route_label = self._forward_target(body)
         added = self._added_headers(body)
         added_names = {name.lower() for name in added}
@@ -715,9 +772,13 @@ _MODEL_SERVICE_ROUTE_STRIP = frozenset({MODEL_PROVIDER_SERVICE_HEADER.lower()})
 
 class _RelayProxyHandler(_ProxyHandler):
     # Set by the server factory: ``(model, databricks_token)`` -> True when the UC model service
-    # routes to a subscription-relay MPS. The gateway rejects relayed requests to any other MPS,
-    # so only those services may keep the relay credentials.
+    # includes a subscription-relay destination for this agent.
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None
+
+    gateway_strip = _DATABRICKS_ROUTE_STRIP
+
+    def _use_provider_relay(self, model: str | None) -> bool:
+        return not is_databricks_routed_model(model)
 
     def _is_relay_backed_model_service(self, model: str | None) -> bool:
         if not model or not is_uc_model_service(model) or self.routes_to_subscription_relay is None:
@@ -728,9 +789,30 @@ class _RelayProxyHandler(_ProxyHandler):
         model = _request_model(body)
         if self._is_relay_backed_model_service(model):
             return self.token_header, _MODEL_SERVICE_ROUTE_STRIP, "relay-model-service"
-        if is_databricks_routed_model(model):
-            return AUTHORIZATION_HEADER, _DATABRICKS_ROUTE_STRIP, "databricks"
-        return self.token_header, frozenset(), "relay"
+        if self._use_provider_relay(model):
+            return self.token_header, frozenset(), "relay"
+        return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
+
+
+class _ManagedClaudeRelayHandler(_RelayProxyHandler):
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None
+
+    def _handle(self) -> None:
+        from ucode.os_compatibility.loopback_peer_cross_os import same_user
+
+        if not self.path.startswith(CLAUDE_RELAY_PATH + "/"):
+            self._reject(404, "Not found")
+            return
+        if not same_user(
+            self.client_address[1], cast(ThreadingHTTPServer, self.server).server_port
+        ):
+            self._reject(403, "Forbidden")
+            return
+        if self.path == CLAUDE_RELAY_PATH + "/_ug/lease" and self.managed_lease:
+            self.managed_lease(self)
+            return
+        self.path = self.path.removeprefix(CLAUDE_RELAY_PATH)
+        super()._handle()
 
 
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
@@ -746,13 +828,24 @@ _SESSION_CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key"})
 
 
 def _is_allowed_gateway_path(path: str, prefixes: tuple[str, ...]) -> bool:
+    if not path.startswith("/") or path.startswith("//") or "#" in path:
+        return False
     decoded = path.split("?", 1)[0]
     # Decode until stable so a double-encoded dot segment can't reach another API.
     while (next_decoded := unquote(decoded)) != decoded:
         decoded = next_decoded
-    if any(segment in (".", "..") for segment in decoded.split("/")):
+    if (
+        decoded.startswith("//")
+        or any(char in decoded for char in "\\?#")
+        or any(ord(char) <= 32 or ord(char) == 127 for char in decoded)
+        or any(segment in (".", "..") for segment in decoded.split("/"))
+    ):
         return False
-    return decoded.startswith(prefixes)
+    try:
+        relative = httpx.URL(decoded.lstrip("/"))
+    except httpx.InvalidURL:
+        return False
+    return not relative.scheme and not relative.host and decoded.startswith(prefixes)
 
 
 def _bearer_value(value: str | None) -> str | None:
@@ -1057,31 +1150,9 @@ _BROWSER_REQUEST_HEADER_PREFIX = "sec-fetch-"
 class _OtelProxyHandler(_ProxyHandler):
     """Forwards only OTLP POSTs under ``/v1/`` from a local, non-browser client."""
 
-    def _is_local_non_browser_client(self) -> bool:
-        port = cast(ThreadingHTTPServer, self.server).server_port
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
-            return False
-        return not any(
-            name.lower() in _BROWSER_REQUEST_HEADERS
-            or name.lower().startswith(_BROWSER_REQUEST_HEADER_PREFIX)
-            for name in self.headers.keys()
-        )
-
-    def _reject(self, status: int, message: str) -> None:
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if length:
-            self.rfile.read(length)
-        self._safe_send_error(status, message)
-
-    def _handle(self) -> None:
-        if not _is_allowed_gateway_path(self.path, ("/v1/",)):
-            self._reject(404, "Not found")
-        elif self.command != "POST":
-            self._reject(405, "Method not allowed")
-        elif not self._is_local_non_browser_client():
-            self._reject(403, "Forbidden")
-        else:
-            super()._handle()
+    allowed_path_prefixes = ("/v1/",)
+    allowed_methods = frozenset({"POST"})
+    allow_node_fetch_mode = False
 
 
 class _LoopbackHTTPServer(ThreadingHTTPServer):
@@ -1102,8 +1173,12 @@ def _start_proxy(
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the loopback refresh proxy + its background token refresher.
+
+    Without ``bind``, the server has no socket of its own: ug's background service passes it the
+    connections for its route on the shared ``port`` (see ``ucode.background_service``).
 
     Binds ``port``, optionally falling back to an OS-assigned port when occupied.
     The caller reads ``server.server_address[1]`` for the actual port. Desktop
@@ -1134,6 +1209,7 @@ def _start_proxy(
             {
                 "cache": cache,
                 "client": client,
+                "upstream_base": client.base_url,
                 "token_header": token_header,
                 "workspace_selector": workspace_headers(workspace),
                 "metrics_workspace": workspace,
@@ -1142,6 +1218,13 @@ def _start_proxy(
             },
         ),
     )
+    if not bind:
+        server = _LoopbackHTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
+        server.socket.close()
+        server.server_port = port
+        metrics.start_periodic()
+        threading.Thread(target=cache.run_refresher, daemon=True).start()
+        return server, cache, client
     try:
         server = _LoopbackHTTPServer(("127.0.0.1", port), handler)
     except OSError:
@@ -1163,7 +1246,7 @@ def _start_proxy(
 # provider (e.g. Copilot's) adds an entry here.
 _RELAY_ROUTES: dict[str, tuple[str, type[_ProxyHandler]]] = {
     AGENT_CLAUDE: ("ai-gateway/anthropic/", _RelayProxyHandler),
-    # Plain forwarding: the Anthropic hybrid reroute doesn't apply.
+    # Direct Codex CLI and Desktop provider launches pin one provider.
     AGENT_CODEX: ("ai-gateway/codex/", _ProxyHandler),
 }
 
@@ -1174,19 +1257,34 @@ def start_relay_proxy(
     port: int,
     *,
     agent: str = AGENT_CLAUDE,
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
 
-    ``routes_to_subscription_relay(model, databricks_token)`` tells Claude's proxy which UC model
-    services keep the relay credentials; without it they all take the gateway-auth path."""
+    ``routes_to_subscription_relay(model, databricks_token)`` tells the relay which UC model
+    services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
-    handler_attrs = (
-        {"routes_to_subscription_relay": staticmethod(routes_to_subscription_relay)}
-        if routes_to_subscription_relay
-        else None
-    )
+    handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if managed_lease is not None:
+        handler_type = _ManagedClaudeRelayHandler
+        fallback_on_bind_error = False
+        handler_attrs["managed_lease"] = staticmethod(managed_lease)
+    if routes_to_subscription_relay:
+        handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
+    if agent == AGENT_CODEX and routes_to_subscription_relay:
+        handler_type = _RelayProxyHandler
+        handler_attrs.update(
+            {
+                "_use_provider_relay": lambda self, model: (
+                    bool(self.headers.get(MODEL_PROVIDER_SERVICE_HEADER))
+                    and _uses_openai_provider_model(model)
+                ),
+                "gateway_strip": _DATABRICKS_ROUTE_STRIP | {"chatgpt-account-id"},
+            }
+        )
     return _start_proxy(
         workspace,
         token_provider,
@@ -1198,6 +1296,7 @@ def start_relay_proxy(
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
+        bind=bind,
     )
 
 
@@ -1206,6 +1305,7 @@ def start_otel_proxy(
     token_provider: Callable[[bool], str],
     *,
     port: int = 0,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the Codex OTLP proxy, optionally on desktop's persistent port."""
     return _start_proxy(
@@ -1218,6 +1318,7 @@ def start_otel_proxy(
         handler_type=_OtelProxyHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
+        bind=bind,
     )
 
 

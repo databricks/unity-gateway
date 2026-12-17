@@ -2,6 +2,33 @@ name: Integration
 
 on:
   workflow_call:
+    secrets:
+      UCODE_TEST_WORKSPACE:
+        required: false
+      DATABRICKS_BEARER:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      CODEX_OAUTH_TOKEN:
+        required: false
+      COPILOT_SEAT_GITHUB_TOKEN:
+        required: false
+      UG_ANTHROPIC_MPS_CLIENT_SECRET:
+        required: false
+      E2E_ADMIN_WORKSPACE:
+        required: false
+      E2E_ADMIN_SP_CLIENT_ID:
+        required: false
+      E2E_ADMIN_SP_CLIENT_SECRET:
+        required: false
+      UG_CUJ_SP_CLIENT_ID:
+        required: false
+      UG_CUJ_SP_CLIENT_SECRET:
+        required: false
+      UG_BUDGET_CUJ_SP_CLIENT_ID:
+        required: false
+      UG_BUDGET_CUJ_SP_CLIENT_SECRET:
+        required: false
     inputs:
       ref:
         description: Commit to test; fork-integration.yml passes the PR head pinned by /integration-test
@@ -41,7 +68,7 @@ on:
         required: true
       vscode_version:
         description: Exact VS Code version, which pins its bundled Copilot Chat (required Linux lane; Windows runs in integration-advisory.yml)
-        default: 1.147.0
+        default: 1.148.0
         required: true
       dependency:
         description: Optional exact dependency for reproduction (e.g. tomlkit==0.14.0)
@@ -56,7 +83,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name when called, so release runs don't cancel
+  # or get cancelled by direct dispatch runs.
+  group: integration-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}-${{ github.workflow }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
@@ -71,12 +100,8 @@ env:
   # The opencode and managed-opencode lanes install the pinned OpenCode CLI;
   # the vscode lane the pinned VS Code.
   OPENCODE_VERSION: ${{ inputs.opencode_version || '1.18.31' }}
-  VSCODE_VERSION: ${{ inputs.vscode_version || '1.147.0' }}
+  VSCODE_VERSION: ${{ inputs.vscode_version || '1.148.0' }}
   PACKAGE_INDEX: ${{ inputs.default_index || 'https://pypi.org/simple' }}
-  CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
-  CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
-  CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
-  CLAUDE_DESKTOP_MACOS_SHA256: 5b8feee3da048e26bbb29a5d601e97034f674ac3b76f7d0237751c46d6034b23
   NPM_REGISTRY: https://registry.npmjs.org
 
 jobs:
@@ -103,6 +128,7 @@ jobs:
           DATABRICKS_CLIENT_SECRET: ''
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
+          COPILOT_SEAT_GITHUB_TOKEN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -116,13 +142,21 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - &live-steps-checkout
+        name: Check out the live steps from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
+          ref: ${{ github.sha }}
+          path: .ug-ci-trusted
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
       - &budget-setup-done
         name: Mark setup done
         if: ${{ github.event_name == 'pull_request' }}
@@ -175,6 +209,7 @@ jobs:
           DATABRICKS_CLIENT_SECRET: ''
           CLAUDE_CODE_OAUTH_TOKEN: ''
           CODEX_ACCESS_TOKEN: ''
+          COPILOT_SEAT_GITHUB_TOKEN: ''
           UG_CUJ1_WORKSPACE: ''
           UG_CUJ_SP_CLIENT_ID: ''
           UG_CUJ_SP_CLIENT_SECRET: ''
@@ -212,13 +247,14 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
       - *budget-setup-done
       - *quarantine-download
       - name: Test a fresh installed package without workspace credentials
@@ -251,763 +287,25 @@ jobs:
             ${{ runner.temp }}/ug-integration/wheels/
       - *budget-check
 
-  cowork-inference-windows:
-    name: Cowork desktop tasks · Windows · ${{ matrix.source.name }}
-    runs-on: windows-latest
+  # The Cowork desktop lanes live in the shared cowork.yml workflow (their matrices and
+  # quarantinable ids stay in one place); this call runs them softened, so a quarantined
+  # check cannot fail any CI run. The Scheduled Flaky Test Runs workflow calls the same
+  # jobs with strict: true, running quarantined checks unsoftened on only the legs that
+  # have one (docs/flaky-test-quarantine.md).
+  cowork:
+    name: Cowork
+    # The inner jobs carry their own guards too; this one keeps fork PRs from
+    # reaching the credentialed workflow.
     if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        source:
-          - id: databricks
-            name: Databricks Hosted
-            provider: ''
-            model: system.ai.claude-haiku-4-5
-            relay: false
-          - id: anthropic-relay
-            name: Anthropic relay MPS
-            provider: main.ucode.ci_e2e_anthropic_relay_mps
-            model: claude-haiku-4-5-20251001
-            relay: true
-    env:
-      BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork desktop tasks · Windows · ${{ matrix.source.name }}
-      PYTHONUTF8: 1
-      UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
-      UG_COWORK_MODEL: ${{ matrix.source.model }}
-      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
-      UG_COWORK_RELAY: ${{ matrix.source.relay }}
-      # configure selects this lane's MCP service (task-fixture.json mcpService).
-      UG_COWORK_MCP: true
-    steps:
-      - *budget-start
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Validate Cowork test scripts
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          foreach ($script in Get-ChildItem scripts/cowork-inference/*.ps1) {
-            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count) { throw ($errors | Out-String) }
-          }
-          & ./scripts/cowork-inference/test-diagnostics.ps1
-          & ./scripts/cowork-inference/test-prepare-task.ps1
-      # The pinned installer is cached by its verified SHA256; the script still checks it.
-      - name: Cache the pinned Claude installer
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/Claude.msix
-          key: claude-desktop-windows-${{ env.CLAUDE_DESKTOP_WINDOWS_SHA256 }}
-      - name: Download and verify the approved Claude installer
-        shell: pwsh
-        run: ./scripts/cowork-inference/download-desktop.ps1
-      - name: Install UG checkout and pinned Claude CLI
-        shell: pwsh
-        run: ./scripts/cowork-inference/install-dependencies.ps1
-      - *budget-setup-done
-      - name: Configure Desktop with existing CI credentials
-        shell: pwsh
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            ./scripts/cowork-inference/configure.ps1
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork inference through Windows UI Automation
-        id: cowork-inference
-        shell: pwsh
-        env:
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
-              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork file read
-        timeout-minutes: 10
-        shell: pwsh
-        env:
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability file -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/file"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork skill execution
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
-        timeout-minutes: 10
-        shell: pwsh
-        env:
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability skill -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/skill"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork MCP web search
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' }}
-        timeout-minutes: 10
-        shell: pwsh
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability mcp -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/mcp"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' }}
-        timeout-minutes: 20
-        shell: pwsh
-        env:
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability routing -RoutingParentModel system.ai.claude-sonnet-4-6 `
-              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-on"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability routing -RoutingDisabled -RoutingParentModel system.ai.claude-sonnet-4-6 `
-              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/routing-off"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Revoke the Desktop PAT
-        if: always()
-        shell: pwsh
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: |
-          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
-          if (Test-Path -LiteralPath $python) {
-            & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-      - name: Upload Cowork inference evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        with:
-          name: cowork-inference-${{ matrix.source.id }}
-          retention-days: 3
-          path: |
-            ${{ runner.temp }}/cowork-inference/*.json
-            ${{ runner.temp }}/cowork-inference/*.png
-            ${{ runner.temp }}/cowork-inference/native-*.log
-            ${{ runner.temp }}/cowork-inference/file/
-            ${{ runner.temp }}/cowork-inference/skill/
-            ${{ runner.temp }}/cowork-inference/mcp/
-            ${{ runner.temp }}/cowork-inference/routing-on/
-            ${{ runner.temp }}/cowork-inference/routing-off/
-          if-no-files-found: warn
-      - *budget-check
-
-  cowork-inference-macos:
-    name: Cowork desktop tasks · macOS · ${{ matrix.source.name }} · ${{ matrix.check }}
-    runs-on: macos-15-intel
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      # Each leg completes first-launch onboarding before its one capability check;
-      # the skill check also needs the account directory created by inference here.
-      matrix:
-        check: [file, skill, mcp]
-        source:
-          - id: databricks
-            name: Databricks Hosted
-            provider: ''
-            model: system.ai.claude-haiku-4-5
-            relay: false
-          - id: anthropic
-            name: Anthropic MPS
-            provider: main.ucode.ci_e2e_anthropic_nonrelay_mps
-            model: claude-haiku-4-5-20251001
-            relay: false
-          - id: anthropic-relay
-            name: Anthropic relay MPS
-            provider: main.ucode.ci_e2e_anthropic_relay_mps
-            model: claude-haiku-4-5-20251001
-            relay: true
-        include:
-          - check: file
-            source:
-              id: databricks-gpt
-              name: Databricks Hosted GPT
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.gpt-6-luna
-              relay: false
-          - check: file
-            source:
-              id: databricks-oss
-              name: Databricks Hosted OSS
-              budget_name: Databricks Hosted
-              provider: ''
-              model: system.ai.glm-5-3-flash
-              relay: false
-    env:
-      BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork desktop tasks · macOS · ${{ matrix.source.budget_name || matrix.source.name }}
-      UG_COWORK_PROVIDER: ${{ matrix.source.provider }}
-      UG_COWORK_MODEL: ${{ matrix.source.model }}
-      UG_COWORK_VERIFY_MODEL: ${{ matrix.source.model }}
-      UG_COWORK_RELAY: ${{ matrix.source.relay }}
-      # configure selects this lane's MCP service (task-fixture.json mcpService).
-      UG_COWORK_MCP: true
-    steps:
-      - *budget-start
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        id: python
-        with:
-          python-version: '3.12'
-      - name: Restore pinned Node
-        if: ${{ inputs.ref == '' }}
-        id: cowork-node-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.tool_cache }}/node/22.19.0
-          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
-      - name: Discard partial Node
-        if: ${{ steps.cowork-node-cache.outputs.cache-hit != 'true' && steps.cowork-node-cache.outputs.cache-matched-key != '' }}
-        run: rm -rf "$RUNNER_TOOL_CACHE/node/22.19.0"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: 22.19.0
-      - name: Save pinned Node
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-node-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.tool_cache }}/node/22.19.0
-          key: cowork-node-${{ runner.os }}-${{ runner.arch }}-22.19.0
-      # Only main can publish an installed app, after the pinned archive is verified.
-      - name: Restore verified Claude app
-        if: ${{ inputs.ref == '' }}
-        id: cowork-app-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: /Applications/Claude.app
-          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
-      - name: Discard partial Claude app
-        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' && steps.cowork-app-cache.outputs.cache-matched-key != '' }}
-        run: rm -rf /Applications/Claude.app
-      - name: Cache the pinned Claude app
-        if: ${{ steps.cowork-app-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/Claude.zip
-          key: claude-desktop-macos-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}
-      - name: Install and verify Claude Desktop
-        env:
-          COWORK_VERIFIED_APP_CACHE_HIT: ${{ steps.cowork-app-cache.outputs.cache-hit }}
-        run: bash scripts/cowork-inference/macos/install-desktop.sh
-      - name: Save verified Claude app
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-app-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: /Applications/Claude.app
-          key: cowork-verified-app-${{ runner.os }}-${{ runner.arch }}-${{ env.CLAUDE_DESKTOP_MACOS_SHA256 }}-${{ hashFiles('scripts/cowork-inference/macos/install-desktop.sh') }}
-      # Save only on trusted main, before installing the checkout or exposing test credentials.
-      - name: Restore pinned Claude CLI
-        if: ${{ inputs.ref == '' }}
-        id: cowork-cli-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
-      - name: Install pinned Claude CLI
-        if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
-        run: |
-          npm install --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
-            --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
-      - name: Save pinned Claude CLI
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
-      - name: Restore desktop runtime dependencies
-        if: ${{ inputs.ref == '' }}
-        id: cowork-runtime-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - name: Discard partial desktop runtime
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-cache.outputs.cache-matched-key != '' }}
-        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
-      - name: Restore legacy desktop runtime
-        if: ${{ inputs.ref == '' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
-        id: cowork-runtime-legacy-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - name: Discard partial legacy runtime
-        if: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-matched-key != '' }}
-        run: rm -rf "$RUNNER_TEMP/macos-desktop-runtime"
-      - name: Initialize desktop runtime
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
-        env:
-          LEGACY_RUNTIME_CACHE_HIT: ${{ steps.cowork-runtime-legacy-cache.outputs.cache-hit }}
-        run: |
-          if [ "$LEGACY_RUNTIME_CACHE_HIT" != true ]; then
-            python -m venv "$RUNNER_TEMP/macos-desktop-runtime"
-          fi
-          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install --disable-pip-version-check uv==0.13.5 --index-url https://pypi.org/simple
-      - name: Install desktop runtime dependencies
-        if: ${{ steps.cowork-runtime-cache.outputs.cache-hit != 'true' && steps.cowork-runtime-legacy-cache.outputs.cache-hit != 'true' }}
-        run: |
-          "$RUNNER_TEMP/macos-desktop-runtime/bin/uv" export --frozen --no-dev --no-emit-project --no-hashes -o "$RUNNER_TEMP/cowork-requirements.txt"
-          PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL='' "$RUNNER_TEMP/macos-desktop-runtime/bin/python" -m pip install \
-            --disable-pip-version-check --index-url https://pypi.org/simple -r "$RUNNER_TEMP/cowork-requirements.txt"
-      - name: Save desktop runtime dependencies
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-runtime-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/macos-desktop-runtime
-          key: cowork-runtime-v2-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - name: Install UG checkout
-        run: bash scripts/cowork-inference/macos/install-dependencies.sh
-      - *budget-setup-done
-      - name: Configure and assert Cowork inference through macOS Accessibility
-        id: cowork-inference
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py
-      - name: Assert Cowork file read
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'file' }}
-        timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability file
-      - name: Assert Cowork skill execution
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'skill' }}
-        timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability skill
-      - name: Assert Cowork MCP web search
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.check == 'mcp' }}
-        timeout-minutes: 19
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ matrix.source.relay && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability mcp
-      - name: Assert Cowork Smart Routing on then off
-        if: ${{ !cancelled() && steps.cowork-inference.outcome == 'success' && matrix.source.id == 'databricks' && matrix.check == 'file' }}
-        timeout-minutes: 38
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-          UG_COWORK_MODEL: system.ai.claude-sonnet-4-6
-          UG_COWORK_VERIFY_MODEL: system.ai.claude-sonnet-4-6
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
-            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
-          fi
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-on
-          "$UG_COWORK_PYTHON" scripts/cowork-inference/macos/terminal.py --capability routing-off
-      - name: Stop desktop processes
-        if: always()
-        run: |
-          pkill -f '/Applications/Claude.app/Contents/' || test "$?" = 1
-          pkill -x Terminal || test "$?" = 1
-      - name: Revoke the Desktop PAT
-        if: always()
-        env:
-          UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
-          DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
-        run: |
-          if [ -n "${UG_COWORK_PYTHON:-}" ]; then
-            "$UG_COWORK_PYTHON" scripts/cowork-inference/desktop-pat.py revoke --state "$RUNNER_TEMP/cowork-pat-id"
-          fi
-      - name: Upload Cowork inference evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        with:
-          name: cowork-inference-macos-${{ matrix.source.id }}-${{ matrix.check }}
-          retention-days: 3
-          path: ${{ runner.temp }}/macos-cowork-evidence/
-          if-no-files-found: warn
-      - *budget-check
-
-  cowork-inference-staging:
-    name: Cowork desktop tasks · Staging Anthropic MPS · ${{ matrix.check.name }}
-    if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on:
-      group: databricks-protected-runner-group
-      labels: windows-server-latest
-    # Staging rejects GitHub-hosted runners, so this lane keeps the staging MPS provider's
-    # Desktop tasks on the protected group the CLI `anthropic-mps` lane uses. The ceiling
-    # matches `cowork-inference-windows`: the step timeouts alone add up to 25 minutes.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      # The three legs run side by side: the provider service serves the lane's concurrent
-      # Claude shards already (#1824), reports no configured rate limits, and each check
-      # issues only a handful of tiny requests. Each leg completes gateway onboarding; the
-      # skill leg also runs inference to create the Cowork account directory its plugin
-      # commands need.
-      matrix:
-        check:
-          - id: inference-skill
-            name: Inference and skill
-            task: skill
-            task_name: skill execution
-          - id: file
-            name: File read
-            task: file
-            task_name: file read
-          - id: mcp
-            name: MCP web search
-            task: mcp
-            task_name: MCP web search
-    env:
-      BUDGET_WORKFLOW: integration
-      BUDGET_JOB_NAME: Cowork desktop tasks · Staging Anthropic MPS
-      PYTHONUTF8: 1
-      PACKAGE_INDEX: https://pypi-proxy.cloud.databricks.com/simple
-      NPM_REGISTRY: https://npm-proxy.cloud.databricks.com
-      UCODE_TEST_WORKSPACE: https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com
-      DATABRICKS_CLIENT_ID: 39206fba-a07b-4954-b8f9-4a1c9c069bba
-      DATABRICKS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}
-      UG_CACHE_PINNED_NODE: ${{ inputs.ref == '' }}
-      UG_COWORK_PROVIDER: main.ucode.dont_delete_ci_company_anthropic_mps
-      UG_COWORK_MODEL: claude-haiku-4-5-20251001
-      UG_COWORK_VERIFY_MODEL: claude-haiku-4-5-20251001
-      UG_COWORK_RELAY: false
-      # configure selects this lane's MCP service (task-fixture.json mcpService).
-      UG_COWORK_MCP: true
-      UG_COWORK_TASK: ${{ matrix.check.task }}
-    steps:
-      - *budget-start
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - name: Restore pinned Node toolcache
-        id: node-toolcache
-        if: ${{ env.UG_CACHE_PINNED_NODE == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.tool_cache }}/node/22.19.0
-          key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: 22.19.0
-      - name: Save pinned Node toolcache
-        if: ${{ env.UG_CACHE_PINNED_NODE == 'true' && steps.node-toolcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.tool_cache }}/node/22.19.0
-          key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-22.19.0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        id: staging-python
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      # Desktop's credential helper and the connector proxy resolve the PAT profile through
-      # `databricks auth profiles`, so the CLI must be on PATH for them — not only configure,
-      # whose in-process winget bootstrap never reaches later step processes. The staging
-      # lane has no DATABRICKS_BEARER to short-circuit that resolution with. The curl
-      # config bounds setup-cli's download retries, as in the shared live-steps action.
-      - name: Bound Windows Databricks CLI download retries
-        shell: pwsh
-        run: |
-          $curlHome = Join-Path $env:RUNNER_TEMP "databricks-cli-curl"
-          New-Item -ItemType Directory -Force -Path $curlHome | Out-Null
-          @(
-            "retry = 3"
-            "retry-all-errors"
-            "retry-max-time = 60"
-            "connect-timeout = 20"
-            "max-time = 120"
-          ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        env:
-          CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
-        with:
-          version: 1.17.0
-      - name: Expose the Databricks CLI on Windows
-        shell: bash
-        run: |
-          test -f "$RUNNER_TEMP/.bin/databricks.exe"
-          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
-      - name: Validate Cowork test scripts
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          foreach ($script in Get-ChildItem scripts/cowork-inference/*.ps1) {
-            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count) { throw ($errors | Out-String) }
-          }
-          & ./scripts/cowork-inference/test-diagnostics.ps1
-          & ./scripts/cowork-inference/test-prepare-task.ps1
-      # The pinned installer is cached by its verified SHA256; the script still checks it.
-      - name: Cache the pinned Claude installer
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/Claude.msix
-          key: claude-desktop-windows-${{ env.CLAUDE_DESKTOP_WINDOWS_SHA256 }}
-      # Only dependency-only caches from trusted main may be restored by a PR.
-      - name: Restore staging pinned Claude CLI
-        id: staging-cli-cache
-        if: ${{ inputs.ref == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
-      - name: Install staging pinned Claude CLI
-        if: ${{ steps.staging-cli-cache.outputs.cache-hit != 'true' }}
-        shell: pwsh
-        run: |
-          & npm.cmd install --prefix "$env:RUNNER_TEMP/cowork-claude-$($env:CLAUDE_VERSION)" --save-exact --no-audit --fund=false `
-            --registry "$env:NPM_REGISTRY" --fetch-retries=0 --fetch-timeout=30000 "@anthropic-ai/claude-code@$($env:CLAUDE_VERSION)"
-          if ($LASTEXITCODE -ne 0) { throw 'Claude CLI installation failed' }
-      - name: Save staging pinned Claude CLI
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-cli-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/cowork-claude-${{ env.CLAUDE_VERSION }}
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-${{ env.CLAUDE_VERSION }}
-      - name: Restore staging desktop runtime dependencies
-        id: staging-runtime-cache
-        if: ${{ inputs.ref == '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/desktop-ug-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.staging-python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - name: Install staging desktop runtime dependencies
-        if: ${{ steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
-        shell: pwsh
-        run: |
-          & python.exe -m venv "$env:RUNNER_TEMP/desktop-ug-runtime"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not create UG runtime' }
-          # Export the lock, not a fresh resolution of the pyproject ranges, so the cached
-          # venv keeps matching uv.lock for the whole life of this cache key.
-          & uv export --frozen --no-dev --no-emit-project --no-hashes -o "$env:RUNNER_TEMP/cowork-requirements.txt"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not export UG dependencies' }
-          $env:PIP_EXTRA_INDEX_URL = ''
-          & "$env:RUNNER_TEMP/desktop-ug-runtime/Scripts/python.exe" -m pip install --disable-pip-version-check `
-            --index-url "$env:PACKAGE_INDEX" -r "$env:RUNNER_TEMP/cowork-requirements.txt"
-          if ($LASTEXITCODE -ne 0) { throw 'UG dependency installation failed' }
-      - name: Save staging desktop runtime dependencies
-        if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.staging-runtime-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ${{ runner.temp }}/desktop-ug-runtime
-          key: cowork-runtime-${{ runner.os }}-${{ runner.arch }}-python-${{ steps.staging-python.outputs.python-version }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-      - name: Install Claude Desktop and the checkout
-        id: desktop-dependencies
-        shell: pwsh
-        env:
-          UG_COWORK_PACKAGE_INDEX: ${{ env.PACKAGE_INDEX }}
-          UG_COWORK_NPM_REGISTRY: ${{ env.NPM_REGISTRY }}
-        run: |
-          $desktopEnv = Join-Path $env:RUNNER_TEMP 'desktop-install-env'
-          $desktopJob = Start-Job -ArgumentList $desktopEnv -ScriptBlock {
-            param($outputEnv)
-            $env:GITHUB_ENV = $outputEnv
-            & ./scripts/cowork-inference/download-desktop.ps1
-          }
-          try {
-            ./scripts/cowork-inference/install-dependencies.ps1 -CachedDependencies
-          } finally {
-            $desktopJob | Wait-Job | Out-Null
-          }
-          # Surfaced after the try block so a checkout failure is reported even when the
-          # Desktop job failed too; its own errors rethrow here on the success path.
-          Receive-Job $desktopJob -ErrorAction Stop
-          if ($desktopJob.State -ne 'Completed') { throw 'Claude Desktop installation failed' }
-          Get-Content -LiteralPath $desktopEnv | Add-Content $env:GITHUB_ENV
-          Remove-Job $desktopJob
-          # Desktop's credential helper reruns this, so tokens outlive the one-hour M2M token.
-          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
-          $mint = Join-Path $env:GITHUB_WORKSPACE 'scripts/cowork-inference/bearer-token.py'
-          "DATABRICKS_BEARER_COMMAND=`"$python`" `"$mint`"" | Add-Content $env:GITHUB_ENV
-      - *budget-setup-done
-      - name: Inspect staging provider rate limits
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          uv run --no-project --python 3.12 python scripts/managed_quota_diagnostics.py --provider-only \
-            > "$RUNNER_TEMP/cowork-inference/staging-provider-quota.json"
-      - name: Configure Desktop for the staging Anthropic MPS
-        id: desktop-configure
-        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            ./scripts/cowork-inference/configure.ps1
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork inference through Windows UI Automation
-        id: desktop-inference
-        if: ${{ !cancelled() && steps.desktop-configure.outcome == 'success' }}
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            $inferenceArgs = @()
-            if ($env:UG_COWORK_TASK -ne 'skill') { $inferenceArgs += '-OnboardingOnly' }
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-inference.ps1 `
-              -OutputDirectory "$env:RUNNER_TEMP/cowork-inference" @inferenceArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Assert Cowork ${{ matrix.check.task_name }}
-        if: ${{ !cancelled() && steps.desktop-inference.outcome == 'success' }}
-        timeout-minutes: 10
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $budgetClock = [Diagnostics.Stopwatch]::StartNew() }
-          try {
-            & "$PSHOME/pwsh.exe" -NoProfile -STA -File scripts/cowork-inference/test-task.ps1 `
-              -Capability "$env:UG_COWORK_TASK" -OutputDirectory "$env:RUNNER_TEMP/cowork-inference/$env:UG_COWORK_TASK"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-              $budgetSeconds = ([double]$env:BUDGET_RUN_SECONDS + $budgetClock.Elapsed.TotalSeconds).ToString("R", [Globalization.CultureInfo]::InvariantCulture)
-              "BUDGET_RUN_SECONDS=$budgetSeconds" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            }
-          }
-      - name: Record staging Desktop model usage
-        if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          uv run --no-project --python 3.12 python tests/integration/utils/traffic_ledger.py \
-            "$RUNNER_TEMP/cowork-inference" --lane staging-desktop \
-            --sessions-root "$LOCALAPPDATA/Claude-3p/local-agent-mode-sessions" \
-            --since-file "$RUNNER_TEMP/cowork-inference/configuration.json" --model "$UG_COWORK_MODEL"
-      - name: Revoke the Desktop PAT
-        if: ${{ always() && steps.desktop-dependencies.outcome == 'success' }}
-        shell: pwsh
-        run: |
-          $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'
-          & $python scripts/cowork-inference/desktop-pat.py revoke --state "$env:RUNNER_TEMP/cowork-pat-id"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload Cowork evidence
-        if: ${{ !cancelled() && steps.desktop-dependencies.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        with:
-          name: cowork-inference-staging-${{ matrix.check.id }}
-          retention-days: 3
-          path: |
-            ${{ runner.temp }}/cowork-inference/*.json
-            ${{ runner.temp }}/cowork-inference/*.png
-            ${{ runner.temp }}/cowork-inference/native-*.log
-            ${{ runner.temp }}/cowork-inference/file/
-            ${{ runner.temp }}/cowork-inference/skill/
-            ${{ runner.temp }}/cowork-inference/mcp/
-          if-no-files-found: warn
-      - *budget-check
+    uses: ./.github/workflows/cowork.yml
+    with:
+      ref: ${{ inputs.ref }}
+      claude_version: ${{ inputs.claude_version }}
+    secrets:
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      UG_ANTHROPIC_MPS_CLIENT_SECRET: ${{ secrets.UG_ANTHROPIC_MPS_CLIENT_SECRET }}
 
   workspace:
     name: Workspace validation
@@ -1074,16 +372,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      # A pinned fork ref may predate or alter the shared steps, so they load from
-      # this workflow's own revision; the step definitions stay trusted.
-      - &live-steps-checkout
-        name: Check out the live steps from the workflow revision
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-        with:
-          ref: ${{ github.sha }}
-          path: .ug-ci-trusted
-          sparse-checkout: .github/actions
-          persist-credentials: false
+      - *live-steps-checkout
       - uses: ./.ug-ci-trusted/.github/actions/live-steps
         with:
           ref: ${{ inputs.ref }}
@@ -1198,31 +487,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - name: Bound Windows Databricks CLI download retries
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          $curlHome = Join-Path $env:RUNNER_TEMP "databricks-cli-curl"
-          New-Item -ItemType Directory -Force -Path $curlHome | Out-Null
-          @(
-            "retry = 3"
-            "retry-all-errors"
-            "retry-max-time = 60"
-            "connect-timeout = 20"
-            "max-time = 120"
-          ) | Set-Content -Path (Join-Path $curlHome ".curlrc") -Encoding ascii
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        env:
-          CURL_HOME: ${{ runner.temp }}/databricks-cli-curl
-        with:
-          version: 1.17.0
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       - name: Expose the Databricks CLI to native PowerShell
         shell: pwsh
         run: |
@@ -1440,6 +713,42 @@ jobs:
           ref: ${{ inputs.ref }}
       - *budget-check
 
+  # Non-blocking. Needs the seat-relay Model Provider Service that
+  # scripts/run_integration.py names in the test workspace, and a GitHub token with a Copilot seat.
+  copilot-seat:
+    name: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }} (non-blocking)
+    if: ${{ !cancelled() && needs.workspace.result == 'success' }}
+    needs: workspace
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    timeout-minutes: 30
+    env:
+      BUDGET_WORKFLOW: integration
+      BUDGET_JOB_NAME: Full journeys · Copilot seat relay · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
+      UCODE_TEST_WORKSPACE: ${{ secrets.UCODE_TEST_WORKSPACE }}
+      DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
+      COPILOT_SEAT_GITHUB_TOKEN: ${{ secrets.COPILOT_SEAT_GITHUB_TOKEN }}
+      DEPENDENCY: ${{ inputs.dependency }}
+      AGENT: copilot
+      TEST_MARKER: live and copilot_seat
+      ARTIFACT_NAME: integration-copilot-seat-${{ matrix.os }}
+    steps:
+      - *budget-start
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/live-steps
+        with:
+          ref: ${{ inputs.ref }}
+      - *budget-check
+
   # Blocking: part of the cujs gate. Linux only: Antigravity CLI's gateway mode supports macOS
   # and Linux, and ug installs no Windows build.
   antigravity:
@@ -1518,7 +827,7 @@ jobs:
       DATABRICKS_BEARER: ${{ secrets.DATABRICKS_BEARER }}
       DEPENDENCY: ${{ inputs.dependency }}
       AGENT: copilot
-      TEST_MARKER: live and copilot and not anthropic_mps
+      TEST_MARKER: live and copilot and not anthropic_mps and not copilot_seat
       ARTIFACT_NAME: integration-full-copilot-${{ matrix.os }}
     steps:
       - *budget-start
@@ -1589,16 +898,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       - name: Cache Codex 0.156.0
         if: ${{ env.UG_MODEL_LEDGER == 'smart' }}
         id: old-codex-cache
@@ -1722,17 +1030,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
-        with:
-          node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
       - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
+        with:
+          node: 'true'
+          node-version: 22.19.0
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       - name: Prepare OpenCode plugin dependencies
         id: opencode-dependencies
         continue-on-error: true
@@ -1841,7 +1147,6 @@ jobs:
       # Every CUJ runner installs from PyPI at once; ride out slow responses instead of failing a shard.
       UV_HTTP_TIMEOUT: "120"
       UV_HTTP_RETRIES: "6"
-      UG_CUJ1_WORKSPACE: ${{ secrets.UG_CUJ1_WORKSPACE }}
       UG_CUJ_SP_CLIENT_ID: ${{ secrets.UG_CUJ_SP_CLIENT_ID }}
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
       UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
@@ -1856,16 +1161,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       - name: Install ug and agent CLIs
         run: |
           uv lock
@@ -1990,7 +1294,7 @@ jobs:
       BUDGET_WORKFLOW: integration
       BUDGET_JOB_NAME: All integration tests
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    needs: [installation, installation-windows, headless-windows, cowork-inference-windows, cowork-inference-macos, cowork-inference-staging, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
+    needs: [installation, installation-windows, headless-windows, cowork, workspace, smoke, full, full-codex-windows, codex-relay, anthropic-mps, anthropic-mps-copilot, antigravity, opencode, copilot, vscode, managed, managed-smart, managed-opencode, codex-desktop-macos, codex-desktop-windows, dedicated-cuj-plan, dedicated-cuj, live-shard-times]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -2050,16 +1354,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       # The pinned build is a few hundred megabytes; cache it so only the hash check runs.
       - name: Cache the pinned ChatGPT app
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -2138,21 +1441,15 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      - *live-steps-checkout
+      - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
         with:
+          node: 'true'
           node-version: 22.19.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
-        with:
-          version: 0.13.5
-          enable-cache: ${{ inputs.ref == '' }}
-      - uses: databricks/setup-cli@bdb89f81c11a5bd647fd55b585b7c396ec68a25a  # v1.0.0
-        with:
-          version: 1.17.0
-      - name: Expose the Databricks CLI on Windows
-        shell: bash
-        run: |
-          test -f "$RUNNER_TEMP/.bin/databricks.exe"
-          cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"
+          uv: 'true'
+          uv-version: 0.13.5
+          uv-enable-cache: ${{ inputs.ref == '' }}
+          databricks-cli-version: 1.17.0
       # The pinned build is a few hundred megabytes; cache it so only the hash check runs.
       - name: Cache the pinned ChatGPT app
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import { copilotHome, readAppPid } from "./app-rows.mjs";
+import { copilotHome, isAlive, readAppPid } from "./app-rows.mjs";
 import { windowsTool } from "./app-windows.mjs";
 
 export const RESTARTING_MESSAGE =
@@ -12,15 +12,6 @@ export const RESTART_LOG_FILE = "app-restart.log";
 const COMMAND_TIMEOUT_MS = 10_000;
 const LINUX_APP = "/usr/bin/github";
 const MAC_BUNDLE_ID = "com.github.githubapp";
-
-export function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
 
 // Resolves to the command's output, or null when it failed.
 function runCommand(command, args) {
