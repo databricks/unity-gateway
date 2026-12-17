@@ -266,9 +266,33 @@ def validate_overrides(values: object) -> dict[str, str]:
     return values
 
 
+def _read_validate(values: object) -> dict[str, str]:
+    """The controls this ug understands, dropping keys it removed.
+
+    A controls file written by an older ug can still carry a key a newer ug
+    removed; dropping that key keeps the user's remaining overrides — a
+    routing-off override must survive an upgrade — while a malformed value for
+    a key this ug knows is still a broken file. Writes stay strict: ug never
+    republishes a removed key.
+    """
+    if not isinstance(values, dict):
+        raise ValueError("invalid session environment")
+    kept: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in _ALLOWED_KEYS:
+            logging.getLogger(__name__).debug(
+                "Dropping session control %r: this ug no longer reads it.", key
+            )
+            continue
+        if not isinstance(value, str):
+            raise ValueError("invalid session environment")
+        kept[key] = value
+    return kept
+
+
 def _read(path: Path) -> dict[str, str]:
     with open_text_read_shared(path) as handle:
-        return validate_overrides(json.load(handle))
+        return _read_validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:

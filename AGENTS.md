@@ -337,6 +337,10 @@ a launch never installs or rewrites machine-wide configuration.
 tables, session overrides, restoration, and the native mod's setters must carry, while the
 routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
 
+The retired attachment-context flag is not a preset or session-control key. An inherited
+off value remains a process privacy opt-out; do not overwrite it when expanding a preset.
+Attachment payloads follow the selected revision, and Cowork uses its saved revision.
+
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.
 If a new parameter needs nonbinary values, add parameter-specific validation and tests.

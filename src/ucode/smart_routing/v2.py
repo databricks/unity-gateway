@@ -1279,7 +1279,7 @@ def _route_claude_prompt(
     if selection_timeout <= 0:
         raise RuntimeError("first-prompt routing deadline expired")
     attachments, selection_timeout = routing_payload_within(
-        selection_timeout, prompt, session_id, agent=AGENT_CLAUDE
+        selection_timeout, prompt, session_id, revision=selected_version()
     )
     if deadline is not None:
         selection_timeout = min(selection_timeout, deadline - time.monotonic())
@@ -1485,7 +1485,6 @@ def _route_claude_subagent(
             task,
             None,
             payload.get("session_id"),
-            agent=AGENT_CLAUDE,
         )
         decision, routing_failure = request_claude_routing_decision(
             workspace,

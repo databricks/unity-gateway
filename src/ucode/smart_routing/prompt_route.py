@@ -292,7 +292,6 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
     attachments = routing_payload(
         prompt,
         payload.get("session_id"),
-        agent=agent,
         budget=remaining - MIN_ROUTE_REQUEST_S,
     )
     remaining = deadline - time.monotonic()
