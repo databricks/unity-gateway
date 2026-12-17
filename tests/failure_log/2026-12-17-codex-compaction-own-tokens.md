@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_codex_savings.py::test_unknown_compaction_or_reroute_model_hides_estimate[item/started]`
 - kind: change detector
-- PR: pending
+- PR: #2469
 
 A `contextCompaction` item used to set `incomplete_usage` for the whole session, which
 `savings._price_usage` treats as unpriceable, so one compaction permanently hid the session's
