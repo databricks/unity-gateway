@@ -1342,6 +1342,7 @@ export function register(on: On, options: PluginOptions): void {
       reopenChooser = openChooser;
       if (e.command === 'auto') {
         if (manualOffRequest?.phase === 'committing') return {};
+        feedback.pendingTarget = undefined;
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -1441,6 +1442,8 @@ export function register(on: On, options: PluginOptions): void {
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
+        // Auto reselection also abandons reports whose form could not open.
+        if (auto.models.some(row => row.autoModel === selected)) feedback.pendingTarget = undefined;
         pendingManualOff?.cancel();
         pendingManualOff = undefined;
         routingSync.selectionGeneration++;

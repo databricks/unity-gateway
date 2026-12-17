@@ -983,8 +983,10 @@ leaves routing unchanged. A different manual-model choice must start a report fo
 the current task and select that model on submission. Also retry the original model
 choice after an empty feedback retry fails; it must retain the original Auto target
 even after later tasks.
-Reselecting Auto abandons a displayed form; the next form-based report must select
-the latest task. Keep a feedback form open while completing another task, then narrow
+Reselecting Auto abandons a displayed or failed form. Also check a form refused in
+an empty session: reselect Auto, start task A and refuse its manual-model report,
+then start B and retry the same model. The retry must still report A.
+Keep a feedback form open while completing another task, then narrow
 the terminal and verify the earlier-task notice, prompt preview, input and Cancel
 button remain visible while entering and editing long feedback. Verify the full
 text in the received report. Clear the session with a feedback form open and verify that

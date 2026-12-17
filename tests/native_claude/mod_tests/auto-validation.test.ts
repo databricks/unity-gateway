@@ -672,8 +672,17 @@ function autoFeedbackSession(settings: {
       await scheduled.shift()!();
     }
   };
+  const runModelCommand = (command: 'auto' | 'model', args = '') =>
+    emit('command.run', {command, args, origin:{kind:'person'}}, async input => {
+      if (args) {
+        selected = input.args;
+        await modelNotice(selected, {kind:'engine'});
+      }
+      return {ref:1, text:''};
+    });
   return {
     env, panes, targets, logs,
+    openModelPicker:() => runModelCommand('model'),
     selected:() => selected, offAttempts:() => offAttempts, uploadStarted:() => uploadStarted,
     start:() => emit('session.start', START),
     prompt:(uuid: string) => emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid, message:{type:'user', content:[]}}),
@@ -687,9 +696,9 @@ function autoFeedbackSession(settings: {
       await modelNotice(model, {kind:'engine'});
       await drain();
     },
-    async reselectAuto(command: 'auto' | 'model') {
-      await emit('command.run', {command, args:'', origin:{kind:'person'}}, async () => ({ref:1, text:''}));
-      if (command === 'model') await modelNotice(AUTO_ALIAS, {kind:'engine'}, true);
+    async reselectAuto(command: 'auto' | 'model', args = '') {
+      await runModelCommand(command, args);
+      if (command === 'model' && !args) await modelNotice(AUTO_ALIAS, {kind:'engine'}, true);
       await drain();
     },
     async submit(id: string) {
@@ -813,6 +822,27 @@ for (const command of ['auto', 'model'] as const) {
     await session.manualFeedback();
     await session.submit('smart-router-feedback');
     expect(session.targets).toEqual(['task-b']);
+  });
+}
+
+for (const [command, args] of [['auto', ''], ['model', ''], ['model', 'auto']] as const) {
+  test(`reselecting Auto through /${command}${args ? ' ' + args : ''} releases an unplaced empty-session target`, async () => {
+    let canPlace = false;
+    const session = autoFeedbackSession({placePane:id => id !== 'auto-main' || canPlace});
+    await session.start();
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(false);
+    await session.reselectAuto(command, args);
+    await session.prompt('task-a');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(false);
+    await session.prompt('task-b');
+    canPlace = true;
+    await session.openModelPicker();
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(true);
+    await session.submit('auto-main');
+    expect(session.targets).toEqual(['task-a']);
   });
 }
 

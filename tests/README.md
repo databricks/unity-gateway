@@ -2157,7 +2157,10 @@ Auto component cases use the same handler adapter for post-command continuations
 because the native runner cannot complete the transcript append that opens the
 Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
 retries through the same `/model` choice or `/isaac-feedback` without new text,
-and abandonment through `/auto` or `/model`. Choosing a different manual model
+and abandonment through `/auto`, the Auto picker, or `/model auto`.
+Explicit Auto reselection also releases an unplaced empty-session report.
+The next manual-model choice captures its own task; opening `/model` and retrying
+that choice after later work retains it. Choosing a different manual model
 after failed placement starts a report for the latest task and selects that model
 on submission. Retrying through `/isaac-feedback` retains the target
 with either category entry and leaves routing enabled. One chained-retry case
