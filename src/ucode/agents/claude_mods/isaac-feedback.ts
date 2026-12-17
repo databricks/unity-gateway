@@ -390,7 +390,8 @@ export function registerIsaacFeedback(
     }
     return next(e);
   });
-  on('session.end', ($, e, next) => {
+  on('session.end', async ($, e, next) => {
+    const id = state.formPlaced ? (state.paneId ?? FEEDBACK_PANE) : undefined;
     state.sessionEpoch++;
     state.lastPromptId = undefined;
     state.lastPromptPreview = undefined;
@@ -400,6 +401,8 @@ export function registerIsaacFeedback(
     state.openAutoRoutingOff = undefined;
     state.cancelRoutingOff = undefined;
     state.routingOffPending = undefined;
+    // Native panes survive session changes unless explicitly closed.
+    if (id) await $.ui.close({ id });
     return next(e);
   });
   on('command.run', { command: 'isaac-feedback' }, async ($, e, next) => {

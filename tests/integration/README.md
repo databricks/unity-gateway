@@ -984,11 +984,13 @@ retain the original Auto target even after later tasks.
 Reselecting Auto abandons a displayed form; the next form-based report must select
 the latest task. Keep a feedback form open while completing another task, then narrow
 the terminal and verify the earlier-task notice, prompt preview, input and Cancel
-button remain visible. Native component cases cover target selection, Cancel and
-the normalized 120-character preview with pane placement and Isaac process boundaries
-replaced. They also cover retry after a failed history inspection and closing a form
-whose placement completes after its session ends. That delayed placement is a component
-check; live session lifecycle and target attribution require native and receiving-side checks.
+button remain visible. Clear the session with a feedback form open and verify that
+the old pane closes before a new report begins. Native component cases cover target
+selection, Cancel and the readable abbreviated preview with pane placement and Isaac
+process boundaries replaced. They also cover retry after a failed history inspection,
+closing an already-open form, and closing a form whose placement completes after its
+session ends. That delayed placement is a component check; live session lifecycle
+and target attribution require native and receiving-side checks.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.
 In a session launched with routing, check that `/isaac-feedback` remains asynchronous

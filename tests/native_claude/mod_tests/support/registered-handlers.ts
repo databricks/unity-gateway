@@ -24,3 +24,8 @@ export function formElement(form: any, key: string): any {
   if (!element) throw new Error(`Expected rendered form element "${key}"`);
   return element;
 }
+
+export function formComponents() {
+  return Object.fromEntries(['Box', 'Text', 'Input', 'Button', 'Select']
+    .map(kind => [kind, (props: any) => ({ kind, ...props })]));
+}

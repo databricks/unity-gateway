@@ -2122,14 +2122,15 @@ It also checks restored-history and empty-session retries, the empty-session log
 notice, new text after a failed form with an explicit or selected category, new
 reports after submission, Cancel
 from either form, external pane closure, and session clearing or resuming, including
-a target lookup, environment read or form placement that finishes after session end.
+closing an already-open form and rejecting a target lookup, environment read or form
+placement that finishes after session end.
 A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the
 native test facade cannot dispatch that host event.
-A retained form identifies the earlier task and limits its normalized prompt preview
-to 120 characters. Newline, NUL and zero-width space become spaces. A form kept open
+A retained form identifies the earlier task with a readable, abbreviated prompt
+preview, including prompts containing newline, NUL and zero-width space. A form kept open
 across a new prompt updates this preview before any further input. Submitting
 text-only Other feedback releases that pending report before a later smart-routing report.
 The component renderer returns a semantic tree, so it does not check terminal

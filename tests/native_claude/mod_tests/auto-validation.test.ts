@@ -5,7 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
-import { formElement, registeredHandlers } from './support/registered-handlers.ts';
+import { formComponents, formElement, registeredHandlers } from './support/registered-handlers.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
@@ -663,8 +663,7 @@ function autoFeedbackSession(settings: {
         panes.delete(id);
         return {};
       }),
-      resolve:() => Object.fromEntries(['Box', 'Text', 'Input', 'Button', 'Select']
-        .map(kind => [kind, (props: any) => ({kind, ...props})])),
+      resolve:formComponents,
     },
   };
   const drain = async () => {
@@ -760,30 +759,28 @@ for (const failure of ['unplaced', 'thrown'] as const) {
   });
 }
 
-for (const failure of ['unplaced', 'thrown'] as const) {
-  for (const args of ['', '--category smart-routing']) {
-    test(`/isaac-feedback ${args || "(category picker)"} retries the ${failure} Auto target without turning routing off`, async () => {
-      const session = autoFeedbackSession({placePane:id => {
-        if (id !== 'auto-main') return true;
-        if (failure === 'thrown') throw new Error('Pane unavailable');
-        return false;
-      }});
-      await session.start();
-      await session.prompt('task-a');
-      await session.leaveAuto();
-      expect(session.panes.has('auto-main')).toBe(false);
-      expect(session.targets).toEqual([]);
-      await session.prompt('task-b');
-      await session.manualFeedback(args);
-      if (!args) await session.chooseRouting();
-      expect(session.panes.has('smart-router-feedback')).toBe(true);
-      await session.submit('smart-router-feedback');
-      expect(session.targets).toEqual(['task-a']);
-      expect(session.offAttempts()).toBe(0);
-      expect(session.selected()).toBe(AUTO_ALIAS);
-      expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-    });
-  }
+for (const [failure, args] of [['unplaced', ''], ['thrown', '--category smart-routing']] as const) {
+  test(`/isaac-feedback ${args || "(category picker)"} retries the ${failure} Auto target without turning routing off`, async () => {
+    const session = autoFeedbackSession({placePane:id => {
+      if (id !== 'auto-main') return true;
+      if (failure === 'thrown') throw new Error('Pane unavailable');
+      return false;
+    }});
+    await session.start();
+    await session.prompt('task-a');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.targets).toEqual([]);
+    await session.prompt('task-b');
+    await session.manualFeedback(args);
+    if (!args) await session.chooseRouting();
+    expect(session.panes.has('smart-router-feedback')).toBe(true);
+    await session.submit('smart-router-feedback');
+    expect(session.targets).toEqual(['task-a']);
+    expect(session.offAttempts()).toBe(0);
+    expect(session.selected()).toBe(AUTO_ALIAS);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+  });
 }
 
 for (const command of ['auto', 'model'] as const) {

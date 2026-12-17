@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
-import { formElement, registeredHandlers } from './support/registered-handlers.ts';
+import { formComponents, formElement, registeredHandlers } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
 const LATER = '22222222-2222-4222-8222-222222222222';
@@ -16,13 +16,16 @@ const PANE = {
   props: { title: 'Isaac feedback', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 
-function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null | (() => Promise<string | null>) = null,
-  sessionId: () => Promise<string> = async () => 'feedback-session', logs: unknown[] = [],
-  boundaries: {
-    open?: (id: string) => Promise<void>;
-    close?: (id: string) => void;
-    inspect?: () => { exitCode: number; stdout: string; stderr: string };
-  } = {}) {
+function feedbackSession(on: On, settings: {
+  failure?: 'unplaced' | 'thrown';
+  historyTarget?: string | null | (() => Promise<string | null>);
+  sessionId?: () => Promise<string>;
+  logs?: unknown[];
+  open?: (id: string) => Promise<void>;
+  close?: (id: string) => void;
+  inspect?: () => { exitCode: number; stdout: string; stderr: string };
+} = {}) {
+  const { failure, historyTarget = null, sessionId = async () => 'feedback-session', logs = [] } = settings;
   // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
   const uploads: (readonly string[])[] = [];
   const env: Record<string, string | undefined> = {
@@ -34,19 +37,19 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget:
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('fs.exists', () => ({ value: false }));
   on('ui.open', async ($, e) => {
-    await boundaries.open?.(e.id);
+    await settings.open?.(e.id);
     if (++opens === 1 && failure) {
       if (failure === 'thrown') throw new Error('Pane unavailable');
       return { value: { isPlaced: false, reason: 'No room for the pane' } };
     }
     return { value: { isPlaced: true } };
   });
-  on('ui.close', ($, e) => { boundaries.close?.(e.id); return { value: undefined }; });
+  on('ui.close', ($, e) => { settings.close?.(e.id); return { value: undefined }; });
   on('ui.log', ($, e) => { logs.push(e); return { value: undefined }; });
   on('ui.toast', () => ({ value: undefined }));
   on('process.run', async ($, e) => {
     if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
-    if (e.argv.includes('--inspect-target') && boundaries.inspect) return { value: boundaries.inspect() };
+    if (e.argv.includes('--inspect-target') && settings.inspect) return { value: settings.inspect() };
     return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
       ? JSON.stringify({ message_id: typeof historyTarget === 'function' ? await historyTarget() : historyTarget }) : '', stderr: '' } };
   });
@@ -72,7 +75,7 @@ async function submit($: any): Promise<void> {
 
 for (const failure of ['unplaced', 'thrown'] as const) {
   test(`feedback retry retains its task after the ${failure} form`, { options }, async ($, on) => {
-    const targets = feedbackSession(on, failure);
+    const targets = feedbackSession(on, { failure });
     await prompt($, ORIGINAL);
     const failed = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
     expect(failed.text).toContain('Could not open');
@@ -116,8 +119,7 @@ test('externally closing feedback lets the next report select a new task', async
     ui: {
       open: async () => ({ isPlaced: true }), close: (input: any) => emit('ui.close', input),
       invalidate: () => {}, log: () => {}, toast: () => {},
-      resolve: () => Object.fromEntries(['Box', 'Text', 'Input', 'Button']
-        .map(kind => [kind, (props: any) => ({ kind, ...props })])),
+      resolve: formComponents,
     },
   };
   await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
@@ -133,7 +135,7 @@ test('externally closing feedback lets the next report select a new task', async
 
 test('retrying feedback from an empty session cannot select a later task', { options }, async ($, on) => {
   const logs: unknown[] = [];
-  const targets = feedbackSession(on, 'unplaced', null, undefined, logs);
+  const targets = feedbackSession(on, { failure: 'unplaced', logs });
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await prompt($, LATER);
   await submit($);
@@ -147,7 +149,7 @@ test('retrying feedback from an empty session cannot select a later task', { opt
 });
 
 test('clearing the session discards an unsubmitted feedback target', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced');
+  const targets = feedbackSession(on, { failure: 'unplaced' });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
@@ -157,9 +159,27 @@ test('clearing the session discards an unsubmitted feedback target', { options }
   expect(targets()).toEqual([LATER]);
 });
 
+test('clearing the session closes an open feedback form', { options }, async ($, on) => {
+  const panes = new Set<string>();
+  const targets = feedbackSession(on, {
+    open: async id => { panes.add(id); },
+    close: id => { panes.delete(id); },
+  });
+  on('session.end', () => ({ sessionId: 'feedback-session' }));
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  expect(Array.from(panes)).toEqual(['smart-router-feedback']);
+  await $.session.end({ reason: 'clear' });
+  expect(Array.from(panes)).toEqual([]);
+  expect(targets()).toEqual([]);
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
 for (const [failure, category] of [['unplaced', 'explicit'], ['thrown', 'picker']] as const) {
   test(`new feedback text selects the current task after the ${failure} form (${category})`, { options }, async ($, on) => {
-    const targets = feedbackSession(on, failure);
+    const targets = feedbackSession(on, { failure });
     await prompt($, ORIGINAL);
     await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
     await prompt($, LATER);
@@ -179,7 +199,7 @@ for (const [failure, category] of [['unplaced', 'explicit'], ['thrown', 'picker'
 }
 
 test('a failed form retains the task found in restored history', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced', ORIGINAL);
+  const targets = feedbackSession(on, { failure: 'unplaced', historyTarget: ORIGINAL });
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await prompt($, LATER);
   await submit($);
@@ -187,7 +207,7 @@ test('a failed form retains the task found in restored history', { options }, as
 });
 
 test('resuming another session selects its history instead of the abandoned form', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced', LATER);
+  const targets = feedbackSession(on, { failure: 'unplaced', historyTarget: LATER });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
@@ -197,7 +217,7 @@ test('resuming another session selects its history instead of the abandoned form
 });
 
 test('cancelling the category picker discards a retried form target', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced');
+  const targets = feedbackSession(on, { failure: 'unplaced' });
   await prompt($, ORIGINAL);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER);
@@ -212,16 +232,16 @@ test('cancelling the category picker discards a retried form target', { options 
 
 
 test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced');
-  const normalizedPrefix = 'Summarize the parser error ';
-  await prompt($, ORIGINAL, 'Summarize\u200bthe\nparser\0error ' + 'x'.repeat(120));
+  const targets = feedbackSession(on, { failure: 'unplaced' });
+  const longContext = 'Additional task context. '.repeat(20);
+  await prompt($, ORIGINAL, 'Summarize\u200bthe\nparser\0error ' + longContext);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER, 'Explain the new cache entry');
   await $.command.run({ command: 'isaac-feedback', args: '' });
   const form = await $.ui.mount(PANE);
   const rendered = JSON.stringify(await form.drawn());
   expect(rendered).toContain('earlier task');
-  expect(rendered).toContain(JSON.stringify(normalizedPrefix + 'x'.repeat(120 - normalizedPrefix.length)));
+  expect(rendered).not.toContain(longContext);
   expect(rendered).toContain('Summarize the parser error');
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.press({ key: 'routing' });
@@ -232,7 +252,7 @@ test('a retained feedback form identifies its earlier task', { options }, async 
 });
 
 test('submitting Other feedback ends a pending report before the next task report', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced');
+  const targets = feedbackSession(on, { failure: 'unplaced' });
   await prompt($, ORIGINAL);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER);
@@ -252,7 +272,7 @@ test('a target lookup finishing after session end cannot restore the old report'
   let finishLookup = () => {};
   const started = new Promise<void>(resolve => { lookupStarted = resolve; });
   const inspection = new Promise<string>(resolve => { finishLookup = () => resolve(ORIGINAL); });
-  const targets = feedbackSession(on, undefined, () => { lookupStarted(); return inspection; });
+  const targets = feedbackSession(on, { historyTarget: () => { lookupStarted(); return inspection; } });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await started;
@@ -272,10 +292,10 @@ test('a session change while preparing the environment cannot upload the old tas
   const reading = new Promise<void>(resolve => { finishRead = resolve; });
   let sessionId = 'feedback-session';
   let defer = false;
-  const targets = feedbackSession(on, undefined, null, async () => {
+  const targets = feedbackSession(on, { sessionId: async () => {
     if (defer) { beginRead(); await reading; }
     return sessionId;
-  });
+  } });
   on('session.end', () => ({ sessionId }));
   await prompt($, ORIGINAL);
   defer = true;
@@ -315,7 +335,7 @@ test('a form finishing opening after session end is closed before a new report',
   const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
   const panes = new Set<string>();
   let defer = true;
-  const targets = feedbackSession(on, undefined, null, undefined, [], {
+  const targets = feedbackSession(on, {
     open: async id => {
       if (defer) { beginOpen(); await openingPane; }
       panes.add(id);
@@ -340,7 +360,7 @@ test('a form finishing opening after session end is closed before a new report',
 
 test('a failed target lookup can retry and select restored history', { options }, async ($, on) => {
   let fail = true;
-  const targets = feedbackSession(on, undefined, null, undefined, [], {
+  const targets = feedbackSession(on, {
     inspect: () => {
       if (fail) { fail = false; return { exitCode: 1, stdout: '', stderr: 'History is unavailable' }; }
       return { exitCode: 0, stdout: JSON.stringify({ message_id: ORIGINAL }), stderr: '' };
