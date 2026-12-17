@@ -1542,7 +1542,7 @@ class TestConfigureToolUserScope:
         out = " ".join(capsys.readouterr().out.split())
         # Only the writers' native carriers count: Claude's settings, Codex's codex variant —
         # never another agent's `agent_native_settings` or Codex's `claude_code` variant.
-        assert "Skipped its admin native settings for Claude Code, Codex" in out
+        assert "for Claude Code, Codex (machine-wide only)" in out
 
     def test_user_scope_note_names_only_configured_agents(self, capsys):
         managed_files.set_config_scope("user")
