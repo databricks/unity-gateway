@@ -15,7 +15,7 @@ type Result = {
 type Saved = {
   id: string; sessionId: string; turnId: string; model: string; question: string;
   history: string[]; revision: number; executing: boolean; executingQuestion?: string;
-  pending?: Result; environment: Record<string, string>; context?: string;
+  pending?: Result; environment: Record<string, string>; context?: string; captureUnsupported?: boolean;
 };
 type Investigation = Saved & {
   busy: boolean; cancelled: boolean; abort?: AbortController; persistedPending?: boolean;
@@ -41,8 +41,8 @@ function unsupportedOption(stderr: string, option: string): boolean {
 }
 
 async function checkpoint($: EngineInterface, s: Investigation): Promise<void> {
-  const { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context } = s;
-  await $.store.set(key(sessionId), { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context });
+  const { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context, captureUnsupported } = s;
+  await $.store.set(key(sessionId), { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context, captureUnsupported });
 }
 
 function validPending(value: unknown, revision: number): value is Result {
@@ -72,9 +72,10 @@ function restore(value: unknown, sessionId: string): Investigation | undefined {
       || !environment
       || !Number.isSafeInteger(s.revision) || s.revision < 0
       || s.context !== undefined && (typeof s.context !== 'string' || s.context.length > 65536)
+      || s.captureUnsupported !== undefined && typeof s.captureUnsupported !== 'boolean'
       || s.pending !== undefined && !validPending(s.pending, s.revision)) return;
   return { ...s, environment, history, busy: false, cancelled: false, persistedPending: Boolean(s.pending),
-    note: 'Saved investigation. Ask a follow-up to continue.', answer: history.join('\n') };
+    note: s.captureUnsupported ? ISAAC_DEBUG_UNSUPPORTED : 'Saved investigation. Ask a follow-up to continue.', answer: history.join('\n') };
 }
 
 async function deliverResult($: EngineInterface, executable: string, s: Investigation): Promise<void> {
@@ -198,8 +199,14 @@ async function investigate(
       s.note = s.persistedPending ? 'Result saved locally. Choose Retry saving result to queue delivery.'
         : 'Could not save the result. Keep this pane open and choose Retry saving result.';
     } else if (s.context === undefined) {
-      s.note = error instanceof Error && error.message === ISAAC_DEBUG_UNSUPPORTED ? ISAAC_DEBUG_UNSUPPORTED
-        : 'Capture is unconfirmed. Choose Retry capture to use the same feedback ID; no diagnosis has run.';
+      if (error instanceof Error && error.message === ISAAC_DEBUG_UNSUPPORTED) {
+        s.captureUnsupported = true;
+        s.note = ISAAC_DEBUG_UNSUPPORTED;
+        try { await checkpoint($, s); }
+        catch { s.note += ' Could not save this status for resume.'; }
+      } else {
+        s.note = 'Capture is unconfirmed. Choose Retry capture to use the same feedback ID; no diagnosis has run.';
+      }
     } else {
       try {
         await recordResult($, executable, s, question, s.cancelled ? 'cancelled' : 'failed',
@@ -225,8 +232,9 @@ type DebugSession = {
 async function submit($: EngineInterface, state: DebugSession, question: string): Promise<void> {
   question = clean(question).trim();
   if (!question) return;
-  if (question.length > 4000) { state.note = 'Keep the question under 4,000 characters.'; $.ui.invalidate('ui.render'); return; }
+  if (question.length > 4000) { (state.current ?? state).note = 'Keep the question under 4,000 characters.'; $.ui.invalidate('ui.render'); return; }
   state.input = question;
+  if (state.current?.captureUnsupported) { state.current.note = ISAAC_DEBUG_UNSUPPORTED; $.ui.invalidate('ui.render'); return; }
   if (state.opening || state.current?.busy) { $.ui.invalidate('ui.render'); return; }
   if (state.current?.pending) {
     state.current.note = 'Save the previous result first. Your follow-up has not been sent.';
@@ -387,7 +395,7 @@ export function registerSmartRouterDebug(
         }
       } }));
     } else if (s && s.context === undefined && s.revision === 0) {
-      if (s.note !== ISAAC_DEBUG_UNSUPPORTED) {
+      if (!s.captureUnsupported) {
         children.push(Button({ key: 'retry-capture', label: 'Retry capture', onPress: () => submit($, state, s.question) }));
       }
     } else {

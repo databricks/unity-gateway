@@ -241,10 +241,18 @@ test(failure === 'unsupported'
     expect(drawn).toContain('Isaac build does not support Smart Router debug');
     expect(drawn).not.toContain('Retry capture');
     expect(drawn).toContain('New investigation');
-    await form.press({ key: 'new' });
+    await form.unmount();
+    await $.session.end({ reason: 'resume' });
+    await $.command.run({ command: 'smart-router', args: 'debug' });
+    const resumed = await $.ui.mount(PANE);
+    const restored = JSON.stringify(await resumed.drawn());
+    expect(restored).toContain('/isaac-feedback');
+    expect(restored).not.toContain('Retry capture');
+    expect(restored).toContain('New investigation');
+    await resumed.press({ key: 'new' });
     expect(host.captures.length).toBe(1);
     expect(calls).toBe(0);
-    await form.unmount();
+    await resumed.unmount();
     return;
   }
   host.rejectCapture();
@@ -737,5 +745,21 @@ test('stopping before capture dispatch saves no feedback and starts no model req
   expect(calls).toBe(0);
   await form.redraw();
   expect(JSON.stringify(await form.drawn())).toContain('Check the missing test');
+  await form.unmount();
+});
+
+
+test('an overlong follow-up explains the limit without inference', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Check the task instructions.', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Why were tests skipped?' });
+  await host.finished[0].ready;
+  const form = await $.ui.mount(PANE);
+  await form.input({ key: 'question', text: 'x'.repeat(4001) });
+  expect(JSON.stringify(await form.drawn())).toContain('4,000');
+  expect(calls).toBe(1);
+  expect(host.captures.length).toBe(1);
+  expect(host.results.length).toBe(1);
   await form.unmount();
 });

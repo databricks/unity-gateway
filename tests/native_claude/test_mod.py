@@ -367,6 +367,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
 
 def test_native_options_are_launch_local(native_binary, tmp_path):
     env = {
+        "ISAAC_DEBUG_CHAT_ENABLED": "1",
         "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
         "SMART_ROUTER_NAME": 'custom "quoted" λ',
     }
@@ -378,7 +379,9 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         debug_instructions = json.loads((a.plugin / ".claude-plugin/plugin.json").read_text())[
             "userConfig"
         ]["debugInstructions"]["default"]
-        assert a.observe()["options"] == {
+        a_options = a.observe()["options"]
+        assert a_options["debugChatEnabled"] == "1"
+        assert a_options == {
             **_claude_mod_launch_options(env),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             **savings_options,
@@ -387,7 +390,9 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
             "debugInstructions": debug_instructions,
         }
         # Claude fills in the declared defaults for options a launch omits.
-        assert b.observe()["options"] == {
+        b_options = b.observe()["options"]
+        assert b_options["debugChatEnabled"] == ""
+        assert b_options == {
             **_claude_mod_launch_options({}),
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             "autoPicker": "",

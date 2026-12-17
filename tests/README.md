@@ -4,7 +4,9 @@
 feedback capture and follow-ups, cancellation before capture dispatch and during active
 capture or inference, resume, failed saves, session isolation,
 malformed saved state, long answers, retained follow-up input, target-inspection
-failures and concurrent button presses. `test_claude_mod.py` checks the packaged
+failures, unsupported-client state after resume, visible overlong-follow-up errors
+and concurrent button presses. The native launch-options case checks debug enabled
+in one session and disabled in another. `test_claude_mod.py` checks the packaged
 guide, per-session launch options and matching capture environment capabilities.
 These component tests control the model and Isaac CLI; they do not prove live delivery.
 

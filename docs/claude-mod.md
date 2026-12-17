@@ -429,7 +429,8 @@ Markdown with separate question, answer and follow-up controls.
 
 The preview requires a debug-enabled Isaac client and receiver. Keep it disabled
 until both are released.
-An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`.
+An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`,
+including after session resume. Choose **New investigation** after upgrading Isaac.
 
 Opening the pane displays an automatic-feedback notice. Submitting a question saves
 a bounded local capture; a question supplied in the command starts this immediately. Questions,
