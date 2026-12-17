@@ -178,14 +178,26 @@ COMPACT_WORKFLOW = """Workflow (compact):
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
 # The attach instruction is Claude-only: Codex keeps native permission review when
 # routing is skipped, so its root always writes the owner's full brief itself.
+# The routed texts carry only the narrow easy-task escape — a greeting, a known one-line
+# answer or an explicit no-subagent request — so a trivial prompt still gets a direct reply
+# while everything else follows the router's pick; the broader inline guidance would let
+# the root re-judge the router's decision.
+ROUTED_EASY_TASK_ESCAPE = (
+    "Answer directly, without spawning, only when the prompt is a greeting, a one-line "
+    "factual answer you already know, or an explicit no-subagent request; anything else "
+    "follows the router's pick."
+)
 PROMPT_DELEGATE_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
-        "verbatim and has already picked the owner's model. Do not read files first. When it "
-        "returns, confirm required artifacts exist, inspect edit diffs and cited evidence, then "
-        "relay the accepted result faithfully and in full."
+        "verbatim and has already picked the owner's model. For delegated work, do not "
+        "read files first. When it returns, confirm required artifacts exist, inspect edit "
+        "diffs and cited evidence, then relay the accepted result to the user faithfully and "
+        "in full."
     ),
 }
 # Server review never runs a rewritten brief unreviewed, telemetry opt-outs keep UG from
@@ -195,22 +207,27 @@ PROMPT_DELEGATE_CONTEXT = {
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
         "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
-        "starting from the user's request preserved in your own prompt. Do not read files "
-        "first. When it returns, confirm required artifacts exist, inspect edit diffs and "
-        "cited evidence, then relay the accepted result faithfully and in full."
+        "starting from the user's request preserved in your own prompt. For delegated work, "
+        "do not read files first. When it returns, confirm required artifacts exist, inspect "
+        "edit diffs and cited evidence, then relay the accepted result to the user faithfully "
+        "and in full."
     ),
     "codex": (
-        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one spawn_agent call "
         'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
         "already picked the owner's model, and this launch never edits a spawned brief, so "
         "write the owner's message yourself in full, starting from the user's request "
-        "preserved in your own prompt. Do not read files first. When it returns, confirm any "
-        "required output file exists, then relay the owner's result to the user faithfully "
-        "and in full."
+        "preserved in your own prompt. For delegated work, do not read files first. When it "
+        "returns, confirm any required output file exists, then relay the owner's result to "
+        "the user faithfully and in full."
     ),
 }
 # The unrouted Codex variant: no route has run for this prompt, so the owner's model

@@ -429,6 +429,11 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     assert instruction in additional
+    # The routed delivery carries only the narrow easy-task escape, never the broad
+    # inline guidance that would let the root re-judge the router's pick.
+    assert orchestrator.ROUTED_EASY_TASK_ESCAPE in additional
+    assert orchestrator.INLINE_TASK_GUIDANCE not in additional
+    assert "follows the router's pick" in additional
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()
