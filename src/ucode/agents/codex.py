@@ -89,6 +89,7 @@ from ucode.managed_files import (
     current_os,
     explicit_managed_writes,
     is_semantically_equal,
+    is_ug_user_agent,
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
@@ -108,8 +109,6 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
-    same_ug_user_agent,
-    unversioned_ug_user_agent,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -170,7 +169,7 @@ _PROVIDER_HTTP_HEADERS_KEY_PATHS = [
     ["model_providers", CODEX_MODEL_PROVIDER_NAME, key]
     for key in ("http_headers", "auth", "requires_openai_auth")
 ]
-# Windows requirements.toml replaces the whole provider entry, so launch-scoped headers set with
+# requirements.toml replaces the whole provider entry, so launch-scoped headers set with
 # `-c` would be dropped; Codex reads them from these variables instead.
 _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     MODEL_PROVIDER_SERVICE_HEADER: "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -178,6 +177,7 @@ _LAUNCH_ROUTING_HEADER_ENV_VARS = {
     SMART_ROUTER_RECIPE_HEADER: "UG_CODEX_SMART_ROUTER_RECIPE",
     AI_GATEWAY_REQUEST_TAGS_HEADER: "UG_CODEX_REQUEST_TAGS",
 }
+_LAUNCH_USER_AGENT_ENV_VAR = "UG_CODEX_USER_AGENT"
 # Codex 0.156.0 first enforces requirements.toml's provider lock, which a managed run writes;
 # older releases ignore it and would leave developers free to bypass the gateway.
 MINIMUM_CODEX_VERSION = (0, 156, 0)
@@ -926,33 +926,48 @@ def _user_agent_key(headers: dict | None) -> str | None:
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
 
 
-def set_requirements_user_agent(provider: dict, locked: dict) -> None:
-    """Give ``provider``, the Databricks entry for requirements.toml, ug's User-Agent without
-    versions. Keep the one in ``locked``, the file on disk, when it differs only in versions and the
-    rest of the entry is unchanged, so a file an earlier ug wrote with versions stays as it is.
-
-    Codex blocks every open chat once that entry changes, and every ug or Codex upgrade changes
-    those versions."""
+def set_requirements_headers(provider: dict, locked: dict) -> None:
+    """Move launch-scoped headers to the environment, preserving an equivalent older lock."""
     headers = provider.get("http_headers")
-    if not isinstance(headers, dict):
-        return
-    key = _user_agent_key(headers)
-    if key is None or not isinstance(headers[key], str):
-        return
-    headers[key] = unversioned_ug_user_agent(headers[key])
+    if isinstance(headers, dict):
+        routing = {name.casefold() for name in _LAUNCH_ROUTING_HEADER_ENV_VARS}
+        for key in list(headers):
+            value = headers[key]
+            if key.casefold() in routing or (
+                key.casefold() == "user-agent"
+                and isinstance(value, str)
+                and is_ug_user_agent(value)
+            ):
+                del headers[key]
+        if not headers:
+            provider.pop("http_headers")
+    provider["env_http_headers"] = {
+        **_LAUNCH_ROUTING_HEADER_ENV_VARS,
+        "User-Agent": _LAUNCH_USER_AGENT_ENV_VAR,
+    }
+
     providers = locked.get("model_providers")
-    old_provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
-    old_headers = old_provider.get("http_headers") if isinstance(old_provider, dict) else None
-    if not isinstance(old_headers, dict):
+    old = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    if not isinstance(old, dict):
         return
-    old_key = _user_agent_key(old_headers)
-    old = old_headers[old_key] if old_key is not None else None
-    if not (isinstance(old, str) and same_ug_user_agent(old, headers[key])):
+    old_headers = old.get("http_headers")
+    old_env = old.get("env_http_headers")
+    if not isinstance(old_headers, dict) or not isinstance(old_env, dict):
         return
-    if is_semantically_equal(
-        {**provider, "http_headers": {**headers, key: str(old)}}, old_provider
-    ):
-        headers[key] = str(old)
+    key = _user_agent_key(old_headers)
+    if key is None or not isinstance(old_headers[key], str):
+        return
+    if _user_agent_key(old_env):
+        return
+    normalized = copy.deepcopy(old)
+    if is_ug_user_agent(old_headers[key]):
+        del normalized["http_headers"][key]
+        if not normalized["http_headers"]:
+            del normalized["http_headers"]
+    normalized["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
+    if is_semantically_equal(provider, normalized):
+        provider.clear()
+        provider.update(copy.deepcopy(old))
 
 
 def managed_config_is_current(state: dict) -> bool:
@@ -1847,8 +1862,7 @@ def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
         doc = compose(base)
         doc.pop("model", None)
         provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
-        provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
-        set_requirements_user_agent(provider, locked)
+        set_requirements_headers(provider, locked)
         return doc
 
     return compose_requirements
@@ -2225,11 +2239,19 @@ def _set_parent_schema_header(config: dict, parent_schema: str | None) -> None:
 
 
 def _export_launch_routing_headers(config: dict) -> None:
-    """Mirror the routing headers this launch passes with ``-c`` into the variables that Windows
-    ``requirements.toml`` reads through ``env_http_headers``."""
+    """Export launch headers for the provider locked by ``requirements.toml``."""
     headers = _managed_provider_headers(config) or {}
+    key = _user_agent_key(headers)
+    value = headers.get(key) if key is not None else None
+    if isinstance(value, str) and is_ug_user_agent(value):
+        value = ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}")
+        headers[key] = value
+    if isinstance(value, str) and value:
+        os.environ[_LAUNCH_USER_AGENT_ENV_VAR] = value
+    else:
+        os.environ.pop(_LAUNCH_USER_AGENT_ENV_VAR, None)
     for header, name in _LAUNCH_ROUTING_HEADER_ENV_VARS.items():
-        value = headers.get(header)
+        value = next((v for k, v in headers.items() if k.casefold() == header.casefold()), None)
         if isinstance(value, str) and value:
             os.environ[name] = value
         else:
@@ -2238,8 +2260,8 @@ def _export_launch_routing_headers(config: dict) -> None:
 
 def _render_launch_overlay(*args, **kwargs) -> dict:
     overlay = render_overlay(*args, **kwargs)
-    _export_launch_routing_headers(overlay)
     _add_launch_headers(overlay)
+    _export_launch_routing_headers(overlay)
     return overlay
 
 
@@ -3048,6 +3070,7 @@ def launch(
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
         )
+        _export_launch_routing_headers(read_toml_safe(LEGACY_CODEX_CONFIG_PATH))
         # The legacy layout has no profile document to layer, so report the settings
         # default as ordinary config overrides alongside `--profile`.
         legacy_doc: dict = {}
@@ -3073,8 +3096,8 @@ def launch(
         )
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
-    _export_launch_routing_headers(profile_doc)
     _add_launch_headers(profile_doc)
+    _export_launch_routing_headers(profile_doc)
     updating = tool_args[:1] == ["update"]
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
     if launches_session_on_mps:

@@ -86,11 +86,15 @@ def _manifest(raw: dict) -> dict:
     return managed_config_mod.normalize_managed_config(raw)
 
 
-def _write_versioned_user_agent(path: Path) -> None:
-    """Give a Codex requirements file the versioned User-Agent an earlier ug wrote."""
-    path.write_text(
-        path.read_text().replace("ucode/managed codex/managed", "ucode/1.0 codex/0.160.0")
-    )
+def _write_versioned_user_agent(
+    path: Path, value: str = "ucode/1.0 codex/0.160.0 (old; x86)"
+) -> None:
+    """Give a requirements file the static User-Agent an earlier ug wrote."""
+    doc = tomlkit.parse(path.read_text())
+    provider = doc["model_providers"]["Databricks"]
+    del provider["env_http_headers"]["User-Agent"]
+    provider.setdefault("http_headers", {})["User-Agent"] = value
+    path.write_text(tomlkit.dumps(doc))
 
 
 class TestClaudeFile:
@@ -408,7 +412,10 @@ class TestCodexFiles:
         assert provider["auth"]["command"] == UG
         assert provider["auth"]["args"] == ["auth-token", "--host", WS, "--browser-login"]
         assert provider["http_headers"]["X-Team"] == "eng"
-        assert provider["env_http_headers"] == codex._LAUNCH_ROUTING_HEADER_ENV_VARS
+        assert provider["env_http_headers"] == {
+            **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
+            "User-Agent": "UG_CODEX_USER_AGENT",
+        }
         for header in codex._LAUNCH_ROUTING_HEADER_ENV_VARS:
             assert header not in provider["http_headers"]
         assert req["allowed_sandbox_modes"] == ["read-only"]
@@ -813,26 +820,38 @@ class TestRun:
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
 
-    # Codex blocks every open chat once the locked provider entry changes.
-    @pytest.mark.parametrize("earlier_ug", [False, True], ids=["new", "earlier-ug"])
-    def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes, earlier_ug):
+    @pytest.mark.parametrize(
+        "old_ua",
+        [
+            None,
+            "ucode/1.0 codex/0.160.0 (old; x86)",
+            "ucode/managed codex/managed (old; x86; mdm)",
+            "admin/1",
+        ],
+    )
+    def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes, old_ua):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
-        raw = _raw_config(codex_config={})
+        config = {"http_headers": {"User-Agent": old_ua}} if old_ua == "admin/1" else {}
+        raw = _raw_config(codex_config=config)
         _run(raw, agents=["codex"])
-        if earlier_ug:
-            _write_versioned_user_agent(req)
+        if old_ua:
+            _write_versioned_user_agent(req, old_ua)
         before = req.read_bytes()
         monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
-        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.180.0")
+        monkeypatch.setattr("ucode.telemetry.client_platform", lambda: "(new os; arm64)")
         _run(raw, agents=["codex"])
         assert req.read_bytes() == before
 
-    def test_new_codex_lock_user_agent_has_no_versions(self, monkeypatch, writes):
-        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+    def test_new_codex_lock_user_agent_from_environment(self, writes):
         _run(_raw_config(codex_config={}), agents=["codex"])
         doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
-        user_agent = doc["model_providers"]["Databricks"]["http_headers"]["User-Agent"]
-        assert user_agent.startswith("ucode/managed codex/managed (")
+        provider = doc["model_providers"]["Databricks"]
+        assert "User-Agent" not in provider.get("http_headers", {})
+        assert provider["env_http_headers"] == {
+            **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
+            "User-Agent": "UG_CODEX_USER_AGENT",
+        }
 
     def test_other_requirement_change_keeps_the_locked_codex_provider(self, monkeypatch, writes):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
@@ -846,14 +865,30 @@ class TestRun:
         assert doc["allowed_sandbox_modes"] == ["read-only"]
         assert doc["model_providers"]["Databricks"] == provider
 
-    def test_codex_provider_change_drops_the_versions(self, writes):
+    def test_codex_provider_change_moves_user_agent_to_environment(self, writes):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
         _run(_raw_config(codex_config={}), agents=["codex"])
         _write_versioned_user_agent(req)
         _run(_raw_config(codex_config={"http_headers": {"X-Team": "eng"}}), agents=["codex"])
-        headers = tomllib.loads(req.read_text())["model_providers"]["Databricks"]["http_headers"]
-        assert headers["X-Team"] == "eng"
-        assert headers["User-Agent"].startswith("ucode/managed codex/managed (")
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        assert provider["http_headers"] == {"X-Team": "eng"}
+        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
+
+    def test_admin_user_agent_stays_static(self, writes):
+        _run(_raw_config(codex_config={"http_headers": {"user-agent": "team/1"}}), agents=["codex"])
+        doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        provider = doc["model_providers"]["Databricks"]
+        assert provider["http_headers"]["user-agent"] == "team/1"
+        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
+
+    def test_changed_admin_user_agent_replaces_old_lock(self, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        _run(_raw_config(codex_config={"http_headers": {"User-Agent": "team/1"}}), agents=["codex"])
+        _write_versioned_user_agent(req, "team/1")
+        _run(_raw_config(codex_config={"http_headers": {"User-Agent": "team/2"}}), agents=["codex"])
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        assert provider["http_headers"]["User-Agent"] == "team/2"
+        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
 
     @staticmethod
     def _expansions(
