@@ -14,7 +14,7 @@ from ucode.constants import LOCALHOST, LOOPBACK_HOST
 from ucode.databricks import (
     build_auth_token_argv,
     clear_databricks_token_cache,
-    databricks_cli_path,
+    databricks_login_argv,
     ensure_databricks_cli_version,
     external_bearer_configured,
     get_databricks_token,
@@ -147,6 +147,30 @@ def _custom_cli_profile(workspace: str, client_id: str) -> str:
     return f"ug-oauth-{urlparse(workspace).hostname}-{client_id}"
 
 
+def custom_oauth_cli_profile(workspace: str, config: CustomOAuthConfig) -> str:
+    """The CLI profile the custom-OAuth token flow authenticates: the configured
+    override, else the derived ``ug-oauth-`` profile."""
+    return config.get("profile") or _custom_cli_profile(workspace, config["client_id"])
+
+
+def custom_oauth_login_argv(
+    workspace: str,
+    config: CustomOAuthConfig,
+    workspace_id: str | None = None,
+) -> list[str]:
+    """The ``databricks auth login`` argv that (re)creates the config's profile.
+
+    Shared by the token fetch and the scope-failure hint so the suggested command
+    is the same login ug itself runs."""
+    return databricks_login_argv(
+        workspace,
+        profile=custom_oauth_cli_profile(workspace, config),
+        client_id=config["client_id"],
+        scopes=config["scopes"],
+        workspace_id=workspace_id,
+    )
+
+
 def ensure_custom_oauth_cli_token(
     workspace: str,
     config: CustomOAuthConfig,
@@ -159,7 +183,7 @@ def ensure_custom_oauth_cli_token(
     """
     ensure_databricks_cli_version(CUSTOM_OAUTH_CLI_MIN_VERSION)
     workspace = normalize_workspace_url(workspace)
-    profile = config.get("profile") or _custom_cli_profile(workspace, config["client_id"])
+    profile = custom_oauth_cli_profile(workspace, config)
     config["profile"] = profile
     if external_bearer_configured():
         save_databricks_cli_oauth_profile(
@@ -167,19 +191,7 @@ def ensure_custom_oauth_cli_token(
         )
     if has_valid_databricks_auth(workspace, profile):
         return get_databricks_token(workspace, profile)
-    login_args = [
-        databricks_cli_path(),
-        "auth",
-        "login",
-        "--host",
-        f"{workspace}?w={workspace_id}" if workspace_id else workspace,
-        "--profile",
-        profile,
-        "--client-id",
-        config["client_id"],
-        "--scopes",
-        ",".join(scope for scope in config["scopes"] if scope != "offline_access"),
-    ]
+    login_args = custom_oauth_login_argv(workspace, config, workspace_id)
     try:
         metrics.mark_login()
         with metrics.measure(

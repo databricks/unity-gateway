@@ -1835,6 +1835,63 @@ def apply_pat_environment(state: dict) -> None:
     ensure_pat_bearer(state.get("profile"))
 
 
+def databricks_login_argv(
+    workspace: str,
+    *,
+    profile: str | None = None,
+    client_id: str | None = None,
+    scopes: Sequence[str] | None = None,
+    workspace_id: str | None = None,
+    cli: str | None = None,
+) -> list[str]:
+    """Argv for the ``databricks auth login`` that mints a token for ``workspace``.
+
+    Shared by the custom-OAuth token fetch and the scope-failure hint so the
+    printed command can never drift from the login ug itself runs. The CLI keeps
+    an existing profile's scopes on re-login, so a known scope set is always
+    passed via ``--scopes``; ``offline_access`` is dropped from it because the
+    login grants refresh automatically. ``cli`` overrides the executable; the
+    hint passes a bare ``databricks`` so displaying it never triggers CLI
+    discovery.
+    """
+    argv = [
+        cli or databricks_cli_path(),
+        "auth",
+        "login",
+        "--host",
+        workspace_key(workspace, workspace_id),
+    ]
+    if profile:
+        argv += ["--profile", profile]
+    if client_id:
+        argv += ["--client-id", client_id]
+    if scopes:
+        argv += ["--scopes", ",".join(scope for scope in scopes if scope != "offline_access")]
+    return argv
+
+
+def databricks_login_command(
+    workspace: str,
+    *,
+    profile: str | None = None,
+    client_id: str | None = None,
+    scopes: Sequence[str] | None = None,
+    workspace_id: str | None = None,
+) -> str:
+    """Shell-quoted ``databricks auth login`` command for an error hint, with the
+    bare ``databricks`` name the other auth hints display."""
+    return shlex.join(
+        databricks_login_argv(
+            workspace,
+            profile=profile,
+            client_id=client_id,
+            scopes=scopes,
+            workspace_id=workspace_id,
+            cli="databricks",
+        )
+    )
+
+
 @metrics.timed(metrics.DATABRICKS_LOGIN_DURATION_MS, login_method="cli")
 def run_databricks_login(
     workspace: str, profile: str | None = None, *, workspace_id: str | None = None
@@ -5195,12 +5252,22 @@ def _raise_unity_gateway_auth_failure(workspace: str, reason: str) -> NoReturn:
     )
 
 
-def _raise_unity_gateway_scope_failure(workspace: str, reason: str) -> NoReturn:
+def _raise_unity_gateway_scope_failure(
+    workspace: str, reason: str, reauth_hint: str | None = None
+) -> NoReturn:
+    """Raise the scope 403 error, suggesting the re-login that fixes it.
+
+    ``reauth_hint`` carries the caller's auth source so the hint names the profile
+    and scopes that token actually used; a generic ``--host``-only login would
+    refresh a different profile, and the CLI keeps an existing profile's narrow
+    scopes on re-login, so the under-scoped token would survive it.
+    """
+    hint = reauth_hint or f"databricks auth login --host {workspace}"
     raise RuntimeError(
         f"The access token for {workspace} is missing an OAuth scope required by the "
         f"Unity Gateway APIs ({reason}). Re-authenticate to mint a token with the needed "
         f"scopes:\n"
-        f"  databricks auth login --host {workspace}"
+        f"  {hint}"
     )
 
 
@@ -5224,8 +5291,14 @@ def clear_gateway_probe_cache() -> None:
     _GATEWAY_PROBE_CACHE.clear()
 
 
-def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe:
-    """Return the model service probe, raising if model service access can't be verified."""
+def probe_unity_gateway_capabilities(
+    workspace: str, token: str, *, reauth_hint: str | None = None
+) -> GatewayProbe:
+    """Return the model service probe, raising if model service access can't be verified.
+
+    ``reauth_hint`` replaces the scope-failure error's generic re-login command with one
+    that names the auth source behind ``token`` (see ``_raise_unity_gateway_scope_failure``).
+    """
     cache_key = (workspace, token)
     cached = _GATEWAY_PROBE_CACHE.get(cache_key)
     if cached is not None:
@@ -5244,7 +5317,7 @@ def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe
     if looks_like_definitive_auth_failure(reason):
         _raise_unity_gateway_auth_failure(workspace, reason)
     if _looks_like_scope_failure(reason):
-        _raise_unity_gateway_scope_failure(workspace, reason)
+        _raise_unity_gateway_scope_failure(workspace, reason, reauth_hint)
     if _looks_like_permission_failure(reason):
         _raise_model_service_permission_failure(workspace, reason)
 

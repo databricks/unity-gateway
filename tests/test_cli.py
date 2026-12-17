@@ -26,6 +26,7 @@ from prompt_toolkit.output import DummyOutput
 from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
+import ucode.custom_oauth as custom_oauth_mod
 import ucode.databricks as db_mod
 import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files
@@ -51,6 +52,7 @@ from ucode.smart_routing import config as smart_routing_config
 from ucode.smart_routing import orchestrator, session_log
 from ucode.smart_routing.claude_hooks import ROUTE_VALIDATION_MOD_EVENT
 from ucode.state import save_state as real_save_state
+from ucode.workspace_key import workspace_key
 
 # Captured before the autouse conftest stub replaces it; the installation-location tests restore it.
 _REAL_REQUIRE_SHARED = cli_mod._require_shared_installation
@@ -9570,7 +9572,7 @@ class TestConfigureSharedStateUsePat:
         monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda w: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(
-            cli_mod, "probe_unity_gateway_capabilities", lambda w, t: MODEL_SERVICE_PROBE
+            cli_mod, "probe_unity_gateway_capabilities", lambda w, t, **_: MODEL_SERVICE_PROBE
         )
         monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
@@ -10234,7 +10236,7 @@ class TestConfigureSharedStateMcpCleanup:
         monkeypatch.setattr(cli_mod, "find_profile_name_for_workspace", lambda w, i: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(
-            cli_mod, "probe_unity_gateway_capabilities", lambda w, t: MODEL_SERVICE_PROBE
+            cli_mod, "probe_unity_gateway_capabilities", lambda w, t, **_: MODEL_SERVICE_PROBE
         )
         monkeypatch.setattr(cli_mod, "discover_model_services", lambda w, t: ({}, [], [], [], None))
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
@@ -10495,7 +10497,7 @@ class TestConfigureSharedStateSkipDiscovery:
         monkeypatch.setattr(cli_mod, "find_profile_name_for_host", lambda w: None)
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
         monkeypatch.setattr(
-            cli_mod, "probe_unity_gateway_capabilities", lambda w, t: MODEL_SERVICE_PROBE
+            cli_mod, "probe_unity_gateway_capabilities", lambda w, t, **_: MODEL_SERVICE_PROBE
         )
         monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
         monkeypatch.setattr(cli_mod, "save_state", lambda s: None)
@@ -14745,3 +14747,118 @@ class TestExternalCodexConfigCatalog:
         config.write_text("")
         monkeypatch.setattr(cli_mod.codex_agent, "codex_system_config_path", lambda: None)
         assert cli_mod.codex_agent._catalog_supplied_below_launch(args)
+
+
+class TestScopeFailureReauthHint:
+    """The scope-403 error prints the re-login for the auth source that actually
+    minted the rejected token, not a generic host-only login that would refresh
+    some other profile and leave the under-scoped token in place."""
+
+    @pytest.fixture(autouse=True)
+    def _databricks_auth(self, monkeypatch):
+        monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+        monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+        monkeypatch.setattr(cli_mod, "ensure_databricks_auth", lambda w, p=None, **kw: None)
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: "token")
+        monkeypatch.setattr(cli_mod, "build_shared_base_urls", lambda w: {})
+
+    @staticmethod
+    def _scope_403(gateway):
+        gateway.queued["probe"].append(
+            (
+                403,
+                "Provided OAuth token does not have required scopes: unity-catalog",
+            )
+        )
+
+    def _configure(self, gateway, workspace_id=None, **kwargs):
+        db_mod.clear_gateway_probe_cache()
+        db_mod.clear_model_services_cache()
+        with pytest.raises(RuntimeError, match="missing an OAuth scope") as excinfo:
+            cli_mod.configure_shared_state(
+                workspace_key(gateway.url, workspace_id),
+                profile="DEFAULT",
+                tools=["codex"],
+                skip_model_discovery=True,
+                **kwargs,
+            )
+        return str(excinfo.value)
+
+    def test_custom_oauth_prints_its_derived_profile_login(self, gateways, monkeypatch):
+        """A valid-but-under-scoped custom OAuth token is reused, so the message must
+        name the derived `ug-oauth-` profile and its scopes."""
+        gateway = gateways()
+        self._scope_403(gateway)
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        # An existing profile token passes validation, so no login runs.
+        monkeypatch.setattr(custom_oauth_mod, "ensure_databricks_cli_version", lambda *_: None)
+        monkeypatch.setattr(custom_oauth_mod, "external_bearer_configured", lambda: False)
+        monkeypatch.setattr(custom_oauth_mod, "has_valid_databricks_auth", lambda *_: True)
+        monkeypatch.setattr(
+            custom_oauth_mod, "get_databricks_token", lambda *_: "under-scoped-token"
+        )
+
+        message = self._configure(
+            gateway,
+            workspace_id="111",
+            custom_oauth={
+                "client_id": "client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+            },
+        )
+
+        host = urlsplit(gateway.url).hostname
+        # The selector-bearing host is quoted so the line pastes into a shell as-is.
+        assert (
+            f"databricks auth login --host '{gateway.url}?w=111' "
+            f"--profile ug-oauth-{host}-client --client-id client --scopes all-apis"
+        ) in message
+        assert "--profile DEFAULT" not in message
+
+    def test_custom_oauth_profile_override_is_printed(self, gateways, monkeypatch):
+        gateway = gateways()
+        self._scope_403(gateway)
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        monkeypatch.setattr(custom_oauth_mod, "ensure_databricks_cli_version", lambda *_: None)
+        monkeypatch.setattr(custom_oauth_mod, "external_bearer_configured", lambda: False)
+        monkeypatch.setattr(custom_oauth_mod, "has_valid_databricks_auth", lambda *_: True)
+        monkeypatch.setattr(
+            custom_oauth_mod, "get_databricks_token", lambda *_: "under-scoped-token"
+        )
+
+        message = self._configure(
+            gateway,
+            custom_oauth={
+                "client_id": "client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "model-serving"],
+                "profile": "my-oauth-profile",
+            },
+        )
+
+        assert (
+            f"databricks auth login --host {gateway.url} --profile my-oauth-profile "
+            "--client-id client --scopes model-serving"
+        ) in message
+
+    def test_generic_cli_profile_prints_its_profile_and_full_scopes(self, gateways):
+        gateway = gateways()
+        self._scope_403(gateway)
+
+        message = self._configure(gateway, workspace_id="222")
+
+        assert (
+            f"databricks auth login --host '{gateway.url}?w=222' --profile DEFAULT "
+            "--scopes all-apis"
+        ) in message
+
+    def test_external_bearer_prints_bearer_guidance_not_a_login(self, gateways, monkeypatch):
+        gateway = gateways()
+        self._scope_403(gateway)
+        monkeypatch.setenv("DATABRICKS_BEARER", "configured")
+
+        message = self._configure(gateway)
+
+        assert "DATABRICKS_BEARER" in message
+        assert "auth login --host" not in message

@@ -95,6 +95,7 @@ from ucode.databricks import (
     build_shared_base_urls,
     cached_model_service_entries,
     databricks_cli_installed,
+    databricks_login_command,
     discover_claude_models,
     discover_codex_models,
     discover_gemini_models,
@@ -674,6 +675,44 @@ def _fetch_and_save_web_search_model(state: dict) -> None:
     save_state(state)
 
 
+def _scope_failure_reauth_hint(
+    workspace: str,
+    workspace_id: str | None,
+    auth_mode: str,
+    profile: str | None,
+    cli_custom_oauth: CustomOAuthConfig | None,
+) -> str | None:
+    """The scope-403 re-login hint for the auth source whose token the probe used.
+
+    The token came from the profile this launch authenticated, so the hint must
+    re-login that profile with its scopes named: the CLI keeps an existing
+    profile's scopes on re-login, and a bare `--host` login would refresh some
+    other profile and leave the under-scoped token in place.
+    """
+    if auth_mode == "custom_oauth" and cli_custom_oauth:
+        return databricks_login_command(
+            workspace,
+            profile=custom_oauth.custom_oauth_cli_profile(workspace, cli_custom_oauth),
+            client_id=cli_custom_oauth["client_id"],
+            scopes=cli_custom_oauth["scopes"],
+            workspace_id=workspace_id,
+        )
+    if auth_mode == "cli":
+        return databricks_login_command(
+            workspace,
+            profile=profile,
+            scopes=custom_oauth.DEFAULT_CLI_SCOPES,
+            workspace_id=workspace_id,
+        )
+    if auth_mode == "external_bearer":
+        return (
+            "the token comes from DATABRICKS_BEARER or DATABRICKS_BEARER_COMMAND; mint it "
+            "with the required OAuth scopes included, as databricks auth login will not "
+            "change it"
+        )
+    return None
+
+
 def configure_shared_state(
     workspace: str,
     profile: str | None = None,
@@ -937,7 +976,13 @@ def configure_shared_state(
         model_service_probe = None
         if not gateway_verified:
             try:
-                model_service_probe = probe_unity_gateway_capabilities(workspace, token)
+                model_service_probe = probe_unity_gateway_capabilities(
+                    workspace,
+                    token,
+                    reauth_hint=_scope_failure_reauth_hint(
+                        workspace, workspace_id, auth_mode, profile, cli_custom_oauth
+                    ),
+                )
             except Exception:
                 clear_saved_gateway_verification()
                 raise

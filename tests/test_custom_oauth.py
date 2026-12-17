@@ -20,6 +20,8 @@ from ucode.cli import app
 from ucode.custom_oauth import (
     _custom_oauth_lock,
     build_custom_auth_token_argv,
+    custom_oauth_cli_profile,
+    custom_oauth_login_argv,
     get_custom_client_token,
 )
 
@@ -418,3 +420,42 @@ class TestLaunchCustomOAuth:
             cli_mod._auto_configure_tool("claude")
 
         configure_shared.assert_called_once_with(WS, profile=None, tools=["claude"])
+
+
+class TestCustomOAuthLoginCommand:
+    """The login argv shared by the token fetch and the scope-failure hint."""
+
+    def test_builds_the_derived_profile_login(self):
+        config = {
+            "client_id": "my-client",
+            "redirect_url": "http://localhost:8020/callback",
+            "scopes": ["offline_access", "model-serving"],
+        }
+
+        argv = custom_oauth_login_argv(WS, config, workspace_id="111")
+
+        assert argv[1:] == [
+            "auth",
+            "login",
+            "--host",
+            f"{WS}?w=111",
+            "--profile",
+            custom_oauth_cli_profile(WS, config),
+            "--client-id",
+            "my-client",
+            "--scopes",
+            "model-serving",
+        ]
+        assert custom_oauth_cli_profile(WS, config) == "ug-oauth-example.databricks.com-my-client"
+
+    def test_profile_override_wins_over_the_derived_name(self):
+        config = {
+            "client_id": "my-client",
+            "redirect_url": "http://localhost:8020/callback",
+            "scopes": ["offline_access", "all-apis"],
+            "profile": "saved-profile",
+        }
+
+        assert custom_oauth_cli_profile(WS, config) == "saved-profile"
+        argv = custom_oauth_login_argv(WS, config)
+        assert argv[argv.index("--profile") + 1] == "saved-profile"

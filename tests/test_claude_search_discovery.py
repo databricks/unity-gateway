@@ -42,7 +42,7 @@ def search_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cli,
         "probe_unity_gateway_capabilities",
-        lambda *_: GatewayProbe(True, "reachable", True),
+        lambda *_, **__: GatewayProbe(True, "reachable", True),
     )
     monkeypatch.setattr(
         cli,
