@@ -3371,6 +3371,8 @@ capability probe have been removed. No live Desktop inference is claimed by thes
 Codex Desktop catalog component coverage also checks configured and discovered workspace
 models, user and machine-only scopes, and provider/location CLI discovery and failures.
 Desktop and saved CLI catalogs stay independent; revert removes the Desktop catalog.
+An optional Desktop lookup failure warns without blocking CLI configure. Reconfiguring
+without a usable Desktop catalog removes the old UG catalog but preserves a user catalog.
 Native Desktop picker behavior remains unverified.
 
 macOS Cowork local-command component cases cover window loss after a validated receipt during

@@ -659,12 +659,15 @@ def write_tool_config(
 
         desktop_models = routing_models(state)
         if desktop_models:
-            desktop_catalog = prepare_codex_catalog(
-                SPEC["binary"],
-                desktop_models,
-                workspace=workspace,
-                get_token=lambda: launch_token(state, workspace),
-            )
+            try:
+                desktop_catalog = prepare_codex_catalog(
+                    SPEC["binary"],
+                    desktop_models,
+                    workspace=workspace,
+                    get_token=lambda: launch_token(state, workspace),
+                )
+            except RuntimeError as exc:
+                print_warning_err(f"Could not prepare the Codex Desktop model catalog: {exc}")
     desktop_model_service_relay = relayed and provider is None
     desktop_schema = (
         parent_schema
@@ -869,8 +872,9 @@ def write_tool_config(
         )
         if desktop_gateway and desktop_catalog is not None:
             sync_app_model_catalog(desktop_catalog, desktop=True)
-        elif not desktop_gateway:
+        elif not is_dry_run():
             detach_app_model_catalog(include_desktop=True)
+            _desktop_catalog_path().unlink(missing_ok=True)
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
@@ -2350,6 +2354,10 @@ def _is_ucode_catalog_reference(value: object) -> bool:
     return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
 
 
+def _is_desktop_catalog_reference(value: object) -> bool:
+    return isinstance(value, str) and Path(value).expanduser() == _desktop_catalog_path()
+
+
 def _is_desktop_relay_catalog_reference(value: object) -> bool:
     """Whether ``model_catalog_json`` names the Desktop relay's catalog, which ug writes into
     the developer's own ``config.toml`` for the app's relay launches."""
@@ -2361,12 +2369,10 @@ def _is_desktop_relay_catalog_reference(value: object) -> bool:
 
 
 def _is_ug_owned_catalog_reference(value: object) -> bool:
-    """Whether ``model_catalog_json`` names a catalog ug itself wrote: the per-user static list
-    or the Desktop relay's catalog, both in the developer's own ``config.toml``."""
     return (
         _is_ucode_catalog_reference(value)
+        or _is_desktop_catalog_reference(value)
         or _is_desktop_relay_catalog_reference(value)
-        or (isinstance(value, str) and Path(value).expanduser() == _desktop_catalog_path())
     )
 
 
@@ -2519,9 +2525,8 @@ def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
     user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
     if user_value and not _is_ug_owned_catalog_reference(user_value):
         return True
-    if _is_ug_owned_catalog_reference(user_value) and not _is_ucode_catalog_reference(user_value):
-        # The relay catalog would outrank the system config.toml, so dropping the `-c` would run
-        # the CLI on the Desktop relay's list; keep the `-c` and the static list wins.
+    if _is_desktop_catalog_reference(user_value) or _is_desktop_relay_catalog_reference(user_value):
+        # Either Desktop catalog outranks system config.toml; keep the CLI's explicit static list.
         return False
     system = codex_system_config_path()
     value = read_toml_safe(system).get("model_catalog_json") if system is not None else None
@@ -2557,11 +2562,7 @@ def detach_app_model_catalog(*, include_desktop: bool = False) -> bool:
     reference = doc.get("model_catalog_json")
     if not (
         _is_ucode_catalog_reference(reference)
-        or (
-            include_desktop
-            and isinstance(reference, str)
-            and Path(reference).expanduser() == _desktop_catalog_path()
-        )
+        or (include_desktop and _is_desktop_catalog_reference(reference))
     ):
         return False
     doc.pop("model_catalog_json", None)
@@ -2598,13 +2599,14 @@ def sync_app_model_catalog(
         return
     doc = _read_app_config()
     existing = doc.get("model_catalog_json")
-    if launch_discovery and existing == str(_desktop_catalog_path()):
+    uses_desktop_catalog = _is_desktop_catalog_reference(existing)
+    if launch_discovery and uses_desktop_catalog:
         return
     target = _desktop_catalog_path() if desktop else CODEX_MODEL_CATALOG_PATH
     catalog_changed = read_json_safe(target) != catalog
     _write_model_catalog(target, catalog)
 
-    if not desktop and existing == str(_desktop_catalog_path()):
+    if not desktop and uses_desktop_catalog:
         return
     if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
         return

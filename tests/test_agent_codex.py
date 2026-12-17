@@ -992,6 +992,61 @@ class TestCodexAppCatalog:
             "models": [{"slug": "third"}]
         }
 
+    def test_desktop_lookup_failure_does_not_block_cli_configure(self, monkeypatch, capsys):
+        codex.sync_app_model_catalog({"models": [{"slug": "old-model"}]}, desktop=True)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.154.0")
+        monkeypatch.setattr(codex, "save_state", lambda _: None)
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("lookup unavailable"))
+        )
+
+        codex.write_tool_config({"workspace": WS, "codex_models": ["main.team.custom"]})
+
+        assert read_toml_safe(codex.CODEX_CONFIG_PATH)["model_provider"] == "Databricks"
+        assert "lookup unavailable" in " ".join(capsys.readouterr().err.split())
+        assert "model_catalog_json" not in read_toml_safe(codex._legacy_config_path())
+        assert not codex._desktop_catalog_path().exists()
+
+    @pytest.mark.parametrize("provider", [None, "main.team.provider"])
+    @pytest.mark.parametrize("user_catalog", [False, True])
+    def test_reconfigure_without_desktop_catalog_removes_only_ug_catalog(
+        self, tmp_path, monkeypatch, provider, user_catalog
+    ):
+        codex.sync_app_model_catalog({"models": [{"slug": "old-model"}]}, desktop=True)
+        app_path = codex._legacy_config_path()
+        custom_path = tmp_path / "user-catalog.json"
+        custom_catalog = {"models": [{"slug": "user-model"}]}
+        if user_catalog:
+            custom_path.write_text(json.dumps(custom_catalog), encoding="utf-8")
+            app_path.write_text(f"model_catalog_json = {json.dumps(str(custom_path))}\n")
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.154.0")
+        monkeypatch.setattr(codex, "save_state", lambda _: None)
+
+        codex.write_tool_config({"workspace": WS}, provider=provider)
+
+        assert not codex._desktop_catalog_path().exists()
+        reference = read_toml_safe(app_path).get("model_catalog_json")
+        if user_catalog:
+            assert reference == str(custom_path)
+            assert json.loads(custom_path.read_text()) == custom_catalog
+        else:
+            assert reference is None
+
+    def test_cli_discovery_respects_equivalent_desktop_catalog_path(self):
+        desktop_catalog = {"models": [{"slug": "desktop-model"}]}
+        codex.sync_app_model_catalog(desktop_catalog, desktop=True)
+        path = codex._desktop_catalog_path()
+        reference = os.path.join(path.parent, ".", path.name)
+        app_path = codex._legacy_config_path()
+        app_path.write_text(f"model_catalog_json = {json.dumps(reference)}\n")
+
+        codex.sync_app_model_catalog({"models": [{"slug": "cli-model"}]}, launch_discovery=True)
+
+        assert read_toml_safe(app_path)["model_catalog_json"] == reference
+        assert json.loads(path.read_text()) == desktop_catalog
+
     def test_global_configure_preserves_user_desktop_catalog(self, monkeypatch):
         catalog = {"models": [{"slug": "gpt-workspace"}]}
         codex.sync_app_model_catalog(catalog, desktop=True)
