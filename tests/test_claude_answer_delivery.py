@@ -210,6 +210,37 @@ def test_rejects_a_handback_pointer_without_its_own_report():
     assert _deliver(_transcript(resumed))[2]
 
 
+def _foreground_hand_back_child(agent="a", report="hand-back report"):
+    """A foreground child that reports through SubagentHandback: its tool result is a pointer."""
+    call, start, notice, result = _child(agent)
+    hand_back = _message(
+        "assistant",
+        [{"type": "tool_use", "id": "hb-1", "name": "SubagentHandback", "input": {"message": report}}],
+        parent_tool_use_id=f"tool-{agent}",
+    )
+    pointer = (
+        f'This agent\'s report was delivered to you as a message from "{agent}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here."
+    )
+    result["tool_use_result"]["content"] = [{"type": "text", "text": pointer}]
+    return [call, start, hand_back, notice, result]
+
+
+def test_delivers_a_foreground_childs_subagent_handback_report():
+    events, receipts, failed = _deliver(_transcript(_foreground_hand_back_child()))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "foreground_subagent_handback"
+
+
+def test_a_foreground_pointer_to_another_agent_is_not_replaced():
+    children = _foreground_hand_back_child()
+    text = children[-1]["tool_use_result"]["content"][0]
+    text["text"] = text["text"].replace('"a"', '"b"')
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and receipts[0]["source"] == "foreground_tool_result"
+    assert events[-1]["result"] == text["text"]
+
+
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False

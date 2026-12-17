@@ -261,14 +261,17 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
+            if hand_back is not None and f'"{agent_id}"' in answer:
+                # A foreground child that reports through SubagentHandback returns a pointer to
+                # the hand-back message instead of repeating it.
+                answer, source = hand_back, "foreground_subagent_handback"
         if (
             event.get("type") == "assistant"
             and event.get("session_id") == session_id
             and event.get("parent_tool_use_id") == root_tool_id
-            and background
             and started
         ):
-            if (text := _text(event)) is not None:
+            if background and (text := _text(event)) is not None:
                 child_text, answer = text, None
             for block in _content(event):
                 tool_input = block.get("input")
@@ -279,7 +282,9 @@ def _resolve_child(
                     and isinstance(tool_input.get("message"), str)
                     and tool_input["message"]
                 ):
-                    hand_back, answer = tool_input["message"], None
+                    hand_back = tool_input["message"]
+                    if background:
+                        answer = None
     if failed or not answer:
         raise ValueError("selected child has no successfully completed answer")
     return answer, {
