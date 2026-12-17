@@ -924,6 +924,25 @@ def ug_agent_token(user_agent: str, agent: str) -> str | None:
 _UG_USER_AGENT = re.compile(rf"ucode/{_VERSION} ([a-z][a-z0-9-]*)/{_VERSION}( \([^()]*\))?")
 
 
+def same_ug_user_agent(first: str, second: str) -> bool:
+    """Whether two ug User-Agents name the same agent and platform; their versions may differ."""
+    a, b = _UG_USER_AGENT.fullmatch(first.strip()), _UG_USER_AGENT.fullmatch(second.strip())
+    return a is not None and b is not None and a.groups() == b.groups()
+
+
+# Stands in for both versions where a ug User-Agent must stay the same across upgrades.
+UNVERSIONED_TOKEN = "managed"
+
+
+def unversioned_ug_user_agent(user_agent: str) -> str:
+    """``user_agent`` with both versions replaced by ``UNVERSIONED_TOKEN`` if it is ug's, else as is."""
+    match = _UG_USER_AGENT.fullmatch(user_agent.strip())
+    if match is None:
+        return user_agent
+    agent, platform = match.group(1), match.group(2) or ""
+    return f"ucode/{UNVERSIONED_TOKEN} {agent}/{UNVERSIONED_TOKEN}{platform}"
+
+
 def mask_user_agent_versions(value: object, key: object = None) -> object:
     """Copy of a parsed managed document with the versions in ug's ``ucode/<v> <agent>/<v>``
     User-Agent masked. They change on every ug or agent upgrade, which alone must not rewrite (and
