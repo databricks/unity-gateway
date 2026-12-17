@@ -3368,6 +3368,11 @@ without adding a provider lock that would override subscription authentication.
 Reconfigure replaces the earlier credential-export setting; the separate exporter and its
 capability probe have been removed. No live Desktop inference is claimed by these checks.
 
+Codex Desktop catalog component coverage also checks configured and discovered workspace
+models, user and machine-only scopes, and provider/location CLI discovery and failures.
+Desktop and saved CLI catalogs stay independent; revert removes the Desktop catalog.
+Native Desktop picker behavior remains unverified.
+
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
