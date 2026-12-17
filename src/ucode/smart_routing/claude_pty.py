@@ -26,6 +26,7 @@ import time
 import tty
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from ucode import metrics
@@ -35,6 +36,7 @@ from ucode.smart_routing.claude_hooks import (
     held_prompt_digest,
     held_prompt_record,
 )
+from ucode.smart_routing.prompt_route import run_with_deadline
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -271,43 +273,9 @@ def _retire_hold(path: Path) -> None:
     held_prompt_record(path).unlink(missing_ok=True)
 
 
-def _route_within_deadline(
-    route_prompt: Callable[[str, str | None], FirstPromptRoute],
-    prompt: str,
-    session_id: str | None,
-    deadline: float | None,
-) -> FirstPromptRoute | None:
-    """Discard picks that arrive too late to reply before the hook's deadline."""
-    if deadline is None:
-        return route_prompt(prompt, session_id)
-    outcome: list[FirstPromptRoute] = []
-    errors: list[Exception] = []
-    done = threading.Event()
-
-    def run() -> None:
-        try:
-            outcome.append(route_prompt(prompt, session_id))
-        except Exception as exc:  # noqa: BLE001 - handed back to the serve thread
-            errors.append(exc)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, name="claude-first-prompt-route", daemon=True).start()
-    if not done.wait(max(0.0, deadline - time.monotonic())) or time.monotonic() >= deadline:
-        metrics.failure(
-            metrics.ROUTING_DECISION_OPERATION,
-            "first-prompt routing timed out before the hook deadline",
-            continued_with_fallback=True,
-        )
-        return None
-    if errors:
-        raise errors[0]
-    return outcome[0]
-
-
 def serve_first_prompt_socket(
     path: Path,
-    route_prompt: Callable[[str, str | None], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None, float | None], FirstPromptRoute],
     on_blocked_prompt: Callable[[str, str], None],
     stop: threading.Event,
     *,
@@ -375,16 +343,18 @@ def serve_first_prompt_socket(
                             deadline is not None and time.monotonic() >= deadline
                         )
                         is_command = isinstance(prompt, str) and prompt.lstrip().startswith("/")
-                        if is_route and expired and not attempted:
+                        routable = (
+                            isinstance(prompt, str) and bool(prompt.strip()) and not is_command
+                        )
+                        if is_route and routable and expired and not attempted:
                             attempted = True
                             _publish_hold_record(path, HOLD_FAILED)
                         if (
                             is_route
                             and not attempted
                             and not expired
+                            and routable
                             and isinstance(prompt, str)
-                            and prompt.strip()
-                            and not is_command
                         ):
                             attempted = True
                             try:
@@ -394,13 +364,21 @@ def serve_first_prompt_socket(
                                 except OSError as exc:
                                     log(f"[ERR] first-prompt claim record: {exc!r}")
                                 session_id = request.get("session_id")
-                                routed = _route_within_deadline(
-                                    route_prompt,
-                                    prompt,
-                                    session_id if isinstance(session_id, str) else None,
+                                cutoff = (
                                     deadline - FIRST_PROMPT_REPLY_MARGIN_S
                                     if deadline is not None
-                                    else None,
+                                    else None
+                                )
+                                routed = run_with_deadline(
+                                    partial(
+                                        route_prompt,
+                                        prompt,
+                                        session_id if isinstance(session_id, str) else None,
+                                        cutoff,
+                                    ),
+                                    cutoff,
+                                    message="first-prompt routing timed out before the hook deadline",
+                                    clock=time.monotonic,
                                 )
                                 if routed is not None and valid_model_name(routed.model):
                                     claimed = True
@@ -492,7 +470,7 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
 def run_claude_pty(
     argv: list[str],
     *,
-    route_prompt: Callable[[str, str | None], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None, float | None], FirstPromptRoute],
     socket_path: Path,
     prepare_model_switch: Callable[[str], None] = lambda _model: None,
     model_switch_persisted: Callable[[], bool] = lambda: True,

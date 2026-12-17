@@ -1051,7 +1051,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda prompt, model: blocked.append((prompt, model)),
@@ -1092,7 +1092,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda _prompt, _model: None,
@@ -3031,8 +3031,10 @@ class TestPtyFlow:
         with pytest.raises(v2.ClaudeRoutingSetupError, match="prompt-routing socket"):
             claude_pty.run_claude_pty(
                 ["claude"],
-                route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                    model="sonnet", display_model="sonnet", rationale=""
+                route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                    claude_pty.FirstPromptRoute(
+                        model="sonnet", display_model="sonnet", rationale=""
+                    )
                 ),
                 socket_path=tmp_path / "missing.sock",
             )
@@ -3091,10 +3093,12 @@ capture_path.write_text(json.dumps({
                 str(capture),
                 str(restored),
             ],
-            route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                model="system.ai.claude-sonnet-5",
-                display_model="system.ai.claude-sonnet-5",
-                rationale="",
+            route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                claude_pty.FirstPromptRoute(
+                    model="system.ai.claude-sonnet-5",
+                    display_model="system.ai.claude-sonnet-5",
+                    rationale="",
+                )
             ),
             socket_path=socket_path,
             restore_model_setting=lambda: restored.write_text("restored"),

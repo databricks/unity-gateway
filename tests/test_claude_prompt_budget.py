@@ -48,7 +48,7 @@ def release():
 def test_stalled_auth_or_router_is_abandoned_at_the_budget(
     monkeypatch, misses, release, stalled_stage
 ):
-    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.05, raising=False)
+    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.05)
     selections = []
 
     def token(*args, **kwargs):
@@ -95,13 +95,13 @@ def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
     client.settimeout.assert_called_with(10.0)
 
 
-def _ask(path, deadline):
+def _ask(path, deadline, prompt="hello"):
     import socket
 
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(2)
         client.connect(str(path))
-        request = {"method": "route_first_prompt", "prompt": "hello", "deadline": deadline}
+        request = {"method": "route_first_prompt", "prompt": prompt, "deadline": deadline}
         client.sendall((json.dumps(request) + "\n").encode())
         return json.loads(client.makefile("rb").readline())
 
@@ -126,7 +126,9 @@ def test_socket_never_blocks_or_replays_after_deadline(
     )
     assert ready.wait(2)
     try:
-        deadline = time.monotonic() + (-1 if initially_expired else 0.05)
+        deadline = time.monotonic() + (
+            -1 if initially_expired else claude_pty.FIRST_PROMPT_REPLY_MARGIN_S + 0.2
+        )
         assert _ask(path, deadline)["action"] == "allow"
         # The stalled router no longer holds the serve thread: the next request is answered.
         assert _ask(path, time.monotonic() + 5)["action"] == "allow"
@@ -138,6 +140,101 @@ def test_socket_never_blocks_or_replays_after_deadline(
         release.set()
         stop.set()
         thread.join(2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
+@pytest.mark.parametrize("prompt", ["/help", "", "  "])
+def test_expired_non_routable_prompt_does_not_consume_attempt(tmp_path, prompt):
+    path = tmp_path / "hold.sock"
+    ready, stop = threading.Event(), threading.Event()
+    blocked = []
+    thread = claude_pty.serve_first_prompt_socket(
+        path,
+        lambda *_args: claude_pty.FirstPromptRoute(
+            model="sonnet", display_model="sonnet", rationale=""
+        ),
+        lambda *args: blocked.append(args),
+        stop,
+        ready=ready,
+    )
+    assert ready.wait(2)
+    try:
+        assert _ask(path, time.monotonic() - 1, prompt)["action"] == "allow"
+        assert _ask(path, time.monotonic() + 5)["action"] == "block"
+        assert _ask(path, time.monotonic() + 5)["action"] == "allow"
+        assert blocked == [("hello", "sonnet")]
+    finally:
+        stop.set()
+        thread.join(2)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
+def test_socket_passes_reply_cutoff_to_router(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(claude_pty, "time", SimpleNamespace(monotonic=lambda: 95.0))
+    path = tmp_path / "hold.sock"
+    ready, stop = threading.Event(), threading.Event()
+    deadlines = []
+
+    def route(_prompt, _session_id, deadline):
+        deadlines.append(deadline)
+        return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
+
+    thread = claude_pty.serve_first_prompt_socket(
+        path, route, lambda *_args: None, stop, ready=ready
+    )
+    assert ready.wait(2)
+    try:
+        assert _ask(path, 100.0)["action"] == "block"
+        assert deadlines == [99.9]
+    finally:
+        stop.set()
+        thread.join(2)
+
+
+def test_pty_route_selection_timeout_uses_remaining_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [95.0]
+    monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    timeouts = []
+
+    def attachments(timeout, *args, **kwargs):
+        now[0] = 96.0
+        return None, timeout
+
+    def select(*args, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return routing.RoutingDecision(model="model", rationale=""), None
+
+    monkeypatch.setattr(v2, "routing_payload_within", attachments)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
+    result = v2._route_claude_prompt(
+        {"workspace": "https://routing.invalid"}, "token", "hello", ["model"], deadline=100.0
+    )
+    assert result.model == "model"
+    assert timeouts == [4.0]
+
+
+def test_pty_route_skips_selection_when_attachments_exhaust_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    now = [95.0]
+    monkeypatch.setattr(v2, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    selections = []
+
+    def attachments(timeout, *args, **kwargs):
+        now[0] = 100.0
+        return None, timeout
+
+    monkeypatch.setattr(v2, "routing_payload_within", attachments)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *a, **k: selections.append(1))
+    with pytest.raises(RuntimeError, match="deadline expired"):
+        v2._route_claude_prompt(
+            {"workspace": "https://routing.invalid"}, "token", "hello", ["model"], deadline=100.0
+        )
+    assert not selections
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")

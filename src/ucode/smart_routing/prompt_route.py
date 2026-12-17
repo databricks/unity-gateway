@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import redirect_stdout, suppress
 from contextvars import copy_context
 
@@ -205,6 +206,40 @@ def _router_hook_token(
     )
 
 
+def run_with_deadline[T](
+    call: Callable[[], T],
+    deadline: float | None,
+    *,
+    message: str,
+    clock: Callable[[], float] = time.monotonic,
+) -> T | None:
+    """Discard late results, preserving metric context in the worker."""
+    if deadline is None:
+        return call()
+    if deadline <= clock():
+        return None
+    done = threading.Event()
+    result: list[T] = []
+    errors: list[Exception] = []
+    context = copy_context()
+
+    def run() -> None:
+        try:
+            result.append(context.run(call))
+        except Exception as error:  # propagate completed worker failures to the hook
+            errors.append(error)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
+    if not done.wait(max(0.0, deadline - clock())) or clock() >= deadline:
+        metrics.failure(metrics.ROUTING_DECISION_OPERATION, message, continued_with_fallback=True)
+        return None
+    if errors:
+        raise errors[0]
+    return result[0]
+
+
 def prompt_route_decision(
     payload, agent, host, profile, use_pat, models, provider, started_at=None
 ):
@@ -216,45 +251,13 @@ def prompt_route_decision(
             payload, agent, host, profile, use_pat, models, provider, deadline
         )
     deadline = min(deadline, start + CLAUDE_PROMPT_ROUTE_BUDGET_S)
-    if deadline <= time.monotonic():
-        return None
-    done = threading.Event()
-    result = []
-    errors = []
-    context = copy_context()
-
-    def run():
-        try:
-            result.append(
-                context.run(
-                    _prompt_route_decision,
-                    payload,
-                    agent,
-                    host,
-                    profile,
-                    use_pat,
-                    models,
-                    provider,
-                    deadline,
-                )
-            )
-        except Exception as error:  # propagate completed worker failures to the hook
-            errors.append(error)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
-    if not done.wait(max(0.0, deadline - time.monotonic())) or time.monotonic() >= deadline:
-        # The abandoned worker's own duration sample can land after the hook exits.
-        metrics.failure(
-            metrics.ROUTING_DECISION_OPERATION,
-            "Claude prompt routing timed out at its deadline",
-            continued_with_fallback=True,
-        )
-        return None
-    if errors:
-        raise errors[0]
-    return result[0] if result else None
+    return run_with_deadline(
+        lambda: _prompt_route_decision(
+            payload, agent, host, profile, use_pat, models, provider, deadline
+        ),
+        deadline,
+        message="Claude prompt routing timed out at its deadline",
+    )
 
 
 def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider, deadline):
