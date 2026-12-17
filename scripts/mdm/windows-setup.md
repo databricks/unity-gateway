@@ -118,8 +118,9 @@ include `windows-provision.ps1`.
 
 For an Anthropic subscription relay, MDM pins Claude's base URL to
 `http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude`: it
-prompts for subscription sign-in when needed, and bare `claude` doesn't start the relay. Overlapping launches by the
-same user, workspace and provider share one on-demand relay. Closing or killing the first
+prompts for subscription sign-in when needed. Bare `claude` doesn't start the relay, so it reaches
+the gateway only while a `ug claude` session of the same user is open; otherwise its requests fail
+to connect. Overlapping launches by the same user, workspace and provider share one on-demand relay. Closing or killing the first
 launcher leaves other sessions running; the last launcher disconnect stops the relay and
 frees the port. Each request keeps its own subscription credentials and request tags.
 UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
@@ -201,7 +202,8 @@ from wherever you installed them, not **Function**. Run `ug claude`, sign in to 
 developer if prompted, and complete a prompt. Exit and test `ug codex` separately. That is the
 full Unity Gateway launch: model discovery, tracing, smart routing, and per-user MCP servers and
 skills. Bare `claude` and `codex` still route through the gateway using the machine-wide settings,
-but skip those launch features.
+but skip those launch features
+(with a subscription relay policy, bare `claude` needs an open `ug claude` session).
 
 On a device provisioned against a published workspace configuration (step 1 of the
 [README](README.md#1-publish-the-workspace-configuration)), plain `ug` launches skip the

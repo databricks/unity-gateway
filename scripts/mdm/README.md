@@ -51,7 +51,8 @@ avoid needing Node.js.
 
 Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway launch: model
 discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
-still route through the gateway using the machine-wide settings, but skip those launch features. On
+still route through the gateway using the machine-wide settings, but skip those launch features
+(with a subscription relay policy, bare `claude` needs an open `ug claude` session). On
 a machine provisioned against a published workspace configuration (step 1), `ug` skips the OS-managed
 writes automatically, so developers set nothing and need no sudo. On a machine provisioned while the
 workspace had no published configuration, developers set `UG_SKIP_OS_SETTINGS=1` (PowerShell:
@@ -66,9 +67,9 @@ MCP servers and skills as well. Use a dedicated OAuth secret with the `ai-gatewa
 
 For an Anthropic subscription relay, `ug configure --global` sets Claude's managed base URL to
 `http://127.0.0.1:24863/claude-subscription-relay`, omits the gateway `apiKeyHelper`, and clears
-Anthropic API-key settings. Developers run `ug claude`; bare `claude` doesn't start the relay. It
-prompts for Claude subscription sign-in when needed and lazily starts or joins one local
-relay for the same user, workspace and provider. Overlapping sessions survive the first
+Anthropic API-key settings. Developers run `ug claude`, which prompts for Claude subscription sign-in when needed and lazily
+starts or joins one local relay for the same user, workspace and provider. Bare `claude` doesn't
+start the relay, so it can't connect unless a `ug claude` session of the same user is open. Overlapping sessions survive the first
 launcher closing or being killed. The last launcher disconnect stops the helper and frees
 the port; no always-on service is installed. Requests retain their own subscription
 credentials and tags, and the helper refreshes the developer's Databricks token. UG verifies
@@ -155,8 +156,8 @@ ug codex
 ```
 
 Confirm that requests use the expected workspace/models and that configured MCP servers and skills
-work. Also run bare `claude` or `codex` once: they should reach the gateway through the
-machine-wide settings. Follow the platform guide's command-resolution checks too.
+work. Also run bare `claude` or `codex` once (with a relay policy, keep a `ug claude` session open
+for bare `claude`): they should reach the gateway through the machine-wide settings. Follow the platform guide's command-resolution checks too.
 
 ## 6. Expand and maintain the deployment
 
