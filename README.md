@@ -299,9 +299,9 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence). A workspace that publishes a managed config no longer blocks `--user`:
-it applies that config best effort to your user settings — the enabled agents' model choices, MCP
-servers and skills. Machine-wide-only keys, such as admin native settings, are skipped with a
+settings take precedence). On a workspace that publishes a managed config, `--user` applies that
+config best effort to your user settings — the enabled agents' model choices, MCP servers and
+skills. Machine-wide-only keys, such as admin native settings, are skipped with a
 warning; an administrator installs them with `ug configure --global`. Later launches use whatever
 files are present. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-managed files: ug trusts
 whatever is there and the agents apply their native precedence.
