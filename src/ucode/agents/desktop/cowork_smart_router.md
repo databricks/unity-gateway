@@ -1,6 +1,6 @@
 ---
 name: smart-router
-description: Control Smart Router and inspect routing decisions for this Cowork task.
+description: Control Smart Router and inspect routing decisions and usage for this Cowork task.
 disable-model-invocation: true
 ---
 
@@ -18,3 +18,8 @@ Use `/smart-router logs` to view this task's routing decisions and failed model-
 Use `/smart-router logs --id <ID>` for one entry's model, prompt preview, timing and rationale.
 History remains available after `/smart-router off`. This reads local history without inference
 or authentication. Results use Markdown tables and detail fields in the conversation.
+
+Use `/smart-router usage` to view this task's estimated token costs and Smart Routing savings,
+with per-request rows and per-model totals. It prices completed work from local accounting and
+the workspace's cached endpoint prices, refreshing missing rates on demand; a report needs
+complete usage and current prices, and says so when either is missing. It requires no inference.

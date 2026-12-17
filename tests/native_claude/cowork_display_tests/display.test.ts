@@ -64,6 +64,80 @@ test('logs use the local Cowork reader and native command output without inferen
   }
 });
 
+test('usage prices recorded parent and routed child usage through the local reader', async ($, on) => {
+  const host = $;
+  const runs: {argv: string[]; snapshot: any}[] = [];
+  let response: any = {exitCode: 0, stderr: '', stdout: 'Smart Router usage\nEst. saved: <$0.01 (22%)\n'};
+  let bare = false;
+  on('session.id', () => ({value: 'session-one'}));
+  on('env.get', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('clock.now', () => ({value: 1700000000000}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python","-m","ucode.cli","cowork-router-hook"],'
+    + '"usageCommand":["/runtime/python","-m","ucode.cli","smart-router-usage"]}'}));
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('smart-router-usage')) {
+      runs.push({argv: e.argv, snapshot: JSON.parse(e.init.stdin)});
+      if (response instanceof Error) throw response;
+      return {value: response};
+    }
+    const payload = JSON.parse(e.init.stdin);
+    if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.claude-haiku-5-5","rationale":"Simple task."}'}};
+  });
+  on('tool.call', async (_c, e) => ({result: 'Started'}));
+  on('agent.spawn', (_c, e) => ({agentId: `child-${e.tool_use_id}`, model: e.model || e.parentModel}));
+  const usageOf = (turn: any) => turn.agentId
+    ? {input_tokens: 50, output_tokens: 5} : {input_tokens: 100, output_tokens: 10};
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, usage: bare ? null : usageOf(e)};
+  });
+  for (const event of [
+    {turnId: 'parent', index: 0, model: 'system.ai.claude-sonnet-5-5', messageCount: 1},
+  ]) {
+    const stream = host.turn.step(event as any);
+    let item = await stream.next();
+    while (!item.done) item = await stream.next();
+  }
+  await host.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
+  await host.agent.spawn(spawn('one'));
+  const child = host.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any);
+  let childItem = await child.next();
+  while (!childItem.done) childItem = await child.next();
+  const report = await host.command.run({command: 'smart-router', args: 'usage'});
+  expect(report.text).toBe('Smart Router usage\nEst. saved: <$0.01 (22%)');
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv.slice(0, 4)).toEqual(['/runtime/python', '-m', 'ucode.cli', 'smart-router-usage']);
+  expect(runs[0].argv[4]).toBe('--config');
+  expect(runs[0].argv[5].endsWith('cowork-routing.json')).toBe(true);
+  expect(runs[0].argv.slice(6)).toEqual(['--session', 'session-one']);
+  const snapshot = runs[0].snapshot;
+  expect(snapshot.version).toBe(2);
+  expect(snapshot.session_id).toBe('session-one');
+  expect(snapshot.main_model).toBe('system.ai.claude-sonnet-5-5');
+  expect(snapshot.routed_agents).toEqual(['child-one']);
+  expect(snapshot.pending_steps).toBe(0);
+  expect(snapshot.incomplete_usage).toBe(false);
+  expect(snapshot.entries).toEqual([
+    {agent: 'main', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-sonnet-5-5',
+      usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+    {agent: 'child-one', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-haiku-5-5', routed: true,
+      usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+  ]);
+  expect(snapshot.requests.map((request: any) => request.at)).toEqual([1700000000, 1700000000]);
+  response = new Error('Reader timed out');
+  expect((await host.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Retry the command');
+  // A step whose response reached the provider without usable usage hides the estimate.
+  runs.length = 0;
+  bare = true;
+  const unanswered = host.turn.step({turnId: 'parent', index: 1, model: 'system.ai.claude-sonnet-5-5', messageCount: 1} as any);
+  let unansweredItem = await unanswered.next();
+  while (!unansweredItem.done) unansweredItem = await unanswered.next();
+  response = {exitCode: 0, stderr: '', stdout: 'Smart Routing usage\n'};
+  await host.command.run({command: 'smart-router', args: 'usage'});
+  expect(runs[0].snapshot.incomplete_usage).toBe(true);
+});
+
 for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
   test(`native stream selection and permission preservation: ${mode}`, async ($, on) => {
     const host = $;

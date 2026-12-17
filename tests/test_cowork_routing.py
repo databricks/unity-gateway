@@ -879,6 +879,124 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "No routed subagents" in empty.output
 
 
+def usage_snapshot(**overrides):
+    snapshot = {
+        "version": 2,
+        "session_id": "session",
+        "main_model": SONNET,
+        "routed_agents": ["child-1"],
+        "entries": [
+            {
+                "agent": "main",
+                "served": SONNET,
+                "baseline": SONNET,
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+            },
+            {
+                "agent": "child-1",
+                "served": HAIKU,
+                "baseline": SONNET,
+                "routed": True,
+                "usage": {"input_tokens": 50, "output_tokens": 5},
+            },
+        ],
+        "requests": [
+            {
+                "entry": {
+                    "agent": "child-1",
+                    "served": HAIKU,
+                    "baseline": SONNET,
+                    "routed": True,
+                    "usage": {"input_tokens": 50, "output_tokens": 5},
+                },
+                "at": 1700000000.0,
+            }
+        ],
+        "request_history_complete": True,
+        "incomplete_usage": False,
+        "pending_steps": 0,
+    }
+    snapshot.update(overrides)
+    return snapshot
+
+
+def write_usage_prices(config):
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(config),
+        {
+            HAIKU: pricing.ModelPrice(input=Decimal("1"), output=Decimal("5")),
+            SONNET: pricing.ModelPrice(input=Decimal("3"), output=Decimal("15")),
+        },
+    )
+
+
+def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_rates(
+    configured, monkeypatch
+):
+    from ucode.smart_routing import v2
+
+    write_usage_prices(configured)
+    monkeypatch.setattr(
+        v2, "_refresh_savings_prices", lambda *args, **kwargs: pytest.fail("cached rates")
+    )
+    report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+    assert "Smart Routing usage" in report
+    assert "Actual estimated cost:   $0.000525" in report
+    assert "Baseline estimated cost: $0.000675" in report
+    assert "Est. saved: <$0.01 (22%)" in report
+    assert "claude-haiku-4-5" in report
+    assert "claude-sonnet-4-6" in report
+    # The durable snapshot the report persists is the one a restart restores.
+    assert (
+        cowork_routing.read_usage(configured, "session")["entries"] == usage_snapshot()["entries"]
+    )
+
+
+def test_cowork_usage_report_empty_session_names_no_completed_requests(configured):
+    report = cowork_routing.usage_report(
+        configured, "session", usage_snapshot(entries=[], requests=[], routed_agents=[])
+    )
+    assert "No completed requests yet. Run a task to see costs and savings." in report
+
+
+def test_cowork_usage_report_missing_prices_stays_unavailable(configured, monkeypatch):
+    from ucode.smart_routing import v2
+
+    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *args, **kwargs: None)
+    report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+    assert report == (
+        "A Smart Routing usage estimate is not available yet. "
+        "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
+    )
+    assert cowork_routing.read_usage(configured, "session") is not None
+
+
+def test_cowork_usage_command_save_load_and_report(configured, tmp_path):
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured), encoding="utf-8")
+    args = ["smart-router-usage", "--config", str(config_path), "--session", "session"]
+    runner = CliRunner()
+    empty = runner.invoke(cli.app, [*args, "--load"])
+    assert empty.exit_code == 0, empty.output
+    assert empty.output == ""
+    saved = runner.invoke(cli.app, [*args, "--save"], input=json.dumps(usage_snapshot()))
+    assert saved.exit_code == 0, saved.output
+    loaded = runner.invoke(cli.app, [*args, "--load"])
+    assert loaded.exit_code == 0, loaded.output
+    assert json.loads(loaded.output)["main_model"] == SONNET
+    write_usage_prices(configured)
+    report = runner.invoke(cli.app, args, input=json.dumps(usage_snapshot()))
+    assert report.exit_code == 0, report.output
+    assert "Est. saved: <$0.01 (22%)" in report.output
+    malformed = runner.invoke(cli.app, args, input="{broken")
+    assert malformed.exit_code == 0, malformed.output
+    assert "not available yet" in malformed.output
+
+
 def test_cowork_smart_routing_without_action_shows_examples_without_loading_state(monkeypatch):
     monkeypatch.setattr(cli, "load_state", lambda: pytest.fail("help must not load state"))
     for args in (["cowork-smart-routing"], ["cowork-smart-routing", "--help"]):
@@ -1320,6 +1438,12 @@ def test_plugin_keeps_connector_hooks(configured, tmp_path):
         "smart-router-logs",
         "--harness",
         "cowork",
+    ]
+    assert native["usageCommand"] == [
+        sys.executable,
+        "-m",
+        "ucode.cli",
+        "smart-router-usage",
     ]
     assert json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())["models"] == [
         HAIKU,

@@ -38,6 +38,11 @@ USAGE_UNAVAILABLE = (
     "A Smart Routing usage estimate is not available yet. "
     "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
 )
+NO_COMPLETED_REQUESTS = (
+    "Smart Routing usage\n"
+    "Completed turns; current command excluded.\n"
+    "No completed requests yet. Run a task to see costs and savings."
+)
 
 
 def config_path(controls: Path) -> Path:
@@ -670,11 +675,7 @@ class Accounting:
             and not snapshot["incomplete_usage"]
             and not snapshot["pending_steps"]
         ):
-            report = (
-                "Smart Routing usage\n"
-                "Completed turns; current command excluded.\n"
-                "No completed requests yet. Run a task to see costs and savings."
-            )
+            report = NO_COMPLETED_REQUESTS
         else:
             report = render_usage_report(
                 savings.usage_summary(snapshot, price_cache=self.price_cache)
