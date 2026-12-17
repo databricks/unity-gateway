@@ -78,7 +78,9 @@ def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
     from unittest.mock import MagicMock
 
     client = MagicMock()
-    client.makefile.return_value.__enter__.return_value.readline.return_value = b'{"action":"allow"}'
+    client.makefile.return_value.__enter__.return_value.readline.return_value = (
+        b'{"action":"allow"}'
+    )
     monkeypatch.setattr(claude_pty, "time", SimpleNamespace(monotonic=lambda: 100.0))
     monkeypatch.setattr(
         claude_pty, "socket", SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=lambda *_: client)
