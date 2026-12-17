@@ -1108,7 +1108,9 @@ The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt
 other per-prompt-route revisions carry the route with their selection. Existing no-selector
 orchestrated sessions retain `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's
 retirement. Select a revision without the per-prompt route to keep the standing workflow.
-Managed routing still selects savings v1 by default.
+Managed routing still selects savings v1 by default. Launch the shipped opt-in with
+`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
+or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
