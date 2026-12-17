@@ -3438,3 +3438,5 @@ headless auto defaults with the bypass-availability flag, BOM-prefixed permissio
 unreadable native settings. `tests/cloud_live.py` is the opt-in live driver, and `tests/cloud_integration/` the opt-in live pytest
 suite (see its README). Neither is run by the unit suite; these cases do not establish live Sandbox or
 native Claude behavior.
+
+Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures.

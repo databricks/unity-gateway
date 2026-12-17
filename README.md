@@ -960,32 +960,38 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0_routed_effort_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_router_policies_v1_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | On |
-| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route (capability) | Attachment context |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` |  | Claude, Codex | On | On | Off | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v1` | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On | On | On |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | On | Off | Off |
+| `subagent_only_v0` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v1` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v2` | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | On | Off | On |
+| `subagent_orch_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v3` | `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v2` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_claude_only` |  | Claude | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` |  | Claude | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` |  | Claude | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v1_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v2_blind_subagent_model` | `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
+| `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.

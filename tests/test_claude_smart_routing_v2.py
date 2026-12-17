@@ -1517,6 +1517,9 @@ class TestV2Launch:
         and warms the workspace's persistent cache, while the sibling restore
         test holds the full launch shape for every other launch.
         """
+        monkeypatch.setattr(
+            v2, "selected_version", lambda: "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+        )
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
@@ -1563,6 +1566,10 @@ class TestV2Launch:
         )
 
         def fake_run(argv, **kwargs):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert (
+                controls.parent / "selected-revision"
+            ).read_text() == "first_prompt_and_subagent_orch_v0_routed_effort_v0"
             return 0
 
         monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
@@ -4272,40 +4279,6 @@ class TestInstalledSkillYield:
 
         traversal = {**spawn, "session_id": "../sess-1"}
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
-
-
-@pytest.mark.parametrize(("override", "expected"), [("0", None), ("1", "high")])
-def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, override, expected):
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
-    controls = tmp_path / "env.json"
-    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": override}))
-    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
-
-    def respond(request, timeout):
-        option = json.loads(request.data)["route_options"][0]
-        return io.BytesIO(
-            json.dumps(
-                {
-                    "route_selection": [
-                        {"route_option": option, "params": {"reasoning_effort": "high"}}
-                    ]
-                }
-            ).encode()
-        )
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
-    result = v2.route_claude_subagent(
-        {"tool_name": "Task", "tool_input": {"prompt": "task"}},
-        workspace="https://example.com",
-        token="token",
-        available_models=["system.ai.claude-sonnet-5"],
-    )
-    assert result.get("effort") == expected
-    first, error = v2.request_claude_routing_decision(
-        "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
-    )
-    assert error is None
-    assert first.reasoning_effort is None
 
 
 @pytest.mark.parametrize("auto_mode", [False, True])

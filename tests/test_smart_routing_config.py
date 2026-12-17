@@ -169,6 +169,43 @@ _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0] = {
     **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V3] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ONLY_V2] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ONLY_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
+    **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
+}
+
 _EXPECTED_CODEX_ROUTING_OFF = {
     **dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
@@ -187,6 +224,8 @@ _EXPECTED_CODEX_PRESETS = {
 _HIDDEN_MODEL_DETAIL_AGENTS = {
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
+    config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
+    config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL: {AGENT_CLAUDE, AGENT_CODEX},
     config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0: {
         AGENT_CLAUDE,
         AGENT_CODEX,
@@ -885,6 +924,7 @@ def test_only_savings_presets_enable_accounting_over_inherited_flags(version):
     enabled = version in {
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
         config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
         config.SUBAGENT_AUTO_SAVINGS_V0,
@@ -1044,3 +1084,37 @@ def test_apply_config_keeps_an_exported_policy_version_for_an_unknown_selector()
 
     assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
     assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+def test_session_revision_record_and_fallbacks(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    source = {session_env.SESSION_ENV_VAR: str(controls)}
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    session_env.record_session_revision("subagent_only_v0", env=source)
+    assert session_env.session_revision(source) == "subagent_only_v0"
+    record = controls.parent / "selected-revision"
+    assert record.read_text() == "subagent_only_v0"
+    for present in (False, True):
+        if present:
+            record.write_text("")
+        else:
+            record.unlink()
+        with config.selected_version_scope("subagent_orch_v0"):
+            assert session_env.session_revision(source) == "subagent_orch_v0"
+            selected = {**source, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_only_v1"}
+            assert session_env.session_revision(selected) == "subagent_only_v1"
+
+
+def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypatch):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+
+    def fail_write(*args):
+        raise PermissionError("read-only directory")
+
+    monkeypatch.setattr(session_env, "atomic_write_text", fail_write)
+    session_env.record_session_revision(
+        "subagent_only_v0", env={session_env.SESSION_ENV_VAR: str(controls)}
+    )
+    assert not (controls.parent / "selected-revision").exists()

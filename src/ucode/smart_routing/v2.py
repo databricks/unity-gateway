@@ -113,12 +113,14 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
+    CAPABILITY_ROUTED_EFFORT,
     CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
     resolve_environment,
+    revision_capabilities,
     selected_version,
 )
 from ucode.smart_routing.session_env import (
@@ -129,7 +131,9 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    record_session_revision,
     session_env_path,
+    session_revision,
     start_session,
     validation_result_path,
 )
@@ -1206,6 +1210,7 @@ def request_claude_routing_decision(
     latest_user_instruction: str | None = None,
     attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
+    revision: str | None = None,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
@@ -1213,19 +1218,31 @@ def request_claude_routing_decision(
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
         attribution_headers = routing.attribution_headers("claude")
-    effort_enabled = accept_subagent_effort and (
-        effective_environment(agent=AGENT_CLAUDE)
-        .get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "")
-        .strip()
-        .lower()
+    # Routed effort is revision-scoped: a spawn whose agent accepts an effort
+    # level carries it on a revision that enables it (a routed session only).
+    # A caller still inside its launch passes its own selection (the record is
+    # not written yet); the hooks pass none and read their session's record.
+    selected = revision if revision is not None else session_revision()
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    legacy_effort = (
+        not selected
+        and "1"
+        in (
+            environment.get(ENABLE_SMART_ROUTING_ENV_VAR),
+            environment.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+        )
+        and environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
         in TRUE_ENV_VALUES
+    )
+    accept_effort = accept_subagent_effort and (
+        CAPABILITY_ROUTED_EFFORT in revision_capabilities(selected) or legacy_effort
     )
     return routing.select_route(
         workspace,
         token,
         prompt,
         route_options,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
         timeout=timeout,
@@ -1269,6 +1286,7 @@ def _route_claude_prompt(
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
         attachment_context=attachments,
+        revision=selected_version(),
         timeout=selection_timeout,
     )
     if decision is None:
@@ -1962,6 +1980,7 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            record_session_revision(selected_version())
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
             orchestrator.record_caller_plugin_roots(session_path, remaining)
@@ -2338,6 +2357,7 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    record_session_revision(selected_version())
     config_model = _codex_config_model(tool_args) if app_server_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.

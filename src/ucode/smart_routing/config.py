@@ -24,9 +24,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
 )
-from ucode.constants import (
-    SMART_ROUTING_ENV_KEYS as SMART_ROUTING_ENV_KEYS,
-)
+from ucode.constants import SMART_ROUTING_ENV_KEYS as SMART_ROUTING_ENV_KEYS
 
 # Customer preset: route the first prompt and subagents, without orchestration.
 FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0 = "first_prompt_and_subagent_no_orch_v0"
@@ -36,17 +34,24 @@ SUBAGENT_ONLY_V0 = "subagent_only_v0"
 
 # Route only subagents, with both V2 and subagent-only flags enabled; no orchestration.
 SUBAGENT_ONLY_V1 = "subagent_only_v1"
+# subagent_only_v1 plus the revision capabilities (see _CAPABILITY_REVISIONS).
+SUBAGENT_ONLY_V2 = "subagent_only_v2"
 
 # Route only subagents and inject the Smart Router Orchestrator workflow.
 SUBAGENT_ORCH_V0 = "subagent_orch_v0"
 
 # Route only subagents with V2, subagent-only, and orchestration all enabled.
 SUBAGENT_ORCH_V1 = "subagent_orch_v1"
+# subagent_orch_v1 plus the revision capabilities (see _CAPABILITY_REVISIONS).
+SUBAGENT_ORCH_V3 = "subagent_orch_v3"
 
 # subagent_orch_v0 with the router-policies-v1 policy layer attached to
 # routes:select. ENABLE_SMART_ROUTING stays off, so only subagent selects carry
 # the policy.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
+# subagent_orch_v0_router_policies_v1 plus the revision capabilities.
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
+# Matches subagent_orch_v0_router_policies_v1.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0 = (
     "subagent_orch_v0_router_policies_v1_routed_effort_v0"
 )
@@ -69,6 +74,8 @@ SUBAGENT_ORCH_V2 = "subagent_orch_v2"
 
 # Route only subagents with orchestration, hiding subagent model details in the main TUI.
 SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_v0_blind_subagent_model"
+# subagent_orch_v0_blind_subagent_model plus the revision capabilities.
+SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_v1_blind_subagent_model"
 
 # Preserve subagent_orch_v0 for Claude, with Codex routing and orchestration disabled.
 SUBAGENT_ORCH_V0_CLAUDE_ONLY = "subagent_orch_v0_claude_only"
@@ -81,10 +88,15 @@ SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY = (
 # Blinded subagent orchestration with savings estimates enabled.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_subagent_model"
 
-# subagent_orch_savings_v0_blind_subagent_model with the router-policies-v1 policy layer
-# attached to subagent routes:select, so the server honors a model the user requests in
-# their latest message.
+# The original savings revision with the
+# router-policies-v1 policy layer attached to routes:select, so the server
+# honors a model the user requests in their latest message. The per-prompt
+# route, the attachment-context resolver and routed effort carry no preset key:
+# the revision the session selects decides them (see _CAPABILITY_REVISIONS).
 SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v1_blind_subagent_model"
+# Savings v2 adds per-prompt routing and routed effort to savings v1.
+# Attachment context still requires an explicitly selected revision.
+SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v2_blind_subagent_model"
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
 SUBAGENT_AUTO_V0 = "subagent_auto_v0"
@@ -95,6 +107,9 @@ CODEX_AUTO_VERSIONS = (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
 
 # Route the first prompt and subagents with orchestration.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
+# first_prompt_and_subagent_orch_v0 plus the revision capabilities.
+FIRST_PROMPT_AND_SUBAGENT_ORCH_V1 = "first_prompt_and_subagent_orch_v1"
+# Matches first_prompt_and_subagent_orch_v0.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0 = (
     "first_prompt_and_subagent_orch_v0_routed_effort_v0"
 )
@@ -106,6 +121,61 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
+# The revision-scoped behaviors, as shared constants: a bare string typo in a
+# consumer would quietly turn a feature off.
+CAPABILITY_ROUTED_EFFORT = "routed_effort"
+CAPABILITY_PROMPT_ROUTE = "prompt_route"
+CAPABILITY_ATTACHMENT_CONTEXT = "attachment_context"
+# The full set, named once so the per-revision frozensets cannot drift when a
+# fourth capability lands.
+_ALL_CAPABILITIES = frozenset(
+    {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE, CAPABILITY_ATTACHMENT_CONTEXT}
+)
+# Both match subagent_orch_savings_v0_blind_subagent_model.
+SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
+    "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0"
+)
+SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
+    "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1"
+)
+# The one internal capability table: which selected revision enables each of the
+# three revision-scoped behaviors. A reader consults the session's
+# selected revision name (the launch's session record, the not-yet-consumed
+# selector, or the launch's scoped context) — never an environment key, a
+# session control or a user opt-in, so no _v0 name changes its behavior.
+_CAPABILITY_REVISIONS: dict[str, frozenset[str]] = {
+    # The routed-effort opt-in revisions keep exactly their shipped capabilities:
+    # routed effort, and on ..._routed_effort_v1 the per-prompt route too.
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0: frozenset(
+        {CAPABILITY_ROUTED_EFFORT}
+    ),
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1: frozenset(
+        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
+    ),
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
+    # The explicit capable revisions carry all three capabilities. The
+    # savings v2 revision keeps the per-prompt route and routed effort but not
+    # attachment context: sending prompt text to a resolver the user merely
+    # installed stays opt-in, behind one of these explicit selections.
+    SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL: frozenset(
+        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
+    ),
+    SUBAGENT_ORCH_V3: _ALL_CAPABILITIES,
+    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL: _ALL_CAPABILITIES,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: _ALL_CAPABILITIES,
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V1: _ALL_CAPABILITIES,
+    # No orchestrator, so no per-prompt route; subagent-only routing still
+    # prices effort and, with a resolver installed, sends attachment context.
+    SUBAGENT_ONLY_V2: frozenset({CAPABILITY_ROUTED_EFFORT, CAPABILITY_ATTACHMENT_CONTEXT}),
+}
+
+
+def revision_capabilities(version: str) -> frozenset[str]:
+    """The behaviors a selected revision enables; empty for every other name."""
+    return _CAPABILITY_REVISIONS.get(version, frozenset())
+
+
 # A version token is at least two characters so a stray flag value ("0"/"1")
 # from the wholesale clears cannot pass as a policy name.
 _POLICY_VERSION_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,}")
@@ -233,9 +303,6 @@ _ROUTING_OFF = {
 
 # The routed effort ships as a revision of the default enabled version: existing
 # presets keep their behavior, and the revision is the supported opt-in.
-SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
-    "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0"
-)
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -244,18 +311,53 @@ _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] =
 # The routed-effort revision with the orchestrator's per-prompt route on: every
 # routed prompt gets its own routes:select decision between delegating the turn
 # and running it natively, where every earlier preset leaves the prompt unrouted.
-SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
-    "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1"
-)
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0],
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 
+
 _AUTO_V0 = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "0",
+}
+
+_BASE_VERSIONS[SUBAGENT_ORCH_V3] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_BASE_VERSIONS[SUBAGENT_ONLY_V2] = {
+    **_BASE_VERSIONS[SUBAGENT_ONLY_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
+    **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+}
+_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL] = {
+    **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
 }
 
 # Agents share the base preset unless explicitly changed; comment any intentional difference.
@@ -284,6 +386,10 @@ _VERSIONS = {
         AGENT_CLAUDE: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0],
         AGENT_CODEX: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0],
     },
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V1: {
+        AGENT_CLAUDE: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1],
+        AGENT_CODEX: _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1],
+    },
     SUBAGENT_ONLY_V0: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ONLY_V0],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ONLY_V0],
@@ -291,6 +397,10 @@ _VERSIONS = {
     SUBAGENT_ONLY_V1: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ONLY_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ONLY_V1],
+    },
+    SUBAGENT_ONLY_V2: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ONLY_V2],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ONLY_V2],
     },
     SUBAGENT_ORCH_V0: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0],
@@ -300,6 +410,10 @@ _VERSIONS = {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
     },
+    SUBAGENT_ORCH_V3: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V3],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V3],
+    },
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
@@ -308,6 +422,10 @@ _VERSIONS = {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
     },
+    SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL],
+    },
     SUBAGENT_ORCH_V2: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V1],
@@ -315,6 +433,10 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
+    },
+    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL],
     },
     # Codex opts out of routing and orchestration; Claude keeps subagent_orch_v0.
     SUBAGENT_ORCH_V0_CLAUDE_ONLY: {
@@ -355,6 +477,10 @@ _VERSIONS = {
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0: {
         AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0],
         AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0],
+    },
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: {
+        AGENT_CLAUDE: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
+        AGENT_CODEX: _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2],
     },
     # Both agents keep the blind orch v0 preset and attach the policy layer.
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1: {
@@ -419,6 +545,20 @@ def selected_version(env: Mapping[str, str] | None = None) -> str:
     if env is not None or SMART_ROUTER_CONFIG_VERSION_ENV_VAR in source:
         return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     return _selected_version.get()
+
+
+@contextmanager
+def selected_version_scope(version: str) -> Iterator[None]:
+    """Pin the scoped selected version for a block, restoring the caller's on exit.
+
+    The public seam for tests and embedded callers that need a launch's scoped
+    selection without exporting a selector into the environment.
+    """
+    token = _selected_version.set(version)
+    try:
+        yield
+    finally:
+        _selected_version.reset(token)
 
 
 @contextmanager
