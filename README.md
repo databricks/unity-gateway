@@ -692,8 +692,9 @@ model id from the `canonical_model` field of the `routes:select` selection `para
 id also names a custom model service or Model Provider Service by the model behind it. A
 server that omits the field gets the model as it was offered to the router, with any
 Anthropic gateway alias decoded and nothing else removed. Only the selected model has a
-canonical id: other candidates in a log detail, and the models in a route validation, show
-as offered.
+canonical id: a log detail shows it as `Selected Model`, and adds `Model Source` with the
+service id it resolves from when that differs. Candidates in a log detail, and the models in
+a route validation, show their service ids as offered.
 
 ### Auto in Claude Code
 

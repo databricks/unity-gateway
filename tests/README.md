@@ -1033,7 +1033,8 @@ JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reade
 retain raw candidate/explanation identity even when labels collide, and fall back to the
 recorded model, with only its gateway alias decoded, when optional display fields are absent or
 invalid. The selected model shows its recorded `canonical_model`; other candidates and route
-validation options have none and show as offered. Desktop Markdown prefers the canonical id,
+validation options have none and show as offered. The log detail labels the canonical id `Selected Model`
+and adds `Model Source` with the service id when they differ. Desktop Markdown prefers the canonical id,
 then recorded profile labels; these checks do not establish a live Desktop UI pass.
 `test_smart_routing_canonical_model.py` covers reading `params.canonical_model` from the
 `routes:select` response, and carrying it to the Claude mod's route output, the subagent routing

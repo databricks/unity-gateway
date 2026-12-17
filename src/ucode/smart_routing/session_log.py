@@ -305,11 +305,12 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
 def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
     """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
     projected = dict(record)
-    canonical = record.get("canonical_model")
     if record.get("type") == DECISION_TYPE:
         projected["selected_model_display_name"] = _display_model(
-            record.get("selected_model"), canonical=canonical
+            record.get("selected_model"), canonical=record.get("canonical_model")
         )
+        if source := _model_source(record):
+            projected["selected_model_source"] = source
     for key in (
         "candidates",
         "eligible_route_options",
@@ -319,15 +320,7 @@ def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
         options = record.get(key)
         if isinstance(options, list):
             projected[key] = [
-                {
-                    **option,
-                    "display_name": _display_model(
-                        option.get("model"),
-                        canonical=canonical
-                        if option.get("model") == record.get("selected_model")
-                        else None,
-                    ),
-                }
+                {**option, "display_name": _model_name(option.get("model"))}
                 if isinstance(option, dict)
                 else option
                 for option in options
@@ -368,6 +361,15 @@ def _model_name(model: object) -> str:
     if not isinstance(model, str):
         return "?"
     return _clean(unwrap_anthropic_gateway_model(model, hosted_only=False))
+
+
+def _model_source(record: dict[str, Any]) -> str | None:
+    """The selected service id, when the canonical id names the selection by another name."""
+    canonical = record.get("canonical_model")
+    if not isinstance(canonical, str) or not canonical.strip():
+        return None
+    source = _model_name(record.get("selected_model"))
+    return source if source != _clean(canonical) else None
 
 
 def _display_model(
@@ -606,7 +608,7 @@ def render_detail(
         fields.append(("Agent type:", _clean(subagent)))
     fields += [
         (
-            "Selected:",
+            "Selected Model:",
             _display_model(
                 selected,
                 record.get("display_model"),
@@ -614,8 +616,10 @@ def render_detail(
                 canonical=record.get("canonical_model"),
             ),
         ),
-        ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
     ]
+    if source := _model_source(record):
+        fields.append(("Model Source:", source))
+    fields.append(("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"))
     # Only the router's effort request is shown; a spawn or turn that kept its own
     # level is reconciled by its receipt, not by this record.
     if isinstance(record.get("effort"), str) and record["effort"]:
@@ -636,12 +640,8 @@ def render_detail(
         for candidate in record["candidates"]:
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
-            display_model = _display_model(
-                candidate["model"],
-                candidate.get("display_model"),
-                harness=record.get("harness"),
-                canonical=record.get("canonical_model") if is_selected else None,
-            )
+            # Candidates name their service id as offered; canonical ids are not shown here.
+            display_model = _model_name(candidate["model"])
             if markdown:
                 lines.append(f"- {_markdown_text(display_model)}{suffix}")
                 continue

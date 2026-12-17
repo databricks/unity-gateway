@@ -364,8 +364,116 @@ def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
 
     assert "system.ai.glm-5-3" in listed.output
     assert "anthropic-aigw-115121" not in listed.output
-    assert "Selected:        system.ai.glm-5-3" in detail_output.output
+    assert "Selected Model:  system.ai.glm-5-3" in detail_output.output
     assert "● system.ai.glm-5-3  (selected)" in detail_output.output
+
+
+def test_candidates_name_their_service_ids_while_selected_shows_the_canonical_model(log_dir):
+    # Several services can resolve to one canonical model, so candidates must name the service.
+    session_log.append_decision(
+        "codex",
+        payload("c1"),
+        "inspect parser",
+        routing.RoutingDecision(
+            "main.default.leellyluna",
+            "reason",
+            (
+                ("system.ai.gpt-6-sol", "codex"),
+                ("system.ai.grok-4-7", "codex"),
+                ("main.default.leellyluna", "codex"),
+            ),
+            "stable",
+            canonical_model="gpt-6-luna",
+        ),
+        "requested",
+        routing_ms=1234,
+    )
+    record = json.loads((log_dir / "codex-c1.jsonl").read_text())
+    lines = lines_of(detail(record["decision_id"]).output)
+    assert "Selected Model:  gpt-6-luna" in lines
+    assert "Model Source:    main.default.leellyluna" in lines
+    assert lines[-6:] == [
+        "",
+        "Candidates",
+        "  ○ system.ai.gpt-6-sol",
+        "  ○ system.ai.grok-4-7",
+        "  ● main.default.leellyluna  (selected)",
+        "Back to the list: $smart-router logs",
+    ]
+
+
+def test_codex_detail_omits_model_source_without_a_canonical_model(log_dir):
+    write_codex(model="main.default.leellyluna")
+    record = json.loads((log_dir / "codex-c1.jsonl").read_text())
+    lines = lines_of(detail(record["decision_id"]).output)
+    assert "Selected Model:  main.default.leellyluna" in lines
+    assert not any(line.startswith("Model Source") for line in lines)
+
+
+def test_codex_detail_omits_model_source_when_the_canonical_model_repeats_the_selection(log_dir):
+    write_codex(model="main.default.leellyluna", canonical_model="main.default.leellyluna")
+    record = json.loads((log_dir / "codex-c1.jsonl").read_text())
+    lines = lines_of(detail(record["decision_id"]).output)
+    assert "Selected Model:  main.default.leellyluna" in lines
+    assert not any(line.startswith("Model Source") for line in lines)
+
+
+def test_cowork_detail_omits_model_source_when_the_canonical_model_repeats_the_selection(log_dir):
+    session_log.append_decision(
+        "cowork",
+        payload(),
+        "inspect parser",
+        decision("main.default.leellyluna", "main.default.leellyluna"),
+        "requested",
+        routing_ms=840,
+    )
+    record = json.loads((log_dir / "cowork-s1.jsonl").read_text())
+    args = ["smart-router-logs", "--session", "s1", "--harness", "cowork", "--format", "markdown"]
+    output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]]).output
+    assert "| Selected Model | main.default.leellyluna |" in output
+    assert "Model Source" not in output
+
+
+def test_claude_decision_json_carries_model_source_only_when_the_canonical_name_differs(log_dir):
+    session_log.append_decision(
+        "claude",
+        payload(),
+        "inspect parser",
+        decision("main.default.leellyluna", "gpt-6-luna"),
+        "requested",
+        routing_ms=840,
+    )
+    record = json.loads((log_dir / "claude-s1.jsonl").read_text())
+    args = ["smart-router-logs", "--session", "s1", "--harness", "claude"]
+    decision_json = json.loads(
+        runner.invoke(cli.app, [*args, "--decision", record["decision_id"]]).output
+    )["decision"]
+    assert decision_json["selected_model_display_name"] == "gpt-6-luna"
+    assert decision_json["selected_model_source"] == "main.default.leellyluna"
+    session_log.append_decision(
+        "claude",
+        payload("s2"),
+        "inspect parser",
+        decision("main.default.leellyluna", None),
+        "requested",
+        routing_ms=840,
+    )
+    plain = json.loads((log_dir / "claude-s2.jsonl").read_text())
+    plain_json = json.loads(
+        runner.invoke(
+            cli.app,
+            [
+                "smart-router-logs",
+                "--session",
+                "s2",
+                "--harness",
+                "claude",
+                "--decision",
+                plain["decision_id"],
+            ],
+        ).output
+    )["decision"]
+    assert "selected_model_source" not in plain_json
 
 
 def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
@@ -429,8 +537,9 @@ def test_non_cowork_cli_names_the_canonical_model_not_the_catalog_display_label(
     assert shown in overview.output
     assert "Claude Sonnet 5" not in overview.output
     assert detail_output.exit_code == 0, detail_output.output
-    assert f"Selected:        {shown}" in detail_output.output
-    assert f"  ● {shown}  (selected)" in detail_output.output
+    assert f"Selected Model:  {shown}" in detail_output.output
+    assert ("Model Source:" in detail_output.output) is (canonical_model is not None)
+    assert "  ● system.ai.claude-sonnet-5  (selected)" in detail_output.output
     assert "Claude Sonnet 5" not in detail_output.output
 
 
@@ -505,14 +614,15 @@ def test_detail_renders_all_fields_and_marks_selected(log_dir):
     assert lines[1] == ""
     assert lines[2] == "Prompt preview:  inspect parser"
     assert lines[3] == "Agent type:      explorer"
-    assert lines[4] == "Selected:        gpt-5-6-sol"
-    assert lines[5] == "Routing time:    1.2s"
-    assert lines[6].startswith("Rationale:       Needs depth. Needs depth.")
-    assert all(line.startswith(" " * 17) for line in lines[7:9])
+    assert lines[4] == "Selected Model:  gpt-5-6-sol"
+    assert lines[5] == "Model Source:    system.ai.databricks-gpt-5-6-sol"
+    assert lines[6] == "Routing time:    1.2s"
+    assert lines[7].startswith("Rationale:       Needs depth. Needs depth.")
+    assert all(line.startswith(" " * 17) for line in lines[8:10])
     assert lines[-5:] == [
         "",
         "Candidates",
-        "  ● gpt-5-6-sol  (selected)",
+        "  ● system.ai.databricks-gpt-5-6-sol  (selected)",
         "  ○ system.ai.gpt-5-6-luna",
         "Back to the list: $smart-router logs",
     ]
@@ -627,7 +737,7 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     assert "### Routing decision abcd1234" in detail.output
     assert f"| Prompt preview | {preview} |" in html.unescape(detail.output)
     assert "| Agent type | general-purpose |" in detail.output
-    assert "| Selected | system.ai.m|_special_ |" in html.unescape(detail.output)
+    assert "| Selected Model | system.ai.m|_special_ |" in html.unescape(detail.output)
     assert "Compare | <cost> & reliability. Keep [literal] text." in html.unescape(detail.output)
     assert "- system.ai.m|_special_  (selected)" in html.unescape(detail.output)
     assert "- other" in detail.output

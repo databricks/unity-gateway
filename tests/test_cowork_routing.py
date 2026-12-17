@@ -882,8 +882,8 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
     assert "| Prompt preview |" in detail.output
     assert row["prompt"]["preview"] in detail.output
     assert "Finally, explain" not in detail.output
-    # Only the selection has a canonical id; the other candidates stay as offered.
-    assert "system.ai.claude-sonnet-4-6" not in detail.output
+    # Candidates name their service id even when the selection has a canonical name.
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail.output
     assert "| Rationale |" in detail.output
     empty = runner.invoke(
         cli.app, [*args[:3], "--session", "other-session", "--format", "markdown"]
@@ -1155,8 +1155,8 @@ def test_config_uses_profile_models_without_persisting_auth(configured):
     overview = session_log.render_table([record], markdown=True)
     detail = session_log.render_detail(record, markdown=True)
     assert "| Team Sonnet |" in overview
-    assert "| Selected | Team Sonnet |" in detail
-    assert "- Team Sonnet  (selected)" in detail
+    assert "| Selected Model | Team Sonnet |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
     assert alias not in overview + detail
     assert {option["model"] for option in json.loads(requests[0][0].data)["route_options"]} == {
         SONNET,
@@ -1186,7 +1186,9 @@ def test_canonical_model_replaces_the_profile_label_in_the_display_and_logs(conf
     assert record["selected_model"] == SONNET
     assert record["canonical_model"] == "claude-sonnet-4-6"
     detail = session_log.render_detail(record, markdown=True)
-    assert "| Selected | claude-sonnet-4-6 |" in detail
+    assert "| Selected Model | claude-sonnet-4-6 |" in detail
+    assert "| Model Source | system.ai.claude-sonnet-4-6 |" in detail
+    assert "- system.ai.claude-sonnet-4-6  (selected)" in detail
     assert "Team Sonnet" not in session_log.render_table([record], markdown=True)
 
 

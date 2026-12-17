@@ -23,9 +23,9 @@ const decision = {
     original: { model: null, subagent_type: 'Explore' },
     selected_model: 'system.ai.claude-sonnet', canonical_model: 'claude-sonnet',
     selected_model_display_name: 'claude-sonnet', requested_model: 'system.ai.claude-opus',
-    // The reader names the selection by its canonical id; other candidates have none.
+    // The reader names the selection by its canonical id; candidates name their service id.
     candidates: [
-      { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'claude-sonnet' },
+      { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'system.ai.claude-sonnet' },
       { model: 'system.ai.glm-5', harness: 'claude', display_name: 'system.ai.glm-5' },
     ],
     router_name: 'router', routing_ms: 840, rationale: 'Because it is a search.', raw_rationale: null,
@@ -130,6 +130,38 @@ test('uses reader display names while matching candidates by raw identity', { op
   expect(tree).toContain('anthropic-aigw-999');
   expect(tree).not.toContain(desktopAlias);
   expect(tree).not.toContain(legacyAlias);
+  await ui.unmount();
+});
+
+test('the decision detail shows the canonical model and the service it resolves from', { options }, async ($, on) => {
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: 'main.default.leellyluna',
+      selected_model_display_name: 'gpt-6-luna',
+      selected_model_source: 'main.default.leellyluna',
+      candidates: [
+        { model: 'system.ai.gpt-6-sol', harness: 'claude', display_name: 'system.ai.gpt-6-sol' },
+        { model: 'main.default.leellyluna', harness: 'claude', display_name: 'main.default.leellyluna' },
+      ],
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision') ? detailRecord : { v: 1, decisions: records }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected Model: "]');
+  expect(tree).toContain('"children":["gpt-6-luna"]');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Model Source: "]');
+  expect(tree).toContain('"children":["main.default.leellyluna"]');
+  expect(tree).toContain('○ system.ai.gpt-6-sol');
+  expect(tree).toContain('● main.default.leellyluna');
   await ui.unmount();
 });
 
@@ -336,18 +368,20 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   expect(tree).not.toContain('SHA-256');
   expect(tree).not.toContain('Full prompt is not stored.');
   // The routing outcome is three labeled lines in order.
-  expect(tree.indexOf('Selected: ')).toBeGreaterThanOrEqual(0);
-  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Selected: '));
-  expect(tree.indexOf('Selected: ')).toBeLessThan(tree.indexOf('Routing Time: '));
+  expect(tree.indexOf('Selected Model: ')).toBeGreaterThanOrEqual(0);
+  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Selected Model: '));
+  expect(tree.indexOf('Selected Model: ')).toBeLessThan(tree.indexOf('Routing Time: '));
   expect(tree.indexOf('0.8s')).toBeLessThan(tree.indexOf('Rationale: '));
   expect(tree.indexOf('Rationale: ')).toBeLessThan(tree.indexOf('Because it is a search.'));
-  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected: "]');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected Model: "]');
+  // Without a canonical name that differs from the selection, no source line is shown.
+  expect(tree).not.toContain('Model Source: ');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Routing Time: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Rationale: "]');
   // The record's requested model differs from the selection, yet no Requested line is shown.
   expect(tree).not.toContain('Requested:');
   expect(tree).toContain('Because it is a search.');
-  expect(tree).toContain('● claude-sonnet');
+  expect(tree).toContain('● system.ai.claude-sonnet');
   expect(tree).toContain('○ system.ai.glm-5');
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('2 routed prompts this session');
@@ -541,7 +575,7 @@ test('invalid explanation identity, selected model, catalog, or numbers keep the
       children: Array<{ props?: { flexDirection?: string } }>;
     };
     const selectedRow = tree.children.find(row => row.props?.flexDirection === 'row'
-      && JSON.stringify(row).includes('Selected: ')
+      && JSON.stringify(row).includes('Selected Model: ')
       && JSON.stringify(row).includes('claude-sonnet'));
     expect(selectedRow).toBeDefined();
     const rendered = JSON.stringify(tree);

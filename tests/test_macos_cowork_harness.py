@@ -2796,7 +2796,7 @@ def test_session_command_checks_rendered_markdown_without_accepting_wrong_output
     transcript.write_text("")
     action = "logs --id abcd1234"
     selected = "different-model" if defect == "wrong-model" else escaped
-    output = f"### Routing decision abcd1234\n\n| Selected | {selected} |"
+    output = f"### Routing decision abcd1234\n\n| Selected Model | {selected} |"
     command = {"commandRun": {"command": "ug:smart-router", "args": action}}
     if native_format == "system":
         command.update(
@@ -3143,7 +3143,7 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = "1 routed subagents this session abcd1234"
         else:
             assert action == "logs --id abcd1234"
-            output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
+            output[0] = f"### Routing decision abcd1234\n\n| Selected Model | {rendered_model} |"
         command = {"commandRun": {"command": "ug:smart-router", "args": action}}
         if native_format == "system":
             command.update(

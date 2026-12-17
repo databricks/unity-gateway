@@ -291,14 +291,15 @@ def test_render_detail_exact_boxed_layout_with_hanging_indent():
             "Prompt preview:  Investigate the service named ai-gateway. Investigate",
             "                 the service named ai-gateway. Investigate the service",
             "                 named ai-gateway.",
-            "Selected:        gpt-5-6-terra",
+            "Selected Model:  gpt-5-6-terra",
+            "Model Source:    system.ai.databricks-gpt-5-6-terra",
             "Routing time:    4.0s",
             "Rationale:       This task involves several related components. This task",
             "                 involves several related components.",
             "",
             "Candidates",
             "  ○ system.ai.gpt-6-astra",
-            "  ● gpt-5-6-terra  (selected)",
+            "  ● system.ai.databricks-gpt-5-6-terra  (selected)",
         ),
         "Back to the list: $smart-router logs",
     ]
@@ -364,7 +365,8 @@ def test_render_detail_decodes_model_aliases_and_preserves_malformed_aliases():
 
     output = session_log.render_detail(record, now=2_000.0)
 
-    assert "Selected:        system.ai.glm-5-3" in output
+    assert "Selected Model:  system.ai.glm-5-3" in output
+    assert "Model Source" not in output
     assert "● system.ai.glm-5-3  (selected)" in output
     assert "○ anthropic-aigw-999" in output
     assert "anthropic-aigw-115121" not in output
