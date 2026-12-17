@@ -5024,6 +5024,14 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     onboarding, full_inference = branches.split("} else {", 1)
     assert "Write your prompt to Claude" in onboarding
     assert "$report.onboardingCompleted = $true" in onboarding
+    # The functional task must not be the one that cold-boots the VM: Desktop's native
+    # startup recovery quits and discards whichever task triggered the boot.
+    assert onboarding.index("$report.onboardingCompleted = $true") < onboarding.index(
+        "Invoke-CoworkVmWarmup"
+    )
+    warmup = inference.split("function Invoke-CoworkVmWarmup {", 1)[1].split("\n}\n", 1)[0]
+    assert "Test-CoworkVmStartupFailed" in warmup
+    assert "if ($attempt -ge 2) { throw" in warmup
     full_inference = full_inference.split("\n} catch {", 1)[0]
     assert "Test-CoworkVmReady" in full_inference
     assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference

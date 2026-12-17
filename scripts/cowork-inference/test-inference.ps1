@@ -33,31 +33,28 @@ $process = $null
 $vmLog = Join-Path $env:LOCALAPPDATA 'Claude-3p/logs/cowork_vm_node.log'
 $nativeLogDirectory = Join-Path $env:RUNNER_TEMP ('claude-native-' + [Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $nativeLogDirectory | Out-Null
-try {
-    $vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
-    $launchStartedAt = [DateTime]::UtcNow
-    $process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
-        -RedirectStandardOutput (Join-Path $nativeLogDirectory 'native-stdout.log') `
-        -RedirectStandardError (Join-Path $nativeLogDirectory 'native-stderr.log')
-    try { $null = $process.Handle }
+$prompt = 'Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools.'
+
+function Start-CoworkDesktop {
+    param([string]$LogSuffix = '')
+    $script:vmCheckpoint = Get-CoworkLogCheckpoint -LogPath $vmLog
+    $script:launchStartedAt = [DateTime]::UtcNow
+    $script:process = Start-Process -FilePath $env:CLAUDE_DESKTOP_EXECUTABLE -ArgumentList '--force-renderer-accessibility' -PassThru `
+        -RedirectStandardOutput (Join-Path $nativeLogDirectory "native-stdout$LogSuffix.log") `
+        -RedirectStandardError (Join-Path $nativeLogDirectory "native-stderr$LogSuffix.log")
+    try { $null = $script:process.Handle }
     catch { $report.launchHandleError = $_.Exception.GetType().Name }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
-        $windows = @(Get-Process -Name Claude -ErrorAction SilentlyContinue |
+        $script:windows = @(Get-Process -Name Claude -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne 0 })
-    } until ($windows.Count -or [DateTime]::UtcNow -ge $deadline)
-    if (-not $windows.Count) { throw 'Claude did not open a window' }
-    $window = [Windows.Automation.AutomationElement]::FromHandle($windows[0].MainWindowHandle)
-    $welcome = Wait-Control -Root $window -Names 'Get started', 'Continue'
-    $report.getStartedFound = $welcome.Current.Name -eq 'Get started'
-    if ($report.getStartedFound) {
-        $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $report.getStartedInvoked = $true
-        $welcome = Wait-Control -Root $window -Names 'Continue'
-    }
-    $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $report.gatewayContinueInvoked = $true
+    } until ($script:windows.Count -or [DateTime]::UtcNow -ge $deadline)
+    if (-not $script:windows.Count) { throw 'Claude did not open a window' }
+    $script:window = [Windows.Automation.AutomationElement]::FromHandle($script:windows[0].MainWindowHandle)
+}
+
+function Invoke-CoworkTab {
     $cowork = Wait-Control -Root $window -Names 'Cowork'
     $report.coworkControlFound = $true
     $pattern = $null
@@ -69,27 +66,86 @@ try {
         throw 'Cowork control has no supported native activation pattern'
     }
     $report.coworkActivated = $true
+}
+
+function Submit-CoworkPrompt {
+    $configuration = Get-Content (Join-Path $OutputDirectory 'configuration.json') -Raw | ConvertFrom-Json
+    $report.initialModel = Select-CoworkModel -Root $window -Label $configuration.targetModelLabel
+    $report.model = $configuration.targetModel
+    $editor = Wait-Control -Root $window -Names 'Write your prompt to Claude'
+    $valuePattern = $null
+    if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+        $valuePattern.SetValue($prompt)
+    } else {
+        $editor.SetFocus()
+        [Windows.Forms.SendKeys]::SendWait($prompt)
+    }
+    $submit = Wait-Control -Root $window -Names 'Start task'
+    $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $report.promptSubmitted = $true
+}
+
+# Opening Cowork starts no VM, so without this the functional task's submission cold-boots it, and
+# Desktop's startup recovery then quits and discards that task. This prompt is setup-only and
+# tool-free, so after a recognized native startup failure it is safe to relaunch and resubmit once.
+function Invoke-CoworkVmWarmup {
+    $report.vmWarmupAttempts = @()
+    for ($attempt = 1; ; $attempt++) {
+        Submit-CoworkPrompt
+        $deadline = [DateTime]::UtcNow.AddSeconds(240)
+        $state = 'timeout'
+        do {
+            Start-Sleep -Seconds 2
+            if (Test-CoworkVmReady -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash) { $state = 'ready' }
+            elseif (Test-CoworkVmStartupFailed -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash) { $state = 'failed' }
+        } until ($state -ne 'timeout' -or [DateTime]::UtcNow -ge $deadline)
+        $report.vmWarmupAttempts += @{ attempt = $attempt; state = $state; at = [DateTime]::UtcNow.ToString('o') }
+        if ($state -eq 'ready') { $report.vmReady = $true; return }
+        if ($state -eq 'timeout') { throw 'Cowork VM did not finish warm-up startup within 240 seconds' }
+        if ($attempt -ge 2) { throw 'Cowork VM native startup failed on both warm-up launches' }
+        # Recovery quits Desktop after shutting the VM down; stop it, including any self-relaunch.
+        $shutdownDeadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            $text = Get-CoworkVmLogSince -LogPath $vmLog -Offset $vmCheckpoint.offset -PrefixHash $vmCheckpoint.prefixHash
+            if ($null -ne $text -and $text.Contains('[VM:shutdown] Completed')) { break }
+            Start-Sleep -Seconds 1
+        } until ([DateTime]::UtcNow -ge $shutdownDeadline)
+        Stop-CoworkDesktop
+        Start-Sleep -Seconds 10
+        Stop-CoworkDesktop
+        Start-CoworkDesktop -LogSuffix "-$($attempt + 1)"
+        Invoke-CoworkTab
+    }
+}
+
+function Stop-CoworkDesktop {
+    $claudeProcesses = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
+    $claudeProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($claudeProcess in $claudeProcesses) {
+        try { [void]$claudeProcess.WaitForExit(10000) } catch { }
+    }
+}
+
+try {
+    Start-CoworkDesktop
+    $welcome = Wait-Control -Root $window -Names 'Get started', 'Continue'
+    $report.getStartedFound = $welcome.Current.Name -eq 'Get started'
+    if ($report.getStartedFound) {
+        $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $report.getStartedInvoked = $true
+        $welcome = Wait-Control -Root $window -Names 'Continue'
+    }
+    $welcome.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $report.gatewayContinueInvoked = $true
+    Invoke-CoworkTab
     if ($OnboardingOnly) {
         # The force-kill in finally must not race Desktop's onboarding-state save: the
         # composer only renders after the first-launch flow has fully completed.
         [void](Wait-Control -Root $window -Names 'Write your prompt to Claude')
         $report.onboardingCompleted = $true
+        Invoke-CoworkVmWarmup
     } else {
-        $configuration = Get-Content (Join-Path $OutputDirectory 'configuration.json') -Raw | ConvertFrom-Json
-        $report.initialModel = Select-CoworkModel -Root $window -Label $configuration.targetModelLabel
-        $report.model = $configuration.targetModel
-        $editor = Wait-Control -Root $window -Names 'Write your prompt to Claude'
-        $prompt = 'Reply with only the digits for forty-eight thousand two hundred thirteen. Do not use tools.'
-        $valuePattern = $null
-        if ($editor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-            $valuePattern.SetValue($prompt)
-        } else {
-            $editor.SetFocus()
-            [Windows.Forms.SendKeys]::SendWait($prompt)
-        }
-        $submit = Wait-Control -Root $window -Names 'Start task'
-        $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $report.promptSubmitted = $true
+        Submit-CoworkPrompt
         $deadline = [DateTime]::UtcNow.AddSeconds(240)
         do {
             Start-Sleep -Seconds 2
@@ -152,11 +208,7 @@ try {
     } catch {
         $report.captureError = $_.Exception.Message
     }
-    $claudeProcesses = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
-    $claudeProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
-    foreach ($claudeProcess in $claudeProcesses) {
-        try { [void]$claudeProcess.WaitForExit(10000) } catch { }
-    }
+    Stop-CoworkDesktop
     if ($process) { [void]$process.WaitForExit(10000) }
     foreach ($log in Get-ChildItem -LiteralPath $nativeLogDirectory -Filter '*.log') {
         $text = Get-Content -LiteralPath $log.FullName -Raw
