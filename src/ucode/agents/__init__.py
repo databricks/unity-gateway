@@ -252,6 +252,18 @@ def _too_new_downgrade(tool: str) -> tuple[str, str] | None:
     return checker()
 
 
+def _too_new_installed_version(tool: str) -> str | None:
+    """The installed version when it exceeds its agent's safe ceiling, without any npm lookup.
+
+    Under --skip-installs the run must not need npm, so the too-new warning reads the installed
+    version alone instead of resolving a downgrade target. Agents opt in by defining
+    `too_new_version`."""
+    checker = getattr(_MODULES[tool], "too_new_version", None)
+    if not callable(checker):
+        return None
+    return checker()
+
+
 def _maybe_downgrade_too_new_tool(tool: str) -> bool:
     """Warn when the installed tool exceeds its supported version and offer to
     downgrade to the latest working release. Returns True when the tool was too
@@ -308,13 +320,12 @@ def install_tool_binary(
         if shutil.which(binary) or _installed_off_path(tool):
             # The version gates stay read-only under the flag: the agent is never modified here,
             # so an out-of-range version warns for an administrator to fix instead.
-            downgrade = _too_new_downgrade(tool)
-            if downgrade:
-                installed, target = downgrade
+            too_new = _too_new_installed_version(tool)
+            if too_new is not None:
                 print_warning(
-                    f"{spec['display']} {installed} is newer than the latest version known to "
-                    f"work with the Databricks Unity Gateway ({target}). --skip-installs leaves "
-                    "it unchanged; an administrator must update it."
+                    f"{spec['display']} {too_new} is newer than the latest version known to "
+                    f"work with the Databricks Unity Gateway. --skip-installs leaves it "
+                    "unchanged; an administrator must update it."
                 )
             version_error = _minimum_version_error(tool)
             if version_error:

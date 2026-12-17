@@ -896,8 +896,9 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
 
 
 def test_a_binary_that_resolves_but_fails_to_launch_is_not_reported_missing(monkeypatch):
-    # An npm `codex` shim whose `node` is missing raises ENOENT even though PATH resolves the
-    # binary: that is a real catalog failure, never the degrade-on-missing case.
+    # A shim whose shebang names a missing absolute interpreter raises ENOENT even though
+    # PATH resolves the binary: that is a real catalog failure, never the degrade-on-missing
+    # case.
     def launch_fails(argv, **kwargs):
         raise FileNotFoundError(argv[0])
 

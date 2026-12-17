@@ -402,8 +402,9 @@ def prepare_codex_catalog(
             _validate_codex_catalog_in_home(binary, catalog, home)
     except FileNotFoundError as exc:
         # Only a binary PATH can't resolve is "not installed". A `codex` that exists but
-        # fails to launch (e.g. an npm shim whose node is missing) is a real catalog failure,
-        # which configure must not silently degrade under --skip-installs.
+        # fails to launch — for example a shim whose shebang names a missing absolute
+        # interpreter — is a real catalog failure, which configure must not silently degrade
+        # under --skip-installs.
         if shutil.which(binary) is not None:
             raise _catalog_build_error() from exc
         raise CodexNotInstalledError(

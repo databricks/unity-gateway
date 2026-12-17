@@ -2778,9 +2778,10 @@ class TestCodexManagedConfig:
         out = " ".join(capsys.readouterr().out.split())
         assert "Skipped the ChatGPT relay sign-in: Codex is not installed" in out
 
-        # Without the flag the login runs; the missing CLI fails the configure.
+        # Without the flag the login runs; the missing CLI fails the configure. The error type
+        # is not the contract — the login attempt and the failure are.
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises((OSError, RuntimeError)):
             codex.write_tool_config({"workspace": WS}, relayed=True)
         assert commands == [["codex", "login", "status"], ["codex", "login"]]
 

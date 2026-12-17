@@ -1017,7 +1017,7 @@ class TestInstallToolBinary:
         """An installed agent under --skip-installs, with the version checkers stubbed."""
         commands = []
         monkeypatch.setattr("ucode.agents.shutil.which", lambda binary: f"/usr/bin/{binary}")
-        monkeypatch.setattr("ucode.agents._too_new_downgrade", lambda _: too_new)
+        monkeypatch.setattr("ucode.agents._too_new_installed_version", lambda _: too_new)
         monkeypatch.setattr("ucode.agents._minimum_version_error", lambda _: minimum_error)
         monkeypatch.setattr(
             "ucode.agents.subprocess.run",
@@ -1062,14 +1062,37 @@ class TestInstallToolBinary:
         )
 
     def test_skip_installs_warns_for_a_too_new_agent_without_downgrading(self, monkeypatch, capsys):
-        self._skip_installs_installed_agent(monkeypatch, too_new=("2.1.400", "2.1.331"))
+        self._skip_installs_installed_agent(monkeypatch, too_new="2.1.400")
 
         assert install_tool_binary("claude") is True
 
         out = " ".join(capsys.readouterr().out.split())
         assert (
             "Claude Code 2.1.400 is newer than the latest version known to work with the "
-            "Databricks Unity Gateway (2.1.331)" in out
+            "Databricks Unity Gateway" in out
+        )
+        assert "--skip-installs leaves it unchanged; an administrator must update it" in out
+
+    def test_skip_installs_warns_for_a_too_new_agent_without_npm(self, monkeypatch, capsys):
+        # The too-new warning reads the installed version alone: a machine above its agent's
+        # ceiling warns even when npm is absent, and no npm lookup runs.
+        from ucode.agents import gemini
+
+        monkeypatch.setattr(agents_mod.shutil, "which", lambda binary: f"/usr/bin/{binary}")
+        monkeypatch.setattr(gemini, "agent_version", lambda _binary, **_k: "0.46.0")
+        monkeypatch.setattr(
+            agents_mod.subprocess_cross_os,
+            "run",
+            lambda args, **_k: (_ for _ in ()).throw(AssertionError("should not run a subprocess")),
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        assert install_tool_binary("gemini") is True
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert (
+            "Gemini CLI 0.46.0 is newer than the latest version known to work with the "
+            "Databricks Unity Gateway" in out
         )
         assert "--skip-installs leaves it unchanged; an administrator must update it" in out
 
