@@ -1,5 +1,16 @@
 # Integration tests
 
+The Smart Router debug preview has [native component coverage](../README.md).
+No automated live integration test covers this preview. Native live acceptance
+must verify answers and follow-ups, cancellation before capture and during inference,
+an unchanged main session, and
+capture/result delivery under the same feedback ID. Unsupported-client resume and
+overlong-follow-up messages have native component coverage; live acceptance must
+also inspect those messages on the relevant client build.
+Storage recovery and command availability have native component coverage. Live
+request validation must confirm that the diagnostic reply and reasoning budgets
+stay within 4,096 tokens.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic
@@ -1751,7 +1762,7 @@ test_ug_claude_managed_model_discovery.py # Claude MPS policy cases (claude_mps.
 test_ug_codex_managed_model_discovery.py  # Codex MPS policy cases (codex_mps.json)
 test_ug_claude_model_discovery.py       # unmanaged scenarios 9, 11, 13
 test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
-test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay
+test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
@@ -2589,7 +2600,10 @@ the same cache path as a live read (`published` outcome, no timestamp), so the
 saved-config replay journey holds unchanged. The Codex case also checks stderr guidance to restart the
 daemon after publication, that the shared app config points at the stable catalog, and that a
 fresh bare Codex app-server returns the expected visible model before the existing TUI
-prompt/input assertion. It does not claim GUI rendering or inference coverage.
+prompt/input assertion. It does not claim GUI rendering or inference coverage. The `--user`
+journey configures only Claude under the injected config: it requires the best-effort warning,
+the admin's static models in the user settings, no OS-managed file or machine policy, and a
+launch under the saved user scope.
 
 `test_unmanaged_claude_preserves_preexisting_family_defaults` is a live lifecycle journey against
 one real workspace. A read-only check first proves that the workspace publishes no

@@ -229,6 +229,18 @@ UG warns and keeps generic defaults if destinations are unreadable or do not exp
 Lookups share a five-second budget. Offline `--from-file` previews keep generic metadata
 without signing in; authentication failures also warn and retain generic metadata.
 
+`UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.
+The build's model-service lookups and `codex debug models` subprocesses are skipped; relay
+checks still run. The variable is ignored for `ug configure --global`, a Model Provider
+Service, or a saved model location.
+
+When the skip applies, ug stops naming its own catalog in its profile layer, so Codex uses
+the `model_catalog_json` from `~/.codex/config.toml` or the machine-wide config. After a
+workspace switch or a change to the managed list, a catalog ug built earlier keeps listing
+the old models until a run without the variable rebuilds it. When no catalog is configured
+anywhere, smart-routed launches also skip the session routing catalog, so plaintext task
+routing is off and subagent assignments stay encrypted.
+
 Codex loads the catalog at app-server startup. When ug reports a catalog change,
 finish active tasks, restart the app server on the **connected host**, then reconnect.
 Use `codex app-server daemon restart` for a standalone managed daemon; otherwise
@@ -299,11 +311,14 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence) or for a workspace that publishes a managed config (which must be
-installed machine-wide: run `ug configure` without `--user`, or ask your administrator to run
-`ug configure --global`). Later launches use whatever files are present. `UG_SKIP_OS_SETTINGS=1`
-neither writes nor checks the OS-managed files: ug trusts whatever is there and the agents apply
-their native precedence.
+settings take precedence). When the workspace publishes a managed config, a `--user` run that
+registers its MCP servers and skills also fails while a managed file exists for any agent that
+config enables, even if `--agents` names only others.
+On such a workspace `--user` applies that config best effort to your user settings — the
+enabled agents' model choices, MCP servers and skills. Machine-wide-only keys, such as admin native settings, are skipped with a
+warning; an administrator installs them with `ug configure --global`. Later launches use whatever
+files are present. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-managed files: ug trusts
+whatever is there and the agents apply their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
 
@@ -1097,9 +1112,9 @@ Saving totals removes other snapshots and interrupted-write files in that worksp
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
 Codex keeps separate workspace/session totals and uses exact native response events.
 Cold Codex resume hides the estimate because those events cannot be enabled on that
-API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
-leave usage incomplete, so the estimate stays hidden for that conversation. Start
-a new conversation for a fresh estimate. See
+API in Codex 0.171.0. Interrupted turns and native errors also leave usage incomplete,
+so the estimate stays hidden for that conversation. Compaction tokens are excluded from
+Codex costs and savings. Start a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash

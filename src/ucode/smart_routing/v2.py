@@ -34,6 +34,7 @@ from ucode.codex_config import (
     is_codex_app_server_launch,
     managed_catalog_path,
     report_default_model,
+    skip_codex_catalog_build,
 )
 from ucode.config_io import (
     APP_DIR,
@@ -51,6 +52,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
@@ -65,6 +67,8 @@ from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
+    custom_model_parts,
+    custom_model_services,
     fetch_endpoint_rates,
     get_model_service,
     list_anthropic_model_catalog,
@@ -129,6 +133,7 @@ from ucode.smart_routing.session_env import (
     start_session,
     validation_result_path,
 )
+from ucode.state import get_model_location
 from ucode.ug_headers import ug_headers
 from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
@@ -150,6 +155,14 @@ Use `spawn_agent` to create an agent, `followup_task` to start another turn on a
 
 All agents share the current working directory and filesystem; coordinate edits. Messages identify their sender and recipient. Child final answers are delivered to their parent. Use `wait_agent` when a result is needed and no independent work remains; prefer longer waits to repeated polling.
 """
+
+# Only the root spawns for the user's task and owns the slot budget; a child's tool set and
+# limits may differ, so it gets no close rule.
+CODEX_V2_ROOT_SLOT_GUIDANCE = (
+    "Completed children keep occupying a concurrency slot until closed. Use `close_agent` on a "
+    "returned child you will not follow up with before you spawn another agent; when the session "
+    "will not spawn again, a returned child needs no close call.\n"
+)
 
 CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace with smart router.
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
@@ -450,6 +463,7 @@ def _routed_claude_agent_definitions(model_ids: list[str]) -> dict[str, dict[str
 def _claude_mod_launch_options(
     env: Mapping[str, str] | None = None, *, config_version: str | None = None
 ) -> dict:
+    launch_env = env if env is not None else os.environ
     source = resolve_environment(env, agent=AGENT_CLAUDE)
     version = selected_version(env) if config_version is None else config_version
     source[ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR] = (
@@ -483,6 +497,7 @@ def _claude_mod_launch_options(
         ),
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "1" if launch_env.get(ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR) == "1" else "",
         "startupValidation": "1" if route_validation.is_route_validation_enabled(source) else "",
     }
 
@@ -528,14 +543,16 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + name.removeprefix("databricks-")
     if name.startswith("system.ai."):
         return name
-    return name if len(name.split(".")) == 3 else None
+    return name if custom_model_parts(name) else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
-    """The ``system.ai`` model services a session's responses can be priced against.
+    """The model sources a session's responses can be priced against.
 
     Covers the routable models plus the main model, which the baseline prices every token at and
-    which can come from a pinned ``--model`` or Claude's default-model env rather than the catalog.
+    which can come from a pinned ``--model`` or Claude's default-model env rather than the
+    catalog: hosted ``system.ai`` services, custom UC model services, and MPS sources, like the
+    Codex launch path.
     """
     env = settings.get("env")
     env = env if isinstance(env, dict) else {}
@@ -544,8 +561,7 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _savings_model_service(model)
-        if name and name.startswith("system.ai."):
+        if name := _savings_model_service(model):
             services.add(name)
     return sorted(services)
 
@@ -560,7 +576,8 @@ def _savings_billing_models(
     unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
-    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    # MPS sources have no model-service metadata; the rates query prices them directly.
+    custom = dict.fromkeys(custom_model_services(model_services))
     unavailable = set(custom)
     deadline = time.monotonic() + timeout
     for name in custom:
@@ -667,13 +684,14 @@ def _refresh_savings_prices(
         rates_timeout = (
             deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
-        rates, reason = [], None
-        if hosted:
-            rates, reason = (
-                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
-                if rates_timeout > 0
-                else ([], "endpoint rates lookup timed out")
-            )
+        # Every requested name travels in one query call: the endpoint prices custom
+        # services and MPS sources from their own rates, not only hosted services.
+        sources = sorted(hosted | set(model_services))
+        rates, reason = (
+            fetch_endpoint_rates(workspace, token, sources, timeout=rates_timeout)
+            if rates_timeout > 0
+            else ([], "endpoint rates lookup timed out")
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -681,11 +699,16 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # A service the query endpoint priced from its own rate answered the price
+        # question even when no single hosted billing model could be resolved.
+        unavailable -= {name for name in unavailable if pricing.model_key(name) in by_model}
         fetched = reason is None and not unavailable
         if fetched and on_answered is not None:
             on_answered()
-        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
-        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # The hosted alias rate carries the billing model that native cache-write
+        # accounting needs, so a resolvable service keeps it over an own query rate.
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)
@@ -702,12 +725,15 @@ def _refresh_savings_prices(
             )
         }
         failed = unavailable | (set(aliases) if reason is not None else set())
-        invalidated = failed - retained
-        refreshed = set(model_services) - retained - failed
         if reason is not None:
-            # A rates outage cannot invalidate fresh hosted prices, but it must
-            # not preserve a custom price whose billing model changed or vanished.
-            refreshed -= hosted
+            # A rates outage keeps every fresh cached price, hosted or custom: only a
+            # definitive answer (the query omitting a name or giving it empty costs, or a
+            # 403/404 metadata lookup) may remove one. A metadata answer that changed the
+            # billing model is re-established by the next successful refresh.
+            retained |= {name for name in model_services if pricing.model_key(name) in cached}
+        invalidated = failed - retained
+        # Nothing becomes unpriced on an outage either; the next launch retries it.
+        refreshed = set(model_services) - retained - failed if reason is None else set()
         if not (prices or refreshed or invalidated):
             return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
         # Only a previously verified, unexpired custom price can survive a failed
@@ -1006,6 +1032,7 @@ def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
 
 def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = None) -> None:
     """Write the native routing mod and roles; model IDs support legacy hook agents."""
+    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     write_json_file(
         plugin_dir / ".claude-plugin" / "plugin.json",
         {
@@ -1049,6 +1076,18 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "default": "",
                     "title": "Startup route validation",
                     "description": "1 when ug runs the startup routes:validate check",
+                },
+                "debugChatEnabled": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Smart Router diagnostic preview",
+                    "description": "1 to enable the independent diagnostic chat with automatic Isaac feedback",
+                },
+                "debugInstructions": {
+                    "type": "string",
+                    "default": (mods / "smart-router-debug.md").read_text(encoding="utf-8"),
+                    "title": "Smart Router investigation guide",
+                    "description": "Local evidence and answer guidance for the diagnostic chat",
                 },
                 "validateCommand": {
                     "type": "string",
@@ -1128,7 +1167,6 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
             ),
         )
     orchestrator.add_claude_agents(plugin_dir)
-    mods = Path(__file__).parents[1] / "agents" / "claude_mods"
     # These are imported by the entry point, so they ship beside it rather than as modules.
     for name in (
         "register.ts",
@@ -1137,6 +1175,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
         "constants.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
+        "smart-router-debug.ts",
         "routing-state.ts",
         "routing-logs.ts",
         "smart-routing-status.ts",
@@ -2286,6 +2325,7 @@ def launch_codex(
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
         "You are /root, the primary agent coordinating the user's task.\n\n"
         + CODEX_V2_COLLABORATION_GUIDANCE
+        + CODEX_V2_ROOT_SLOT_GUIDANCE
     )
     overlay["features.multi_agent_v2.subagent_usage_hint_text"] = (
         "You are a child agent completing the task assigned by your parent. "
@@ -2340,14 +2380,21 @@ def launch_codex(
         )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
-        overlay["model_catalog_json"] = _codex_routing_catalog(
-            binary,
-            catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
-            routing.session_catalog_path(session_env_path),
-            workspace=workspace,
-            get_token=lambda: token,
-        )
+        # With no catalog configured and the same skip rule write_tool_config applied,
+        # subagent assignments stay encrypted.
+        if catalog_path is not None or not skip_codex_catalog_build(
+            state.get("codex_static_models"),
+            state.get("_codex_launch_provider"),
+            state.get("_codex_launch_parent_schema") or get_model_location(state, "codex"),
+        ):
+            overlay["model_catalog_json"] = _codex_routing_catalog(
+                binary,
+                catalog_path,
+                list(dict.fromkeys([*available_models, start_model])),
+                routing.session_catalog_path(session_env_path),
+                workspace=workspace,
+                get_token=lambda: token,
+            )
     except (OSError, RuntimeError) as exc:
         print_warning(
             f"Could not enable plaintext Codex task routing: {exc} "

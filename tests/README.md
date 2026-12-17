@@ -1,5 +1,18 @@
 # Test suites and user journeys
 
+`native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
+feedback capture and follow-ups, cancellation before capture dispatch and during active
+capture or inference, resume, failed saves, session isolation,
+malformed saved state, long answers, retained follow-up input, target-inspection
+failures, unsupported-client state after resume, visible overlong-follow-up errors
+and concurrent button presses. The native launch-options case checks debug enabled
+in one session and disabled in another. `test_claude_mod.py` checks the packaged
+guide, per-session launch options and matching capture environment capabilities.
+These component tests control the model and Isaac CLI; they do not prove live delivery.
+Storage-error cases keep the pending question without capture or inference, retain
+unread saved state, and recover through an explicit load retry. Command hints and
+usage include debug only when its preview and Isaac executable are available.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic
@@ -3256,7 +3269,9 @@ controls until native parentage and the hook receipt arrive, including errors wh
 routing is enabled, disabled or unknown. Cases cover nested model mismatches from
 thread starts and settings received before a child turn and its late receipt.
 Conflicting replay suppresses both the footer and usage report through repeated
-receipts; matching replay retains exact costs. Unrouted children and session isolation
+receipts; matching replay retains exact costs. Synthetic compaction cases cover mixed and
+compaction-only turns, matching and conflicting replays, failed turns and missing item completion.
+The native compaction event ordering remains unverified. Unrouted children and session isolation
 are also covered. Events carrying only metadata from unknown threads stay buffered
 without hiding known totals in the footer or usage report; received usage still
 requires attribution. Non-spawn activity and collaboration items are discarded before

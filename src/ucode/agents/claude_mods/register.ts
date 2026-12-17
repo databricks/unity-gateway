@@ -33,6 +33,7 @@ import {
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
+import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -1409,7 +1410,7 @@ export function register(on: On, options: PluginOptions): void {
       return result;
     });
     on('command.describe', { command: ['auto', 'smart-router', 'smart-router-orchestrator'] }, ($, e, next) =>
-      next({ ...e, isHidden: true }));
+      next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1' && Boolean(options.isaacExecutable)) }));
     on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
       ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
@@ -1641,13 +1642,15 @@ export function register(on: On, options: PluginOptions): void {
     return next({...e, description: `${instructions}\n\n## Usage notes\n\n${notes}\n\n${guidance}`});
   });
 
-  // The installed smart-router skill already supplies the slash command.
+  // The debug preview supplies a native command even when the skill is absent.
+  registerSmartRouterDebug(on, options, auto, feedback);
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
+    if (!command) return {text: options.debugChatEnabled === '1' && options.isaacExecutable
+      ? 'Usage: /smart-router on|off|logs|usage|debug [question]' : 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => {

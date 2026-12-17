@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from ucode.agents import claude
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_CONFIG_KEYS
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
+)
 from ucode.smart_routing import config, route_validation, routing, v2
 
 
@@ -20,6 +24,10 @@ def test_plugin_contains_mod_entry_point(tmp_path):
 
     assert json.loads((tmp_path / "hooks/hooks.json").read_text()) == {"modules": ["./register.ts"]}
     mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    manifest = json.loads((tmp_path / ".claude-plugin/plugin.json").read_text())
+    instructions = manifest["userConfig"]["debugInstructions"]["default"]
+    assert instructions.strip()
+    assert instructions == (mods / "smart-router-debug.md").read_text(encoding="utf-8")
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
@@ -28,6 +36,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "constants.ts",
         "extra-body.ts",
         "isaac-feedback.ts",
+        "smart-router-debug.ts",
         "routing-logs.ts",
         "routing-state.ts",
         "smart-routing-status.ts",
@@ -61,6 +70,18 @@ def test_plugin_contains_mod_entry_point(tmp_path):
             ),
         }
     }
+
+
+def test_feedback_capture_modules_declare_matching_environment_capabilities():
+    mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    reads = []
+    for name in ("isaac-feedback.ts", "smart-router-debug.ts"):
+        # Claude grants these capabilities from literal reads in each calling module.
+        declared = re.findall(r"(\w+): await \$\.env\.get\('([^']+)'\)", (mods / name).read_text())
+        assert declared
+        assert all(key == argument for key, argument in declared)
+        reads.append({key for key, _ in declared})
+    assert reads[0] == reads[1]
 
 
 def test_the_mods_default_recipe_matches_the_launch_default():
@@ -206,6 +227,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "",
         "startupValidation": "1",
     }
     # Taking the baseline must not alter the caller's launch environment.
@@ -236,8 +258,20 @@ def test_launch_options_preserve_empty_and_absent_values():
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "",
         "startupValidation": "1",
     }
+
+
+def test_debug_chat_requires_launch_opt_in():
+    assert v2._claude_mod_launch_options({})["debugChatEnabled"] == ""
+    assert (
+        v2._claude_mod_launch_options({ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR: "1"})["debugChatEnabled"]
+        == "1"
+    )
+    assert (
+        v2._claude_mod_launch_options({"ISAAC_DEBUG_CHAT_ENABLED": "0"})["debugChatEnabled"] == ""
+    )
 
 
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])

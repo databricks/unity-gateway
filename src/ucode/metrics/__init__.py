@@ -714,6 +714,7 @@ def api_operation(url: str) -> str:
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),
         ("endpoint-rates:batchget", "endpoint_rates_batch_get"),
+        ("endpoint-rates:queryendpointrates", "endpoint_rates_query"),
         ("routes:validate", "routes_validate"),
         ("model-provider-services", "model_provider_services_list"),
         ("model-services", "model_services_list"),
