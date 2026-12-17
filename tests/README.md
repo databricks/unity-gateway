@@ -3168,8 +3168,9 @@ disabled or unavailable discovery, interposer-startup failure, bounded startup a
 app-server survival after terminal exit. Discovery consumes the real launch writer's
 publication. An authenticated WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then reconnects to the
-original server. The CLI boundary retains the remote savings opt-in while suppressing
-local routing, including tracing, resume and savings-off launches. Session controls use the shared
+original server. The terminal handoff check passes discovered model names to background
+price refresh. The CLI boundary retains the remote savings opt-in while suppressing
+local routing, including tracing-enabled resume and savings-off launches. Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
 valid publication outside the owning root. A loopback server rejects unexpected
 credentials to check authenticated and unauthenticated upstream attachment while

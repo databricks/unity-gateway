@@ -104,6 +104,8 @@ until a later authenticated attachment. Orchestration keeps its existing bounded
 Loopback IPv6 is also supported. Other hosts, transports and Windows keep native
 attachment behavior. Discovery reads only the live app-server's private UG files
 and has a bounded startup wait; unavailable discovery leaves native attachment intact.
+Enable routing and savings before attaching. If the app-server session is disabled
+when the terminal attaches, enable it and reattach to start savings collection.
 Cold resume retains the accounting limits described above. Direct app-server clients
 without a UG terminal do not collect savings. Native Windows savings rendering has
 not been validated.

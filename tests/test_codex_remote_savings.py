@@ -436,9 +436,12 @@ def test_remote_attachment_keeps_server_auth_separate(remote_session, monkeypatc
 def test_remote_terminal_uses_existing_collector_and_preserves_exit(remote_session, monkeypatch):
     controls, _ = remote_session
     calls = []
+    models = ["system.ai.gpt-6-sol", "system.ai.gpt-6-luna"]
+    state = {"workspace": WS}
+    refresh = Mock()
 
     async def discover(*_args):
-        return codex_remote.Session(controls, ["--config", "features.hooks=true"])
+        return codex_remote.Session(controls, ["--config", "features.hooks=true"], models)
 
     def interposer(_host, upstream, **kwargs):
         calls.append(("attach", upstream, kwargs["session_controls"]))
@@ -450,11 +453,12 @@ def test_remote_terminal_uses_existing_collector_and_preserves_exit(remote_sessi
         return SimpleNamespace(wait=lambda: 7)
 
     monkeypatch.setattr(codex_remote, "_discover", discover)
+    monkeypatch.setattr(codex_remote, "start_attachment_price_refresh", refresh)
     monkeypatch.setattr(codex_remote.codex_interposer, "start_interposer_thread", interposer)
     monkeypatch.setattr(subprocess_cross_os, "popen", terminal)
     with pytest.raises(SystemExit, match="7"):
         codex_remote.launch(
-            {"workspace": WS},
+            state,
             ["codex", "-c", 'model="gpt-6-sol"'],
             ["--remote", "ws://127.0.0.1:1234", "--", "a prompt"],
         )
@@ -466,16 +470,16 @@ def test_remote_terminal_uses_existing_collector_and_preserves_exit(remote_sessi
     assert argv[-2:] == ["--", "a prompt"]
     assert calls[-1] == ("stop",)
     assert controls.is_file()
+    refresh.assert_called_once()
+    assert refresh.call_args.args[:2] == (state, models)
 
 
-@pytest.mark.parametrize("disabled", [False, True])
-def test_unavailable_or_disabled_savings_preserve_native_launch(monkeypatch, disabled):
+def test_unavailable_savings_preserves_native_launch(monkeypatch):
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "0" if disabled else "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1")
     observed = []
 
     async def discover(*_args):
-        assert not disabled
         return None
 
     monkeypatch.setattr(codex_remote, "_discover", discover)
@@ -521,6 +525,7 @@ def test_interposer_start_failure_preserves_native_launch(remote_session, monkey
         (True, False, ["--remote", "ws://127.0.0.1:1234"]),
         (True, True, ["--remote", "ws://127.0.0.1:1234"]),
         (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
+        (True, True, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
     ],
 )
 @pytest.mark.parametrize("scope", ["global", "user"])

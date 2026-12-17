@@ -17,6 +17,7 @@ Headless inactivity-policy and savings-accounting component coverage is describe
 That index also covers noninteractive authentication during Codex attachment price refresh.
 Attachment authorization, configuration scope and POSIX interrupt checks are component
 coverage in the same index; they do not establish native integration coverage.
+The component checks also cover attachment price-refresh wiring and tracing-enabled resume.
 No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
