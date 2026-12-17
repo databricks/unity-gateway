@@ -73,6 +73,7 @@ function showResult($: EngineInterface, feedbackId: string, sent: boolean): void
 type FeedbackState = {
   submitted: boolean;
   reason: string;
+  sessionEpoch: number;
   lastPromptId?: string | null;
   lastPromptPreview?: string;
   pendingTarget?: FeedbackTarget;
@@ -89,7 +90,7 @@ type FeedbackState = {
 };
 
 export function createIsaacFeedbackState(): FeedbackState {
-  return { submitted: false, reason: '' };
+  return { submitted: false, reason: '', sessionEpoch: 0 };
 }
 
 function validControl(key: string, value: unknown): boolean {
@@ -139,6 +140,7 @@ async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<FeedbackTarget> {
   if (state.pendingTarget) return state.pendingTarget;
+  const sessionEpoch = state.sessionEpoch;
   const target: FeedbackTarget = { promptId: state.lastPromptId ?? null,
     origin: state.turnOff ? 'auto-off' : 'manual', promptPreview: state.lastPromptPreview };
   if (state.lastPromptId === undefined) {
@@ -147,6 +149,7 @@ async function prepareFeedbackTarget(
       [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
       { timeoutMs: 10000 },
     );
+    if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
     if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
     target.promptId = JSON.parse(result.stdout).message_id ?? null;
     if (state.lastPromptId === undefined) state.lastPromptId = target.promptId;
@@ -376,6 +379,7 @@ export function registerIsaacFeedback(
     return next(e);
   });
   on('session.end', ($, e, next) => {
+    state.sessionEpoch++;
     state.lastPromptId = undefined;
     state.lastPromptPreview = undefined;
     state.pendingTarget = undefined;

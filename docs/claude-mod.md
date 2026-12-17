@@ -413,6 +413,7 @@ Isaac's existing target inspection before opening the form. The target stays pin
 through failed opens and empty-form retries. A form for an earlier task shows that
 choice and a single-line prompt preview when available. Cancel and reopen to select
 the latest task. The form reserves room for this notice before another task starts.
+A target lookup that finishes after a session ends is discarded; retry in the current session.
 
 - Leaving Auto after manual feedback starts a new report.
 - Retrying an unavailable Auto form keeps its original target. An empty

@@ -16,7 +16,7 @@ const PANE = {
   props: { title: 'Isaac feedback', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 
-function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null = null) {
+function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null | (() => Promise<string | null>) = null) {
   // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
   const uploads: (readonly string[])[] = [];
   const env: Record<string, string | undefined> = {
@@ -38,10 +38,10 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget:
   on('ui.invalidate', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('ui.toast', () => ({ value: undefined }));
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
     return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
-      ? JSON.stringify({ message_id: historyTarget }) : '', stderr: '' } };
+      ? JSON.stringify({ message_id: typeof historyTarget === 'function' ? await historyTarget() : historyTarget }) : '', stderr: '' } };
   });
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
@@ -230,6 +230,24 @@ test('submitting Other feedback ends a pending report before the next task repor
   await form.redraw();
   await form.input({ key: 'reason', text: 'A general product suggestion' });
   await form.unmount();
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+
+test('a target lookup finishing after session end cannot restore the old report', { options }, async ($, on) => {
+  let lookupStarted = () => {};
+  let finishLookup = () => {};
+  const started = new Promise<void>(resolve => { lookupStarted = resolve; });
+  const inspection = new Promise<string>(resolve => { finishLookup = () => resolve(ORIGINAL); });
+  const targets = feedbackSession(on, undefined, () => { lookupStarted(); return inspection; });
+  on('session.end', () => ({ sessionId: 'feedback-session' }));
+  const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await started;
+  await $.session.end({ reason: 'clear' });
+  await prompt($, LATER);
+  finishLookup();
+  await opening;
   await submit($);
   expect(targets()).toEqual([LATER]);
 });

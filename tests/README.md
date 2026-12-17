@@ -2120,7 +2120,8 @@ preservation of every routing key, fresh capture IDs on retry, and failure after
 form-opening exceptions retain the original task across a retry and a later prompt.
 It also checks restored-history and empty-session retries, new text after a failed
 form with an explicit or selected category, new reports after submission, Cancel
-from either form, external pane closure, and session clearing or resuming. The
+from either form, external pane closure, and session clearing or resuming, including
+a target lookup that finishes after session end. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the
