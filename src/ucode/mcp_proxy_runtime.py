@@ -340,7 +340,10 @@ def run_proxy(
 def main() -> None:
     parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} mcp-proxy", allow_abbrev=False)
     parser.add_argument("--url", required=True, help="Databricks streamable-HTTP MCP endpoint.")
-    parser.add_argument("--host", help="Workspace URL; defaults to the saved workspace.")
+    parser.add_argument(
+        "--host",
+        help="Workspace URL; defaults to the --profile's host, or else the saved workspace.",
+    )
     parser.add_argument("--profile", help="Databricks CLI profile.")
     parser.add_argument("--workspace-id", help=argparse.SUPPRESS)
     parser.add_argument(

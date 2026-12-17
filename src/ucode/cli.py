@@ -3346,7 +3346,9 @@ def mcp_proxy_cmd(
     host: Annotated[
         str | None,
         typer.Option(
-            "--host", help="Workspace URL for token minting. Defaults to the saved workspace."
+            "--host",
+            help="Workspace URL for token minting. Defaults to the --profile's host, "
+            "or else the saved workspace.",
         ),
     ] = None,
     profile: Annotated[
