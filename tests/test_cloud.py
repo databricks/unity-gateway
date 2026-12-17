@@ -9,11 +9,15 @@ import hashlib
 import json
 import os
 import re
+import select
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import time
+import uuid
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,6 +135,7 @@ class FakeCloud:
         self.session_returncode = 0
         self.session_wait_raises: BaseException | None = None
         self.session_terminated = False
+        self.terminal_status = _ok("ended\n")
         self.state: dict = {}
         # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
         # what reached the Sandbox. The image's own ug is `probe` (or the legacy image).
@@ -210,6 +215,8 @@ class FakeCloud:
         assert args[0] == SSH, args
         command = args[-1]
         self.remote_commands.append(command)
+        if "has-session" in command:
+            return self.terminal_status
         if "UG_VERSION=" in command:
             return self._managed_state()
         if "sha256sum -c" in command:
@@ -889,6 +896,148 @@ def test_reused_sandbox_handoff_is_retained(fake, monkeypatch):
     invoke("--profile", "test", "--id", "existing", "codex")
     assert fake.session_argv is not None
     assert fake.deleted == []
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_resume_reattaches_without_starting_another_agent(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+    started = fake.session_argv[-1]
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    resumed = fake.session_argv[-1]
+    assert "attach-session" in resumed
+    assert "new-session" not in resumed
+    assert "--resume" not in resumed and "resume --last" not in resumed
+    assert fake.find_names == []  # Onboarding can still be waiting for input.
+    assert fake.created_names == fake.deleted == []
+    terminal = cloud.read_json_safe(cloud.session_path(fake.target(), agent))["terminal"]
+    assert terminal in resumed and terminal in started
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_resume_after_normal_exit_uses_the_saved_conversation(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), agent))
+    session = saved["session"]
+    if agent == "claude":
+        fake.transcripts[f"{session}.jsonl"] = "/saved/conversation.jsonl"
+    result = invoke("--profile", "test", "resume", agent)
+    assert result.exit_code == 0, result.output
+    expected = f"--resume {session}" if agent == "claude" else "resume --last"
+    assert expected in fake.session_argv[-1]
+    assert "attach-session" not in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("reason", ["lost-ssh", "invalid-response", "extra-args"])
+def test_resume_does_not_risk_a_duplicate_or_drop_arguments(fake, monkeypatch, reason):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", "codex").exit_code == 0
+    fake.session_argv = None
+    fake.terminal_status = {
+        "lost-ssh": _ok(returncode=255),
+        "invalid-response": _ok("unknown"),
+        "extra-args": _ok("live"),
+    }[reason]
+    extra = ["--model", "other"] if reason == "extra-args" else []
+    result = invoke("--profile", "test", "resume", "codex", *extra)
+    assert result.exit_code != 0
+    assert fake.session_argv is None
+    assert fake.created_names == fake.deleted == []
+
+
+@_POSIX_ONLY
+def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path):
+    # Give the remote shell the original dependencies, but no tmux. Stand in for Linux
+    # util-linux script on macOS, where the system script accepts different arguments.
+    for tool in ("mkdir", "env"):
+        (tmp_path / tool).symlink_to(shutil.which(tool))
+    script = tmp_path / "script"
+    script.write_text('#!/bin/sh\nprintf "%s" "$4"\nexit 17\n')
+    script.chmod(0o755)
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path))
+    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]],
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 17
+    assert "exec ug codex" in result.stdout
+    assert "tmux" in result.stderr
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
+def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(tmp_path, monkeypatch):
+    """Real pipes and a real tmux server. Sending Ctrl+D instead of detaching fails this test."""
+    # Run the PTY client with the test interpreter. Apple's Python 3.9 waits on stdin
+    # after a macOS PTY reports EOF, unlike the Python 3.12 Sandbox.
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("TMUX", raising=False)
+    terminal = uuid.uuid4().hex
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
+    program = """
+import os, sys, tty
+from pathlib import Path
+tty.setraw(0)
+Path('launch').open('x').write(sys.argv[1])
+print('READY', os.getpid(), flush=True)
+key = os.read(0, 1)
+Path('received').write_bytes(key)
+sys.exit(17)
+"""
+    prompt = "a 'quoted' prompt; $(false) $HOME\nsecond line"
+
+    @contextlib.contextmanager
+    def connect(attach):
+        args = [] if attach else [sys.executable, "-I", "-c", program, prompt]
+        command = cloud.remote_command(target, args, tty=True, terminal=terminal, attach=attach)
+        # Run the actual Sandbox command without loading the developer's login scripts.
+        with subprocess.Popen(
+            ["bash", "-c", shlex.split(command)[2]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as client:
+            try:
+                yield client
+            finally:
+                if client.poll() is None:
+                    client.kill()
+
+    def wait_for_screen(client):
+        screen = b""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if select.select([client.stdout], [], [], 0.1)[0]:
+                data = os.read(client.stdout.fileno(), 8192)
+                if not data:
+                    break
+                screen += data
+                if match := re.search(rb"READY (\d+)", screen):
+                    return match[1]
+        pytest.fail(f"No running screen: {screen[-300:]!r}")
+
+    try:
+        with connect(False) as first:
+            pid = wait_for_screen(first)
+            first.stdin.close()
+            first.wait(timeout=10)
+        with connect(True) as second:
+            assert wait_for_screen(second) == pid
+            second.stdin.write(b"x")
+            second.stdin.flush()
+            assert second.wait(timeout=10) == 17
+        assert (Path(target.directory) / "launch").read_text() == prompt
+        assert (Path(target.directory) / "received").read_bytes() == b"x"
+    finally:
+        subprocess.run([*cloud._tmux(terminal), "kill-server"], capture_output=True, timeout=5)
 
 
 def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):

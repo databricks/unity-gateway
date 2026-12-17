@@ -949,6 +949,67 @@ def claude_trust_prelude(directory: str) -> str:
     return f"{{ python3 -c {snippet} {shlex.quote(directory)} 2>/dev/null || true; }}"
 
 
+def _tmux(terminal: str) -> list[str]:
+    # One server per launch. Never attach to the user's default server or inherit its config.
+    return ["tmux", "-u", "-L", f"ug-cloud-{terminal}", "-f", "/dev/null"]
+
+
+def _live_terminal(t: Target, endpoint: SSHEndpoint, terminal: str) -> bool:
+    check = shlex.join([*_tmux(terminal), "has-session", "-t", "=agent"])
+    # Transport failures must propagate. Trying transcript resume after a broken probe could
+    # start a second writer against a live conversation.
+    result = remote_checked(
+        t, endpoint, login_shell(f"if {check} 2>/dev/null; then echo live; else echo ended; fi")
+    )
+    if result.strip() not in {"live", "ended"}:
+        raise RuntimeError("Could not determine whether the remote agent is still running.")
+    return result.strip() == "live"
+
+
+# Sandbox SSH provides pipes. util-linux script translates a closed input pipe into
+# Ctrl+D, which tells Codex to quit. Close just the tmux client's PTY on link loss.
+_TERMINAL_CLIENT = """
+import os, pty, sys
+
+def read_input(fd):
+    data = os.read(fd, 1024)
+    if not data:
+        raise SystemExit(0)
+    return data
+
+try:
+    status = pty.spawn(sys.argv[1:], stdin_read=read_input)
+except BrokenPipeError:
+    raise SystemExit(0)
+code = os.waitstatus_to_exitcode(status)
+raise SystemExit(code if code >= 0 else 128 - code)
+"""
+
+
+def _terminal_client(terminal: str, launch: str, attach: bool) -> list[str]:
+    tmux = _tmux(terminal)
+    if attach:
+        return [*tmux, "attach-session", "-d", "-t", "=agent"]
+    # A tmux client normally exits with zero. Report the agent's status to whichever
+    # client is attached when it finishes, without writing session output to disk.
+    pane = f'{launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    return [
+        *tmux,
+        "new-session",
+        "-s",
+        "agent",
+        pane,
+        ";",
+        "set-option",
+        "status",
+        "off",
+        ";",
+        "set-option",
+        "prefix",
+        "None",
+    ]
+
+
 def remote_command(
     t: Target,
     launch_argv: list[str],
@@ -956,38 +1017,59 @@ def remote_command(
     tty: bool = False,
     managed: bool = False,
     prelude: str | None = None,
+    terminal: str | None = None,
+    attach: bool = False,
 ) -> str:
     """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
     The Sandbox image's agent wrappers would dispatch back into ug and configure twice, so the
     launch argv carries _UCODE_DISPATCH_ACTIVE=1 as the image's own recursion guard.
     """
-    launch = shlex.join(launch_argv)
-    if tty:
-        # Sandbox SSH supplies pipes (isatty=False). util-linux script allocates a PTY inside.
-        columns, rows = shutil.get_terminal_size((120, 40))
-        inner = f"stty rows {rows} cols {columns}; exec {launch}"
-        launch = shlex.join(
-            [
-                "env",
-                f"TERM={os.environ.get('TERM') or 'xterm-256color'}",
-                *[
-                    f"{key}={os.environ[key]}"
-                    for key in ("COLORTERM", "COLORFGBG", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
-                    if os.environ.get(key)
-                ],
-                "script",
-                "-q",
-                "-e",
-                "-c",
-                inner,
-                "/dev/null",
-            ]
-        )
     directory = shlex.quote(t.directory)
     steps = [f"mkdir -p -- {directory}", f"cd -- {directory}"]
     if prelude:
         steps.append(prelude)
+    launch = shlex.join(launch_argv)
+    if tty:
+        columns, rows = shutil.get_terminal_size((120, 40))
+        size = f"stty rows {rows} cols {columns}"
+        env = [
+            "env",
+            f"TERM={os.environ.get('TERM') or 'xterm-256color'}",
+            *[
+                f"{key}={os.environ[key]}"
+                for key in ("COLORTERM", "COLORFGBG", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
+                if os.environ.get(key)
+            ],
+        ]
+        if terminal:
+            client = _terminal_client(terminal, launch, attach)
+            cmd = shlex.join(
+                [
+                    *env,
+                    "python3",
+                    "-I",
+                    "-c",
+                    _TERMINAL_CLIENT,
+                    "sh",
+                    "-c",
+                    f'{size}; exec "$@"',
+                    "sh",
+                    *client,
+                ]
+            )
+            if attach:
+                # Never start a second agent when the session disappears during attach.
+                steps.append(f"exec {cmd}")
+                return login_shell(" && ".join(steps), managed=managed)
+            steps.append(f"if command -v tmux >/dev/null; then exec {cmd}; fi")
+            steps.append(
+                "echo 'Live resume unavailable: install tmux in the Sandbox image. "
+                "A disconnect may interrupt this task.' >&2"
+            )
+        launch = shlex.join(
+            [*env, "script", "-q", "-e", "-c", f"{size}; exec {launch}", "/dev/null"]
+        )
     steps.append(f"exec {launch}")
     return login_shell(" && ".join(steps), managed=managed)
 
@@ -1086,7 +1168,7 @@ def _forks_session(agent: str, region: list[str]) -> bool:
 
 def choose_previous(
     t: Target, agent: str, args: list[str], region: list[str]
-) -> tuple[str | None, list[str], str | None]:
+) -> tuple[str | None, list[str], str | None, str | None]:
     """Reuse a saved launch only with explicit --resume; never prompt for a session."""
     if t.sandbox:
         session = None
@@ -1099,13 +1181,13 @@ def choose_previous(
                         session = str(uuid.UUID(value))
                     except ValueError:
                         pass
-        return t.sandbox, args, session
+        return t.sandbox, args, session, None
     if native_session_requested(agent, region):
         raise RuntimeError(
             "Select --id <sandbox-id> before the agent when resuming an explicit session."
         )
     if not t.resume:
-        return None, args, None
+        return None, args, None, None
     saved = read_json_safe(session_path(t, agent))
     sid = saved.get("sandbox")
     if not isinstance(sid, str) or not SANDBOX_ID_RE.fullmatch(sid):
@@ -1129,7 +1211,12 @@ def choose_previous(
         if agent == "claude"
         else ["resume", "--last"]
     )
-    return sid, [*resume_args, *args], session
+    terminal = saved.get("terminal")
+    if terminal is not None and not (
+        isinstance(terminal, str) and re.fullmatch(r"[0-9a-f]{32}", terminal)
+    ):
+        raise RuntimeError("Invalid saved cloud terminal ID. Refusing to start a duplicate agent.")
+    return sid, [*resume_args, *args], session, terminal
 
 
 def _require_saved_transcript(t: Target, endpoint: SSHEndpoint, sid: str, session: str) -> None:
@@ -1796,6 +1883,8 @@ def _run(
 ) -> None:
     sid: str | None = t.sandbox
     session: str | None = None
+    terminal: str | None = None
+    extra_args = bool(args)
     resumed = False
     created_name: str | None = None
     owned: str | None = None  # Created by this run: deleted unless handed to the agent.
@@ -1828,7 +1917,7 @@ def _run(
                 except cloud_version.VersionSpecError as exc:
                     raise RuntimeError(str(exc)) from None
         if not headless:
-            sid, args, session = choose_previous(t, agent, args, region)
+            sid, args, session, terminal = choose_previous(t, agent, args, region)
             resumed = t.resume and sid is not None and not t.sandbox
             if agent == "claude" and not resumed and not native_session_requested(agent, region):
                 # A new conversation gets a fixed ID so resume can point back at it. A resumed
@@ -1975,7 +2064,12 @@ def _run(
             status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
         with timer.phase("policy-verify"):
             _verify_sandbox_policy(local_receipt, status, managed=managed)
-        if resumed and agent == "claude" and session:
+        attach = terminal is not None and _live_terminal(t, endpoint, terminal)
+        if attach and extra_args:
+            raise RuntimeError(
+                "This agent is still running. Resume without additional arguments to reconnect."
+            )
+        if resumed and not attach and agent == "claude" and session:
             _require_saved_transcript(t, endpoint, sid, session)
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
             ui.print_warning_err(
@@ -1984,11 +2078,18 @@ def _run(
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
+        forked = _forks_session(agent, region)
+        if not headless and not forked and terminal is None:
+            terminal = uuid.uuid4().hex
         # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
         onboarding = (
             claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
         )
-        if status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
+        if attach and terminal:
+            # Never fall through to transcript resume if the session disappears during attach.
+            typer.echo("Reconnecting to the running agent...", err=True)
+            remote = remote_command(t, [], tty=True, terminal=terminal, attach=True)
+        elif status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
             # A headless run's stderr is a pipe, so the remote Rich output would wrap at 80 columns.
             # Interactive sessions already size the remote terminal with stty.
             remote = remote_command(
@@ -2005,6 +2106,7 @@ def _run(
                 tty=not headless,
                 managed=managed,
                 prelude=onboarding,
+                terminal=terminal,
             )
         else:
             remote = remote_command(
@@ -2012,6 +2114,7 @@ def _run(
                 cloud_compat.legacy_launch_argv(agent, args, t.host),
                 tty=not headless,
                 prelude=onboarding,
+                terminal=terminal,
             )
         if headless:
             handed_off = True
@@ -2027,7 +2130,6 @@ def _run(
             if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
                 _say(excerpt)
         else:
-            forked = _forks_session(agent, region)
             # A forked conversation has its own ID, which the launcher cannot read back, so the
             # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
             instructions = resume_instructions(
@@ -2040,6 +2142,7 @@ def _run(
                         {
                             "sandbox": sid,
                             "session": session,
+                            "terminal": terminal,
                             "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
                         },
                     )
@@ -2180,8 +2283,8 @@ def _most_recent_agent(t: Target) -> str:
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Resume the last interactive conversation. Name claude or codex, or omit it for the "
-        "latest.\n\n"
+        "Reconnect to the live terminal or reopen the saved conversation. Name claude or codex, "
+        "or omit it for the latest. A live terminal keeps its original agent arguments.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
         "ug command for that agent."

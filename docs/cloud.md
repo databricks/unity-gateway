@@ -11,7 +11,7 @@ Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a San
 provides the agent on its PATH, `uv` for the ug install the default falls back to when the
 image's own ug is too old (see [ug version in the Sandbox](#ug-version-in-the-sandbox)), and the
 Sandbox's service-mounted Databricks credential. Windows and shared-host workspace selection are
-not supported yet.
+not supported yet. For [live resume](#resume), include `tmux`, Python 3 and `stty` in the image.
 
 ## Command boundary
 
@@ -65,12 +65,9 @@ Startup shows brief progress and the Sandbox ID; routine remote ug setup message
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.
 
-The interactive session runs as a child of ug: when it ends — normally, on a disconnect, or on a
-Ctrl-C the session handled — ug prints, once and locally on stderr, how to resume, open a shell
-in, or delete the Sandbox (above the agent's own exit hints, which refer to remote-only paths).
-If the connection was lost, it says so and that the Sandbox keeps running. The session's exit
-code is the launch's exit code, and the terminal state is restored afterwards so the next prompt
-is usable.
+The local ug process waits for its SSH client. When the connection ends, ug restores the
+terminal and prints commands to resume, open a shell or delete the Sandbox. If you exit the
+agent normally, ug returns its exit code. Losing SSH can leave the remote agent running.
 
 A Sandbox this run creates is deleted if anything fails before the agent takes over, including
 Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
@@ -84,17 +81,30 @@ transcript export is not included.
 
 ## Resume
 
-`ug cloud resume [claude|codex]` reopens the last conversation in the same
-workspace, profile and directory without a picker. Claude uses the exact session ID that this
-launcher created; Codex uses `resume --last`. A missing Sandbox or conversation is an error, never
-a silent new launch. Resume is interactive only and cannot be combined with `--id` or
-native resume arguments.
+Run `ug cloud resume` on the same machine with the same workspace, profile and remote directory.
+Add `claude` or `codex` to select the last conversation for that agent.
+
+With `tmux` in the Sandbox, ug gives each new interactive session its own remote terminal.
+If your connection drops, the agent can keep working. Resume reconnects to that terminal,
+detaching any previous client. You can watch the task in progress or read the result if it
+finished while you were away. A running agent keeps its original options. To reconnect,
+omit additional agent arguments.
+
+If the agent has exited, ug reopens the saved conversation. Claude uses the session ID
+from the original launch and Codex uses `resume --last`. Sessions created by older launchers
+also use this path. Images without `tmux` show a warning and use the original `script` terminal
+where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
+work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
+
+Live resume works only while the Sandbox and terminal are running. Check the inactivity
+timeout in `ug cloud list` and save important results outside ephemeral storage. A stopped
+Sandbox without a persistent home cannot be restarted.
 
 A forked Claude conversation (`--fork-session`) has its own ID that ug cannot read back. The saved
 shortcut keeps the earlier conversation rather than pointing at the wrong one, and the printed
 resume command uses `--continue` in that Sandbox.
 
-If onboarding ends before Claude writes a conversation, resume stops and suggests a new
+If Claude exits before writing a conversation, resume stops and suggests a new
 conversation in the same Sandbox.
 
 ## ug version in the Sandbox
@@ -289,8 +299,8 @@ terminal.
 Set `UG_CLOUD_TIMING=1` to print one stderr line with how long each launch phase took (also when the
 launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · total 39.4s`.
 
-Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
-workspace routing, automatic project sync, and Windows.
+This preview doesn't support live resize, starting a detached job, shared-host workspace
+routing, automatic project sync or Windows.
 
 ## Live integration tests
 
