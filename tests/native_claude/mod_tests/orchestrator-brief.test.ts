@@ -1694,7 +1694,7 @@ test('a dropped notice mid-turn queues no slot', {
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
 });
 
-test('parallel brief-less spawns are refused, and the next route of the owner carries the retry once', {
+test('after a refusal every later owner spawn of the turn carries the retry, and the next turn starts fresh', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
   mock.clock(on);
@@ -1742,11 +1742,12 @@ test('parallel brief-less spawns are refused, and the next route of the owner ca
   expect(retry.deny).toBeUndefined();
   expect(calls.at(-1)).toMatchObject({ tool_use_id: 'retry', prompt: paraphrase });
   expect(retryFlags.at(-1)).toBe(true);
-  // One retry, not a standing pass: the owner's next spawn is composed and refused again.
+  // The turn stays on the retry: a later step's bare spawn is forwarded as written, never refused.
   const [[laterId, laterInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 2));
-  expect((await $.tool.call({ tool: 'Agent', tool_use_id: laterId, ...laterInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
-  expect(retryFlags.at(-1)).toBe(false);
-  // The retry state ends with its turn.
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: laterId, ...laterInput })).deny).toBeUndefined();
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'later-bare', prompt: originalInput.prompt });
+  expect(retryFlags.at(-1)).toBe(true);
+  // The retry state ends with its turn: the next turn's first brief-less spawn is composed and refused.
   await $.turn.complete({ answer: '', isAborted: false });
   await $.prompt.submit({ text: 'fix the parser' });
   const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));

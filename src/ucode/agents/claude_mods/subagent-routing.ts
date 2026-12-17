@@ -499,28 +499,12 @@ function refuseUnattachedBrief(id: string, owner: string): string {
   denials.set(id, { reason: BRIEF_NOT_ATTACHED_DENY, owner })
   return BRIEF_NOT_ATTACHED_DENY
 }
-// Owners whose brief was refused this turn. Their next route call sends _brief_retry, so the
-// hook composes nothing and the router routes the re-spawn on the exact text the child receives;
-// a paraphrased re-spawn therefore cannot be refused in a loop. Marked only after a batch has
-// routed, so its parallel siblings are never the retry.
+// Owners refused for a held brief this turn. Every later owner route call of the turn sends
+// _brief_retry, so the hook composes nothing and the router routes the exact text the child
+// receives: no composed brief is ever refused again, so no loop can form. Marked only after a
+// batch has routed, so the refusing batch's parallel siblings are still refused. Cleared at turn end.
 const briefRetry = new Set<string>()
-// Model steps seen per owner, and each owner's retry snapshot for its current step. Every routed
-// call of one step shares that snapshot, so parallel siblings all see the same retry state.
-const stepCounts = new Map<string, number>()
-const stepRetries = new Map<string, { step: number; retry: boolean }>()
-function noteRoutingStep(owner: string): void {
-  stepCounts.set(owner, (stepCounts.get(owner) ?? 0) + 1)
-}
-function takeBriefRetry(owner: string): boolean {
-  const step = stepCounts.get(owner) ?? 0
-  const taken = stepRetries.get(owner)
-  if (taken?.step === step) return taken.retry
-  const retry = briefRetry.delete(owner)
-  stepRetries.set(owner, { step, retry })
-  return retry
-}
-// Only a call the mod routes as an owner spawn takes or uses the retry; explorers, forks and
-// resumed agents bypass the brief path and must not consume it.
+// Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
 const EXPLORER_ROLES: readonly string[] = ['explorer', 'explore']
 function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
   const explorer = [input.subagent_type, input.agent_type].some(role => typeof role === 'string'
@@ -544,7 +528,6 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
   briefRetry.delete(owner)
-  stepRetries.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -704,7 +687,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
 
 // Rewrite before local review so the verdict covers the exact prompt sent to the child.
 export async function* routeAgentStream($: any, step: any, source: AsyncGenerator<any, any>): AsyncGenerator<any, any> {
-  noteRoutingStep(step?.agentId ?? '')
   let reviewable = false
   try {
     reviewable = typeof $.reviewableSpawn === 'function' && await $.reviewableSpawn()
@@ -728,15 +710,12 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
     }
     const rewritten = new Map<number, string>()
     const refusedOwners = new Set<string>()
-    const owner = step.agentId ?? ''
-    // One snapshot of the owner's retry for the whole batch, taken before any call routes.
-    const batchRetry = [...inputs.values()].some(isRoutedOwnerSpawn) ? takeBriefRetry(owner) : false
     // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
       const input = inputs.get(index)
       if (!input) return
       try {
-        const retry = isRoutedOwnerSpawn(input) && batchRetry
+        const retry = isRoutedOwnerSpawn(input) && briefRetry.has(step.agentId ?? '')
         await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
         if (!record) return
@@ -812,19 +791,19 @@ export const registerSubagentRouting = (
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
   briefRetry.clear()
-  stepCounts.clear()
-  stepRetries.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    const retry = isRoutedOwnerSpawn(e) ? takeBriefRetry(e.agentId ?? '') : false
+    const retry = isRoutedOwnerSpawn(e) && briefRetry.has(e.agentId ?? '')
     const refusal = await routeCall(routeIo($), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
     // A brief still held here was never attached: the stream rewrite did not run.
-    const unattached = tool_use_id && record?.prompt ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '') : undefined
+    const unattached = tool_use_id && record?.prompt && refusal === undefined
+      ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '')
+      : undefined
     if (unattached !== undefined) briefRetry.add(e.agentId ?? '')
     const denied = refusal ?? unattached ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) {

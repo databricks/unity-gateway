@@ -856,9 +856,10 @@ ends while a background agent runs and dropped on abort), distinct IDs for ident
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
 routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
 and user text copied from an inspection. Native brief tests cover parallel brief-less
-spawns with a held brief being refused, a paraphrased re-spawn routed with the retry flag and
-forwarded as written (the flag is one-shot and ends with the turn), a hidden main TUI never
-forwarding a composed brief bare, and a held brief with no review rewrite API being refused.
+spawns with a held brief being refused, and after a refusal every later owner spawn of the
+turn routed with the retry flag and forwarded as written, never refused, with explorers and
+parallel batches unaffected and the next turn starting fresh. A hidden main TUI never forwards
+a composed brief bare, and a held brief with no review rewrite API is refused.
 Python tests cover the inspection provenance signal, the normalized Claude check that leaves a
 re-spawn carrying the request as written, Codex's exact-prefix check, the retry flag skipping
 composition, `test_failed_promise_write_gives_the_full_brief` (a promise that cannot be
