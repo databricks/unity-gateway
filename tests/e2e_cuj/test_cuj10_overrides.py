@@ -858,7 +858,7 @@ class TestCujOverrides(BaseCujTest):
         _assert_sp2_stacked_policy(_read_workspace_policy(), contract)
 
     def test_scope_and_mdm_flag_parity(self, cuj, dev_client, contract):
-        """--global --mdm, --global --mdm --dry-run, and UG_SKIP_OS_SETTINGS=1 self-resolve SP2; --user is refused on managed workspaces."""
+        """--global --mdm, --global --mdm --dry-run, --user, and UG_SKIP_OS_SETTINGS=1 all self-resolve SP2."""
         session, _, _ = cuj
 
         # --global --mdm --dry-run resolves SP2 without writing machine files or persisting mdm_os.
@@ -890,10 +890,11 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # --user is refused on a managed-config workspace before writing machine or agent files.
+        # --user applies SP2's resolved overrides to user-level settings without writing /etc files
+        # or machine-wide-only Claude admin native settings.
         _clean_state(session)
         self._use_sp(session, dev_client)
-        user_result = session.run(
+        session.run(
             "configure",
             "--user",
             "--workspace",
@@ -901,13 +902,31 @@ class TestCujOverrides(BaseCujTest):
             "--skip-upgrade",
             "--disable-databricks-ai-tools",
             timeout=240,
-            ok=False,
         )
-        assert user_result.returncode == 1, (user_result.stdout, user_result.stderr)
         assert all(value is None for value in _machine_snapshot().values())
-        assert not (session.home / ".claude").exists()
-        assert not (session.home / ".codex").exists()
         _assert_no_overrides_persisted(session)
+        _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
+        user_state = json.loads(
+            (session.home / ".ucode" / "state.json").read_text(encoding="utf-8")
+        )
+        assert user_state.get("config_scope") == "user", user_state
+        user_claude = json.loads(
+            (session.home / ".claude" / "ucode-settings.json").read_text(encoding="utf-8")
+        )
+        user_picker = [
+            option["model"].removesuffix("[1m]")
+            for option in (user_claude.get("modelPicker") or {}).get("options") or []
+        ]
+        assert user_picker == contract.child_claude_models, user_claude
+        user_env = user_claude.get("env") or {}
+        assert (user_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.base_claude_sonnet, user_env
+        assert (user_env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.sp2_opus_default, user_env
+        assert "cleanupPeriodDays" not in user_claude, user_claude
+        assert "UG_E2E_ADDED_KEY" not in user_env, user_env
 
         # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)
