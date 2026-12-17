@@ -403,18 +403,15 @@ def serve_first_prompt_socket(
                                     session_id if isinstance(session_id, str) else None,
                                     deadline,
                                 )
-                                model = routed.model if routed else None
-                                display_model = routed.display_model if routed else None
-                                rationale = routed.rationale if routed else None
-                                if routed and valid_model_name(model):
+                                if routed is not None and valid_model_name(routed.model):
                                     claimed = True
                                     response = {
                                         "action": "block",
-                                        "model": model,
-                                        "rationale": rationale,
+                                        "model": routed.model,
+                                        "rationale": routed.rationale,
+                                        "display_model": routed.display_model,
                                     }
-                                    response["display_model"] = display_model
-                                    blocked = (prompt, model)
+                                    blocked = (prompt, routed.model)
                             finally:
                                 if not claimed:
                                     try:
