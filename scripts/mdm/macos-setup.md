@@ -161,10 +161,11 @@ Run `ug claude` or `ug codex`. That is the full Unity Gateway launch: model disc
 smart routing, and per-user MCP servers and skills. Bare `claude` and `codex` still reach Unity
 Gateway through the machine-wide settings the policy installed, but skip those launch features.
 
-On a Mac provisioned against a published workspace configuration, plain `ug` launches skip the
-OS-managed writes automatically (step 1), so developers set no environment variable and need no
-sudo. On a workspace without a published configuration, set `UG_SKIP_OS_SETTINGS=1` before
-`ug claude` or `ug codex`.
+On a Mac provisioned against a published workspace configuration (step 1 of the
+[README](README.md#1-publish-the-workspace-configuration)), plain `ug` launches skip the
+OS-managed writes automatically, so developers set no environment variable and need no sudo. On a
+Mac provisioned while the workspace had no published configuration, set `UG_SKIP_OS_SETTINGS=1`
+before `ug claude` or `ug codex` until the next policy run.
 
 ## Rotate the secret
 

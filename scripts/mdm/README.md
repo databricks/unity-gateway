@@ -40,7 +40,7 @@ The provisioning run sees only agents on its own PATH (on macOS and Linux,
 `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`; on Windows, SYSTEM's PATH), so an agent installed outside
 that PATH, such as in `~/.local/bin` or Homebrew's `/opt/homebrew/bin`, doesn't count. To have bare `codex`
 enforce the list, install Codex where that PATH finds it, for example `/usr/local/bin` on macOS or Linux
-(for an npm install, with Node.js there too), or a machine-wide location on the system PATH on Windows.
+(for an npm install, with `node` on that PATH too), or a machine-wide location on the system PATH on Windows.
 Otherwise `ug codex` still applies the list, and a list an earlier run enforced is dropped.
 
 The flag applies to `ug configure` only. If a developer runs `ug claude` or `ug codex` and the agent
@@ -53,9 +53,9 @@ Developers launch with `ug claude` or `ug codex`. That is the full Unity Gateway
 discovery, tracing, smart routing, and per-user MCP servers and skills. Bare `claude` and `codex`
 still route through the gateway using the machine-wide settings, but skip those launch features. On
 a machine provisioned against a published workspace configuration (step 1), `ug` skips the OS-managed
-writes automatically, so developers set nothing and need no sudo. On a workspace without a published
-configuration, developers set `UG_SKIP_OS_SETTINGS=1` (PowerShell: `$env:UG_SKIP_OS_SETTINGS = '1'`)
-before `ug claude` or `ug codex`.
+writes automatically, so developers set nothing and need no sudo. On a machine provisioned while the
+workspace had no published configuration, developers set `UG_SKIP_OS_SETTINGS=1` (PowerShell:
+`$env:UG_SKIP_OS_SETTINGS = '1'`) before `ug claude` or `ug codex` until the next provisioning run.
 
 ## 1. Publish the workspace configuration
 

@@ -17,7 +17,8 @@ deployment device. Intune runs the installer as SYSTEM; developers use their own
   setup and replacing an existing native MCP entry need the agent CLI and finish on the next
   provisioning run after it is installed, so install the agents before provisioning. The script sees only agents on SYSTEM's PATH, so an
   agent installed outside it doesn't count. To have bare `codex` enforce the static model list, install Codex
-  in a machine-wide location on the system PATH; otherwise `ug codex` still applies it. A developer's
+  in a machine-wide location on the system PATH; otherwise `ug codex` still applies it, and a list an
+  earlier run enforced is dropped. A developer's
   `ug claude` or `ug codex` still tries to install a missing agent with `npm install -g`, which
   needs Node.js and npm.
 - Publish a workspace configuration with Claude Code and Codex and models for both. The
@@ -193,10 +194,11 @@ full Unity Gateway launch: model discovery, tracing, smart routing, and per-user
 skills. Bare `claude` and `codex` still route through the gateway using the machine-wide settings,
 but skip those launch features.
 
-On a device provisioned against a published workspace configuration, plain `ug` launches skip the
-OS-managed writes automatically (step 1 of the README), so developers set no environment variable.
-On a workspace without a published configuration, set `$env:UG_SKIP_OS_SETTINGS = '1'` before
-`ug claude` or `ug codex`.
+On a device provisioned against a published workspace configuration (step 1 of the
+[README](README.md#1-publish-the-workspace-configuration)), plain `ug` launches skip the
+OS-managed writes automatically, so developers set no environment variable. On a device provisioned
+while the workspace had no published configuration, set `$env:UG_SKIP_OS_SETTINGS = '1'` before
+`ug claude` or `ug codex` until the next provisioning run.
 
 Verify the configured models, MCP servers and skills before expanding the device group. Keep a
 separate recovery administrator; do not demote your only administrator to test ordinary-user launches.
