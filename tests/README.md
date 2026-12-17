@@ -2182,6 +2182,8 @@ report that reused a failed Auto target. Submission leaves routing enabled.
 Deferred Auto opens, including rejected opens, finish silently after replacement;
 the replacement form still submits its own target and selected model.
 Explicit Auto reselection also releases an unplaced empty-session report.
+A history lookup finishing after reselection cannot revive the abandoned target.
+Refused and rejected Auto forms show retry guidance while retaining their task.
 The next manual-model choice captures its own task; opening `/model` and retrying
 that choice after later work retains it. Choosing a different manual model
 after failed placement starts a report for the latest task and selects that model

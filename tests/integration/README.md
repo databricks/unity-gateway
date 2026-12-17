@@ -1009,7 +1009,8 @@ the old pane closes before a new report begins. See the
 [component coverage](../README.md#routing-off-feedback) for controlled failure and
 retry cases, including empty retries after a direct-text environment preparation
 failure and preview bounds across text blocks. Overlapping placement, delayed
-placement and close rejection have component coverage only;
+placement, close rejection, history completing after Auto reselection, and retry
+guidance after refused Auto placement have component coverage only;
 live session lifecycle and target attribution require native and receiving-side checks.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.

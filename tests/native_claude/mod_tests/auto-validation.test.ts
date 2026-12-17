@@ -601,6 +601,7 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
 
 function autoFeedbackSession(settings: {
   placePane?: (id: string) => boolean | Promise<boolean>; offError?: string; upload?: Promise<void>;
+  historyTarget?: () => Promise<string | null>;
 } = {}) {
   const handlers = registeredHandlers();
   register(handlers.on, {...OPTIONS, startupValidation:'0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
@@ -650,7 +651,8 @@ function autoFeedbackSession(settings: {
         uploadStarted = true;
         await settings.upload;
       }
-      return {exitCode:0, stdout:argv.includes('--inspect-target') ? '{"message_id":null}' : '', stderr:''};
+      return {exitCode:0, stdout:argv.includes('--inspect-target')
+        ? JSON.stringify({message_id:await settings.historyTarget?.() ?? null}) : '', stderr:''};
     }},
     ui:{
       invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:(text: string) => { toasts.push(text); },
@@ -777,6 +779,7 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     await session.leaveAuto();
     expect(session.panes.has('auto-main')).toBe(false);
     expect(session.targets).toEqual([]);
+    expect(session.toasts.join('\n')).toContain('Retry selecting a model in /model');
     await session.prompt('task-b');
     await session.leaveAuto();
     expect(session.panes.has('auto-main')).toBe(true);
@@ -880,6 +883,36 @@ for (const command of ['auto', 'model'] as const) {
     await session.manualFeedback();
     await session.submit('smart-router-feedback');
     expect(session.targets).toEqual(['task-b']);
+  });
+}
+
+for (const command of ['auto', 'model'] as const) {
+  test(`reselecting Auto through /${command} abandons a pending history lookup`, async () => {
+    let lookupStarted = () => {};
+    let finishLookup = () => {};
+    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const history = new Promise<string>(resolve => { finishLookup = () => resolve('history-task-a'); });
+    const session = autoFeedbackSession({
+      placePane:id => id !== 'auto-main',
+      historyTarget:() => { lookupStarted(); return history; },
+    });
+    await session.start();
+    const opening = session.leaveAuto();
+    try {
+      await waitForStart(started, 'Auto feedback history lookup');
+      await session.reselectAuto(command);
+    } finally {
+      finishLookup();
+      await opening;
+    }
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.toasts).toEqual([]);
+    await session.prompt('task-b');
+    await session.manualFeedback();
+    await session.submit('smart-router-feedback');
+    expect(session.targets).toEqual(['task-b']);
+    expect(session.offAttempts()).toBe(0);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   });
 }
 

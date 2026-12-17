@@ -31,7 +31,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualFormOpen, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
@@ -1141,13 +1141,6 @@ export function register(on: On, options: PluginOptions): void {
       }
       return next(e);
     });
-    on('ui.close', {id:'auto-main'}, ($, e, next) => {
-      if (manualOffRequest?.phase === 'feedback' && !feedback.submitted) {
-        manualOffRequest = undefined;
-        if (routingSync.fallback !== undefined) scheduleAutoFallback($, auto, routingSync);
-      }
-      return next(e);
-    });
     on('session.append', {door:'prompt'}, async ($, e, next) => {
       if (!e.agentId && !e.message.isMeta) {
         routingSync.turnActive = true;
@@ -1343,7 +1336,7 @@ export function register(on: On, options: PluginOptions): void {
       reopenChooser = openChooser;
       if (e.command === 'auto') {
         if (manualOffRequest?.phase === 'committing') return {};
-        if (!feedback.formPlaced || feedback.turnOff) feedback.pendingTarget = undefined;
+        discardFeedbackTargetUnlessManualFormOpen(feedback);
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -1444,8 +1437,8 @@ export function register(on: On, options: PluginOptions): void {
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
         // Placed manual reports keep their target when Auto controls are used.
-        if (auto.models.some(row => row.autoModel === selected) && (!feedback.formPlaced || feedback.turnOff)) {
-          feedback.pendingTarget = undefined;
+        if (auto.models.some(row => row.autoModel === selected)) {
+          discardFeedbackTargetUnlessManualFormOpen(feedback);
         }
         pendingManualOff?.cancel();
         pendingManualOff = undefined;

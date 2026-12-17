@@ -179,6 +179,13 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   }, path => $.fs.read(path));
 }
 
+export function discardFeedbackTargetUnlessManualFormOpen(state: FeedbackState): void {
+  if (state.formPlaced && !state.turnOff) return;
+  state.pendingTarget = undefined;
+  // A delayed history result must not restore an explicitly abandoned target.
+  state.formRequest = {};
+}
+
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, manualModel?: string,
 ): Promise<FeedbackTarget | undefined> {
@@ -276,6 +283,7 @@ async function submitFeedback(
 
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
   const id = state.paneId ?? FEEDBACK_PANE;
+  if (!state.submitted) state.cancelRoutingOff?.();
   state.pendingTarget = undefined;
   state.formPlaced = false;
   state.paneId = undefined;
@@ -430,7 +438,10 @@ export function registerIsaacFeedback(
   on('ui.close', ($, e, next) => {
     if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
       // Closing an unplaced form must keep its target available for retry.
-      if (state.formPlaced) state.pendingTarget = undefined;
+      if (state.formPlaced) {
+        state.pendingTarget = undefined;
+        if (!state.submitted) state.cancelRoutingOff?.();
+      }
       state.formPlaced = false;
       state.paneId = undefined;
     }
