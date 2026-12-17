@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tomllib
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -436,6 +438,66 @@ class TestCujOverrides(BaseCujTest):
 
     @pytest.fixture(scope="class")
     @classmethod
+    def shared_ug(cls):
+        """Install the checked-out ug outside /home so `ug configure --global` accepts it."""
+        sudo = shutil.which("sudo")
+        uv = shutil.which("uv")
+        assert sudo, "CUJ10 --global checks need sudo."
+        assert uv, "CUJ10 --global checks need uv on PATH."
+        repo_root = Path(__file__).resolve().parents[2]
+        root = Path("/opt") / f"ug-cuj10-{uuid.uuid4().hex[:12]}"
+        subprocess.run(
+            [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
+            check=True,
+            timeout=30,
+        )
+        try:
+            keep = (
+                "PATH",
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "UV_INDEX_URL",
+                "UV_HTTP_TIMEOUT",
+                "UV_HTTP_RETRIES",
+                "UV_CACHE_DIR",
+                "SSL_CERT_FILE",
+                "SSL_CERT_DIR",
+                "REQUESTS_CA_BUNDLE",
+                "HTTPS_PROXY",
+                "HTTP_PROXY",
+                "NO_PROXY",
+            )
+            env = {key: os.environ[key] for key in keep if key in os.environ}
+            env.update(
+                {
+                    "UV_TOOL_DIR": str(root / "tools"),
+                    "UV_TOOL_BIN_DIR": str(root / "bin"),
+                    "UV_PYTHON_INSTALL_DIR": str(root / "python"),
+                }
+            )
+            subprocess.run(
+                [
+                    uv,
+                    "tool",
+                    "install",
+                    "--force",
+                    "--python-preference",
+                    "only-managed",
+                    str(repo_root),
+                ],
+                env=env,
+                check=True,
+                timeout=300,
+            )
+            binary = root / "bin" / "ug"
+            assert binary.is_file(), f"Missing shared ug binary at {binary}"
+            yield binary
+        finally:
+            subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
+
+    @pytest.fixture(scope="class")
+    @classmethod
     def dev_client(cls) -> WorkspaceClient:
         return make_workspace_client(cls.WORKSPACE_URL, DEV_CLIENT_ID_ENV, DEV_CLIENT_SECRET_ENV)
 
@@ -448,13 +510,21 @@ class TestCujOverrides(BaseCujTest):
         return _validate_fixture(workspace.config(), admin_id, dev_id)
 
     @pytest.fixture(autouse=True)
-    def clean_case_state(self, cuj):
+    def clean_case_state(self, cuj, shared_ug):
         session, _, _ = cuj
+        original_binary = session.binary
+        original_path = session.env.get("PATH", "")
+        session.binary = shared_ug
+        session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), original_path])
         _clean_state(session)
         try:
             yield
         finally:
-            _clean_state(session)
+            try:
+                _clean_state(session)
+            finally:
+                session.binary = original_binary
+                session.env["PATH"] = original_path
 
     def _use_sp(self, session: UserSession, client: WorkspaceClient) -> None:
         session.install_bearer(bearer(client))
