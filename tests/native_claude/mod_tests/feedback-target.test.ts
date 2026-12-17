@@ -15,7 +15,7 @@ const PANE = {
   props: { title: 'Isaac feedback', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 
-function feedbackSession(on: On, failure?: 'unplaced' | 'thrown') {
+function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null = null) {
   // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
   const uploads: (readonly string[])[] = [];
   const env: Record<string, string | undefined> = {
@@ -40,7 +40,7 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown') {
   on('process.run', ($, e) => {
     if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
     return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
-      ? '{"message_id":null}' : '', stderr: '' } };
+      ? JSON.stringify({ message_id: historyTarget }) : '', stderr: '' } };
   });
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
@@ -118,6 +118,8 @@ test('externally closing feedback lets the next report select a new task', async
     ui: {
       open: async () => ({ isPlaced: true }), close: (input: any) => emit('ui.close', input),
       invalidate: () => {}, log: () => {}, toast: () => {},
+      resolve: () => Object.fromEntries(['Box', 'Text', 'Input', 'Button']
+        .map(kind => [kind, (props: any) => ({ kind, ...props })])),
     },
   };
   await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: {} });
@@ -125,7 +127,9 @@ test('externally closing feedback lets the next report select a new task', async
   await emit('ui.close', { id: PANE.requestId });
   expect(targets).toEqual([]);
   await emit('session.append', { door: 'prompt', uuid: LATER, message: {} });
-  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing A later task failed' });
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  const form = await emit('ui.render', PANE);
+  await form.children.find((child: any) => child.key === 'reason').onSubmit('A later task failed');
   expect(targets).toEqual([LATER]);
 });
 
@@ -147,6 +151,61 @@ test('clearing the session discards an unsubmitted feedback target', { options }
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await $.session.end({ reason: 'clear' });
   await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+for (const failure of ['unplaced', 'thrown'] as const) {
+  for (const category of ['explicit', 'picker'] as const) {
+    test(`new feedback text selects the current task after the ${failure} form (${category})`, { options }, async ($, on) => {
+      const targets = feedbackSession(on, failure);
+      await prompt($, ORIGINAL);
+      await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+      await prompt($, LATER);
+      await $.command.run({ command: 'isaac-feedback', args: category === 'explicit'
+        ? '--category smart-routing The later task selected the wrong model'
+        : 'The later task selected the wrong model' });
+      if (category === 'picker') {
+        const form = await $.ui.mount(PANE);
+        await form.press({ key: 'routing' });
+        await form.unmount();
+      }
+      expect(targets()).toEqual([LATER]);
+      await prompt($, NEXT);
+      await submit($);
+      expect(targets()).toEqual([LATER, NEXT]);
+    });
+  }
+}
+
+test('a failed form retains the task found in restored history', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced', ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await prompt($, LATER);
+  await submit($);
+  expect(targets()).toEqual([ORIGINAL]);
+});
+
+test('resuming another session selects its history instead of the abandoned form', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced', LATER);
+  on('session.end', () => ({ sessionId: 'feedback-session' }));
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await $.session.end({ reason: 'resume' });
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+test('cancelling the category picker discards a retried form target', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced');
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  await prompt($, LATER);
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'cancel' });
+  await form.unmount();
+  expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
 });

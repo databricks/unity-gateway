@@ -393,8 +393,10 @@ reports pin the current session's most recent task by its native user-message ID
 The `session.append` hook remembers that ID; a session with no observed prompt uses
 Isaac's existing target inspection before opening the form. The target stays fixed
 through form-opening failures and retries, even if another task starts. Submission,
-Cancel, Escape, or ending the session releases it for the next report. Empty sessions
-use an unmatched `no-prior-task` selector so subsequent work cannot become their target.
+Cancel, Escape, or ending the session releases it for the next report. Supplying new
+feedback text to `/isaac-feedback` starts a report about the current task, including
+when a category still needs to be chosen. Empty sessions use an unmatched
+`no-prior-task` selector so subsequent work cannot become their target.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.

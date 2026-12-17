@@ -972,10 +972,13 @@ not cover the form or notification timing. Use the released Isaac skill with the
 existing capture/retry CLI to check native category selection and retries,
 immediate form dismissal without model requests, and completion during another task.
 Verify the original task stays selected when a new prompt precedes capture or a
-failed form is reopened after another task. Cancel and Escape must let a new report
-select the latest task; retrying a form first opened in an empty session must retain
-the empty target. Native component cases cover these target transitions with pane
-placement and Isaac process boundaries replaced; a live check remains required.
+failed form is reopened after another task. Supplying new feedback text must select
+the current task, both with an explicit category and through the category picker.
+Cancel and Escape must let a new report select the latest task; retrying a form
+first opened in an empty session must retain the empty target. Resumed sessions
+must select from their own history. Native component cases cover these target
+transitions with pane placement and Isaac process boundaries replaced; a live check
+remains required.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.
 In a session launched with routing, check that `/isaac-feedback` remains asynchronous

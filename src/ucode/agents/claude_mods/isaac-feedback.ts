@@ -404,6 +404,8 @@ export function registerIsaacFeedback(
             || (action === 'status' && feedbackId && !rest.length && FEEDBACK_ID.test(feedbackId))) return next(e);
       }
     }
+    // New feedback text starts a report; reopening an empty form retries its target.
+    if (message.trim()) state.pendingPromptId = undefined;
     state.paneId = undefined;
     state.turnOff = false;
     state.category = category;

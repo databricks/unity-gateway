@@ -2107,9 +2107,11 @@ restored for a later off. Failed results and rejected control-process promises c
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
 `native_claude/mod_tests/feedback-target.test.ts` checks that unavailable forms and
 form-opening exceptions retain the original task across a retry and a later prompt.
-It also checks empty-session retries, new reports after submission, both Cancel and
-external pane closure, and session clearing. The native engine runs the production
-mod; pane placement and the outgoing Isaac process are replaced at their boundaries.
+It also checks restored-history and empty-session retries, new text after a failed
+form with an explicit or selected category, new reports after submission, Cancel
+from either form, external pane closure, and session clearing or resuming. The
+native engine runs the production mod; pane placement and the outgoing Isaac process
+are replaced at their boundaries.
 External pane closure uses the registered event handlers because the native test
 facade cannot dispatch that host event.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
