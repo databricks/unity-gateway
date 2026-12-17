@@ -1100,12 +1100,15 @@ class TestInstallToolBinary:
 
         assert install_tool_binary("gemini") is True
 
-        out = " ".join(capsys.readouterr().out.split())
+        captured = capsys.readouterr()
+        out = " ".join(captured.out.split())
         assert (
             "Gemini CLI 0.46.0 is newer than the latest version known to work with the "
             "Databricks Unity Gateway" in out
         )
         assert "--skip-installs leaves it unchanged; an administrator must update it" in out
+        # No npm lookup ran for a downgrade target; its stderr notice never appears.
+        assert "Cannot query published versions" not in captured.err
 
     def test_skip_installs_still_writes_settings_for_a_missing_agent(self, monkeypatch, capsys):
         # --skip-installs gates installation only: the settings file lands without the binary,

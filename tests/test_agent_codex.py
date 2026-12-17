@@ -2785,7 +2785,7 @@ class TestCodexManagedConfig:
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
         with pytest.raises((OSError, RuntimeError)):
             codex.write_tool_config({"workspace": WS}, relayed=True)
-        assert any(args[:2] == ["codex", "login"] for args in commands)
+        assert ["codex", "login"] in commands
 
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
