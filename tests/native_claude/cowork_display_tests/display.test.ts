@@ -69,7 +69,8 @@ test('usage prices recorded parent and routed child usage through the local read
   const runs: {argv: string[]; snapshot: any}[] = [];
   const alias = 'anthropic-aigw-' + ['system', 'ai', 'glm-5-3']
     .map(part => [...part].map(char => char.charCodeAt(0).toString().padStart(3, '0')).join('')).join('.');
-  let response: any = {exitCode: 0, stderr: '', stdout: 'Smart Router usage\nEst. saved: <$0.01 (22%)\n'};
+  const usageMarkdown = 'Smart Routing usage\n\n| MODEL | COST |\n| --- | --- |\n| sample&#95;service | &#36;0.1233 |';
+  let response: any = {exitCode: 0, stderr: '', stdout: usageMarkdown + '\n'};
   let bare = false;
   on('session.id', () => ({value: 'session-one'}));
   on('env.get', () => ({value: undefined}));
@@ -113,7 +114,7 @@ test('usage prices recorded parent and routed child usage through the local read
   let unroutedItem = await unrouted.next();
   while (!unroutedItem.done) unroutedItem = await unrouted.next();
   const report = await host.command.run({command: 'smart-router', args: 'usage'});
-  expect(report.text).toBe('Smart Router usage\nEst. saved: <$0.01 (22%)');
+  expect(report.text).toBe(usageMarkdown);
   expect(runs.length).toBe(1);
   expect(runs[0].argv.slice(0, 4)).toEqual(['/runtime/python', '-m', 'ucode.cli', 'smart-router-usage']);
   expect(runs[0].argv[4]).toBe('--config');

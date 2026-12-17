@@ -477,7 +477,7 @@ def usage_report(config: dict, session: str, snapshot: dict) -> str:
                         )
         _refresh_usage_prices(config, priced)
         return codex_savings.render_usage_report(
-            savings.usage_summary(priced, price_cache=_usage_price_cache(config))
+            savings.usage_summary(priced, price_cache=_usage_price_cache(config)), markdown=True
         )
     except Exception as exc:  # noqa: BLE001 - the native command must stay readable
         logging.getLogger(__name__).warning(
