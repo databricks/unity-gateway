@@ -50,10 +50,9 @@ without changing machine settings. A fresh installation needs ordinary configure
 establish the native gateway provider; on reports missing provider setup rather than
 writing native settings itself.
 
-On installs one user-level `PreToolUse` hook. For v2 code-mode models, older Desktop
-engines also need `features.multi_agent_v2.non_code_mode_only = false` in native
-settings to expose plaintext delegation. On supplies this default when absent.
-Off removes UG's setting and preserves explicit user or policy values. UG asks native Codex to trust only that
+On installs one user-level `PreToolUse` hook. It does not change collaboration
+settings or make delegation tools available if Desktop doesn't expose them.
+UG asks native Codex to trust only that
 exact handler and native hash, then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.
 An explicit reconfigure retries approval when an unchanged hook is still untrusted.
@@ -82,8 +81,7 @@ ug chatgpt-desktop-smart-routing off
 
 For a user installation, on records a workspace-scoped opt-in. Off records an override and removes it while preserving other
 hooks. Edited handlers remain on disk but cannot route. On refuses conflicting edits
-or older handlers. To remove an older UG handler as part of undoing setup, run
-`ug revert`, then configure Codex again. Edited handlers need manual cleanup. There is no separate
+or unrecognized handlers. Review those handlers manually. There is no separate
 catalog backup. Status checks
 hook presence and stale configuration, not native trust or inference. Routing commands
 are user-only and accept neither `--user` nor `--global`; root `ug --dry-run ...` makes
@@ -91,6 +89,12 @@ no changes. Revert includes hook cleanup and clears this workspace's opt-in. Unr
 symlinked hook files are preserved with manual cleanup guidance; if the optional
 preference file cannot be saved, revert finishes cleanup, warns, and leaves routing off.
 The shared hook lock stays to protect concurrent setup.
+
+An unprivileged revert leaves a machine policy hook in place and disables it for
+that user. An administrator reverting the machine installation removes the UG
+handler, preserving pre-existing and edited handlers. Without a remaining machine
+hook, revert forgets this workspace's routing choice: the next configure uses the
+current admin default.
 
 On/off never edit, repair, replace, or restore model catalogs. Configure preserves
 foreign user references. If native configuration is incompatible or its catalog is

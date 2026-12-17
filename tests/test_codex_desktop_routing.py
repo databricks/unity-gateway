@@ -430,10 +430,7 @@ def test_on_off_preserve_all_configuration_and_other_hooks(device):
     files = [device.home / "config.toml", codex.CODEX_MODEL_CATALOG_PATH]
     before = [file.read_bytes() for file in files]
     assert command("on").exit_code == 0
-    assert (
-        tomlkit.parse(files[0].read_text())["features"]["multi_agent_v2"]["non_code_mode_only"]
-        is False
-    )
+    assert [file.read_bytes() for file in files] == before
     installed = path.read_bytes()
     assert command("on").exit_code == 0 and path.read_bytes() == installed
     assert "preference: on" in command("status").stdout
@@ -463,11 +460,7 @@ def test_routing_preserves_existing_feature_settings(device, features):
     )
     config.write_bytes(before)
     assert command("on").exit_code == 0
-    value = tomlkit.parse(config.read_text())["features"]["multi_agent_v2"]
-    if "non_code_mode_only" in features or "multi_agent_v2 = false" in features:
-        assert config.read_bytes() == before
-    else:
-        assert value["non_code_mode_only"] is False
+    assert config.read_bytes() == before
     assert command("off").exit_code == 0
     assert config.read_bytes() == before
 
@@ -675,6 +668,12 @@ def test_codex_configure_applies_policy_then_respects_user_off(
     codex.write_tool_config(copy.deepcopy(device.state))
     assert desktop.status(device.state) == (False, False)
     assert native_approval == [True]
+    from ucode.agents.desktop.setup import revert_desktop
+
+    assert revert_desktop(device.state) != "failed"
+    codex.write_tool_config(copy.deepcopy(device.state))
+    assert desktop.status(device.state) == (True, True)
+    assert native_approval == [True, True]
 
 
 def test_removed_policy_does_not_turn_policy_opt_in_into_user_opt_in(device, monkeypatch):
@@ -954,7 +953,7 @@ def test_hook_write_failure_preserves_original_and_retry_works(device, monkeypat
 
 
 @pytest.mark.parametrize("with_binding", [False, True], ids=["model-flags", "binding"])
-def test_revert_removes_legacy_handler_and_allows_fresh_on(device, monkeypatch, with_binding):
+def test_revert_preserves_unrecognized_handler(device, monkeypatch, with_binding):
     from ucode.agents.desktop import setup
 
     for name in ("revert_claude_code_plugin", "revert_claude_cowork", "revert_claude_desktop_mdm"):
@@ -1015,12 +1014,11 @@ def test_revert_removes_legacy_handler_and_allows_fresh_on(device, monkeypatch, 
 
     assert setup.revert_desktop(device.state) == "removed"
     assert read_hooks()["hooks"] == {
-        "PreToolUse": [{**group, "hooks": [foreign]}],
+        "PreToolUse": [group],
         "SessionStart": [group],
     }
     assert setup.revert_desktop(device.state) == "unchanged"
-    assert command("on").exit_code == 0
-    assert desktop.status(device.state).enabled
+    assert command("on").exit_code == 1
 
     edited = {**handler, "command_windows": "echo user"}
     lookalike = {**handler, "command": "echo --desktop-routing-v1"}
@@ -1044,8 +1042,7 @@ def test_revert_removes_owned_hook(device, routed, monkeypatch):
     assert setup.revert_desktop(device.state) == "removed"
     assert desktop.status() == (False, False)
     preference = json.loads(preference_path.read_text(encoding="utf-8"))
-    assert preference[desktop.workspace.state_workspace_key(device.state)] is False
-    assert preference[unrelated] is False
+    assert preference == {unrelated: False}
     desktop.configure_from_policy(device.state)
     assert not desktop.hooks_path().read_text().count(desktop.HOOK_MARKER)
 
@@ -1356,6 +1353,7 @@ def test_revert_continues_other_cleanup_if_hook_is_unreadable(device, monkeypatc
             raise PermissionError("unreadable hooks")
         return original(path)
 
+    desktop.hooks_path().write_text('{"hooks": {}}')
     monkeypatch.setattr(desktop, "_read_bytes", unreadable)
     assert setup.revert_desktop(device.state) == "failed"
     assert cleaned == [True]

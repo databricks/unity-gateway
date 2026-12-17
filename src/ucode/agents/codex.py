@@ -822,7 +822,9 @@ def write_tool_config(
     ):
         from ucode.published_agent_config import codex_windows_requirements_passthrough
 
-        requirements_passthrough = codex_windows_requirements_passthrough(state)
+        requirements_passthrough = codex_windows_requirements_passthrough(
+            state, include_provider=include_provider
+        )
 
     with managed_write_session():
         system_catalog = catalog if managed_catalog_path is not None else None
@@ -1581,6 +1583,7 @@ def _reconcile_managed_config(
             requirements_passthrough,
             previous_leaves=previous_leaves,
             snapshots=snapshots,
+            is_shared_list=lambda path: path == ["hooks", "PreToolUse"],
             restore_baseline=False,
         )
     conflict_paths: list[list[str]] = [*MANAGED_KEYS]

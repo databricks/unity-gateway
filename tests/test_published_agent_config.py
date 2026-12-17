@@ -1414,16 +1414,32 @@ class TestGlobalCli:
                 ]
             },
         )
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo admin"}]}
+        marker = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        monkeypatch.setattr(
+            machine,
+            "published_agent_config_marker",
+            lambda: json.loads(marker.read_text()) if marker.exists() else None,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [foreign]}}))
         for _ in range(2):
             result = _configure("--agents", "codex", *(["--mdm"] if mdm else []))
             assert result.exit_code == 0, result.output
         written, _ = writes
         requirements = tomllib.loads(written[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
-        (group,) = requirements["hooks"]["PreToolUse"]
+        baseline, group = requirements["hooks"]["PreToolUse"]
+        assert baseline == foreign
         assert codex_routing._owned_binding(group)["managed"] is True
         assert "-I" in group["hooks"][0]["command"]
         catalog = json.loads(written[machine.codex_machine_catalog_path()])
         assert catalog["models"][0]["multi_agent_tools_in_code_mode"] is True
+        edited = {**group, "matcher": "custom"}
+        requirements["hooks"]["PreToolUse"].append(edited)
+        path.write_text(tomlkit.dumps(requirements))
+        machine.revert_machine()
+        assert tomllib.loads(path.read_text()) == {"hooks": {"PreToolUse": [foreign, edited]}}
 
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_codex_only_configure_cleans_existing_claude_auto(

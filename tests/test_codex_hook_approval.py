@@ -7,7 +7,6 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
-import tomlkit
 from typer.testing import CliRunner
 
 from ucode import cli
@@ -74,9 +73,7 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     ]
     assert calls[-1][0] == "hooks/list"
     assert "approved by native Codex" in result.output
-    expected = tomlkit.parse(original)
-    expected["features"] = {"multi_agent_v2": {"non_code_mode_only": False}}
-    assert tomlkit.parse(path.read_bytes()) == expected
+    assert path.read_bytes() == original
     before_status = list(calls)
     assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "status"]).exit_code == 0
     assert calls == before_status
@@ -84,6 +81,18 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     assert len([method for method, _ in calls if method == "config/value/write"]) == 1
     assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"]).exit_code == 0
     assert path.read_bytes() == original
+
+
+def test_approval_rejects_routing_command_from_another_install(device, native):
+    calls, _ = native
+    routing.configure(device.state)
+    binding = routing._installed_binding()
+    binding["python"] = str(device.root / "other-install" / "python")
+    routing.hooks_path().write_text(
+        json.dumps({"hooks": {"PreToolUse": [routing._hook_group(binding)]}})
+    )
+    assert not approval.approve_hook()
+    assert calls == []
 
 
 @pytest.mark.parametrize(

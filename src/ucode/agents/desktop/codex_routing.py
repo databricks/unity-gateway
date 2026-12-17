@@ -15,11 +15,10 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 import tomlkit
-from tomlkit.items import InlineTable
 
 from ucode import config_io, managed_config, managed_files, workspace
 from ucode.agents import codex as codex_agent
@@ -219,60 +218,12 @@ def _spawn_tool_names(settings: dict) -> tuple[str, ...]:
     return legacy if namespace == "multi_agent_v1" else (*legacy, namespace + "spawn_agent")
 
 
-_CODE_MODE_KEY = "non_code_mode_only"
-_CODE_MODE_PATH = ("features", "multi_agent_v2", _CODE_MODE_KEY)
-_CODE_MODE_MARKER = "# Unity Gateway Desktop Smart Routing added "
-
-
-def _sync_user_code_mode(home: Path, *, enable: bool) -> bool:
-    path = home / "config.toml"
-    before = _read_bytes(path) or b""
-    bom = "\ufeff" if before.startswith(b"\xef\xbb\xbf") else ""
-    content = before.decode("utf-8-sig")
-    marker, _, remainder = content.partition("\n")
-    if not enable and not marker.startswith(_CODE_MODE_MARKER):
-        return False
-    doc = tomlkit.parse(content if enable else remainder)
-    parent = doc
-    if enable:
-        # Older Desktop engines read the native feature setting instead of the catalog field.
-        added = list(_CODE_MODE_PATH)
-        while added[0] in parent:
-            parent = parent[added.pop(0)]
-            if not added or not isinstance(parent, dict):
-                return False
-        if isinstance(parent, InlineTable):
-            for key in added[:-1]:
-                parent[key] = tomlkit.inline_table()
-                parent = parent[key]
-            parent[_CODE_MODE_KEY] = False
-        else:
-            parent[tomlkit.key(added)] = False
-        content = _CODE_MODE_MARKER + ".".join(added) + "\n" + tomlkit.dumps(doc)
-    else:
-        added = marker.removeprefix(_CODE_MODE_MARKER).strip().split(".")
-        if tuple(added) != _CODE_MODE_PATH[-len(added) :]:
-            return False
-        for key in _CODE_MODE_PATH[: -len(added)]:
-            parent = parent.get(key, {}) if isinstance(parent, dict) else {}
-        features = doc.get("features")
-        v2 = features.get("multi_agent_v2") if isinstance(features, dict) else None
-        if isinstance(v2, dict) and v2.get(_CODE_MODE_KEY) is False:
-            config_io.prune_key_paths(parent, [added])
-        content = tomlkit.dumps(doc)
-    if (_read_bytes(path) or b"") != before:
-        raise RuntimeError("Codex settings changed during setup; retry.")
-    config_io.atomic_write_text(path, bom + content, newline="")
-    return True
-
-
 def _configuration(
     state: dict,
     *,
     managed: bool = False,
     policy: dict | None = None,
     policy_loaded: bool = False,
-    prepare_user_code_mode: bool = False,
 ) -> dict:
     home = hooks_path().parent
     connected = bool(state.get("workspace") and (managed or state_cli_profile(state)))
@@ -326,15 +277,6 @@ def _configuration(
             "No configured models match the native catalog. Reconfigure Codex first."
         )
     tools = list(_spawn_tool_names(settings))
-    if prepare_user_code_mode and any(uses_native_v2_code_mode(row) for row in rows):
-        v2 = features.get("multi_agent_v2", {})
-        if (
-            isinstance(v2, dict)
-            and _CODE_MODE_KEY not in v2
-            and _sync_user_code_mode(home, enable=True)
-        ):
-            settings.setdefault("features", features).setdefault("multi_agent_v2", v2)
-            v2[_CODE_MODE_KEY] = False
     selected = {
         key: settings.get(key)
         for key in ("model_provider", "model_providers", "model_catalog_json", "features")
@@ -440,60 +382,6 @@ def _owned_binding(group: dict) -> dict | None:
         return binding if binding["python"] == argv[0] and group == _hook_group(binding) else None
     except (AttributeError, KeyError, IndexError, TypeError, ValueError):
         return None
-
-
-def _legacy_user_group(group: dict) -> bool:
-    try:
-        handler = group["hooks"][0]
-        argv = shlex.split(handler["command"])
-        if not (Path(argv[0]).is_absolute() or PureWindowsPath(argv[0]).is_absolute()):
-            return False
-        if argv[1:6] != ["-m", "ucode.cli", "codex-router-hook", "route-subagent", HOOK_MARKER]:
-            return False
-        if argv[6] == "--desktop-binding":
-            binding = json.loads(argv[7])
-            if not isinstance(binding, dict) or binding.get("managed"):
-                return False
-            if _hook_argv(binding) != [argv[0], "-P", *argv[1:]]:
-                return False
-            tools = binding["tools"]
-            # Historical Windows launchers passed raw, argv-escaped, then base64 binding JSON.
-            escaped = [subprocess.list2cmdline([arg]) for arg in argv[1:]]
-            escaped = [arg[1:-1] if arg.startswith('"') else arg for arg in escaped]
-            windows_commands = (
-                subprocess.list2cmdline(argv),
-                _powershell_command(argv),
-                _powershell_command([argv[0], *escaped]),
-                _windows_binding_command(argv),
-            )
-        else:
-            match argv[6:]:
-                case ["--host", _, "--profile", _, *models]:
-                    if models[:1] == ["--workspace-id"]:
-                        models = models[2:]
-                    if models[:1] == ["--use-pat"]:
-                        models = models[1:]
-                    if (
-                        not models
-                        or len(models) % 2
-                        or any(flag != "--model" for flag in models[::2])
-                    ):
-                        return False
-                case _:
-                    return False
-            tools = ["spawn_agent", "multi_agent_v1.spawn_agent"]
-            matchers = group["matcher"].split("|")
-            if len(matchers) == 3:
-                name = matchers[2].removeprefix("^").removesuffix("$").replace("\\-", "-")
-                if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}spawn_agent", name):
-                    return False
-                tools.append(name)
-            windows_commands = (subprocess.list2cmdline(argv),)
-        return handler["command_windows"] in windows_commands and group == _command_group(
-            argv, tools, handler["command_windows"]
-        )
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-        return False
 
 
 def _installed_binding() -> dict | None:
@@ -624,13 +512,10 @@ def _install_binding_locked(
     previous = _owned_binding(marked[0]) if len(marked) == 1 else None
     if marked and previous is None:
         raise RuntimeError(
-            "An edited or older UG hook was preserved. For an older hook, run ug revert, "
-            "then reconfigure Codex. Remove edited hooks manually."
+            "An unrecognized routing hook was preserved. Review it manually before enabling routing."
         )
     configuration = _binding_configuration(
-        _configuration(
-            state, prepare_user_code_mode=True, policy=policy, policy_loaded=policy_loaded
-        )
+        _configuration(state, policy=policy, policy_loaded=policy_loaded)
     )
     if (
         previous
@@ -692,15 +577,13 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
             == key
         )
         choice = preferences.get(key)
-        if choice == "policy" and not policy_enabled:
+        if choice is False or (choice in (None, "policy") and not policy_enabled):
             if previous:
                 _migrate_user_hook_locked()
             return
-        if choice is False or (choice is None and not (previous or policy_enabled)):
-            return
         if choice not in (None, True, "policy"):
             return
-        preference = True if choice is True or (choice is None and previous) else "policy"
+        preference = True if choice is True else "policy"
         installed_before = installed
         _install_binding_locked(
             state,
@@ -716,8 +599,15 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
         print_warning(MANUAL_APPROVAL_GUIDANCE)
 
 
-def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:
+def remove(state: dict | None = None, *, reverting: bool = False) -> bool:
     if config_io.is_dry_run() or machine_wide_only():
+        return False
+    preference_path = config_io.APP_DIR / "codex-desktop-routing.json"
+    if (
+        reverting
+        and not any(path.exists() or path.is_symlink() for path in (hooks_path(), preference_path))
+        and managed_binding() is None
+    ):
         return False
     with _locked():
         managed = managed_binding()
@@ -728,7 +618,7 @@ def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:
             except (OSError, RuntimeError, ValueError) as exc:
                 enabled = False
                 preference_error = exc
-            removed = _migrate_user_hook_locked(include_legacy=include_legacy)
+            removed = _migrate_user_hook_locked()
             if preference_error is None:
                 try:
                     _set_managed_enabled(managed, False)
@@ -748,13 +638,26 @@ def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:
             installed = _installed_binding()
         except (OSError, RuntimeError, ValueError):
             installed = None
-        removed = _migrate_user_hook_locked(include_legacy=include_legacy)
+        removed = _migrate_user_hook_locked()
         targets = {
             workspace.workspace_key(target["workspace"], target.get("workspace_id")): target
             for target in (state, installed)
             if target and target.get("workspace")
         }
         try:
+            if reverting:
+                preferences = _read_preferences()
+                if preferences is None:
+                    raise RuntimeError("Invalid routing preferences")
+                if targets.keys() & preferences.keys():
+                    for key in targets:
+                        preferences.pop(key, None)
+                    if preferences:
+                        config_io.atomic_write_json(preference_path, preferences)
+                    else:
+                        preference_path.unlink()
+                    return True
+                return removed
             for target in targets.values():
                 _set_managed_enabled(target, False)
         except (OSError, RuntimeError, ValueError) as exc:
@@ -766,7 +669,7 @@ def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:
         return removed
 
 
-def _migrate_user_hook_locked(*, include_legacy: bool = False) -> bool:
+def _migrate_user_hook_locked() -> bool:
     try:
         document, before = _read_hooks()
     except (RuntimeError, ValueError) as exc:
@@ -778,15 +681,14 @@ def _migrate_user_hook_locked(*, include_legacy: bool = False) -> bool:
         if not isinstance(group, dict) or not _mentions_routing(group):
             kept.append(group)
             continue
-        if _owned_binding(group) is not None:
-            continue
-        if include_legacy and isinstance(handlers := group.get("hooks"), list):
+        handlers = group.get("hooks")
+        if isinstance(handlers, list) and handlers:
             remaining = [
                 handler
                 for handler in handlers
-                if not _legacy_user_group({**group, "hooks": [handler]})
+                if _owned_binding({**group, "hooks": [handler]}) is None
             ]
-            if handlers and not remaining:
+            if not remaining:
                 continue
             group = {**group, "hooks": remaining}
         kept.append(group)
@@ -797,10 +699,6 @@ def _migrate_user_hook_locked(*, include_legacy: bool = False) -> bool:
     if kept != groups:
         document["hooks"]["PreToolUse"] = kept
         _write_hooks(document, before)
-    try:
-        _sync_user_code_mode(hooks_path().parent, enable=False)
-    except (OSError, RuntimeError, ValueError) as exc:
-        print_warning(f"Could not remove the UG code-mode setting: {exc}")
     return kept != groups
 
 

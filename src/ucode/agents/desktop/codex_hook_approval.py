@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 
@@ -131,6 +133,13 @@ def approve_hook() -> bool:
     try:
         group = routing.installed_group()
         if group is None:
+            return False
+        binding = routing._owned_binding(group)
+        if (
+            not binding
+            or binding.get("managed")
+            or binding["python"] != os.path.abspath(sys.executable)
+        ):
             return False
         with _native_client() as request:
             hook = _reviewable_hook(request, group)

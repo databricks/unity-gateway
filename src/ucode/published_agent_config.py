@@ -20,6 +20,7 @@ other ``ug`` run leaves the machine-wide files alone.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import subprocess
 import sys
@@ -142,6 +143,7 @@ class AgentPlan:
     reports: list[tuple[Path, ownership.Composed]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
+    delivered_hook_hashes: dict | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -483,13 +485,17 @@ def _compose_codex_native(
     )
 
 
-def codex_windows_requirements_passthrough(state: dict) -> managed_files.SettingsPassthrough:
+def codex_windows_requirements_passthrough(
+    state: dict, *, include_provider: bool
+) -> managed_files.SettingsPassthrough:
     """Admin ``codex.requirements`` keys (and merged ``[mcp_servers]`` allowlist) to layer into
     Windows's ``requirements.toml`` alongside the provider keys ``_reconcile_managed_config`` owns.
     """
     requirements_doc, _ = _compose_codex_native(
-        state, sections=("requirements",), include_provider=False
+        state, sections=("requirements",), include_provider=include_provider
     )
+    requirements_doc.pop("model_provider", None)
+    requirements_doc.pop("model_providers", None)
     for key in _strip_nulls(requirements_doc):
         print_warning(f"Skipped managed Codex setting {key}: TOML has no null value.")
     _prune_empty_dicts(requirements_doc)
@@ -663,6 +669,7 @@ def reconcile_codex_native_config(
                 plan,
                 previous_leaves=snapshots.settings_passthrough or [],
                 snapshots=snapshots,
+                is_shared_list=lambda path: path == ["hooks", "PreToolUse"],
                 restore_baseline=False,
             )
             if not desired and text is None:
@@ -832,6 +839,54 @@ def _recorded_paths(previous_state: dict | None, agent: str) -> list[Path]:
     return recorded or agent_paths(agent)
 
 
+def _hook_hash(group: dict) -> str:
+    return hashlib.sha256(json.dumps(group, sort_keys=True).encode()).hexdigest()
+
+
+def _merge_machine_hooks(path: Path, desired: dict, delivered: dict) -> dict:
+    from ucode.agents.desktop.codex_routing import HOOK_MARKER
+
+    text = read_managed_file(path)
+    current = codex_agent._parse_managed_config(text).get("hooks", {}) if text else {}
+    if not isinstance(current, dict):
+        raise ManagedRunError(EXIT_WRITE, f"Cannot merge invalid Codex hooks in {path}")
+    merged = {}
+    additions = {}
+    requested = desired.get("hooks", {})
+    for event in dict.fromkeys((*current, *requested)):
+        existing = current.get(event, [])
+        if not isinstance(existing, list) or not isinstance(requested.get(event, []), list):
+            raise ManagedRunError(EXIT_WRITE, f"Cannot merge invalid Codex {event} hooks in {path}")
+        keep = [group for group in existing if _hook_hash(group) not in delivered.get(event, [])]
+        new = [group for group in requested.get(event, []) if group not in keep]
+        if (
+            event == "PreToolUse"
+            and any(HOOK_MARKER in json.dumps(group) for group in new)
+            and any(HOOK_MARKER in json.dumps(group) for group in keep)
+        ):
+            raise ManagedRunError(
+                EXIT_WRITE, f"An edited routing hook in {path} needs manual review."
+            )
+        if new:
+            additions[event] = [_hook_hash(group) for group in new]
+        if keep or new:
+            merged[event] = keep + new
+    if merged:
+        desired["hooks"] = merged
+    else:
+        desired.pop("hooks", None)
+    return additions
+
+
+def _withdraw_machine_hooks(files: dict, info: dict) -> None:
+    path = agent_paths("codex")[0]
+    if "delivered_hook_hashes" in info and path in files:
+        remaining = {}
+        _merge_machine_hooks(path, remaining, info["delivered_hook_hashes"])
+        if remaining:
+            files[path] = tomlkit.dumps(remaining)
+
+
 def _written_paths(plan: AgentPlan) -> list[Path]:
     """The files ``plan`` writes, references before the files they name, so removing them in this
     order never leaves a dangling reference."""
@@ -872,6 +927,8 @@ def plan_agents(
             if agent in previously_written:
                 plan = AgentPlan(agent, display, "dropped")
                 plan.files = dict.fromkeys(_recorded_paths(previous_state, agent))
+                if agent == "codex":
+                    _withdraw_machine_hooks(plan.files, (previous_state or {})["agents"][agent])
             else:
                 plan = AgentPlan(agent, display, "not enabled")
             plans.append(plan)
@@ -958,6 +1015,12 @@ def plan_agents(
             requirements, settings = build_codex(
                 manifest, workspace, codex_mcp, catalog_path=catalog_path
             )
+            previous_info = ((previous_state or {}).get("agents") or {}).get("codex") or {}
+            additions = _merge_machine_hooks(
+                req_path, requirements.doc, previous_info.get("delivered_hook_hashes", {})
+            )
+            if requirements.doc.get("hooks") or "delivered_hook_hashes" in previous_info:
+                plan.delivered_hook_hashes = additions
             for composed, path in ((requirements, req_path), (settings, cfg_path)):
                 for dotted in _strip_nulls(composed.doc):
                     composed.items.append(
@@ -1237,6 +1300,8 @@ def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -
             info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
             if plan.mcp_servers:
                 info["mcp_servers"] = list(plan.mcp_servers)
+            if plan.delivered_hook_hashes is not None:
+                info["delivered_hook_hashes"] = plan.delivered_hook_hashes
             agents[plan.agent] = info
         else:
             agents.pop(plan.agent, None)
@@ -1457,12 +1522,14 @@ def revert_machine() -> list[str]:
         return []
     check_privileges()
     files: dict[Path, str | None] = {}
-    for info in (state.get("agents") or {}).values():
+    for agent, info in (state.get("agents") or {}).items():
         for raw_path in (info or {}).get("paths") or []:
             files[Path(raw_path)] = None
+        if agent == "codex":
+            _withdraw_machine_hooks(files, info)
     files[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = None
     # Last, so a failed revert leaves the marker and the next revert retries.
     files[managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH] = None
     existing = [path for path in files if path.exists()]
     reconcile_privileged_files(files, display="Unity Gateway")
-    return [str(path) for path in existing]
+    return [str(path) for path in existing if files[path] is None]

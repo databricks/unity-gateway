@@ -2886,9 +2886,10 @@ other read tools fail closed until their approval presentation is verified.
 
 Managed Desktop coverage adds policy-trusted requirements for MDM and local shared
 administrator configure, per-user profile resolution, workspace binding, on/off without
-policy removal, old-user-handler migration and duplicate-route suppression. User sources
+policy removal, removal of an unchanged user hook when MDM takes over, and duplicate-route suppression. User sources
 cannot claim managed status. Published-config tests retain foreign admin hooks and check
-repeat setup, shared-runtime and version eligibility. A native Codex 0.177.4 check in an isolated Linux container loaded generated
+repeat setup, shared-runtime and version eligibility, and machine revert with pre-existing
+and edited hooks. A native Codex 0.177.4 check in an isolated Linux container loaded generated
 requirements as one enabled, managed, policy-trusted handler without a trust hash or
 approval; its generated command executed successfully. This is configuration/native-hook
 evidence, not macOS MDM enrollment, Desktop UI or inference evidence.

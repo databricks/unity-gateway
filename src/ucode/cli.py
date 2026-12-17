@@ -2358,7 +2358,6 @@ def revert() -> int:
     }
     if auto_targets:
         set_claude_auto_revert_targets(auto_targets)
-    desktop_result = revert_desktop(state)
     managed_configs = state.get("managed_configs") or {}
     mcp_results = revert_mcp_configs(state)
     try:
@@ -2393,6 +2392,7 @@ def revert() -> int:
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
         workspace_policy_result = revert_machine_policy()
+    desktop_result = revert_desktop(state)
     from ucode.agents import vscode
 
     try:
