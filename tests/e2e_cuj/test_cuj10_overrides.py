@@ -893,7 +893,8 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # The published config applies in user scope without machine-wide writes.
+        # --user applies SP2's resolved overrides to user-level settings without writing /etc files
+        # or machine-wide-only Claude admin native settings.
         _clean_state(session)
         self._use_sp(session, dev_client)
         session.run(
@@ -907,11 +908,30 @@ class TestCujOverrides(BaseCujTest):
         )
         assert all(value is None for value in _machine_snapshot().values())
         assert not CLAUDE_MANAGED_PLUGINS_DIR.exists()
-        assert (session.home / ".claude" / "ucode-settings.json").is_file()
         assert (session.home / ".codex" / "ucode.config.toml").is_file()
-        assert session.state().get("config_scope") == "user"
         _assert_no_overrides_persisted(session)
         _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
+        user_state = json.loads(
+            (session.home / ".ucode" / "state.json").read_text(encoding="utf-8")
+        )
+        assert user_state.get("config_scope") == "user", user_state
+        user_claude = json.loads(
+            (session.home / ".claude" / "ucode-settings.json").read_text(encoding="utf-8")
+        )
+        user_picker = [
+            option["model"].removesuffix("[1m]")
+            for option in (user_claude.get("modelPicker") or {}).get("options") or []
+        ]
+        assert user_picker == contract.child_claude_models, user_claude
+        user_env = user_claude.get("env") or {}
+        assert (user_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.base_claude_sonnet, user_env
+        assert (user_env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.sp2_opus_default, user_env
+        assert "cleanupPeriodDays" not in user_claude, user_claude
+        assert "UG_E2E_ADDED_KEY" not in user_env, user_env
 
         # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)
