@@ -97,6 +97,8 @@ case "click" where arguments.count == 5 || arguments.count == 6:
             attribute(element, kAXRoleAttribute) == arguments[3]
                 && (arguments[4].isEmpty || labels.contains { attribute(element, $0) == arguments[4] })
         }) {
+            // A row below a scrolled menu's fold has a frame too, but a click there misses it.
+            AXUIElementPerformAction(target, "AXScrollToVisible" as CFString)
             let (position, positionError) = pointValue(target, kAXPositionAttribute)
             let (size, sizeError) = sizeValue(target, kAXSizeAttribute)
             if positionError == .success && sizeError == .success && activated {
