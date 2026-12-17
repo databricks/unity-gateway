@@ -19,6 +19,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -124,6 +125,9 @@ class Target:
     ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
     # Unity Catalog artifact a new Sandbox starts from; None means the service's default image.
     image_uri: str | None = None
+    name: str | None = None
+    # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
+    selected: dict | None = None
 
     @property
     def key(self) -> str:
@@ -173,10 +177,11 @@ def target(
     resume: bool = False,
     ug_version: str | None = None,
     image_uri: str | None = None,
+    name: str | None = None,
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
-            "Use ug cloud resume for the last conversation, or --id <sandbox-id> to select an "
+            "Use ug cloud resume to choose a session, or --id <sandbox-id> to select an "
             "environment, not both."
         )
     if current_os() is OS.WINDOWS:
@@ -244,7 +249,7 @@ def target(
         )
     except cloud_version.VersionSpecError as exc:
         raise RuntimeError(str(exc)) from None
-    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri)
+    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri, name)
 
 
 def apply_environment(t: Target) -> None:
@@ -522,6 +527,9 @@ def options(
         DEFAULT_DIRECTORY,
         help="Remote working directory. Local files are not uploaded.",
     ),
+    name: str | None = typer.Option(
+        None, "--name", help="Local name for this interactive session in ug cloud resume."
+    ),
     ug_version: str = typer.Option(
         cloud_version.AUTO_SPEC,
         "--ug-version",
@@ -545,6 +553,15 @@ def options(
     ),
 ) -> None:
     _preview_notice()
+    if name is not None:
+        if ctx.invoked_subcommand not in {None, "claude", "codex"}:
+            raise typer.BadParameter("Name a session when starting it.", param_hint="--name")
+        if not name.strip() or not name.isprintable() or len(name) > 64:
+            raise typer.BadParameter("Use 1–64 printable characters.", param_hint="--name")
+        name = redact(name.strip())
+    ctx.meta["cloud_directory_filter"] = (
+        ctx.get_parameter_source("directory") is _click.core.ParameterSource.COMMANDLINE
+    )
     # A bare `ug cloud` launches the default agent, so it takes the setting too.
     launches = ctx.invoked_subcommand in {None, "claude", "codex", "resume"}
     if launches:
@@ -564,6 +581,7 @@ def options(
         False,
         ug_version if launches else cloud_version.AUTO_SPEC,
         image_uri,
+        name,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
@@ -1083,6 +1101,12 @@ def session_path(t: Target, agent: str) -> Path:
     return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
 
 
+def _terminal_dir(t: Target, sid: str) -> Path:
+    # A directory per Sandbox lets discovery skip stopped Sandboxes without opening old files.
+    key = json.dumps([t.key, t.profile, sid])
+    return SESSION_DIR / hashlib.sha256(key.encode()).hexdigest()
+
+
 def codex_command(args: list[str]) -> str | None:
     """Locate a command after known ug/Codex options without scanning prompt text.
 
@@ -1169,7 +1193,7 @@ def _forks_session(agent: str, region: list[str]) -> bool:
 def choose_previous(
     t: Target, agent: str, args: list[str], region: list[str]
 ) -> tuple[str | None, list[str], str | None, str | None]:
-    """Reuse a saved launch only with explicit --resume; never prompt for a session."""
+    """Use the exact selection, or the latest shortcut for an explicit agent."""
     if t.sandbox:
         session = None
         if agent == "claude":
@@ -1188,19 +1212,20 @@ def choose_previous(
         )
     if not t.resume:
         return None, args, None, None
-    saved = read_json_safe(session_path(t, agent))
+    saved = t.selected or read_json_safe(session_path(t, agent))
     sid = saved.get("sandbox")
     if not isinstance(sid, str) or not SANDBOX_ID_RE.fullmatch(sid):
         raise RuntimeError(
             f"No previous {agent} Sandbox is saved for this workspace, profile and directory. "
             f"Run {ug_cloud_command(t, *_directory_scope(t), agent)} to start a new one."
         )
-    if not any(sandbox_id(row) == sid for row in list_sandboxes(t)):
+    if t.selected is None and not any(sandbox_id(row) == sid for row in list_sandboxes(t)):
         session_path(t, agent).unlink(missing_ok=True)
         raise RuntimeError(
             f"Previous Sandbox {sid} no longer exists. Run "
             f"{ug_cloud_command(t, *_directory_scope(t), agent)} to start a new one."
         )
+    t.name = saved.get("name")
     session = saved.get("session")
     try:
         session = str(uuid.UUID(session)) if isinstance(session, str) else None
@@ -1268,18 +1293,23 @@ def _directory_scope(t: Target) -> list[str]:
 
 
 def resume_instructions(
-    t: Target, sid: str, agent: str, session: str | None, *, shortcut: bool = True
+    t: Target,
+    sid: str,
+    agent: str,
+    session: str | None,
+    *,
+    shortcut: bool = True,
+    live: bool = False,
 ) -> str:
     resume = (
         (["--resume", session] if session else ["--continue"])
         if agent == "claude"
         else ["resume", "--last"]
     )
-    command = (
-        ug_cloud_command(t, *_directory_scope(t), "resume", agent)
-        if shortcut
-        else ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent, *resume)
-    )
+    if shortcut:
+        command = ug_cloud_command(t, *_directory_scope(t), "resume", *([] if live else [agent]))
+    else:
+        command = ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent, *resume)
     return (
         f"Sandbox retained: {sid}\nResume: {command}\n"
         f"Shell: {ug_cloud_command(t, 'shell', sid)}\nDelete: {ug_cloud_command(t, 'delete', sid)}"
@@ -1835,6 +1865,8 @@ def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> Non
             "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
             "headless job in an existing Sandbox."
         )
+    if headless and t.name:
+        raise typer.BadParameter("--name is for interactive sessions only.")
     if not headless and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
     with _termination_signals():
@@ -2065,6 +2097,10 @@ def _run(
         with timer.phase("policy-verify"):
             _verify_sandbox_policy(local_receipt, status, managed=managed)
         attach = terminal is not None and _live_terminal(t, endpoint, terminal)
+        if t.selected is not None and not attach:
+            raise RuntimeError(
+                "The selected session has ended. Run ug cloud resume to refresh the list."
+            )
         if attach and extra_args:
             raise RuntimeError(
                 "This agent is still running. Resume without additional arguments to reconnect."
@@ -2132,23 +2168,23 @@ def _run(
         else:
             # A forked conversation has its own ID, which the launcher cannot read back, so the
             # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
-            instructions = resume_instructions(
-                t, sid, agent, None if forked else session, shortcut=not forked
-            )
+            shortcut = not forked
             if not forked:
                 try:
-                    atomic_write_json(
-                        session_path(t, agent),
-                        {
-                            "sandbox": sid,
-                            "session": session,
-                            "terminal": terminal,
-                            "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                        },
-                    )
+                    saved = {
+                        "sandbox": sid,
+                        "agent": agent,
+                        "directory": t.directory,
+                        "name": t.name,
+                        "session": session,
+                        "terminal": terminal,
+                        "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    }
+                    atomic_write_json(_terminal_dir(t, sid) / f"{terminal}.json", saved)
+                    atomic_write_json(session_path(t, agent), saved)
                 except (RuntimeError, OSError) as exc:
                     _say(f"Could not save the resume shortcut: {exc}")
-                    instructions = resume_instructions(t, sid, agent, session, shortcut=False)
+                    shortcut = False
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
@@ -2172,14 +2208,19 @@ def _run(
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
             _start_hints()
-            if wait_code == 255 or wait_code < 0:
+            lost = wait_code == 255 or wait_code < 0
+            if lost:
                 _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
                 if excerpt := _log_excerpt(endpoint):
                     _say(excerpt)
             # The agent prints its own resume hint with remote-only paths; ours is the one
             # that works from this machine.
             _say("To continue from this machine:")
-            _say(instructions)
+            _say(
+                resume_instructions(
+                    t, sid, agent, None if forked else session, shortcut=shortcut, live=lost
+                )
+            )
             session_hints = True
     except subprocess.TimeoutExpired as exc:
         # A TimeoutExpired's str carries the whole ssh argv, ProxyCommand included.
@@ -2252,59 +2293,161 @@ def _default_agent(t: Target) -> str:
     return agent if agent in _AGENTS else "claude"
 
 
-def _most_recent_agent(t: Target) -> str:
-    """The agent whose saved conversation for this workspace, profile and directory is newest.
-
-    A pointer whose Sandbox no longer exists is skipped (and dropped, like `choose_previous`
-    does), so resume falls back to the other agent instead of failing on a stale pointer.
-    """
-    existing = {sandbox_id(row) for row in list_sandboxes(t)}
-    newest: tuple[str, str] | None = None
+def _session_records(t: Target, *, filter_directory: bool) -> dict[str, list[dict]]:
+    """Only probe running Sandboxes with terminals saved locally for this identity."""
+    running = {
+        sid
+        for row in list_sandboxes(t)
+        if (sid := sandbox_id(row))
+        and isinstance(status := row.get("status"), dict)
+        and status.get("state") == "SANDBOX_STATE_RUNNING"
+    }
+    records: dict[str, dict] = {}
+    # Launchers predating the picker saved only the latest terminal in each directory.
     for agent in _AGENTS:
         saved = read_json_safe(session_path(t, agent))
+        terminal = saved.get("terminal")
         sid = saved.get("sandbox")
-        if not isinstance(sid, str):
-            continue
-        if sid not in existing:
-            session_path(t, agent).unlink(missing_ok=True)
-            continue
-        opened = str(saved.get("opened_at") or "")
-        if newest is None or opened > newest[0]:
-            newest = (opened, agent)
-    if newest is None:
+        if isinstance(terminal, str) and isinstance(sid, str) and sid in running:
+            records[terminal] = dict(saved, agent=agent, directory=t.directory)
+    for sid in running:
+        for path in _terminal_dir(t, sid).glob("*.json"):
+            saved = read_json_safe(path)
+            if saved.get("sandbox") == sid and saved.get("terminal") == path.stem:
+                records[path.stem] = saved
+
+    grouped: dict[str, list[dict]] = {}
+    for terminal, saved in records.items():
+        directory = saved.get("directory")
+        if (
+            re.fullmatch(r"[0-9a-f]{32}", terminal)
+            and saved.get("agent") in _AGENTS
+            and isinstance(directory, str)
+            and directory.startswith("/")
+            and directory.isprintable()
+            and (not filter_directory or directory == t.directory)
+        ):
+            grouped.setdefault(saved["sandbox"], []).append(saved)
+    return grouped
+
+
+def _terminal_states(t: Target, sid: str, records: list[dict]) -> list[str]:
+    # One read-only SSH call per Sandbox, including when several agents share it.
+    endpoint = ssh_endpoint(t, sid, log_tunnel_stderr=False)
+    checks = []
+    for saved in records:
+        cmd = [
+            *_tmux(saved["terminal"]),
+            "list-sessions",
+            "-F",
+            "#{session_name}:#{session_attached}",
+        ]
+        checks.append(f"{shlex.join(cmd)} 2>/dev/null || echo ended")
+    output = remote_checked(t, endpoint, login_shell("; ".join(checks)), timeout=15)
+    states = output.splitlines()
+    if len(states) != len(records) or any(
+        not re.fullmatch(r"ended|agent:[0-9]+", s) for s in states
+    ):
+        raise RuntimeError("Unexpected terminal status.")
+    return states
+
+
+def _session_label(saved: dict, state: str, *, shared: bool) -> str:
+    agent = "Claude Code" if saved["agent"] == "claude" else "Codex"
+    connection = "detached" if state == "agent:0" else "attached"
+    name = saved.get("name")
+    named = isinstance(name, str) and name.isprintable() and name.strip()
+    parts = [redact(name[:64]) if named else saved["sandbox"], agent, connection]
+    if shared:
+        parts.append(saved["terminal"][:8])
+    if named:
+        parts.append(saved["sandbox"])
+    if saved["directory"] != DEFAULT_DIRECTORY:
+        parts.append(redact(Path(saved["directory"]).name or "/"))
+    return " · ".join(parts)
+
+
+def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
+    if not _terminal_attached():
+        raise typer.BadParameter("Run ug cloud resume in an interactive terminal.")
+    choices: dict[str, tuple[dict, str]] = {}
+    failed = []
+    with (
+        _status_spinner("Checking active cloud sessions...", True),
+        ThreadPoolExecutor(max_workers=4) as pool,
+    ):
+        groups = _session_records(t, filter_directory=filter_directory)
+        probes = {sid: pool.submit(_terminal_states, t, sid, rows) for sid, rows in groups.items()}
+        for sid, probe in probes.items():
+            try:
+                states = probe.result()
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                failed.append(sid)
+                continue
+            for saved, state in zip(groups[sid], states, strict=True):
+                if state != "ended":
+                    choices[saved["terminal"]] = (saved, state)
+    if failed:
+        message = f"Could not check sessions in {', '.join(failed)}. Check SSH and retry."
+        if not choices:
+            raise RuntimeError(message)
+        _say(message)
+    if not choices:
         raise RuntimeError(
-            "No previous cloud conversation is saved for this workspace, profile and directory. "
-            "Run ug cloud claude or ug cloud codex to start one."
+            "No active cloud sessions found on this machine for this workspace and profile. "
+            "Run ug cloud to start one, or ug cloud resume claude or ug cloud resume codex "
+            "to reopen a saved conversation."
         )
-    return newest[1]
+    recent = sorted(
+        choices.values(),
+        key=lambda pair: (pair[1] == "agent:0", str(pair[0].get("opened_at", ""))),
+        reverse=True,
+    )
+    selected = ui.prompt_for_selection(
+        "Resume a cloud session",
+        [
+            (
+                saved["terminal"],
+                _session_label(saved, state, shared=len(groups[saved["sandbox"]]) > 1),
+            )
+            for saved, state in recent
+        ],
+        searchable=True,
+    )
+    return choices[selected][0] if selected is not None else None
 
 
 @app.command(
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Reconnect to the live terminal or reopen the saved conversation. Name claude or codex, "
-        "or omit it for the latest. A live terminal keeps its original agent arguments.\n\n"
+        "Choose an active Claude Code or Codex session across directories. Name claude or codex "
+        "to resume that agent's latest conversation in the current remote directory.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
         "ug command for that agent."
     ),
 )
 def resume(ctx: typer.Context) -> None:
+    ctx.obj = (*ctx.obj[:4], True, ctx.obj[5], None)
     args = list(ctx.args)
     if args[:1] in (["claude"], ["codex"]):
         agent = args.pop(0)
         region = list(ctx.meta.get(_OPTIONS_KEY, ()))
         ctx.meta[_OPTIONS_KEY] = tuple(region[1:] if region[:1] == [agent] else region)
         ctx.args = args
-    else:
-        try:
-            agent = _most_recent_agent(target(*ctx.obj[:4]))
-        except (RuntimeError, OSError) as exc:
-            typer.echo(_error_line(str(exc)), err=True)
-            raise typer.Exit(1) from None
-    ctx.obj = (*ctx.obj[:4], True, ctx.obj[5], None)
-    launch(ctx, agent)
+        launch(ctx, agent)
+        return
+    t = resolve(ctx)
+    try:
+        t.selected = _pick_session(t, filter_directory=ctx.meta["cloud_directory_filter"])
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        typer.echo(_error_line(_brief(exc)), err=True)
+        raise typer.Exit(1) from None
+    if t.selected is None:
+        return
+    t.directory = t.selected["directory"]
+    launch(ctx, t.selected["agent"], t)
 
 
 @app.command("list")

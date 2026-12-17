@@ -38,9 +38,10 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
+| `ug cloud --name payments claude` | Start an interactive session named `payments` |
+| `ug cloud resume` | Choose an active Claude Code or Codex session across directories |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
-| `ug cloud resume` | Resume whichever agent you opened most recently here |
 | `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
 | `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
@@ -81,16 +82,31 @@ transcript export is not included.
 
 ## Resume
 
-Run `ug cloud resume` on the same machine with the same workspace, profile and remote directory.
-Add `claude` or `codex` to select the last conversation for that agent.
+Run `ug cloud resume` to choose a running session. Type part of its name to filter the list,
+then press Enter to reconnect. Press Ctrl-C to leave every session as it is.
 
-With `tmux` in the Sandbox, ug gives each new interactive session its own remote terminal.
-If your connection drops, the agent can keep working. Resume reconnects to that terminal,
-detaching any previous client. You can watch the task in progress or read the result if it
-finished while you were away. A running agent keeps its original options. To reconnect,
-omit additional agent arguments.
+Give parallel tasks names when you start them in separate terminals.
 
-If the agent has exited, ug reopens the saved conversation. Claude uses the session ID
+```bash
+ug cloud --name payments claude
+ug cloud --name refunds codex
+```
+
+Names are optional and stored locally. Unnamed sessions use the Sandbox ID. The picker
+shows both agents across remote directories for the current workspace and profile on this
+machine. To narrow the list, run `ug cloud --directory /path/to/project resume`.
+
+- **Detached** sessions appear first. The remote terminal is still running without a client.
+- **Attached** sessions have a client. Selecting one transfers that terminal to you.
+  Other sessions stay connected, even if they share the same directory or Sandbox.
+
+With `tmux` in the Sandbox, each interactive session has its own remote terminal. If your
+connection drops, you can reconnect to watch the agent work or read its result. A running
+agent keeps its original options. Omit additional agent arguments when reconnecting.
+
+To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
+target the last conversation for that agent in the selected remote directory. If the agent
+has exited, the shortcut reopens its saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`. Sessions created by older launchers
 also use this path. Images without `tmux` show a warning and use the original `script` terminal
 where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
