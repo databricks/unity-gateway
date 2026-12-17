@@ -957,12 +957,22 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
 
 
 def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
+    from decimal import Decimal
+
+    from ucode.smart_routing import pricing
+
     write_usage_prices(configured)
+    glm = "system.ai.glm-5-3"
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(configured),
+        {glm: pricing.ModelPrice(input=Decimal("1"), output=Decimal("5"))},
+    )
     snapshot = usage_snapshot()
+    snapshot["entries"][1]["served"] = glm
     for entry in snapshot["entries"]:
         entry["served"] = routing.encode_anthropic_gateway_model(entry["served"])
         entry["baseline"] = routing.encode_anthropic_gateway_model(entry["baseline"])
-    snapshot["requests"][0]["entry"]["served"] = routing.encode_anthropic_gateway_model(HAIKU)
+    snapshot["requests"][0]["entry"]["served"] = routing.encode_anthropic_gateway_model(glm)
     snapshot["requests"][0]["entry"]["baseline"] = routing.encode_anthropic_gateway_model(SONNET)
     snapshot["entries"].append(
         {
