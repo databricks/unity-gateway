@@ -723,6 +723,11 @@
         "run": 445,
         "total": 490
       },
+      "E2E CUJs · CUJ 10 · Config overrides": {
+        "setup": 55,
+        "run": 450,
+        "total": 505
+      },
       "E2E CUJs · CUJ 2 · MPS and named MCP": {
         "setup": 50,
         "run": 455,
@@ -2397,6 +2402,33 @@
           "total": 250.0
         },
         "limited_sample": false,
+        "total_only": 0
+      },
+      "integration/dedicated-cuj/E2E CUJs · CUJ 10 · Config overrides": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2482",
+        "p50": {
+          "setup": 22.0,
+          "run": 180.0,
+          "total": 202.0
+        },
+        "p95": {
+          "setup": 27.0,
+          "run": 220.0,
+          "total": 247.0
+        },
+        "p99": {
+          "setup": 27.0,
+          "run": 220.0,
+          "total": 247.0
+        },
+        "observed_max": {
+          "setup": 27.0,
+          "run": 220.0,
+          "total": 247.0
+        },
+        "limited_sample": true,
         "total_only": 0
       },
       "integration/dedicated-cuj/E2E CUJs · CUJ 2 · MPS and named MCP": {

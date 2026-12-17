@@ -422,6 +422,40 @@ files remain available through the existing Isaac CLI options.
 
 Claude sessions launched without smart routing use the existing feedback skill.
 
+The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug [question]`.
+It investigates the latest task and its captured children in a separate pane. Claude
+places it beside the transcript when space allows, or above the prompt. Answers use
+Markdown with separate question, answer and follow-up controls.
+
+The preview requires a debug-enabled Isaac client and receiver. Keep it disabled
+until both are released.
+An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`,
+including after session resume. Choose **New investigation** after upgrading Isaac.
+
+Opening the pane displays an automatic-feedback notice. Submitting a question saves
+a bounded local capture; a question supplied in the command starts this immediately. Questions,
+answers, failures and cancellations are saved under the same feedback ID and uploaded
+in the background. Follow-ups and session resume reuse the original capture. Reports
+show the latest exchange and retain the complete conversation separately from independent
+analysis. Reporters need no direct access to stored feedback or internal telemetry.
+
+Diagnostics use the session's model, resolving Auto to its real model. They have no tools,
+do not inherit the full conversation, and stop after 45 seconds. Instructions ask for
+short, plain-language answers. The reply budget is 2,048 tokens, leaving room for the
+native client's reasoning allowance within the 4,096-token request limit.
+Saved answers are limited to 32 KiB of UTF-8 text, with a visible truncation notice.
+Follow-up context retains the latest exchange, shortening it when needed to fit.
+The main session's model, effort, routing controls and children remain unchanged.
+**Details** shows the selected task, feedback ID, model, timing and output tokens.
+
+Closing or stopping before capture dispatch prevents capture and inference. Once capture
+has started, it finishes saving feedback; stopping cancels the diagnosis and preserves
+that feedback with a cancellation result. A question
+cancelled before task selection stays in the input until the session ends. Failed capture
+or delivery can be retried explicitly; a pending result must be saved before another follow-up. **New
+investigation** starts a separate feedback ID. Model calls are not retried automatically.
+The first preview supports Claude terminal; Codex and selecting older tasks remain follow-ups.
+
 Each submission passes Claude's native session ID and the current routing controls
 to Isaac. Valid session-file overrides are copied into that child process's environment,
 so turning routing off or back on cannot change the report's recorded settings.

@@ -222,7 +222,8 @@ def _assert_launch_options(session):
 
 def _assert_rates_request(transport):
     assert transport.validation_finished.wait(timeout=10)
-    assert transport.targets == ["rates.test:443", "rates.test:443"]
+    # Route validation, then the query POST (404 while its flag is off) and its fallback GET.
+    assert transport.targets == ["rates.test:443"] * 3
     assert len(transport.validation_requests) == 1
     validation = transport.validation_requests[0]
     assert validation["body"] == {
@@ -232,6 +233,14 @@ def _assert_rates_request(transport):
     for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
         assert validation["headers"][name] == WORKSPACE_ID
     assert validation["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
+    # The query endpoint answers 404 (its flag is off); the fallback GET carries the same names.
+    assert len(transport.post_requests) == 1
+    post = transport.post_requests[0]
+    assert post["path"] == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+    assert post["body"] == {"model_sources": MODEL_SERVICES}
+    for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
+        assert post["headers"][name] == WORKSPACE_ID
+    assert post["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
     assert len(transport.requests) == 1
     request = transport.requests[0]
     url = urlsplit(request["path"])

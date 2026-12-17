@@ -607,18 +607,51 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
                 )
 
 
-def refuse_user_scope_over_managed_config(workspace: str | None, managed: dict | None) -> None:
-    """Run by ``ug configure`` right after its forced managed-config read, before any agent is set up.
+def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
+    """Whether ``tool``'s published config carries admin native settings, machine-wide only.
 
-    A workspace that publishes a managed config must install it machine-wide, so ``--user`` cannot
-    apply. ``managed`` is the manifest from that read; None means no managed config is present.
+    Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
+    ``claude_code`` variant) and Codex's ``codex`` variant; no other agent has any.
+    """
+    entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
+    if tool == AGENT_CLAUDE:
+        from ucode.managed_resolve import claude_native_settings
+
+        settings = claude_native_settings(entry)
+        return isinstance(settings, dict) and bool(settings)
+    if tool == AGENT_CODEX:
+        codex = entry.get("codex")
+        return isinstance(codex, dict) and bool(codex)
+    return False
+
+
+def note_user_scope_over_managed_config(
+    workspace: str | None, managed: dict | None, tools: list[str]
+) -> None:
+    """Run by ``ug configure`` after every check that can still refuse the run, before user settings are written.
+
+    A workspace that publishes a managed config is still applied by ``--user``, best effort: the
+    enabled agents' model choices, MCP servers and skills land in this user's settings, and every
+    machine-wide-only key is skipped. ``managed`` is the manifest from that read; None means no
+    managed config is present. ``tools`` are the agents this run configures, so the
+    skipped-native-settings list names only them.
     """
     if config_scope() != "user" or managed is None or published_agent_config_used():
         return
-    raise RuntimeError(
-        f"`ug configure --user` can't be used with {workspace}: it publishes a managed config, "
-        "which must be installed machine-wide. Run `ug configure` without --user, or ask your "
-        "administrator to run `ug configure --global`."
+    native = [
+        TOOL_SPECS[tool]["display"]
+        for tool in tools
+        if _carries_admin_native_settings(managed, tool)
+    ]
+    skipped = (
+        f" Skipped its admin native settings for {', '.join(native)} (machine-wide only)."
+        if native
+        else ""
+    )
+    print_warning(
+        f"`ug configure --user` is applying the managed config published by {workspace} to this "
+        f"user's settings only.{skipped} Machine-wide settings need `ug configure --global` from "
+        "an administrator."
     )
 
 

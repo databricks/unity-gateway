@@ -98,6 +98,9 @@ appended, quoting the exact text as one shell argument, then submit it through
 `/isaac-feedback --category smart-routing <reason>` as before. Report a submission
 failure without re-enabling routing.
 
+If `debug` or `debug <question>` reaches this skill, say that the native preview is
+unavailable in this session. Do not substitute a shell command, change models or toggle routing.
+
 With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
 or first prompt. In sessions launched with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, it also controls Smart Router
