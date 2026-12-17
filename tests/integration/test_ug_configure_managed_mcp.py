@@ -19,7 +19,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from utils.managed import use_managed_config_fixture
+from utils.harness import UserSession
+from utils.managed import assert_codex_picker_models, use_managed_config_fixture
 from utils.terminal import AgentTerminal, ConfigureTerminal
 
 # The fixtures list `system.ai.github`, a real MCP service on the managed workspace.
@@ -89,6 +90,7 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
 
     Expected: the workspace MCP server is written to `/etc/codex/config.toml` (not user config),
     and bare `codex mcp list` lists it as enabled without any per-user `ug configure`.
+    From a separate fresh home, Desktop's app-server and ug codex both list the configured model.
     """
     session = live_session
     sudo = shutil.which("sudo")
@@ -127,6 +129,15 @@ def test_managed_fixture_codex_global_mcp_in_system_config(live_session, workspa
         personal = tomllib.loads(personal_path.read_text()) if personal_path.exists() else {}
         personal_servers = personal.get("mcp_servers") or {}
         assert not any("github" in name.lower() for name in personal_servers), personal_servers
+
+        assert Path(system_cfg["model_catalog_json"]).parent == system_cfg_path.parent
+        employee_root = session.home.parent / "employee"
+        employee = UserSession(
+            employee_root, employee_root, shared_ug, session.artifacts / "employee"
+        )
+        employee.env["DATABRICKS_BEARER"] = session.env["DATABRICKS_BEARER"]
+        (employee.home / ".codex").mkdir()
+        assert_codex_picker_models(employee, ["system.ai.gpt-5-6-sol"], "mdm-first-launch")
 
         # `live_session` sets CODEX_HOME=$HOME/.codex, and `--global` writes no user files.
         (session.home / ".codex").mkdir(exist_ok=True)

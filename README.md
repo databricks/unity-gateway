@@ -214,11 +214,8 @@ explicit `--provider` or `--model-location` still overrides it for that launch.
 `ug codex` validates discovered models with the installed Codex binary and publishes
 them to `~/.ucode/codex-model-catalog.json`, referenced by shared `~/.codex/config.toml`
 for Codex App. Managed static lists use the same path during `ug configure`. The
-latest refresh supplies the app's catalog; custom catalogs and custom providers are preserved.
-Ordinary configure also prepares a separate native Desktop catalog when needed, retaining
-the bundled menu for unrestricted sources. Routing on/off only manage the hook and never
-replace foreign catalog references or restore catalog contents.
-The app's gateway provider and authentication must
+latest refresh supplies the app's catalog; custom catalogs (including Isaac's) and
+custom providers are preserved. The app's gateway provider and authentication must
 already be configured. Validation covers the local Codex binary.
 
 For custom model services in a managed static list, UG reads the downstream model IDs
@@ -320,7 +317,7 @@ skips plugin setup until that directory exists. See
 
 Codex Desktop supports native v1 and v2 plaintext subagent routing. Run
 `ug codex-desktop-smart-routing on` after configuring Codex, or enable it in workspace policy.
-Configure prepares the native catalog; UG installs and automatically trusts its own user hook. Restart
+Routing uses the existing shared model list; UG installs and automatically trusts its own user hook. Restart
 and start a fresh conversation. Plaintext v1/v2 child assignments use the existing router;
 explicit models and failures preserve native behavior. Parent selection and task text stay
 unchanged. On/off never manage catalogs or replace foreign configuration. Other hooks and

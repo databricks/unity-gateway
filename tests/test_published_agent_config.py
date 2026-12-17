@@ -809,11 +809,6 @@ def writes(monkeypatch):
     monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "token")
     monkeypatch.setattr(
         machine,
-        "discover_model_services",
-        lambda host, token: ({}, ["system.ai.gpt-6-1-sol"], [], [], None),
-    )
-    monkeypatch.setattr(
-        machine,
         "prepare_codex_catalog",
         lambda binary, names, **kwargs: {
             "models": [
@@ -854,9 +849,8 @@ def _draft(tmp_path) -> Path:
 
 class TestRun:
     @pytest.mark.parametrize("platform", [managed_files_mod.OS.LINUX, managed_files_mod.OS.WINDOWS])
-    @pytest.mark.parametrize("static", [False, True])
     def test_codex_catalog_revert_reconfigure_uses_current_inventory(
-        self, device, monkeypatch, writes, platform, static
+        self, device, monkeypatch, writes, platform
     ):
         from ucode.agents import codex_catalog
 
@@ -886,21 +880,8 @@ class TestRun:
             lambda: json.loads(marker.read_text()) if marker.exists() else None,
         )
 
-        def discover(host, token):
-            if static:
-                pytest.fail("static model policy must not discover workspace models")
-            return {}, models, [], [], None
-
-        monkeypatch.setattr(
-            machine,
-            "discover_model_services",
-            discover,
-        )
-
         def run():
-            config = {"smart_routing": {"enabled": True}}
-            if static:
-                config["models"] = {"model_services": models}
+            config = {"smart_routing": {"enabled": True}, "models": {"model_services": models}}
             _run(_raw_config(codex_config=config), agents=["codex"], token="token")
             return {
                 row["slug"]
@@ -913,18 +894,6 @@ class TestRun:
         assert not catalog.exists()
         models = second
         assert run() == set(second)
-
-    def test_codex_discovery_failure_preserves_machine_files(self, monkeypatch, writes):
-        _run(_raw_config(codex_config={}), agents=["codex"], token="token")
-        catalog = machine.codex_machine_catalog_path()
-        before = catalog.read_bytes()
-        monkeypatch.setattr(
-            machine, "discover_model_services", lambda *args: ({}, [], [], [], "unavailable")
-        )
-        monkeypatch.setattr(machine, "discover_codex_models", lambda *args: ([], "unavailable"))
-        with pytest.raises(machine.ManagedRunError, match="Could not discover Codex models"):
-            _run(_raw_config(codex_config={}), agents=["codex"], token="token")
-        assert catalog.read_bytes() == before
 
     def test_writes_files_policy_copy_and_marker(self, writes):
         written, saved = writes
@@ -1375,7 +1344,12 @@ class TestGlobalCli:
 
         monkeypatch.setattr(machine, "agent_version", lambda tool: "0.177.4")
         monkeypatch.setattr(managed_files_mod, "per_user_paths", lambda paths: [])
-        raw = _raw_config(codex_config={"smart_routing": {"enabled": True}})
+        raw = _raw_config(
+            codex_config={
+                "smart_routing": {"enabled": True},
+                "models": {"model_services": ["system.ai.gpt-6-1-sol"]},
+            }
+        )
         raw["default_agent"] = "CODING_AGENT_CODEX"
         monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
         monkeypatch.setattr(

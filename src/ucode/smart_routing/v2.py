@@ -2158,27 +2158,26 @@ def _codex_routing_catalog(
     *,
     workspace: str,
     get_token: Callable[[], str],
-    workspace_catalog: bool = False,
 ) -> str:
-    from ucode.agents.codex_catalog import (
-        enable_code_mode_collaboration,
-        prepare_codex_catalog,
-        routing_catalog_entries,
-    )
+    from ucode.agents.codex_catalog import prepare_codex_catalog
 
     managed_catalog = managed_catalog_path(codex_managed_config_path())
     if managed_catalog is not None:
-        if workspace_catalog:
-            raise RuntimeError("A managed Codex catalog takes precedence over workspace models.")
         catalog_path = managed_catalog
     catalog = (
         read_json_safe(Path(catalog_path))
-        if catalog_path and not workspace_catalog
+        if catalog_path
         else prepare_codex_catalog(
             binary, models, workspace=workspace, get_token=get_token, include_bundled=True
         )
     )
-    entries = routing_catalog_entries(catalog)
+    entries = catalog.get("models") if isinstance(catalog, dict) else None
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or not all(isinstance(m, dict) for m in entries)
+    ):
+        raise RuntimeError("Cannot load the Codex model catalog for plaintext task routing.")
     if managed_catalog:
         if any(model.get("multi_agent_tools_in_code_mode") is False for model in entries):
             refresh = (
@@ -2196,7 +2195,8 @@ def _codex_routing_catalog(
             )
         return str(catalog_path)
     # Native model metadata otherwise overrides the launch's code-mode setting.
-    enable_code_mode_collaboration(catalog)
+    for model in entries:
+        model["multi_agent_tools_in_code_mode"] = True
     write_json_file(output, catalog)
     return str(output)
 
@@ -2239,7 +2239,6 @@ def launch_codex(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
     configured_model: str | None = None,
-    workspace_catalog: bool = False,
     configured_catalog_path: Path | None = None,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
@@ -2278,6 +2277,7 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
+    overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
@@ -2347,21 +2347,12 @@ def launch_codex(
             routing.session_catalog_path(session_env_path),
             workspace=workspace,
             get_token=lambda: token,
-            **({"workspace_catalog": True} if workspace_catalog else {}),
         )
     except (OSError, RuntimeError) as exc:
-        if workspace_catalog:
-            native_models = set(custom_catalog_models() or [])
-            available_models = [
-                model
-                for model in available_models
-                if codex_routing.codex_model_id(model) in native_models
-            ]
         print_warning(
             f"Could not enable plaintext Codex task routing: {exc} "
             "Encrypted subagent assignments will keep their requested model."
         )
-    overlay["hooks"] = _v2_hooks(state, available_models)
     session_file_writes = SessionFileWrites()
     startup_verdict = None
     # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.

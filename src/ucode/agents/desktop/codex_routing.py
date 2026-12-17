@@ -23,7 +23,7 @@ from tomlkit.items import InlineTable
 
 from ucode import config_io, managed_config, managed_files, workspace
 from ucode.agents import codex as codex_agent
-from ucode.agents.codex_catalog import routing_catalog_entries
+from ucode.agents.codex_catalog import uses_native_v2_code_mode
 from ucode.codex_config import ModelVisibility, catalog_slugs, codex_managed_config_path
 from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from ucode.custom_oauth import state_cli_profile
@@ -153,6 +153,9 @@ def _catalog_candidates(state: dict, policy: dict | None) -> list[str]:
                     "Desktop routing needs an explicit managed model list; wildcard sources are unsupported."
                 )
             return names
+    static = state.get("codex_static_models")
+    if isinstance(static, list) and static:
+        return [name for name in static if isinstance(name, str)]
     return routing_models(state)
 
 
@@ -288,16 +291,11 @@ def _configuration(
         )
     data = _read_bytes(Path(reference))
     catalog = json.loads(data) if data is not None else {}
-    try:
-        rows = routing_catalog_entries(catalog)
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "Invalid native catalog. Run ug configure --agents codex first."
-        ) from exc
+    rows = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        raise RuntimeError("Invalid native catalog. Run ug configure --agents codex first.")
     if any(
-        row.get("multi_agent_version") == "v2"
-        and row.get("tool_mode") == "code_mode_only"
-        and row.get("multi_agent_tools_in_code_mode") is not True
+        uses_native_v2_code_mode(row) and row.get("multi_agent_tools_in_code_mode") is not True
         for row in rows
     ):
         raise RuntimeError(
@@ -314,21 +312,21 @@ def _configuration(
     )
     if not policy_loaded:
         policy = managed_config.load_managed_state(workspace.state_workspace_key(state))
-    candidates = _catalog_candidates(state, policy)
-    if managed and not candidates:
-        candidates = [
-            "system.ai." + model.replace(".", "-") for model in native if model.startswith("gpt-")
-        ]
-    models = [model for model in candidates if codex_model_id(model) in native]
+    # MDM's `ug configure --global` and a user's `ug configure` both configure CLI and
+    # Desktop. A launch-time override (`ug codex --provider ...`) is not a supported
+    # configuration path for Desktop routing.
+    visible = set(catalog_slugs(catalog, required_visibility=ModelVisibility.LIST))
+    models = [
+        model
+        for model in _catalog_candidates(state, policy)
+        if model in visible and codex_model_id(model) in native
+    ]
     if not models:
         raise RuntimeError(
             "No configured models match the native catalog. Reconfigure Codex first."
         )
     tools = list(_spawn_tool_names(settings))
-    if prepare_user_code_mode and any(
-        row.get("multi_agent_version") == "v2" and row.get("tool_mode") == "code_mode_only"
-        for row in rows
-    ):
+    if prepare_user_code_mode and any(uses_native_v2_code_mode(row) for row in rows):
         v2 = features.get("multi_agent_v2", {})
         if (
             isinstance(v2, dict)

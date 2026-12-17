@@ -11,10 +11,9 @@ by the MDM scripts. A user-home installation is not installed as a system hook.
 Provider-service and model-location configurations retain the limitations below.
 
 The managed command resolves the developer's own authentication and native catalog
-when it runs, without referring to MDM's root-account home or profile. Configure
-prepares the machine catalog from the workspace inventory or an explicit model list.
-Workspace discovery uses the configuring administrator's credentials. A discovery failure
-stops the managed run before it replaces existing files. No trust hashes or bypass flags are written.
+when it runs, without referring to MDM's root-account home or profile. A new user can
+route children among the models in the installed machine policy before ever launching
+`ug codex`. Without a matching configured model, native delegation continues unchanged.
 
 Managed hooks remain installed when a user runs `ug codex-desktop-smart-routing off`;
 a per-user, workspace-scoped preference disables routing. On re-enables it without
@@ -37,19 +36,13 @@ ug configure --agents codex
 ug codex-desktop-smart-routing on
 ```
 
-Configure prepares native model metadata using UG's existing catalog builder. Standard
-gateway configurations receive a Desktop catalog, including when no static model list
-was selected. The picker contains discovered workspace models or the explicit managed list;
-bundled Codex models supply metadata but do not add extra entries.
-GPT v2 models keep their native protocol/tool mode and expose collaboration
-to code mode. When workspace policy enables routing, configure installs and trusts the
-user hook if no managed hook is available. Reconfigure refreshes an existing opt-in.
-An explicit off overrides the workspace default.
-Unscoped gateway discovery refreshes the matching workspace's Desktop catalog on CLI
-launch. Provider and model-location launches keep their source-specific menus separate.
-The user CLI catalog retains native metadata. UG-owned machine-wide catalogs also
-expose collaboration, because native managed settings take precedence over the
-Desktop reference; their exact admin model restrictions remain unchanged.
+Ordinary `ug configure` and MDM's `ug configure --global` configure both CLI and Desktop.
+The router uses configured models visible in Codex's existing catalog. It does not
+discover additional models, build a Desktop-only list, or use a launch-time provider
+override such as `ug codex --provider ...`. Models that use native v2 code mode keep
+their protocol and can spawn children through code mode. When workspace policy enables
+routing, configure installs and trusts the user hook if no managed hook is available.
+Reconfigure refreshes an existing opt-in; an explicit off overrides the workspace default.
 
 For an existing native gateway setup, `configure --user` refreshes the user catalog
 without changing machine settings. A fresh installation needs ordinary configure to
@@ -62,8 +55,7 @@ settings to expose plaintext delegation. On supplies this default when absent.
 Off removes UG's setting and preserves explicit user or policy values. UG asks native Codex to trust only that
 exact handler and native hash, then verifies that Codex reports it trusted. Other hooks
 and their approvals remain unchanged; an already trusted handler needs no new approval.
-An explicit reconfigure retries approval when an unchanged hook is still untrusted;
-ordinary launch refreshes do not start another app-server for an already-trusted hook.
+An explicit reconfigure retries approval when an unchanged hook is still untrusted.
 Native approvals remain user choices after off/revert; UG removes its hook, and does
 not delete native trust entries. If desired,
 revoke approval through Codex's native hook controls before removing the hook.

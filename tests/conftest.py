@@ -58,6 +58,7 @@ def device(tmp_path, monkeypatch):
         "workspace_id": "123",
         "profile": "eng",
         "codex_models": [PARENT, CHILD],
+        "codex_static_models": [PARENT, CHILD],
     }
     settings = {
         "model": "gpt-6.1-sol",

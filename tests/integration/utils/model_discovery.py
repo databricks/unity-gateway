@@ -1,7 +1,6 @@
 """Validation helpers for model-discovery evidence."""
 
 import hashlib
-import json
 import re
 import sys
 import tomllib
@@ -207,7 +206,7 @@ def assert_claude_system_models_in_picker(session, screen):
     ), screen
 
 
-def assert_codex_default_models(session, models, *, configured: bool):
+def assert_codex_default_models(session, models):
     """Require system.ai discovery while leaving Codex's native catalog and defaults intact."""
     discovered = session.workspace_state()["codex_models"]
     assert discovered and all(model.startswith("system.ai.") for model in discovered)
@@ -217,19 +216,7 @@ def assert_codex_default_models(session, models, *, configured: bool):
     assert "model_catalog_json" not in config, config
     assert models and len(models) == len(set(models)), models
     assert any(model.startswith("gpt-") for model in models), models
-    desktop_path = session.home / ".ucode/codex-model-catalog-desktop.json"
-    catalogs = set((session.home / ".ucode").glob("codex-model-catalog-*.json"))
-    assert catalogs == ({desktop_path} if configured else set()), catalogs
-    shared_path = session.home / ".codex/config.toml"
-    shared = tomllib.loads(shared_path.read_text()) if shared_path.exists() else {}
-    if not configured:
-        assert "model_catalog_json" not in shared, shared
-        return
-    assert shared["model_catalog_json"] == str(desktop_path)
-    catalog = json.loads(desktop_path.read_text())
-    slugs = {row["slug"] for row in catalog["models"]}
-    assert any(slug.startswith("gpt-") for slug in slugs)
-    assert set(discovered) & slugs
+    assert not list((session.home / ".ucode").glob("codex-model-catalog-*.json"))
 
 
 if __name__ == "__main__":

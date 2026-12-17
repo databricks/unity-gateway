@@ -72,26 +72,14 @@ _HOSTED_DEFAULTS = {
 }
 
 
-def routing_catalog_entries(catalog: dict) -> list[dict]:
-    """Validate models before inspecting or enabling collaboration."""
-    entries = catalog.get("models") if isinstance(catalog, dict) else None
-    if (
-        not isinstance(entries, list)
-        or not entries
-        or not all(isinstance(model, dict) for model in entries)
-    ):
-        raise RuntimeError("Cannot load the Codex model catalog for smart routing.")
-    return entries
+def uses_native_v2_code_mode(model: dict) -> bool:
+    return model.get("multi_agent_version") == "v2" and model.get("tool_mode") == "code_mode_only"
 
 
-def enable_code_mode_collaboration(catalog: dict, *, only_native_v2: bool = False) -> None:
-    """Expose native collaboration to code mode without changing model protocols."""
-    for model in routing_catalog_entries(catalog):
-        if only_native_v2 and not (
-            model.get("multi_agent_version") == "v2" and model.get("tool_mode") == "code_mode_only"
-        ):
-            continue
-        model["multi_agent_tools_in_code_mode"] = True
+def enable_native_v2_collaboration(catalog: dict) -> None:
+    for row in catalog["models"]:
+        if uses_native_v2_code_mode(row):
+            row["multi_agent_tools_in_code_mode"] = True
 
 
 def _model_key(slug: str) -> str:
@@ -115,23 +103,12 @@ def _reasoning_levels(efforts) -> list[dict]:
     ]
 
 
-def _normalize_hosted_label(model: dict) -> None:
-    slug = model["slug"]
-    key = _model_key(slug)
-    if key.startswith(("kimi-", "glm-", "deepseek-")) and model.get("display_name") in {
-        None,
-        slug,
-        key,
-    }:
-        model["display_name"] = model_picker_label(key)
-
-
 def _fallback_metadata(
     name: str, model_id: str, bundled_models: list[dict], warn: Callable[[str], None] | None
 ) -> dict:
     key = _model_key(model_id)
     missing_gpt = key.startswith("gpt-")
-    if missing_gpt and not key.startswith("gpt-oss-") and warn is not None:
+    if missing_gpt and warn is not None:
         warn(
             f"Codex is missing metadata for managed GPT model '{model_id}', so UG is "
             "falling back to default metadata. Try updating Codex with `ug codex update`."
@@ -274,7 +251,6 @@ def build_codex_catalog(
             supported_in_api=True,
             priority=len(models),
         )
-        _normalize_hosted_label(model)
         models.append(model)
     labels = [model["display_name"] for model in models]
     for model in models:
@@ -379,7 +355,6 @@ def prepare_codex_catalog(
     workspace: str | None = None,
     get_token: Callable[[], str] | None = None,
     include_bundled: bool = False,
-    warn_missing_metadata: bool = True,
 ) -> dict:
     """Resolve custom services' destinations, then extract and validate native metadata.
 
@@ -403,17 +378,12 @@ def prepare_codex_catalog(
                 )
             ):
                 raise ValueError("invalid bundled model catalog")
-            for model in bundled:
-                _normalize_hosted_label(model)
             if include_bundled:
                 native_keys = {_model_key(model["slug"]) for model in bundled}
                 names = [name for name in names if _model_key(name) not in native_keys]
             fallback_warnings: list[str] = []
             catalog = build_codex_catalog(
-                bundled,
-                names,
-                warn=fallback_warnings.append if warn_missing_metadata else None,
-                model_ids=model_ids,
+                bundled, names, warn=fallback_warnings.append, model_ids=model_ids
             )
             if include_bundled:
                 priority = max(model.get("priority", 0) for model in bundled) + 1
@@ -428,6 +398,6 @@ def prepare_codex_catalog(
             "`codex debug models --bundled` works, then retry. "
             "Gateway discovery was not used."
         ) from None
-    for message in dict.fromkeys(fallback_warnings):
+    for message in fallback_warnings:
         print_warning(message)
     return catalog

@@ -288,7 +288,7 @@ class TestUnmanagedModelDiscovery(BaseCujTest):
             ]
         )
         models = session.codex_model_ids(["app-server", "--listen", "stdio://"])
-        assert_codex_default_models(session, models, configured=True)
+        assert_codex_default_models(session, models)
 
     @pytest.mark.claude
     @pytest.mark.tui
