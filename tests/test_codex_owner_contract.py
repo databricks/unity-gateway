@@ -427,15 +427,26 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     assert instruction in additional
+    # Inline permission must not cost the routed owner: its pick and marker still publish.
     assert orchestrator.INLINE_TASK_GUIDANCE in additional
-    assert additional.index(orchestrator.INLINE_TASK_GUIDANCE) < additional.index(
-        "delegate this whole task"
-    )
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()
     task = orchestrator._session_file(payload, "task")
     assert task.read_text("utf-8") == "fix the parser"
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+        *orchestrator.PROMPT_FULL_BRIEF_CONTEXT.values(),
+    ],
+)
+def test_every_routed_delegation_context_allows_inline_answers(instruction):
+    """Claude and Codex routed roots may answer a bounded task themselves, but still get an owner recipe."""
+    assert orchestrator.INLINE_TASK_GUIDANCE in instruction
+    assert "Otherwise, delegate this whole task now." in instruction
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
