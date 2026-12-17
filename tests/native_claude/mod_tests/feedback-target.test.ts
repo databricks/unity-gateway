@@ -17,7 +17,7 @@ const PANE = {
 } as const;
 
 function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null | (() => Promise<string | null>) = null,
-  sessionId: () => Promise<string> = async () => 'feedback-session') {
+  sessionId: () => Promise<string> = async () => 'feedback-session', logs: unknown[] = []) {
   // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
   const uploads: (readonly string[])[] = [];
   const env: Record<string, string | undefined> = {
@@ -36,7 +36,7 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget:
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  on('ui.log', () => ({ value: undefined }));
+  on('ui.log', ($, e) => { logs.push(e); return { value: undefined }; });
   on('ui.toast', () => ({ value: undefined }));
   on('process.run', async ($, e) => {
     if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
@@ -125,14 +125,18 @@ test('externally closing feedback lets the next report select a new task', async
 });
 
 test('retrying feedback from an empty session cannot select a later task', { options }, async ($, on) => {
-  const targets = feedbackSession(on, 'unplaced');
+  const logs: unknown[] = [];
+  const targets = feedbackSession(on, 'unplaced', null, undefined, logs);
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await prompt($, LATER);
   await submit($);
   expect(targets()).toEqual(['no-prior-task']);
+  expect(JSON.stringify(logs)).toContain('No earlier task was found');
+  logs.length = 0;
 
   await submit($);
   expect(targets()).toEqual(['no-prior-task', LATER]);
+  expect(JSON.stringify(logs)).not.toContain('No earlier task was found');
 });
 
 test('clearing the session discards an unsubmitted feedback target', { options }, async ($, on) => {
