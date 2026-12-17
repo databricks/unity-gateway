@@ -1721,15 +1721,6 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
-    note_user_scope_over_managed_config(
-        state.get("workspace"),
-        managed,
-        tools=(
-            [tool for tool in managed_tools if selected_tools is None or tool in selected_tools]
-            if managed is not None
-            else None
-        ),
-    )
     if genie_client:
         from ucode.agents import genie
 
@@ -1758,6 +1749,9 @@ def _configure_workspace_command(
                 print_note("No coding agents selected — nothing to configure.")
                 return 0
         refuse_user_scope_over_managed_files(managed_tools)
+        # After every refusal that can still stop the run: the note says "applying", so it must
+        # not print and then fail. `managed_tools` is the partitioned set this run configures.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
             # Only agents with per-user settings remain: nothing to write.
