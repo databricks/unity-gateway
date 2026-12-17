@@ -238,7 +238,6 @@ from ucode.smart_routing.claude_hooks import (
     ROUTE_FIRST_PROMPT_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
 )
-from ucode.smart_routing.demo.cli import app as smart_router_app
 from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
@@ -2503,6 +2502,26 @@ _HELP_COMMAND_ORDER = (
 )
 
 
+class _SmartRouterGroup(TyperGroup):
+    """Keep the root help entry cheap even when Typer builds the CLI for a hook."""
+
+    def _load_commands(self) -> None:
+        if not self.commands:
+            from typer.main import get_group
+
+            from ucode.smart_routing.demo.cli import app as smart_router_app
+
+            self.commands.update(get_group(smart_router_app).commands)
+
+    def list_commands(self, ctx: _click.Context) -> list[str]:
+        self._load_commands()
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx: _click.Context, cmd_name: str) -> _click.Command | None:
+        self._load_commands()
+        return super().get_command(ctx, cmd_name)
+
+
 class _HelpOrderedGroup(TyperGroup):
     """Keep top-level help organized across commands and nested Typer apps."""
 
@@ -2617,7 +2636,7 @@ app.add_typer(
 )
 
 app.add_typer(
-    smart_router_app,
+    typer.Typer(cls=_SmartRouterGroup, add_completion=False, no_args_is_help=True),
     name="smart-router",
     help="Smart Router demos and read-only model diagnostics.",
     rich_help_panel="Tools and Skills",

@@ -500,17 +500,28 @@ def test_unexpected_session_failure_cancels_sibling_and_stops_watch(monkeypatch)
     assert result.exit_code == 1 and "failed" in result.output.lower()
 
 
-def test_ordinary_cli_import_defers_demo_dependencies():
+def test_root_help_and_router_hooks_defer_entire_demo_package():
+    # Use a fresh interpreter because this test module already imports the demo.
+    script = """
+import sys
+from typer.testing import CliRunner
+from ucode.cli import app
+
+runner = CliRunner()
+for command in ([], ["claude-router-hook"], ["codex-router-hook"]):
+    result = runner.invoke(app, [*command, "--help"])
+    assert result.exit_code == 0, result.output
+    if not command:
+        assert "smart-router" in result.output
+    assert "ucode.smart_routing.demo" not in sys.modules, command
+result = runner.invoke(app, ["smart-router", "--help"])
+assert result.exit_code == 0, result.output
+assert "doctor" in result.output and "demo" in result.output
+"""
     check = subprocess.run(
-        [sys.executable, "-c", "import sys, ucode.cli; print(*sys.modules, sep=chr(10))"],
-        capture_output=True,
-        text=True,
-        timeout=30,
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
     )
-    assert check.returncode == 0, check.stderr
-    loaded = set(check.stdout.splitlines())
-    for name in ("preflight", "accounting", "report", "runner"):
-        assert f"ucode.smart_routing.demo.{name}" not in loaded
+    assert check.returncode == 0, check.stdout + check.stderr
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process group signals")
@@ -527,3 +538,28 @@ def test_stop_does_not_escalate_after_process_group_disappears(monkeypatch):
 
     monkeypatch.setattr(os, "killpg", signal_group)
     stop_process_tree(Mock(pid=1234, returncode=0))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group signals")
+@pytest.mark.parametrize("returncode", [0, None])
+def test_group_permission_error_requires_exited_leader(monkeypatch, returncode):
+    import signal
+    from unittest.mock import Mock
+
+    from ucode.smart_routing.demo.runner import stop_process_tree
+
+    def signal_group(pid, sig):
+        if sig == signal.SIGTERM:
+            raise PermissionError
+        if sig == 0:
+            raise ProcessLookupError
+        pytest.fail("No descendants remain")
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    proc = Mock(pid=1234)
+    proc.poll.return_value = returncode
+    if returncode is None:
+        with pytest.raises(PermissionError):
+            stop_process_tree(proc)
+    else:
+        stop_process_tree(proc)

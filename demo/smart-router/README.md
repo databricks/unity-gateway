@@ -108,7 +108,7 @@ Ambient `TINYLEDGER_*` and `TL_RETRIES` variables are removed for deterministic
 test execution. No test needs a real clock, random seed, network, or service.
 
 Content comparisons include file bytes and permission bits. They exclude `.git/`,
-`__pycache__/`, and `.pyc`/`.pyo` files, which may be created by the agent's normal
+`__pycache__/`, `.pytest_cache/`, and `.pyc`/`.pyo` files created by the agent's normal
 tooling. The setting task allows only `ANSWER.json` beyond those exclusions. Its
 paths are suffix-matched, environment variables are compared as a set, and the
 legacy-rule prose is checked only for non-empty text. The feature task requires

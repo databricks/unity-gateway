@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import threading
@@ -44,6 +45,24 @@ def test_shipped_tasks_and_reference_solutions(demo_content):
         timeout=240,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_setting_trace_ignores_pytest_cache_but_rejects_project_edits(demo_content, tmp_path):
+    source = DemoSource(demo_content, None, False)
+    task = load_manifest(demo_content).select("t1")[0]
+    original = demo_content / "project"
+    work = tmp_path / "workdir"
+    shutil.copytree(original, work)
+    shutil.copy2(demo_content / "solutions" / task.id / "ANSWER.json", work)
+    cache = work / ".pytest_cache" / "v" / "cache"
+    cache.mkdir(parents=True)
+    (cache / "nodeids").write_text("[]")
+    assert verify(source, task, work, original, dict(os.environ))["passed"]
+
+    (work / "tinyledger" / "retry.py").write_text("# changed")
+    result = verify(source, task, work, original, dict(os.environ))
+    assert not result["passed"]
+    assert any(c["name"] == "project_unchanged" and not c["ok"] for c in result["checks"])
 
 
 def test_shipped_manifest_supports_controlled_codex(demo_content, monkeypatch):

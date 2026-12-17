@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from contextlib import contextmanager
 
-IGNORED_DIRECTORIES = {".git", "__pycache__"}
+IGNORED_DIRECTORIES = {".git", "__pycache__", ".pytest_cache"}
 
 
 def check(name, ok, detail):

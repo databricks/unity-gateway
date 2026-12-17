@@ -154,6 +154,11 @@ def stop_process_tree(proc: Any) -> None:
     except ProcessLookupError:
         proc.wait(timeout=3)
         return
+    except PermissionError:
+        # macOS can return EPERM for an exited, unreaped group leader. Reap it
+        # before checking for descendants, but surface errors for a live child.
+        if proc.poll() is None:
+            raise
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:

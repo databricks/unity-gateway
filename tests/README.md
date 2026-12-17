@@ -28,7 +28,8 @@ usage with stream/cache cross-checks, positive routing evidence and invalid-run
 handling, legacy Codex manifest gating, credential reuse/PAT restoration,
 actual-workdir settings, validation-first probe planning, startup serialization
 with overlapping execution, cancellation/limits, verifier process groups,
-reports, and Typer registration. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
+reports, and lazy Typer registration. A fresh process checks that root help and
+both agent hook commands leave the demo package unloaded. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
 PATs and environment bearers without real sign-in. Diagnostics tests check outcomes and recovery instructions. Gateway and agent boundaries are synthetic;
 subprocess lifecycle and native JSON/TOML config writers are real but isolated.
 Claude persistent settings are byte-identical across routing arms, and neither
@@ -38,6 +39,7 @@ live model availability, routing quality, native headless compatibility, gateway
 recipe-list completeness, or complete Codex subagent accounting. In a source checkout,
 `test_smart_router_demo_session_integrity.py` runs the offline validator for every
 unsolved and solved task and checks the bundled manifest with both parsers.
+The read-only task accepts pytest caches and still rejects changes to source files.
 `test_smart_router_demo_guardrails.py` also checks hook lockdown before spend,
 SessionStart canary provenance (not plugin presence), child stats/tool completion,
 UNKNOWN callability, both-arm completion versus quality outcomes, usage-only
