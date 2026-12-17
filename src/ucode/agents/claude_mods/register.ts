@@ -1032,16 +1032,19 @@ export function register(on: On, options: PluginOptions): void {
           finished = true;
           return result;
         } finally {
-          const ended = await savingsNow($);
-          if (started !== undefined && ended !== undefined && ended >= started) {
+          const report = (ended?: number) => {
+            if (finished && (started === undefined || ended === undefined || ended < started)) return;
             try {
               $.ui.log(JSON.stringify({
                 event: 'smart_router_step_timing', turn_id: request.turnId,
                 agent_id: request.agentId ?? 'main', step_index: request.index,
-                duration_ms: ended - started, outcome: finished ? 'completed' : 'incomplete',
+                duration_ms: finished ? ended! - started! : undefined,
+                outcome: finished ? 'completed' : 'incomplete',
               }), { to: 'debug' });
             } catch {}
-          }
+          };
+          if (finished) void savingsNow($).then(report);
+          else report();
         }
       }
       try {
