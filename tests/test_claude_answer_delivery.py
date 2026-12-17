@@ -215,7 +215,14 @@ def _foreground_hand_back_child(agent="a", report="hand-back report"):
     call, start, notice, result = _child(agent)
     hand_back = _message(
         "assistant",
-        [{"type": "tool_use", "id": "hb-1", "name": "SubagentHandback", "input": {"message": report}}],
+        [
+            {
+                "type": "tool_use",
+                "id": "hb-1",
+                "name": "SubagentHandback",
+                "input": {"message": report},
+            }
+        ],
         parent_tool_use_id=f"tool-{agent}",
     )
     pointer = (
