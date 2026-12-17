@@ -208,12 +208,15 @@ test('cancelling the category picker discards a retried form target', { options 
 
 test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
   const targets = feedbackSession(on, 'unplaced');
-  await prompt($, ORIGINAL, 'Summarize\u200bthe parser error');
+  const normalizedPrefix = 'Summarize the parser error ';
+  await prompt($, ORIGINAL, 'Summarize\u200bthe\nparser\0error ' + 'x'.repeat(120));
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER, 'Explain the new cache entry');
   await $.command.run({ command: 'isaac-feedback', args: '' });
   const form = await $.ui.mount(PANE);
   const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('earlier task');
+  expect(rendered).toContain(JSON.stringify(normalizedPrefix + 'x'.repeat(120 - normalizedPrefix.length)));
   expect(rendered).toContain('Summarize the parser error');
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.press({ key: 'routing' });
