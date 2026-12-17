@@ -696,6 +696,7 @@ class AppDesktop:
         focus, for a text box) on Windows."""
         target = self.wait(kind, name, timeout)[0]
         label = self.raw_labels.get(target["name"], target["name"])
+        where = ""
         try:
             if self.platform == "win32":
                 self._uia_request("click", target["role"], label, "10")
@@ -709,9 +710,10 @@ class AppDesktop:
                     timeout=60,
                 )
                 assert clicked.returncode == 0, clicked.stderr[-4000:]
+                where = f" at {clicked.stderr.strip().rpartition(' at ')[2]}"
         except AssertionError as error:
             self.fail(f"Clicking the {kind} {target['name']!r} failed: {error}")
-        self.actions.append(f"press {kind} {target['name']!r}")
+        self.actions.append(f"press {kind} {target['name']!r}{where}")
         return target
 
     def _osascript(self, body: str, *args: str) -> None:
