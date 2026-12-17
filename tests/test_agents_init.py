@@ -1128,6 +1128,8 @@ class TestInstallToolBinary:
         monkeypatch.setattr(claude.subprocess_cross_os, "run", missing_cli)
 
         assert install_tool_binary("claude", strict=True) is False
+        # Drop the install step's own warning so only the configure output is asserted below.
+        capsys.readouterr()
 
         state = {"workspace": "https://w.com", "codex_models": ["databricks-gpt-5"]}
         agents_mod.configure_tool("claude", state, "databricks-claude-sonnet-4")
@@ -1135,7 +1137,9 @@ class TestInstallToolBinary:
         settings = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
         assert settings["env"]["ANTHROPIC_BASE_URL"]
         assert settings["env"]["ENABLE_PROMPT_CACHING_1H"] == "1"
-        assert "`claude` was not found" in capsys.readouterr().out
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Failed to add MCP server 'web_search' via claude CLI" in out
+        assert "Web search will be unavailable; re-run `ug claude` to retry." in out
 
     @pytest.mark.parametrize(
         "install_error",
