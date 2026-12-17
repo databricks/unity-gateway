@@ -33,6 +33,7 @@ from ucode.codex_config import (
     first_config_value,
     is_codex_app_server_launch,
     report_default_model,
+    skip_codex_catalog_build,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -127,6 +128,7 @@ from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_mod
 from ucode.smart_routing.routing import configured_router_name
 from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
 from ucode.state import (
+    get_model_location,
     get_provider_service,
     is_tool_managed,
     load_full_state,
@@ -502,13 +504,15 @@ def revert_legacy_shared_config() -> bool:
     through the workspace gateway. ``ucode revert`` only restored the
     per-profile file, leaving those edits in place. Surgically strip them here.
 
-    Also remove the shared app catalog reference, the per-launch model catalogs, and the desktop
-    trace exporter installed by modern ucode. Returns True if anything was removed from config.
+    Also remove the shared app catalog reference, ug's own model catalog, the per-launch
+    model catalogs, and the desktop trace exporter installed by modern ucode. Returns True if
+    anything was removed from config.
     """
     legacy_changed = _strip_legacy_ucode_entries(_legacy_config_path())
     app_catalog_changed = detach_app_model_catalog()
-    if app_catalog_changed and CODEX_MODEL_CATALOG_PATH.exists():
-        CODEX_MODEL_CATALOG_PATH.unlink()
+    # ug's own catalog is always removed on revert, even when the shared config now names a
+    # different catalog or no reference at all.
+    CODEX_MODEL_CATALOG_PATH.unlink(missing_ok=True)
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
         if path != _desktop_relay_catalog_path():
@@ -538,10 +542,14 @@ def configured_paths(state: dict) -> list[str]:
         return []
     paths = [str(CODEX_CONFIG_PATH)]
     static_models = state.get("codex_static_models")
+    provider = get_provider_service(state, "codex")
     if (
         isinstance(static_models, list)
         and static_models
-        and not get_provider_service(state, "codex")
+        and not provider
+        and not skip_codex_catalog_build(
+            static_models, provider, get_model_location(state, "codex")
+        )
     ):
         paths.append(str(CODEX_MODEL_CATALOG_PATH))
     return paths
@@ -567,6 +575,10 @@ def write_tool_config(
     # override, so only a plain static list is enforced machine-wide.
     managed_catalog_path = (
         _managed_catalog_path() if static_models and not provider and not parent_schema else None
+    )
+    # A managed launch drops its saved location, so read it here too, like configured_paths.
+    skip_catalog_build = skip_codex_catalog_build(
+        static_models, provider, parent_schema or get_model_location(state, "codex")
     )
 
     if machine_wide_only():
@@ -639,16 +651,15 @@ def write_tool_config(
     # Build and validate before modifying config so failure cannot leave a stale
     # catalog enabled or partially rewrite the user's configuration.
     try:
-        catalog = (
-            prepare_codex_catalog(
+        if static_models and not provider and not skip_catalog_build:
+            catalog = prepare_codex_catalog(
                 SPEC["binary"],
                 static_models,
                 workspace=workspace,
                 get_token=lambda: launch_token(state, workspace),
             )
-            if static_models and not provider
-            else None
-        )
+        else:
+            catalog = None
     except RuntimeError:
         _detach_app_catalog_after_failure()
         raise
@@ -734,7 +745,11 @@ def write_tool_config(
             for key in ("model", "model_reasoning_effort"):
                 base.pop(key, None)
         if include_catalog:
-            if catalog_path:
+            if skip_catalog_build:
+                # Stop naming ug's own catalog; a reference to anything else is the user's.
+                if _is_ucode_catalog_reference(base.get("model_catalog_json")):
+                    base.pop("model_catalog_json", None)
+            elif catalog_path:
                 base["model_catalog_json"] = catalog_path
             else:
                 base.pop("model_catalog_json", None)
@@ -750,7 +765,7 @@ def write_tool_config(
                     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
             else:
                 sync_app_model_catalog(catalog)
-        elif not is_dry_run():
+        elif not skip_catalog_build and not is_dry_run():
             detach_app_model_catalog()
             if CODEX_MODEL_CATALOG_PATH.exists():
                 CODEX_MODEL_CATALOG_PATH.unlink()
@@ -770,8 +785,9 @@ def write_tool_config(
     system_config = codex_system_config_path()
     # Defer removing a legacy lock reference until the system config.toml actually names a catalog
     # (or we are dropping the static list). Updating system config.toml first keeps the legacy lock
-    # usable if publication fails or is skipped headless.
-    keep_legacy_catalog = False
+    # usable if publication fails or is skipped headless. A skipped build never rewrites the system
+    # file, so it keeps the lock reference too.
+    keep_legacy_catalog = skip_catalog_build
 
     def compose_managed(base: dict) -> dict:
         if relayed:
@@ -829,7 +845,8 @@ def write_tool_config(
                 relayed=relay_compatible or desktop_model_service_relay,
                 requirements_passthrough=requirements_passthrough,
             )
-            catalog_wrote = _reconcile_system_catalog(None)
+            # A skipped build leaves the machine-wide catalog and every reference as-is.
+            catalog_wrote = not skip_catalog_build and _reconcile_system_catalog(None)
         if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
 
@@ -863,6 +880,7 @@ def write_tool_config(
             parent_schema=parent_schema,
             catalog=desktop_catalog,
             model_service_relay=desktop_model_service_relay,
+            skip_catalog_build=skip_catalog_build,
         )
         from ucode.agents.desktop import codex_routing
 
@@ -1295,12 +1313,15 @@ def _sync_desktop_relay(
     parent_schema: str | None,
     catalog: dict | None,
     model_service_relay: bool,
+    skip_catalog_build: bool = False,
 ) -> bool:
     """Point the Codex app at ug's background service as a ChatGPT relay for ``provider``; None removes.
 
     It goes in the Codex App settings (``ug codex`` sessions' own ``-c`` provider outranks it and
     keeps a per-session proxy). Its own provider name is ug's, like Claude Desktop's reserved
     profile, so a managed ``Databricks`` provider never merges into it.
+    With ``skip_catalog_build`` a relay that stays keeps its catalog file and reference exactly
+    as they are; tearing a relay down still removes them.
     Returns whether that file changed; setup problems only warn.
     """
     if current_os() == OS.OTHER or is_dry_run():
@@ -1314,7 +1335,7 @@ def _sync_desktop_relay(
         )
         catalog_path = _desktop_relay_catalog_path()
         previous_catalog = doc.get("model_catalog_json")
-        if previous_catalog == str(catalog_path):
+        if previous_catalog == str(catalog_path) and not skip_catalog_build:
             del doc["model_catalog_json"]
         if (
             workspace
@@ -1346,6 +1367,8 @@ def _sync_desktop_relay(
             selected = doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME
             if selected:
                 del doc["model_provider"]
+            if doc.get("model_catalog_json") == str(catalog_path):
+                del doc["model_catalog_json"]
             changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
             if changed:
                 write_toml_file(_legacy_config_path(), doc)
@@ -1395,7 +1418,7 @@ def _sync_desktop_relay(
         if (provider or model_service_relay) and (changed or catalog_changed):
             print_warning_err("Restart the Codex app and sign in with ChatGPT to use the relay.")
         (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
-        if doc.get("model_catalog_json") != str(catalog_path):
+        if not skip_catalog_build and doc.get("model_catalog_json") != str(catalog_path):
             catalog_path.unlink(missing_ok=True)
         return changed
     except (OSError, RuntimeError, ValueError) as exc:

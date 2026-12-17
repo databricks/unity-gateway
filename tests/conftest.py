@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from ucode import metrics
+from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
     build_shared_base_urls,
     discover_model_services,
@@ -235,6 +236,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
+        ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "OAUTH_TOKEN",
         "OTEL_BLRP_SCHEDULE_DELAY",
@@ -275,6 +277,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_LAUNCH_WRITE_OS_SETTINGS",
         "UG_NO_POOLED_HTTP",
         "UG_ROUTE_VALIDATION",
+        "UG_SKIP_CODEX_CATALOG_BUILD",
         "UG_SKIP_OS_SETTINGS",
         "UG_TEST_METRICS_DIAGNOSTICS",
         "UG_TLS_TRUST_STORE",
