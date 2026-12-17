@@ -216,7 +216,7 @@ class FakeCloud:
         assert args[0] == SSH, args
         command = args[-1]
         self.remote_commands.append(command)
-        if "list-sessions" in command:
+        if "list-panes" in command:
             ids = re.findall(r"ug-cloud-([0-9a-f]{32})", command)
             return _ok("".join(self.terminal_states.get(key, "ended") + "\n" for key in ids))
         if "has-session" in command:
@@ -909,7 +909,7 @@ def test_resume_reattaches_without_starting_another_agent(fake, monkeypatch, age
     started = fake.session_argv[-1]
     terminal = cloud.read_json_safe(cloud.session_path(fake.target(), agent))["terminal"]
     fake.rows = [_running("existing")]
-    fake.terminal_states[terminal] = "agent:0"
+    fake.terminal_states[terminal] = "agent:0:"
     fake.terminal_status = _ok("live\n")
     displayed = _picker(monkeypatch, terminal)
     result = invoke("--profile", "test", "resume")
@@ -995,6 +995,7 @@ import os, sys, tty
 from pathlib import Path
 tty.setraw(0)
 Path('launch').open('x').write(sys.argv[1])
+os.write(1, b'\\x1b]2;Review: date picker\\x07')
 print('READY', os.getpid(), flush=True)
 key = os.read(0, 1)
 Path('received').write_bytes(key)
@@ -1032,11 +1033,21 @@ sys.exit(17)
                     return match[1]
         pytest.fail(f"No running screen: {screen[-300:]!r}")
 
+    def local_probe(_target, _endpoint, command, *, timeout):
+        return subprocess.check_output(
+            ["bash", "-c", shlex.split(command)[2]], text=True, timeout=timeout
+        )
+
+    monkeypatch.setattr(cloud, "ssh_endpoint", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cloud, "remote_checked", local_probe)
     try:
         with connect(False) as first:
             pid = wait_for_screen(first)
             first.stdin.close()
             first.wait(timeout=10)
+        # The agent's title survives disconnection, even without a transcript.
+        states = cloud._terminal_states(target, "local", [{"terminal": terminal}])
+        assert states == [cloud._TerminalState(attached=False, title="Review: date picker")]
         with connect(True) as second:
             assert wait_for_screen(second) == pid
             second.stdin.write(b"x")
@@ -1502,10 +1513,8 @@ def _picker(monkeypatch, answer):
     return displayed
 
 
-def _open_session(fake, name, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECTORY):
-    result = invoke(
-        "--profile", "test", "--id", sid, "--name", name, "--directory", directory, agent
-    )
+def _open_session(fake, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECTORY):
+    result = invoke("--profile", "test", "--id", sid, "--directory", directory, agent)
     assert result.exit_code == 0, result.output
     target = fake.target(directory=directory)
     return cloud.read_json_safe(cloud.session_path(target, agent))["terminal"]
@@ -1517,48 +1526,53 @@ def test_bare_resume_picks_exact_terminal_across_agents_and_directories(
 ):
     interactive(monkeypatch)
     # Two launches overwrite the same latest shortcut, even when sharing a Sandbox.
-    first = _open_session(fake, "Payments", agent, directory="/src/app")
-    second = _open_session(fake, "Refunds", agent, directory="/src/app")
-    third = _open_session(fake, "Invoices", other, sid="other")
+    first = _open_session(fake, agent, directory="/src/app")
+    second = _open_session(fake, agent, directory="/src/app")
+    third = _open_session(fake, other, sid="other")
     fake.rows = [_running("existing"), _running("other")]
-    fake.terminal_states = {first: "agent:0", second: "agent:1", third: "agent:1"}
+    fake.terminal_states = {
+        first: "agent:0:Fix birthday reminders",
+        second: "agent:1:Fix birthday reminders",
+        third: "agent:1:Review calendar invites",
+    }
     fake.terminal_status = _ok("live\n")
     displayed = _picker(monkeypatch, first)
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 0, result.output
     assert set(displayed) == {first, second, third}
     assert next(iter(displayed)) == first  # Prefer the disconnected task over an attached one.
-    assert "Payments" in displayed[first] and "detached" in displayed[first]
-    assert "Refunds" in displayed[second] and "attached" in displayed[second]
-    assert "Invoices" in displayed[third]
+    assert "Fix birthday reminders" in displayed[first] and "detached" in displayed[first]
+    assert "Fix birthday reminders" in displayed[second] and "attached" in displayed[second]
+    assert first[:8] in displayed[first] and second[:8] in displayed[second]
+    assert "Review calendar invites" in displayed[third]
     assert "Claude Code" in str(displayed) and "Codex" in str(displayed)
-    assert sum("list-sessions" in command for command in fake.remote_commands) == 2
+    assert sum("list-panes" in command for command in fake.remote_commands) == 2
     script = fake.session_argv[-1]
     assert first in script and "attach-session" in script and "/src/app" in script
     assert second not in script and third not in script
     assert fake.created_names == fake.deleted == []
     saved = cloud.read_json_safe(cloud.session_path(fake.target(directory="/src/app"), agent))
-    assert saved["name"] == "Payments" and saved["terminal"] == first
+    assert saved["terminal"] == first
 
 
 def test_picker_filters_unavailable_sessions_and_cancels_without_attaching(fake, monkeypatch):
     interactive(monkeypatch)
-    active = _open_session(fake, "Review", "claude")
-    ended = _open_session(fake, "Review", "codex")
-    stopped = _open_session(fake, "Stopped", "claude", sid="stopped")
-    gone = _open_session(fake, "Deleted", "claude", sid="deleted")
-    elsewhere = _open_session(fake, "Elsewhere", "codex", directory="/src")
+    active = _open_session(fake, "claude")
+    ended = _open_session(fake, "codex")
+    stopped = _open_session(fake, "claude", sid="stopped")
+    gone = _open_session(fake, "claude", sid="deleted")
+    elsewhere = _open_session(fake, "codex", directory="/src")
     fake.rows = [
         _running("existing"),
         {"name": "sandboxes/stopped", "status": {"state": "SANDBOX_STATE_STOPPED"}},
     ]
-    fake.terminal_states = dict.fromkeys((active, stopped, gone, elsewhere), "agent:1")
+    fake.terminal_states = dict.fromkeys((active, stopped, gone, elsewhere), "agent:1:")
     fake.session_argv = None
     displayed = _picker(monkeypatch, None)
     result = invoke("--profile", "test", "--directory", cloud.DEFAULT_DIRECTORY, "resume")
     assert result.exit_code == 0, result.output
     assert list(displayed) == [active]
-    checks = " ".join(c for c in fake.remote_commands if "list-sessions" in c)
+    checks = " ".join(c for c in fake.remote_commands if "list-panes" in c)
     assert ended in checks and active in checks
     assert all(key not in checks for key in (stopped, gone, elsewhere))
     assert fake.session_argv is None and fake.created_names == fake.deleted == []
@@ -1566,10 +1580,10 @@ def test_picker_filters_unavailable_sessions_and_cancels_without_attaching(fake,
 
 def test_picker_does_not_open_latest_when_selected_terminal_ends(fake, monkeypatch):
     interactive(monkeypatch)
-    terminal = _open_session(fake, "First", "codex")
-    second = _open_session(fake, "Second", "codex")
+    terminal = _open_session(fake, "codex")
+    second = _open_session(fake, "codex")
     fake.rows = [_running("existing")]
-    fake.terminal_states = {terminal: "agent:0", second: "agent:1"}
+    fake.terminal_states = {terminal: "agent:0:", second: "agent:1:"}
     _picker(monkeypatch, terminal)
     fake.session_argv = None
     result = invoke("--profile", "test", "resume")
@@ -1614,9 +1628,9 @@ def test_picker_keeps_reachable_sessions_when_another_probe_fails(fake, monkeypa
     cloud.atomic_write_json(
         cloud.session_path(fake.target(), "claude"), {"sandbox": "existing", "terminal": first}
     )
-    second = _open_session(fake, "Other", "codex", sid="other")
+    second = _open_session(fake, "codex", sid="other")
     fake.rows = [_running("existing"), _running("other")]
-    fake.terminal_states = {first: "agent:0", second: "unexpected token=sensitive"}
+    fake.terminal_states = {first: "agent:0:", second: "unexpected token=sensitive"}
     displayed = _picker(monkeypatch, None)
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 0, result.output
@@ -1624,13 +1638,57 @@ def test_picker_keeps_reachable_sessions_when_another_probe_fails(fake, monkeypa
     assert "other" in result.output and "sensitive" not in result.output
 
 
-def test_picker_only_saves_the_local_name_and_never_the_prompt(fake, monkeypatch):
+@pytest.mark.parametrize(
+    "agent, automatic, renamed",
+    [
+        ("claude", "✳ Leap year reminder test", "✳ Review: birthday reminders"),
+        ("codex", "Add invite regression test | project", "Review: birthday reminders | project"),
+    ],
+)
+def test_picker_reads_live_agent_title_and_follows_rename(
+    fake, monkeypatch, agent, automatic, renamed
+):
     interactive(monkeypatch)
-    result = invoke("--profile", "test", "--name", "Review", "claude", "private-prompt")
+    terminal = _open_session(fake, agent)
+    fake.rows = [_running("existing")]
+    fake.terminal_states[terminal] = f"agent:0:{automatic}"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert displayed[terminal].startswith(
+        automatic.removeprefix("✳ ").removesuffix(" | project") + " · "
+    )
+    fake.terminal_states[terminal] = f"agent:0:{renamed}"
+    fake.terminal_status = _ok("live\n")
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert displayed[terminal].startswith("Review: birthday reminders · ")
+    assert terminal in fake.session_argv[-1] and "birthday reminders" not in fake.session_argv[-1]
+    for path in cloud.SESSION_DIR.rglob("*.json"):
+        assert "birthday reminders" not in path.read_text()
+
+
+@pytest.mark.parametrize("title", ["", "✳ Claude Code", "project", "ignored\x1b[2J", "a\u202eb"])
+def test_picker_uses_sandbox_id_for_generic_or_unsafe_title(fake, monkeypatch, title):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "claude")
+    fake.rows = [_running("existing")]
+    fake.terminal_states[terminal] = f"agent:1:{title}"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert displayed[terminal].startswith("existing · Claude Code")
+
+
+def test_picker_does_not_save_prompts_or_show_secrets_in_titles(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--id", "existing", "claude", "private-prompt")
     assert result.exit_code == 0, result.output
-    assert "Review" not in fake.session_argv[-1] and "private-prompt" in fake.session_argv[-1]
-    records = [path.read_text() for path in cloud.SESSION_DIR.rglob("*.json")]
-    assert records and all("private-prompt" not in text for text in records)
+    terminal = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["terminal"]
+    fake.rows = [_running("existing")]
+    fake.terminal_states[terminal] = "agent:1:Check token=sensitive"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert "Check" in displayed[terminal] and "sensitive" not in displayed[terminal]
+    for path in cloud.SESSION_DIR.rglob("*.json"):
+        assert "private-prompt" not in path.read_text()
 
 
 def test_lost_connection_hint_opens_picker_instead_of_another_latest_terminal(fake, monkeypatch):
@@ -1638,15 +1696,6 @@ def test_lost_connection_hint_opens_picker_instead_of_another_latest_terminal(fa
     fake.session_returncode = 255
     result = invoke("--profile", "test", "codex")
     assert "Resume: ug cloud --profile test resume\n" in result.output
-
-
-@pytest.mark.parametrize(
-    "args", [["--name", " "], ["--name", "x\ny"], ["--name", "n", "codex", "exec", "hi"]]
-)
-def test_bad_session_name_fails_before_launch(fake, args):
-    result = invoke("--profile", "test", *args)
-    assert result.exit_code != 0 and "--name" in result.output
-    assert fake.created_names == [] and fake.session_argv is None
 
 
 def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monkeypatch):

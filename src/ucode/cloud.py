@@ -125,7 +125,6 @@ class Target:
     ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
     # Unity Catalog artifact a new Sandbox starts from; None means the service's default image.
     image_uri: str | None = None
-    name: str | None = None
     # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
     selected: dict | None = None
 
@@ -177,7 +176,6 @@ def target(
     resume: bool = False,
     ug_version: str | None = None,
     image_uri: str | None = None,
-    name: str | None = None,
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
@@ -249,7 +247,7 @@ def target(
         )
     except cloud_version.VersionSpecError as exc:
         raise RuntimeError(str(exc)) from None
-    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri, name)
+    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri)
 
 
 def apply_environment(t: Target) -> None:
@@ -527,9 +525,6 @@ def options(
         DEFAULT_DIRECTORY,
         help="Remote working directory. Local files are not uploaded.",
     ),
-    name: str | None = typer.Option(
-        None, "--name", help="Local name for this interactive session in ug cloud resume."
-    ),
     ug_version: str = typer.Option(
         cloud_version.AUTO_SPEC,
         "--ug-version",
@@ -553,12 +548,6 @@ def options(
     ),
 ) -> None:
     _preview_notice()
-    if name is not None:
-        if ctx.invoked_subcommand not in {None, "claude", "codex"}:
-            raise typer.BadParameter("Name a session when starting it.", param_hint="--name")
-        if not name.strip() or not name.isprintable() or len(name) > 64:
-            raise typer.BadParameter("Use 1–64 printable characters.", param_hint="--name")
-        name = redact(name.strip())
     ctx.meta["cloud_directory_filter"] = (
         ctx.get_parameter_source("directory") is _click.core.ParameterSource.COMMANDLINE
     )
@@ -581,7 +570,6 @@ def options(
         False,
         ug_version if launches else cloud_version.AUTO_SPEC,
         image_uri,
-        name,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
@@ -1225,7 +1213,6 @@ def choose_previous(
             f"Previous Sandbox {sid} no longer exists. Run "
             f"{ug_cloud_command(t, *_directory_scope(t), agent)} to start a new one."
         )
-    t.name = saved.get("name")
     session = saved.get("session")
     try:
         session = str(uuid.UUID(session)) if isinstance(session, str) else None
@@ -1865,8 +1852,6 @@ def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> Non
             "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
             "headless job in an existing Sandbox."
         )
-    if headless and t.name:
-        raise typer.BadParameter("--name is for interactive sessions only.")
     if not headless and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
     with _termination_signals():
@@ -2175,7 +2160,6 @@ def _run(
                         "sandbox": sid,
                         "agent": agent,
                         "directory": t.directory,
-                        "name": t.name,
                         "session": session,
                         "terminal": terminal,
                         "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -2331,36 +2315,65 @@ def _session_records(t: Target, *, filter_directory: bool) -> dict[str, list[dic
     return grouped
 
 
-def _terminal_states(t: Target, sid: str, records: list[dict]) -> list[str]:
-    # One read-only SSH call per Sandbox, including when several agents share it.
+@dataclass(frozen=True)
+class _TerminalState:
+    attached: bool
+    title: str
+
+
+def _terminal_states(t: Target, sid: str, records: list[dict]) -> list[_TerminalState | None]:
+    # The agent sets the title of its own pane, including after /rename. A directory or a
+    # "latest" transcript cannot tell parallel sessions apart. Ignore tmux's default hostname.
     endpoint = ssh_endpoint(t, sid, log_tunnel_stderr=False)
     checks = []
     for saved in records:
         cmd = [
             *_tmux(saved["terminal"]),
-            "list-sessions",
+            "list-panes",
+            "-t",
+            "=agent",
             "-F",
-            "#{session_name}:#{session_attached}",
+            "#{session_name}:#{session_attached}:#{?#{==:#{pane_title},#{host}},,#{pane_title}}",
         ]
         checks.append(f"{shlex.join(cmd)} 2>/dev/null || echo ended")
     output = remote_checked(t, endpoint, login_shell("; ".join(checks)), timeout=15)
-    states = output.splitlines()
-    if len(states) != len(records) or any(
-        not re.fullmatch(r"ended|agent:[0-9]+", s) for s in states
-    ):
+    lines = output.splitlines()
+    if len(lines) != len(records):
         raise RuntimeError("Unexpected terminal status.")
+    states: list[_TerminalState | None] = []
+    for line in lines:
+        if line == "ended":
+            states.append(None)
+        elif match := re.fullmatch(r"agent:([0-9]+):(.*)", line):
+            states.append(_TerminalState(match[1] != "0", match[2]))
+        else:
+            raise RuntimeError("Unexpected terminal status.")
     return states
 
 
-def _session_label(saved: dict, state: str, *, shared: bool) -> str:
+def _agent_title(saved: dict, title: str) -> str:
+    """Keep display text only. Never save it, pass it to a shell or use it for selection."""
+    if not title.isprintable():
+        return ""
+    directory = Path(saved["directory"]).name
+    # Claude Code prefixes a status glyph. Codex appends the working directory.
+    title = re.sub(r"^[✳✻✽✶✢·\u2800-\u28ff]\s+", "", title.strip())
+    if saved["agent"] == "codex":
+        title = title.removesuffix(f" | {directory}").strip()
+    if title in {"Claude Code", "Codex", directory}:
+        return ""
+    title = redact(title)
+    return title if len(title) <= 64 else title[:63] + "…"
+
+
+def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     agent = "Claude Code" if saved["agent"] == "claude" else "Codex"
-    connection = "detached" if state == "agent:0" else "attached"
-    name = saved.get("name")
-    named = isinstance(name, str) and name.isprintable() and name.strip()
-    parts = [redact(name[:64]) if named else saved["sandbox"], agent, connection]
+    connection = "attached" if state.attached else "detached"
+    title = _agent_title(saved, state.title)
+    parts = [title or saved["sandbox"], agent, connection]
     if shared:
         parts.append(saved["terminal"][:8])
-    if named:
+    if title:
         parts.append(saved["sandbox"])
     if saved["directory"] != DEFAULT_DIRECTORY:
         parts.append(redact(Path(saved["directory"]).name or "/"))
@@ -2370,7 +2383,7 @@ def _session_label(saved: dict, state: str, *, shared: bool) -> str:
 def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     if not _terminal_attached():
         raise typer.BadParameter("Run ug cloud resume in an interactive terminal.")
-    choices: dict[str, tuple[dict, str]] = {}
+    choices: dict[str, tuple[dict, _TerminalState]] = {}
     failed = []
     with (
         _status_spinner("Checking active cloud sessions...", True),
@@ -2385,7 +2398,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
                 failed.append(sid)
                 continue
             for saved, state in zip(groups[sid], states, strict=True):
-                if state != "ended":
+                if state is not None:
                     choices[saved["terminal"]] = (saved, state)
     if failed:
         message = f"Could not check sessions in {', '.join(failed)}. Check SSH and retry."
@@ -2400,7 +2413,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
         )
     recent = sorted(
         choices.values(),
-        key=lambda pair: (pair[1] == "agent:0", str(pair[0].get("opened_at", ""))),
+        key=lambda pair: (not pair[1].attached, str(pair[0].get("opened_at", ""))),
         reverse=True,
     )
     selected = ui.prompt_for_selection(
@@ -2421,7 +2434,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Choose an active Claude Code or Codex session across directories. Name claude or codex "
+        "Choose a live Claude Code or Codex session by its agent-generated title. Pass claude or codex "
         "to resume that agent's latest conversation in the current remote directory.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "

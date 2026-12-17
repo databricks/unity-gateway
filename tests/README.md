@@ -3410,8 +3410,9 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit and refusing to relaunch on a failed terminal probe.
-The session picker tests cover parallel Claude Code and Codex terminals, directory and profile
-filters, exact selection, cancellation, unavailable sessions and a terminal exiting during selection.
+The session picker tests cover live Claude Code and Codex titles, renames, title redaction and
+fallbacks, exact selection with duplicate titles, directory and profile filters, cancellation,
+unavailable sessions and a terminal exiting during selection.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless

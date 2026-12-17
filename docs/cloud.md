@@ -38,7 +38,6 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
-| `ug cloud --name payments claude` | Start an interactive session named `payments` |
 | `ug cloud resume` | Choose an active Claude Code or Codex session across directories |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
@@ -82,18 +81,17 @@ transcript export is not included.
 
 ## Resume
 
-Run `ug cloud resume` to choose a running session. Type part of its name to filter the list,
-then press Enter to reconnect. Press Ctrl-C to leave every session as it is.
+Start Claude Code or Codex as usual. Each agent gives its session a title as you work.
+Run `ug cloud resume` to see both agents' active sessions in one list. Type part of a title
+to filter, then press Enter to reconnect. Press Ctrl-C to leave every connection as it is.
 
-Give parallel tasks names when you start them in separate terminals.
+UG reads the title each agent displays in its live terminal, so changes made with `/rename`
+show up the next time you open the picker. If the agent hasn't set a title yet or terminal
+titles are disabled, the picker shows the Sandbox ID. Sessions with the same title are
+still separate. UG reconnects by terminal ID and doesn't save titles or read transcripts
+to build the list.
 
-```bash
-ug cloud --name payments claude
-ug cloud --name refunds codex
-```
-
-Names are optional and stored locally. Unnamed sessions use the Sandbox ID. The picker
-shows both agents across remote directories for the current workspace and profile on this
+The picker looks across remote directories for the current workspace and profile on this
 machine. To narrow the list, run `ug cloud --directory /path/to/project resume`.
 
 - **Detached** sessions appear first. The remote terminal is still running without a client.
