@@ -76,11 +76,6 @@ end the current turn and wait for that notification. A brief waiting status is e
 ending this turn lets the host deliver the result without ending the assignment.
 Do not launch another worker to wait for it, poll for results, or read its output
 file while it runs. Review the received result before answering the user."""
-ACCEPTANCE_RULE = (
-    "Before reporting done, read git diff for each file a helper changed and check key "
-    "claims against cited sources."
-)
-CLAUDE_AGENT_DESCRIPTION += f"\n\n{ACCEPTANCE_RULE}"
 DISABLED_CONTEXT = (
     "Smart Router Orchestrator is off for this session. This supersedes earlier "
     "Smart Router Orchestrator instructions. Continue in the root unless the user explicitly "
@@ -2592,6 +2587,10 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
 
 
 # Evidence precedes the standing context, so it must leave that context room under the cap.
+ACCEPTANCE_RULE = (
+    "Before reporting done, read git diff for each file a helper changed and check key "
+    "claims against cited sources."
+)
 ACCEPTANCE_RECEIPT_BUDGET = 4000
 
 
