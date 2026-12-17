@@ -1409,16 +1409,90 @@ def test_spawn_without_child_events_hides_partial_totals(events, routed):
     assert events.display()["savings"]
 
 
-@pytest.mark.parametrize("method", ["model/rerouted", "item/started"])
-def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
+def test_unknown_reroute_model_hides_estimate(events):
     events.spawn()
     events.child_turn()
     assert events.display()["savings"]
-    message = codex_savings.Collector._event(
-        "engine",
-        {"method": method, "params": {"threadId": "root", "item": {"type": "contextCompaction"}}},
+    events.emit("model/rerouted", {"threadId": "root"})
+    assert events.display()["savings"] is None
+
+
+def test_compaction_excludes_only_its_own_tokens(events):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    events.start(turn="mixed")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
     )
-    events.account.engine(message, True)
+    events.response(turn="mixed", response="compaction")
+    events.emit(
+        "item/completed",
+        {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}},
+    )
+    events.response(turn="mixed", response="compaction")
+    events.response(turn="mixed", response="normal")
+    events.complete(turn="mixed")
+    events.response(turn="mixed", response="compaction")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    assert "Actual estimated cost:   $12.1000" in report
+    assert "Baseline estimated cost: $22.0000" in report
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_compaction_only_turn_preserves_prior_savings_only_if_completed(events, status):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    item = {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    events.emit("item/started", item)
+    events.response(turn="compact", response="compaction")
+    events.emit("item/completed", item)
+    events.complete(turn="compact", status=status)
+    events.response(turn="compact", response="compaction")
+    assert events.display()["savings"] == (
+        {"saved": True, "amount": "$9.90", "percent": "90%"} if status == "completed" else None
+    )
+
+
+def test_incomplete_compaction_window_ends_with_turn(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    )
+    events.response(turn="compact", response="compaction")
+    events.complete(turn="compact")
+    events.start(turn="after")
+    events.response(turn="after", response="normal")
+    events.complete(turn="after")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+
+
+def test_compaction_without_response_still_hides_estimate(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    )
+    events.complete(turn="compact")
+    assert events.display()["savings"] is None
+
+
+def test_conflicting_compaction_replay_hides_estimate(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    item = {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    events.emit("item/started", item)
+    events.response(turn="compact", response="compaction")
+    events.emit("item/completed", item)
+    events.complete(turn="compact")
+    events.response(turn="compact", response="compaction", usage={**USAGE, "outputTokens": 100_001})
     assert events.display()["savings"] is None
 
 
