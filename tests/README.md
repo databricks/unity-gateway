@@ -2904,6 +2904,8 @@ sentinels. These local protocol checks do not establish a latest Desktop or gate
 Proxy startup has component coverage in `test_mcp_proxy_cli.py`: both console-script
 entry points bypass MCP and CLI imports, preserve saved workspace/profile/PAT
 settings, accept explicit overrides, and report a missing workspace on stderr.
+A `--profile` without `--host` takes the profile's host and workspace id over the saved
+workspace, and an unknown profile is reported on stderr.
 `test_mcp_proxy_shared.py` runs real relay and backend processes against a local
 HTTP MCP peer. It covers concurrent startup, colliding request IDs, independent
 sessions and headers, credential separation, one agent closing while another keeps
