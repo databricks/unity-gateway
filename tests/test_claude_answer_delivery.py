@@ -207,6 +207,40 @@ def test_ordinary_final_answer_and_native_errors_are_preserved():
     assert _deliver([error]) == ([error], [], True)
 
 
+def _notification_turn(**fields):
+    return _event("result", result="", origin={"kind": "task-notification"}, **fields)
+
+
+def test_an_empty_notification_turn_keeps_the_roots_earlier_answer():
+    events, receipts, failed = _deliver(_transcript(final="ordinary answer") + [_notification_turn()])
+    assert not failed and receipts == [] and events[-1]["result"] == "ordinary answer"
+
+
+def test_an_empty_notification_turn_keeps_a_delivered_selection():
+    events, receipts, failed = _deliver(_transcript(_child(background=True)) + [_notification_turn()])
+    assert not failed and events[-1]["result"] == "answer a"
+    assert receipts[0]["status"] != "rejected"
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        _event("result", result="", origin={"kind": "peer"}),
+        _event("result", result="", origin={"kind": "task-notification"}, session_id="other"),
+        _event("result", result="new answer", origin={"kind": "task-notification"}),
+    ],
+)
+def test_other_final_turns_are_not_replaced(last):
+    events, _, _ = _deliver(_transcript(final="ordinary answer") + [last])
+    assert events[-1]["result"] == last["result"]
+
+
+def test_a_failed_earlier_turn_is_not_carried_forward():
+    error = _event("result", is_error=True, errors=["API error"], result="")
+    events, _, _ = _deliver([error, _notification_turn()])
+    assert events[-1]["result"] == ""
+
+
 def test_unfinished_helpers_reports_children_without_a_terminal_event():
     started = _child(background=True)[:2]  # the Agent call and task_started, no notification
     assert output.unfinished_helpers(_transcript(started)) == ["a"]
