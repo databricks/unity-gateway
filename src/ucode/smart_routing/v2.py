@@ -778,11 +778,11 @@ def _launch_prompt_route(
     a delegated answer back through) drops it. A first-prompt preset's launch
     hold is unchanged: a pinned or headless launch still routes its first
     prompt with its existing behavior, so its hook keeps its route options;
-    only the per-prompt route itself — a per-prompt-route revision, or
-    the legacy flag — turns the rate wait on, and a hold alone never did.
+    only a per-prompt-route revision, or the legacy flag on an unpinned launch,
+    turns the rate wait on, and a hold alone never did.
     """
     from ucode.agents.args import has_explicit_model_arg
-    from ucode.codex_config import is_codex_interactive_launch
+    from ucode.cloud import codex_command
 
     if agent == AGENT_CLAUDE:
         headless = claude_print_mode(tool_args)
@@ -790,7 +790,8 @@ def _launch_prompt_route(
         model_arg = has_explicit_model_arg(tool_args)
     else:
         app_server = is_codex_app_server_launch(tool_args)
-        headless = not is_codex_interactive_launch(tool_args) and not app_server
+        # An initial prompt, `resume` and `fork` still open the TUI.
+        headless = codex_command(tool_args) in {"exec", "e", "review"}
         # An app-server serves many client threads, each choosing its own
         # model, so a leading `-c model=...`, a `--model` and a `-p/--profile`
         # all name only its default root or the machine's own config: none of
@@ -800,7 +801,7 @@ def _launch_prompt_route(
         # the full machine config, which the launch shape here does not carry.
         profile_pinned = not app_server and _codex_model_pinned_by_args(tool_args)
         model_arg = not app_server and has_explicit_model_arg(tool_args)
-    pinned = headless or launch_model or profile_pinned or model_arg
+    pinned = bool(headless or launch_model or profile_pinned or model_arg)
     # Before start_session, the controls file still belongs to the parent.
     # A pin keeps the launch hold but disables per-prompt routing.
     environment = resolve_environment(agent=agent)
@@ -812,11 +813,13 @@ def _launch_prompt_route(
         environment=environment,
         revision="" if pinned else selected_version(),
     )
-    # The rate wait keeps the gate it had before the hooks joined it: only the
-    # per-prompt route prices a launch's first turn. The hold's presets and a
-    # no-selector V2 session set the flag off, so they never waited for rates
-    # before this split either.
-    rate_wait = route_options and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    # The rate wait follows the revision the hook will read at runtime: a hold
+    # carrying a per-prompt-route revision (`first_prompt_and_subagent_orch_v1`)
+    # still routes every prompt of a pinned launch, so it waits for rates; the
+    # hold's own presets and a no-selector V2 session never did.
+    rate_wait = route_options and orchestrator._prompt_route_revision(
+        selected_version(), environment
+    )
     return LaunchPromptRoute(route_options, rate_wait)
 
 

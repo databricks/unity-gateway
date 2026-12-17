@@ -1097,8 +1097,10 @@ forced delegation instruction an unrouted prompt gets. A Codex app-server's `-c 
 `--model`, or `-p/--profile` names only its default root or the machine's own config — its
 client threads pick their own models, so they keep the per-prompt route. A preset's
 existing first-prompt launch hold keeps its hook route options, including on pinned and
-headless launches, but never turns the prompt-price wait on: only a per-prompt-route
-revision, or the transitional `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in, does.
+headless launches, but never turns the prompt-price wait on by itself: only a per-prompt-route
+revision, or the transitional `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in on an unpinned
+launch, does. A hold revision that also carries the per-prompt route
+(`first_prompt_and_subagent_orch_v1`) keeps both on a pinned launch.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.

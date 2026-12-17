@@ -5807,18 +5807,6 @@ def test_prompt_launch_uses_its_own_revision_before_its_session_exists(
             v2.restore_smart_routing_env(previous)
 
 
-def test_price_refresh_join_timeout_waits_under_the_opt_in_revision(monkeypatch, tmp_path):
-    """The prompt route's gate makes a cold Claude or Codex launch wait for its rates."""
-    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-    services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
-    monkeypatch.setenv(
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-        config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
-    )
-    for agent in (config.AGENT_CLAUDE, config.AGENT_CODEX):
-        assert _launch_wait(agent, services) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
-
-
 @pytest.mark.parametrize(
     ("agent", "tool_args", "launch_model"),
     [

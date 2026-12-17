@@ -3397,6 +3397,34 @@ def test_app_server_default_model_launch_keeps_the_prompt_route(monkeypatch):
     )
 
 
+def test_codex_tui_launches_with_a_prompt_or_session_command_keep_the_prompt_route(monkeypatch):
+    """Only `exec`/`review` are headless: an initial prompt, `resume` or `fork` open the TUI."""
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
+    for args in (["fix the bug"], ["resume"], ["fork"], ["--search", "fix the bug"]):
+        assert v2._launch_prompt_route(v2.AGENT_CODEX, args, None).route_options is True, args
+    for args in (["exec", "fix"], ["e", "fix"], ["review"], ["--search", "exec", "fix"]):
+        assert v2._launch_prompt_route(v2.AGENT_CODEX, args, None).route_options is False, args
+
+
+def test_pinned_launch_on_a_hold_revision_waits_for_the_rates_its_hook_routes_with(monkeypatch):
+    """A hold's hook still routes every prompt of a pinned launch, so both gates agree."""
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1
+    )
+    for agent, args in (
+        (v2.AGENT_CODEX, ["-m", "gpt-6-luna"]),
+        (v2.AGENT_CLAUDE, ["--model", "x"]),
+    ):
+        route = v2._launch_prompt_route(agent, args, None)
+        assert route.route_options is True and route.rate_wait is True, agent
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
+    assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-m", "x"], None) == (False, False)
+
+
 def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, monkeypatch):
     """launch_codex feeds its own tool_args into the launch gates.
 
