@@ -313,6 +313,12 @@ def codex_requirements_ug_values(
             managed_http_headers=managed_http_headers,
         )
         provider_block = overlay["model_providers"][codex_agent.CODEX_MODEL_PROVIDER_NAME]
+        routing_headers = {name.casefold() for name in codex_agent._LAUNCH_ROUTING_HEADER_ENV_VARS}
+        provider_block["http_headers"] = {
+            name: value
+            for name, value in provider_block["http_headers"].items()
+            if name.casefold() not in routing_headers
+        }
         codex_agent.set_requirements_headers(
             provider_block, _codex_requirements_on_disk(), managed_http_headers
         )

@@ -89,7 +89,9 @@ scope there). A required provider entry replaces the configured one instead of m
 launch-scoped headers reach Codex through `env_http_headers` and the
 `UG_CODEX_MODEL_PROVIDER_SERVICE`, `UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA`,
 `UG_CODEX_SMART_ROUTER_RECIPE`, and `UG_CODEX_REQUEST_TAGS` variables that `ug codex` sets at
-launch. Standard users can create folders under ProgramData and keep control of the ones they
+launch. The ordinary Windows writer also keeps configure-time parent schema, Smart Router recipe,
+and request tags in `http_headers` when present, so bare Codex and Codex Desktop receive them.
+Standard users can create folders under ProgramData and keep control of the ones they
 create, so before each write UG makes Administrators the owner of `OpenAI` and `Codex`, resets
 `OpenAI` to its inherited permissions, and lets standard users only read `Codex`, like the
 root-owned 0755 folders on Linux and macOS. It changes only those two folders, not files already in

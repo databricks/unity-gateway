@@ -933,15 +933,12 @@ def _user_agent_key(headers: dict | None) -> str | None:
 def set_requirements_headers(
     provider: dict, locked: dict, managed_http_headers: dict[str, str] | None = None
 ) -> None:
-    """Move launch-scoped headers to the environment, preserving an equivalent older lock."""
+    """Move ug's User-Agent to the environment, preserving an equivalent older lock."""
     admin_user_agent = _user_agent_key(managed_http_headers) is not None
     headers = provider.get("http_headers")
     if isinstance(headers, dict):
-        routing = {name.casefold() for name in _LAUNCH_ROUTING_HEADER_ENV_VARS}
         for header in list(headers):
-            if header.casefold() in routing or (
-                header.casefold() == "user-agent" and not admin_user_agent
-            ):
+            if header.casefold() == "user-agent" and not admin_user_agent:
                 del headers[header]
         if not headers:
             provider.pop("http_headers")

@@ -3945,7 +3945,7 @@ class TestCodexManagedConfig:
         doc = read_toml_safe(managed_path)
         assert doc["model_provider"] == "Databricks"
         # requirements.toml ignores `model` and replaces the provider entry wholesale, so
-        # launch-scoped headers must come from the environment instead of `-c`.
+        # launch-specific header overrides must come from the environment instead of `-c`.
         assert "model" not in doc
         assert doc["model_providers"]["Databricks"]["env_http_headers"] == {
             codex.MODEL_PROVIDER_SERVICE_HEADER: "UG_CODEX_MODEL_PROVIDER_SERVICE",
@@ -3997,6 +3997,35 @@ class TestCodexManagedConfig:
         codex.write_tool_config(state)
         assert path.read_bytes() == before
 
+    def test_windows_old_lock_with_routing_headers_stays_byte_identical(
+        self, tmp_path, monkeypatch
+    ):
+        self._patch(tmp_path, monkeypatch)
+        path = tmp_path / "ProgramData" / "requirements.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        monkeypatch.setattr(codex.smart_routing_v2, "smart_routing_enabled", lambda *a, **kw: True)
+        monkeypatch.setattr(codex, "configured_router_name", lambda: "task_v3")
+        state = {"workspace": WS}
+        codex.write_tool_config(state)
+        doc = tomlkit.parse(path.read_text())
+        provider = doc["model_providers"]["Databricks"]
+        provider["env_http_headers"].pop("User-Agent", None)
+        headers = provider.setdefault("http_headers", {})
+        headers[codex.SMART_ROUTER_RECIPE_HEADER] = "task_v3"
+        headers["User-Agent"] = "ucode/1.0 codex/0.1 (old; x86)"
+        path.write_text(tomlkit.dumps(doc))
+        before = path.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
+        codex.write_tool_config(state)
+        assert path.read_bytes() == before
+        assert (
+            read_toml_safe(path)["model_providers"]["Databricks"]["http_headers"][
+                codex.SMART_ROUTER_RECIPE_HEADER
+            ]
+            == "task_v3"
+        )
+
     def test_windows_admin_user_agent_equal_to_ug_stays_static_across_upgrades(
         self, tmp_path, monkeypatch
     ):
@@ -4017,7 +4046,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config(state)
         assert path.read_bytes() == before
 
-    def test_windows_requirements_strip_launch_headers(self, tmp_path, monkeypatch):
+    def test_windows_requirements_keep_configured_routing_headers(self, tmp_path, monkeypatch):
         self._patch(tmp_path, monkeypatch)
         path = tmp_path / "ProgramData" / "requirements.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
@@ -4035,17 +4064,21 @@ class TestCodexManagedConfig:
         }
         codex.write_tool_config(state, parent_schema="main.saved")
         provider = read_toml_safe(path)["model_providers"]["Databricks"]
-        assert not (
-            {k.casefold() for k in provider.get("http_headers", {})}
-            & {k.casefold() for k in codex._LAUNCH_ROUTING_HEADER_ENV_VARS}
-        )
+        headers = {key.casefold(): value for key, value in provider.get("http_headers", {}).items()}
+        assert codex.MODEL_PROVIDER_SERVICE_HEADER.casefold() not in headers
+        for header in (
+            codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER,
+            codex.SMART_ROUTER_RECIPE_HEADER,
+            codex.AI_GATEWAY_REQUEST_TAGS_HEADER,
+        ):
+            assert headers[header.casefold()] == "admin"
         assert provider["env_http_headers"] == {
             **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
             "User-Agent": "UG_CODEX_USER_AGENT",
         }
 
     @pytest.mark.parametrize("source", ["router", "tags", "parent"])
-    def test_windows_requirements_strip_composed_routing(self, tmp_path, monkeypatch, source):
+    def test_windows_requirements_keep_composed_routing(self, tmp_path, monkeypatch, source):
         profile, _ = self._patch(tmp_path, monkeypatch)
         path = tmp_path / "ProgramData" / "requirements.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
@@ -4063,9 +4096,10 @@ class TestCodexManagedConfig:
             "tags": codex.AI_GATEWAY_REQUEST_TAGS_HEADER,
             "parent": codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER,
         }[source]
-        assert expected in read_toml_safe(profile)["model_providers"]["Databricks"]["http_headers"]
+        profile_headers = read_toml_safe(profile)["model_providers"]["Databricks"]["http_headers"]
+        assert expected in profile_headers
         provider = read_toml_safe(path)["model_providers"]["Databricks"]
-        assert expected not in provider.get("http_headers", {})
+        assert provider["http_headers"][expected] == profile_headers[expected]
         assert (
             provider["env_http_headers"][expected]
             == codex._LAUNCH_ROUTING_HEADER_ENV_VARS[expected]

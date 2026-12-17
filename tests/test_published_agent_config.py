@@ -377,6 +377,21 @@ class TestClaudeFile:
 
 
 class TestCodexFiles:
+    def test_published_requirements_strip_configured_routing_headers(self, monkeypatch):
+        monkeypatch.setattr(codex.smart_routing_v2, "smart_routing_enabled", lambda *a, **kw: True)
+        monkeypatch.setattr(codex, "configured_router_name", lambda: "task_v3")
+        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"data"}')
+        headers = {name.lower(): "admin" for name in codex._LAUNCH_ROUTING_HEADER_ENV_VARS}
+        headers["X-Team"] = "eng"
+        manifest = _manifest(_raw_config(codex_config={"http_headers": headers}))
+        requirements, _ = machine.build_codex(manifest, WS, parent_schema="main.saved")
+        provider = requirements.doc["model_providers"]["Databricks"]
+        assert provider["http_headers"] == {"X-Team": "eng"}
+        assert provider["env_http_headers"] == {
+            **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
+            "User-Agent": "UG_CODEX_USER_AGENT",
+        }
+
     def test_requirements_lock_and_settings_defaults(self):
         manifest = _manifest(
             _raw_config(
