@@ -161,6 +161,14 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EF
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0],
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
+_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0] = {
+    **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+}
+_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0] = {
+    **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
+    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+}
 _EXPECTED_CODEX_ROUTING_OFF = {
     **dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"),
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
@@ -238,6 +246,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         None,
         config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY,
         config.SUBAGENT_ONLY_V0,
         config.SUBAGENT_ONLY_V1,
@@ -256,6 +265,7 @@ def test_absent_or_unknown_selector_is_a_no_op(selector):
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_CLAUDE_ONLY,
         config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
         config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1,
         config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
     ],
@@ -299,6 +309,43 @@ def test_smart_routing_config_precedence(agent, legacy_values, SMART_ROUTER_CONF
     assert applied == expected
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize("inherited_effort", [None, "0", "1"])
+@pytest.mark.parametrize(
+    ("base_version", "effort_version"),
+    [
+        (
+            "subagent_orch_v0_router_policies_v1",
+            "subagent_orch_v0_router_policies_v1_routed_effort_v0",
+        ),
+        (
+            "first_prompt_and_subagent_orch_v0",
+            "first_prompt_and_subagent_orch_v0_routed_effort_v0",
+        ),
+    ],
+)
+def test_routed_effort_revision_changes_only_effort_and_restores_environment(
+    agent, inherited_effort, base_version, effort_version
+):
+    inherited = {"UNRELATED_SETTING": "preserved"}
+    if inherited_effort is not None:
+        inherited[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] = inherited_effort
+    base_source = {**inherited, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: base_version}
+    revision_source = {**inherited, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: effort_version}
+
+    base = config.resolve_environment(base_source, agent=agent)
+    revision = config.resolve_environment(revision_source, agent=agent)
+
+    assert base[ENABLE_SMART_ROUTING_EFFORT_ENV_VAR] == "0"
+    assert revision == {**base, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1"}
+    assert config.known_version(revision_source)
+    applied = revision_source.copy()
+    previous = config.apply_enabled_version(applied, agent=agent)
+    assert applied == revision
+    v2.restore_smart_routing_env(previous, applied)
+    assert applied == revision_source
 
 
 @pytest.mark.parametrize(
