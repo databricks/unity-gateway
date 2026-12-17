@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import html
 import io
 import json
 import os
@@ -945,9 +946,9 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
     )
     report = cowork_routing.usage_report(configured, "session", usage_snapshot())
     assert "Smart Routing usage" in report
-    assert "Actual estimated cost:   $0.000525" in report
-    assert "Baseline estimated cost: $0.000675" in report
-    assert "Est. saved: <$0.01 (22%)" in report
+    assert "Actual estimated cost:   &#36;0.000525" in report
+    assert "Baseline estimated cost: &#36;0.000675" in report
+    assert "Est. saved: <$0.01 (22%)" in html.unescape(report)
     assert "claude-haiku-4-5" in report
     assert "claude-sonnet-4-6" in report
     # The durable snapshot the report persists is the one a restart restores.
@@ -957,7 +958,6 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
 
 
 def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, monkeypatch):
-    import html
     import time
 
     from markdown_it import MarkdownIt
@@ -1014,6 +1014,7 @@ def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, m
     report = cowork_routing.usage_report(configured, "session", usage_snapshot())
     rendered = html.unescape(report)
     assert "```" not in report
+    assert "$" not in report
     assert "bedrock&#95;mps" in report
     assert "| WHEN | MODEL | BASELINE | WOULD COST | ACTUAL | SAVED |" in report
     assert "| MODEL | COST | INPUT | OUTPUT | CACHE READ | CACHE WRITE |" in report
@@ -1026,12 +1027,46 @@ def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, m
         in rendered.splitlines()
     )
     assert f"| {model} | $0.6904 | 21,530 | 226 | 39,819 | 66,133 |" in rendered.splitlines()
-    assert "Actual estimated cost:   $0.6904\n\nBaseline estimated cost: $0.6904" in report
-    assert "\n\nEst. saved: $0.00 (0%)\n\n" in report
+    assert report.split("\n\n")[:5] == [
+        "Smart Routing usage",
+        "**Est. saved: &#36;0.00 &#40;0%&#41;**",
+        "Actual estimated cost:   &#36;0.6904",
+        "Baseline estimated cost: &#36;0.6904",
+        "**Requests**",
+    ]
+    assert "Completed turns;" not in report
+    assert "Requests (newest last)" not in report
+    assert "\n\n**Usage by model**\n\n" in report
     rendered_html = MarkdownIt().enable("table").render(report)
+    assert "<strong>Est. saved: $0.00 (0%)</strong>" in rendered_html
+    assert "<strong>Requests</strong>" in rendered_html
+    assert "<strong>Usage by model</strong>" in rendered_html
     assert rendered_html.count("<table>") == 2
     assert model in rendered_html and long_model in rendered_html
     assert "<em>" not in rendered_html
+
+
+def test_cowork_usage_report_bolds_extra_cost_first(configured):
+    from decimal import Decimal
+
+    from markdown_it import MarkdownIt
+
+    from ucode.smart_routing import pricing
+
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(configured),
+        {
+            HAIKU: pricing.ModelPrice(input=Decimal("4"), output=Decimal("20")),
+            SONNET: pricing.ModelPrice(input=Decimal("3"), output=Decimal("15")),
+        },
+    )
+    report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+    assert report.split("\n\n")[:2] == [
+        "Smart Routing usage",
+        "**Est. extra cost: &lt;&#36;0.01 &#40;11%&#41;**",
+    ]
+    rendered_html = MarkdownIt().enable("table").render(report)
+    assert "<strong>Est. extra cost: &lt;$0.01 (11%)</strong>" in rendered_html
 
 
 def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
@@ -1062,8 +1097,8 @@ def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
         }
     )
     report = cowork_routing.usage_report(configured, "session", snapshot)
-    assert "Actual estimated cost:   $0.000600" in report
-    assert "Baseline estimated cost: $0.000750" in report
+    assert "Actual estimated cost:   &#36;0.000600" in report
+    assert "Baseline estimated cost: &#36;0.000750" in report
     assert cowork_routing.read_usage(configured, "session")["entries"] == snapshot["entries"]
 
 
@@ -1101,7 +1136,7 @@ def test_cowork_usage_command_save_load_and_report(configured, tmp_path):
     write_usage_prices(configured)
     report = runner.invoke(cli.app, args, input=json.dumps(usage_snapshot()))
     assert report.exit_code == 0, report.output
-    assert "Est. saved: <$0.01 (22%)" in report.output
+    assert "Est. saved: <$0.01 (22%)" in html.unescape(report.output)
     malformed = runner.invoke(cli.app, args, input="{broken")
     assert malformed.exit_code == 0, malformed.output
     assert "not available yet" in malformed.output
