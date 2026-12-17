@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from ucode.agents import claude
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_CONFIG_KEYS
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
+)
 from ucode.smart_routing import config, route_validation, routing, v2
 
 
@@ -262,7 +266,8 @@ def test_launch_options_preserve_empty_and_absent_values():
 def test_debug_chat_requires_launch_opt_in():
     assert v2._claude_mod_launch_options({})["debugChatEnabled"] == ""
     assert (
-        v2._claude_mod_launch_options({"ISAAC_DEBUG_CHAT_ENABLED": "1"})["debugChatEnabled"] == "1"
+        v2._claude_mod_launch_options({ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR: "1"})["debugChatEnabled"]
+        == "1"
     )
     assert (
         v2._claude_mod_launch_options({"ISAAC_DEBUG_CHAT_ENABLED": "0"})["debugChatEnabled"] == ""

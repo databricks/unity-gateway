@@ -2,7 +2,8 @@
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
-must verify answers and follow-ups, cancellation, an unchanged main session, and
+must verify answers and follow-ups, cancellation before capture and during inference,
+an unchanged main session, and
 capture/result delivery under the same feedback ID.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in

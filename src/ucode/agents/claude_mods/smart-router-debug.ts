@@ -151,6 +151,10 @@ async function investigate(
   const started = Date.now();
   try {
     await checkpoint($, s);
+    if (s.cancelled && s.context === undefined) {
+      s.note = 'Investigation cancelled before feedback capture.';
+      return;
+    }
     if (s.context === undefined) await capture($, executable, s);
     if (s.executing) {
       await recordResult($, executable, s, s.executingQuestion ?? s.question, 'failed', 'The previous diagnostic request was interrupted; its outcome is unknown.', 0);

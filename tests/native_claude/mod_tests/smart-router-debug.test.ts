@@ -64,6 +64,8 @@ function engine(on: On, model = 'sonnet') {
   let targetResponse: { value: unknown } | undefined;
   let targetId: string | null = "original-task";
   let checkpointGate: Promise<void> | undefined;
+  let initialCheckpointGate: Promise<void> | undefined;
+  let initialCheckpointReturned = false;
   let rejectResult = false;
   let rejectAcknowledgment = false;
   let rejectPending = false;
@@ -77,6 +79,8 @@ function engine(on: On, model = 'sonnet') {
   const targetStarted = signal();
   const selectionStopped = signal();
   const checkpointStarted = signal();
+  const initialCheckpointStarted = signal();
+  const cancelledBeforeCapture = signal();
   const failedSave = signal();
   const failedCapture = signal();
   const failedPendingSave = signal();
@@ -93,6 +97,11 @@ function engine(on: On, model = 'sonnet') {
   on('command.run', ($, e) => { forbidden.push(e.command); return {}; });
   on('store.get', ($, e) => ({ value: saved[e.key] }));
   on('store.set', async ($, e) => {
+    if (initialCheckpointGate && !e.value?.executing && e.value?.context === undefined) {
+      initialCheckpointStarted.resolve();
+      await initialCheckpointGate;
+      initialCheckpointReturned = true;
+    }
     if (e.value?.executing) { checkpointStarted.resolve(); await checkpointGate; }
     if (rejectPending && e.value?.pending) {
       pendingCheckpointRejected = true;
@@ -110,6 +119,7 @@ function engine(on: On, model = 'sonnet') {
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.close', () => ({ value: undefined }));
   on('ui.invalidate', () => {
+    if (initialCheckpointReturned && captures.length === 0) cancelledBeforeCapture.resolve();
     if (!rejectAcknowledgment) for (const revision of acknowledged) finished[revision - 1]?.resolve();
     if (results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
     if (rejectCapture && captures.length) failedCapture.resolve();
@@ -155,6 +165,8 @@ function engine(on: On, model = 'sonnet') {
     blockCapture: (gate: Promise<void>) => { captureGate = gate; },
     blockTarget: (gate: Promise<void>) => { targetGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
+    blockInitialCheckpoint: (gate: Promise<void>) => { initialCheckpointGate = gate; },
+    initialCheckpointStarted, cancelledBeforeCapture,
     rejectResult: (value: boolean) => { rejectResult = value; },
     rejectAcknowledgment: (value: boolean) => { rejectAcknowledgment = value; },
     rejectPending: (value: boolean) => { rejectPending = value; },
@@ -704,5 +716,26 @@ test('an Isaac client without target inspection explains the supported feedback 
   expect(drawn).toContain('Keep the target question');
   expect(host.captures.length).toBe(0);
   expect(calls).toBe(0);
+  await form.unmount();
+});
+
+
+test('stopping before capture dispatch saves no feedback and starts no model request', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  const release = signal();
+  host.blockInitialCheckpoint(release.ready);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Unexpected answer', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Check the missing test' });
+  await host.initialCheckpointStarted.ready;
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'stop' });
+  release.resolve();
+  await Promise.race([host.cancelledBeforeCapture.ready, host.finished[0].ready]);
+  expect(host.captures).toEqual([]);
+  expect(host.results).toEqual([]);
+  expect(calls).toBe(0);
+  await form.redraw();
+  expect(JSON.stringify(await form.drawn())).toContain('Check the missing test');
   await form.unmount();
 });
