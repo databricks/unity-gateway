@@ -212,13 +212,13 @@ def test_configure_resolves_the_selector_like_the_cli(monkeypatch, selector, exp
 
 
 def test_configuration_policy_version_matches_the_revision(monkeypatch):
-    """The captured policy layer comes from the same revision as the config.
+    """The captured policy layer follows the shell's preset resolution.
 
     A selector whose preset carries its own routing-policy version must land
-    that version in the config, not the raw environment's leftover value; the
-    default revision pairs with the default's blank policy. Both come from one
-    resolved environment, so a CLI launch of the same revision sends the same
-    policy a Desktop hook would.
+    that version in the config, not the raw environment's leftover value;
+    `subagent_orch_v0` carries none. A launch with no selector sends no
+    policy: the revision is recorded beside it for the attachment gate, and
+    the policy keeps the resolution a CLI launch already shipped.
     """
     for name in (
         "SMART_ROUTER_CONFIG_VERSION",
@@ -245,11 +245,19 @@ def test_configuration_policy_version_matches_the_revision(monkeypatch):
     assert config["revision"] == "subagent_orch_v0_router_policies_v2"
     assert config["policy_version"] == "router-policies-v1"
 
-    # A leftover raw export never overrides the default revision's policy.
+    # A leftover raw export never overrides `subagent_orch_v0`'s blank policy.
     monkeypatch.setenv("ROUTER_POLICIES_VERSION", "router-policies-v1")
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
     config = cowork_routing.configuration(saved, profile)
     assert config["revision"] == "subagent_orch_v0"
+    assert config["policy_version"] == ""
+
+    # No selector: the default revision is recorded, and the policy stays the
+    # shell's own blank resolution.
+    monkeypatch.delenv("ROUTER_POLICIES_VERSION")
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
+    config = cowork_routing.configuration(saved, profile)
+    assert config["revision"] == routing_config.DEFAULT_ENABLED_VERSION
     assert config["policy_version"] == ""
 
 

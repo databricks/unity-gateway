@@ -83,10 +83,6 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     release = repr(str(tmp_path / "resolver-release"))
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
-    # A shared machine's umask can leave the directory group-writable, which the
-    # trust check refuses; the resolver itself must stay solely the user's.
-    directory.chmod(0o700)
-    (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
 
 
@@ -690,6 +686,56 @@ class TestFirstPromptEntryPoints:
 
 
 class TestPayloadPrivacy:
+    @pytest.mark.parametrize("opt_out", ["0", "off"])
+    def test_claude_subagent_exported_opt_out_runs_no_resolver(
+        self, monkeypatch, tmp_path, opt_out
+    ):
+        """The exported off value keeps an installed resolver off a capable revision.
+
+        The tombstone is read before any capability, so the user-owned resolver
+        never sees the spawn prompt and the request carries no payload.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", opt_out)
+        captured = capture_select(monkeypatch, "claude")
+
+        output = v2.route_claude_subagent(
+            {
+                "session_id": "parent-sess",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect the parser"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CLAUDE_MODELS,
+        )
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize("opt_out", ["0", "off"])
+    def test_codex_spawn_exported_opt_out_runs_no_resolver(self, monkeypatch, tmp_path, opt_out):
+        """The exported off value keeps an installed resolver off a capable revision."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", opt_out)
+        captured = capture_select(monkeypatch, "codex")
+
+        output = codex_routing.route_pre_tool_use(
+            {
+                "session_id": "codex-sess",
+                "tool_name": "spawn_agent",
+                "tool_input": {"task_name": "worker", "message": "do the thing"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CODEX_MODELS,
+        )
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
     def test_no_log_record_contains_the_payload(self, monkeypatch, tmp_path, caplog):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
