@@ -742,11 +742,13 @@ class AppDesktop:
 
     def open_picker(self) -> None:
         """Open the composer's model picker: UIA Invoke on Windows, and on macOS the picker's own
-        shortcut, because a posted mouse click doesn't open it there."""
+        shortcut from the composer, because a posted mouse click doesn't open it there and the
+        shortcut does nothing while another control, such as the New button, has focus."""
         if self.platform == "win32":
             self.press("picker", PICKER)
             return
         self.wait("picker", PICKER)
+        self.press("entry", r"^Message$")
         self.actions.append("key Command+Shift+E")
         self._osascript('keystroke "e" using {command down, shift down}\n')
 
