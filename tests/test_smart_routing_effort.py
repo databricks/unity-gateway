@@ -70,9 +70,10 @@ def _spawn_payload(tool_input):
     [
         ("subagent_orch_savings_v2_blind_subagent_model", "high"),
         ("subagent_orch_v0", None),
+        ("unknown_v99", None),
         ("", None),
     ],
-    ids=["capable-revision", "v0-revision", "no-record"],
+    ids=["capable-revision", "v0-revision", "unknown-selector", "no-record"],
 )
 @pytest.mark.parametrize("legacy_routing", [False, True])
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -82,8 +83,8 @@ def test_routed_effort_acceptance_follows_the_revision_record(
     """A server-returned effort reaches the decision only for a capable revision.
 
     The launch records the selected revision beside the session controls; a
-    _v0 name or no record at all keeps its existing behavior, so the effort
-    the router returns is dropped.
+    _v0 name, an unknown selector — a no-op, so the legacy flag answer still
+    applies — or no record at all keeps its existing behavior.
     """
     controls = tmp_path / "env.json"
     controls.write_text("{}")
@@ -91,7 +92,7 @@ def test_routed_effort_acceptance_follows_the_revision_record(
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1" if legacy_routing else "0")
-    if not revision and legacy_routing:
+    if revision in ("unknown_v99", "") and legacy_routing:
         expected_effort = "high"
     if revision:
         session_env.record_session_revision(
@@ -126,6 +127,50 @@ def test_routed_effort_acceptance_follows_the_revision_record(
     assert error is None
     assert decision is not None
     assert decision.reasoning_effort == expected_effort
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_a_session_effort_off_beats_a_capable_revision(monkeypatch, tmp_path, agent):
+    """A session override applies after the version: an explicit 0 turns effort off.
+
+    The restored regression for the capable-revision gate: the capability
+    check must still read the effective flag, not decide on the revision alone.
+    """
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": "0"}))
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    session_env.record_session_revision("subagent_orch_savings_v2_blind_subagent_model")
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    if agent == AGENT_CODEX:
+        decision, error = codex_routing.request_routing_decision(
+            "https://example.com", "token", "task", ["system.ai.gpt-6-luna"]
+        )
+    else:
+        decision, error = v2.request_claude_routing_decision(
+            "https://example.com",
+            "token",
+            "task",
+            ["system.ai.claude-opus-5-5"],
+            accept_subagent_effort=True,
+        )
+    assert error is None
+    assert decision is not None
+    assert decision.reasoning_effort is None
 
 
 class TestSelectRouteEffortParsing:
@@ -541,11 +586,12 @@ def test_env_gate_off_drops_parsed_effort(monkeypatch):
     assert decision.reasoning_effort is None
 
 
-def test_claude_first_prompt_drops_effort_on_a_capable_revision(monkeypatch, tmp_path):
-    controls = tmp_path / "controls.json"
-    controls.write_text("{}")
-    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
-    session_env.record_session_revision("subagent_orch_savings_v2_blind_subagent_model")
+def test_claude_first_prompt_drops_effort_on_a_capable_revision(monkeypatch):
+    """A first prompt never accepts an effort level, even on a capable revision.
+
+    The autouse fixture's capable selector stands in for the session's
+    revision; the first-prompt request carries no effort either way.
+    """
 
     def respond(request, timeout):
         option = json.loads(request.data)["route_options"][0]

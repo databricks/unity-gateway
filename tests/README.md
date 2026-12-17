@@ -3439,4 +3439,4 @@ unreadable native settings. `tests/cloud_live.py` is the opt-in live driver, and
 suite (see its README). Neither is run by the unit suite; these cases do not establish live Sandbox or
 native Claude behavior.
 
-Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures.
+Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures. An unknown selector keeps the legacy effort answer, a session's explicit effort off beats a capable revision for both agents, and a non-capable revision's hook output carries no effort field.

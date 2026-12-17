@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from contextvars import ContextVar
 
 import pytest
 
@@ -1094,23 +1093,28 @@ def test_session_revision_record_and_fallbacks(tmp_path, monkeypatch):
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     session_env.record_session_revision("subagent_only_v0", env=source)
     assert session_env.session_revision(source) == "subagent_only_v0"
-    record = controls.parent / "selected-revision"
+    record = session_env.revision_record_path(controls)
     assert record.read_text() == "subagent_only_v0"
-    for present in (False, True):
-        if present:
-            record.write_text("")
-        else:
-            record.unlink()
-        # The scoped context stands in for the window after the launch
-        # consumed its selector and before the record exists.
-        monkeypatch.setattr(
-            config,
-            "_selected_version",
-            ContextVar("smart_router_config_version", default="subagent_orch_v0"),
-        )
-        assert session_env.session_revision(source) == "subagent_orch_v0"
-        selected = {**source, SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_only_v1"}
-        assert session_env.session_revision(selected) == "subagent_only_v1"
+    # The launch flow covers the window before the record exists: the scoped
+    # context keeps the selection and apply_config consumes the selector.
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
+    previous: dict[str, str | None] = {}
+    try:
+        with config.version_scope():
+            previous = config.apply_config(agent=AGENT_CLAUDE)
+            for present in (False, True):
+                if present:
+                    record.write_text("")
+                else:
+                    record.unlink()
+                assert session_env.session_revision(source) == config.SUBAGENT_ORCH_V0
+                selected = {
+                    **source,
+                    SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ONLY_V1,
+                }
+                assert session_env.session_revision(selected) == config.SUBAGENT_ONLY_V1
+    finally:
+        v2.restore_smart_routing_env(previous, os.environ)
 
 
 def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypatch):
@@ -1124,4 +1128,24 @@ def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypa
     session_env.record_session_revision(
         "subagent_only_v0", env={session_env.SESSION_ENV_VAR: str(controls)}
     )
-    assert not (controls.parent / "selected-revision").exists()
+    assert not session_env.revision_record_path(controls).exists()
+
+
+def test_routed_effort_acceptance_gates_by_revision_and_overrides():
+    legacy_on = {
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
+    }
+    # The capable revisions accept; every other known revision does not.
+    assert config.routed_effort_accepted(
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL, legacy_on
+    )
+    assert not config.routed_effort_accepted(config.SUBAGENT_ORCH_V0, legacy_on)
+    # An unknown selector is a no-op: the legacy flag answer still applies.
+    assert config.routed_effort_accepted("unknown_v99", legacy_on)
+    assert not config.routed_effort_accepted("unknown_v99", {})
+    # A session's explicit off beats a capable revision.
+    assert not config.routed_effort_accepted(
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        {ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0"},
+    )

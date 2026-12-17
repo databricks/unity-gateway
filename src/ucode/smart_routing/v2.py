@@ -1207,7 +1207,6 @@ def request_claude_routing_decision(
     latest_user_instruction: str | None = None,
     attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
-    revision: str | None = None,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
@@ -1217,11 +1216,10 @@ def request_claude_routing_decision(
         attribution_headers = routing.attribution_headers("claude")
     # Routed effort is revision-scoped: a spawn whose agent accepts an effort
     # level carries it on a revision that enables it (a routed session only).
-    # A caller still inside its launch passes its own selection (the record is
-    # not written yet); the hooks pass none and read their session's record.
-    selected = revision if revision is not None else session_revision()
+    # The launch writes the revision record before its first prompt routes,
+    # and a session's explicit effort off beats the revision either way.
     accept_effort = accept_subagent_effort and routed_effort_accepted(
-        selected, effective_environment(agent=AGENT_CLAUDE)
+        session_revision(), effective_environment(agent=AGENT_CLAUDE)
     )
     return routing.select_route(
         workspace,
@@ -1272,7 +1270,6 @@ def _route_claude_prompt(
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
         attachment_context=attachments,
-        revision=selected_version(),
         timeout=selection_timeout,
     )
     if decision is None:
