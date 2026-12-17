@@ -610,9 +610,8 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
         )
     else:
         notice = (
-            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} no longer controls the attachment resolver: "
-            "attachment context follows the selected revision. Turn routing off with "
-            "/smart-router off or --disable-smart-routing."
+            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} is ignored: attachment context follows the "
+            "selected revision now."
         )
     print(f"Unity Gateway: {notice}", file=sys.stderr)
 

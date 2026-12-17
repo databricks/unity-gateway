@@ -29,6 +29,7 @@ from ucode.smart_routing import (
     orchestrator,
     prompt_route,
     routing,
+    session_env,
     v2,
 )
 
@@ -380,6 +381,7 @@ class TestPayloadDegradation:
         """
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         captured = capture_select(monkeypatch, "claude")
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
         for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
             monkeypatch.setenv(flag, "0")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
@@ -424,9 +426,9 @@ class TestPayloadDegradation:
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
-        assert attachment_context.routing_payload("first") is None
-        assert attachment_context.routing_payload("second") is None
-        assert attachment_context.routing_payload("third") is None
+        assert attachment_context.routing_payload("first", agent=AGENT_CODEX) is None
+        assert attachment_context.routing_payload("second", agent=AGENT_CODEX) is None
+        assert attachment_context.routing_payload("third", agent=AGENT_CODEX) is None
 
         alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
         assert len(alive) == 1
@@ -740,6 +742,50 @@ class TestPayloadPrivacy:
         assert "attachment_context" not in smart_router_config(captured[0])
         assert recorded_calls(tmp_path) == []
 
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+    def test_session_control_opt_out_never_runs_the_resolver(self, monkeypatch, tmp_path, agent):
+        """A stored off value in the session controls opts out, like an exported one.
+
+        The gate reads the effective session environment, so a session that
+        turned the resolver off through its controls keeps the resolver off a
+        capable revision.
+        """
+        controls = tmp_path / "env.json"
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "0"}))
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude" if agent == AGENT_CLAUDE else "codex")
+
+        if agent == AGENT_CLAUDE:
+            output = v2.route_claude_subagent(
+                {
+                    "session_id": "parent-sess",
+                    "tool_name": "Agent",
+                    "tool_input": {
+                        "subagent_type": "general-purpose",
+                        "prompt": "Inspect the parser",
+                    },
+                },
+                workspace=WS,
+                token="token",
+                available_models=CLAUDE_MODELS,
+            )
+        else:
+            output = codex_routing.route_pre_tool_use(
+                {
+                    "session_id": "codex-sess",
+                    "tool_name": "spawn_agent",
+                    "tool_input": {"task_name": "worker", "message": "do the thing"},
+                },
+                workspace=WS,
+                token="token",
+                available_models=CODEX_MODELS,
+            )
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
     def test_no_log_record_contains_the_payload(self, monkeypatch, tmp_path, caplog):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -754,7 +800,7 @@ class TestPayloadPrivacy:
                 CODEX_MODELS,
                 log=logged.append,
                 attachment_context=attachment_context.routing_payload(
-                    "review https://example.com/pr/1"
+                    "review https://example.com/pr/1", agent=AGENT_CODEX
                 ),
             )
 
@@ -792,13 +838,15 @@ class TestPayloadPrivacy:
             assert MARKER not in text
 
 
-def test_revision_gate_time_comes_out_of_the_request_budget(monkeypatch):
+def test_revision_gate_time_comes_out_of_the_request_budget(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
-    # A missing resolver keeps the real gate but avoids starting a worker.
-    # The clock represents time spent checking the file and revision record.
+    # An empty resolver directory keeps the real gate without running a real
+    # resolver from the machine's default directory. The clock represents time
+    # spent checking the file and revision record.
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
     ticks = iter([10.0, 10.4])
     monkeypatch.setattr(attachment_context, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    payload, remaining = attachment_context.routing_payload_within(5.0, "task")
+    payload, remaining = attachment_context.routing_payload_within(5.0, "task", agent=AGENT_CODEX)
     assert payload is None
     assert remaining == pytest.approx(4.6)

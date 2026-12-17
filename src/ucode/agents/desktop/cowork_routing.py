@@ -76,9 +76,6 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
     # is kept, and an absent or unknown one falls back to the default, like
     # the CLI's launch resolution.
     revision = selected_version(with_default_version())
-    # The resolver's ownership notice is invisible from Desktop hooks; the
-    # configure flow is the one Cowork surface the user actually sees. The
-    # same resolved revision that lands in the config gates the check.
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -468,6 +465,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
                 task,
                 None,
                 payload.get("session_id"),
+                agent=AGENT_CLAUDE,
                 revision=revision if isinstance(revision, str) else "",
             )
         decision, selection_error = routing.select_route(

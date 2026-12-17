@@ -22,6 +22,7 @@ from ucode import metrics
 from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
@@ -38,7 +39,11 @@ SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
-_ALLOWED_KEYS = frozenset(SMART_ROUTING_CONFIG_KEYS)
+# The retired attachment flag is read again as a session opt-out, so controls
+# files from older ugs keep it; a key ug genuinely stops reading is dropped.
+_ALLOWED_KEYS = frozenset(
+    {*SMART_ROUTING_CONFIG_KEYS, ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR}
+)
 
 
 class SessionFileWrites:

@@ -1124,7 +1124,8 @@ timeout; a missing, failing or slow resolver leaves the field out. The retired
 `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag no longer enables it; an exported off value
 still opts the process out. Remove the resolver or select a revision without attachment
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
-Cowork saves its revision and opt-out when configured. Older Cowork configurations without a
+Cowork saves its revision and opt-out when configured; rerunning configure without the flag
+exported clears the saved opt-out. Older Cowork configurations without a
 revision send no attachment context; reconfigure to select the new behavior.
 
 For Auto with savings

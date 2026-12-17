@@ -185,8 +185,12 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
         (None, routing_config.DEFAULT_ENABLED_VERSION),
         ("unknown_v99", routing_config.DEFAULT_ENABLED_VERSION),
         ("subagent_orch_v3", "subagent_orch_v3"),
+        (
+            "subagent_orch_savings_v2_blind_subagent_model",
+            routing_config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        ),
     ],
-    ids=["no-selector", "unknown-selector", "known-selector"],
+    ids=["no-selector", "unknown-selector", "known-selector", "savings-selector"],
 )
 def test_configure_resolves_the_selector_like_the_cli(monkeypatch, selector, expected):
     """Cowork's configure resolves the selector exactly as the CLI's launches.
@@ -259,35 +263,6 @@ def test_configuration_policy_version_matches_the_revision(monkeypatch):
     config = cowork_routing.configuration(saved, profile)
     assert config["revision"] == routing_config.DEFAULT_ENABLED_VERSION
     assert config["policy_version"] == ""
-
-
-def test_configuration_carries_the_selected_revision(monkeypatch):
-    """The cowork config captures the revision for its Desktop-run hooks.
-
-    Cowork hooks run under Claude Desktop with no ug launch env and no session
-    record, so the revision the configure flow resolved rides in the config
-    beside the policy layer it already captures.
-    """
-    monkeypatch.setenv(
-        "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_savings_v2_blind_subagent_model"
-    )
-    saved = {
-        "workspace": WORKSPACE,
-        "profile": "chosen",
-        cowork_routing.ENABLED_STATE_KEY: True,
-    }
-    state.save_state(saved)
-    config = cowork_routing.configuration(
-        saved,
-        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
-    )
-    assert config["revision"] == "subagent_orch_savings_v2_blind_subagent_model"
-    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
-    config = cowork_routing.configuration(
-        saved,
-        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
-    )
-    assert config["revision"] == "subagent_orch_v0"
 
 
 def spawn(**changes):

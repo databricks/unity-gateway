@@ -148,23 +148,23 @@ def _plain_json(payload: Any) -> dict[str, Any] | None:
     return json.loads(encoded)
 
 
-def _resolver_ready(path: Path, revision: str | None = None) -> bool:
-    return _is_file(path) and _resolver_enabled(revision)
+def _resolver_ready(path: Path, agent: str, revision: str | None = None) -> bool:
+    return _is_file(path) and _resolver_enabled(agent, revision)
 
 
-def _resolver_enabled(revision: str | None = None) -> bool:
+def _resolver_enabled(agent: str, revision: str | None = None) -> bool:
     """Whether this session's revision sends attachment context at all.
 
-    The retired flag's off value still opts the process out: the privacy
-    tombstone in config honors it before the revision gate.
+    The retired flag's off value still opts the process out — exported or
+    stored in the session controls — before the revision gate.
     """
     from ucode.smart_routing.config import (
         attachment_context_accepted,
         attachment_context_opted_out,
     )
-    from ucode.smart_routing.session_env import session_revision
+    from ucode.smart_routing.session_env import effective_environment, session_revision
 
-    if attachment_context_opted_out():
+    if attachment_context_opted_out(effective_environment(agent=agent)):
         return False
     selected = revision if revision is not None else session_revision()
     return attachment_context_accepted(selected)
@@ -218,6 +218,7 @@ def routing_payload(
     session_id: Any = None,
     parent_session_id: Any = None,
     *,
+    agent: str,
     budget: float | None = None,
     revision: str | None = None,
 ) -> dict[str, Any] | None:
@@ -230,7 +231,7 @@ def routing_payload(
     without the payload.
     """
     path = _resolver_path()
-    if not _resolver_ready(path, revision):
+    if not _resolver_ready(path, agent, revision):
         return None
     return _routing_payload(prompt, session_id, parent_session_id, budget, path)
 
@@ -248,6 +249,7 @@ def routing_payload_within(
     session_id: Any = None,
     parent_session_id: Any = None,
     *,
+    agent: str,
     revision: str | None = None,
 ) -> tuple[dict[str, Any] | None, float]:
     """The payload and the request timeout left once resolving it took its share.
@@ -261,7 +263,7 @@ def routing_payload_within(
     """
     started = time.monotonic()
     path = _resolver_path()
-    if not _resolver_ready(path, revision):
+    if not _resolver_ready(path, agent, revision):
         return None, max(1.0, timeout - (time.monotonic() - started))
     payload = _routing_payload(prompt, session_id, parent_session_id, None, path)
     return payload, max(1.0, timeout - (time.monotonic() - started))

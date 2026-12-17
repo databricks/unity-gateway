@@ -16,7 +16,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
+from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
@@ -702,7 +702,7 @@ def _first_turn_route_decision(
         # The first turn's own thread resolves its attachments; there is no
         # parent session to inherit items from.
         attachments, timeout = routing_payload_within(
-            codex_routing.REQUEST_TIMEOUT_S, prompt, session_id
+            codex_routing.REQUEST_TIMEOUT_S, prompt, session_id, agent=AGENT_CODEX
         )
         return codex_routing.request_routing_decision(
             workspace,

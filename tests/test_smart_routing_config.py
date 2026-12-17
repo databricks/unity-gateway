@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -1153,9 +1154,7 @@ def test_attachment_opt_out_notice_quotes_the_exported_value(
     """
     from ucode import config_io
 
-    monkeypatch.setattr(
-        config_io, "warn_once_marker_file", lambda name: tmp_path / name, raising=False
-    )
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
 
     config.warn_retired_attachment_flag({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: exported})
     notice = capsys.readouterr()
@@ -1182,3 +1181,27 @@ def test_attachment_opt_out_survives_version_expansion(monkeypatch, tmp_path, ag
     assert resolved["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
     v2.restore_smart_routing_env(previous, applied)
     assert applied == original
+
+
+def test_older_controls_keep_the_retired_key_and_the_routing_off_override(tmp_path):
+    """A controls file from an older ug still loads with the retired key aboard.
+
+    The retired attachment flag is read as an opt-out, so it survives the
+    read; the routing-off override beside it keeps working.
+    """
+    controls = tmp_path / "env.json"
+    controls.write_text(
+        json.dumps(
+            {
+                **dict.fromkeys(session_env.SMART_ROUTING_ENV_KEYS, "0"),
+                "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "0",
+            }
+        )
+    )
+
+    loaded = session_env._read_with_retry(controls)
+
+    # The retired key is kept, because it is read again as an opt-out, and
+    # the routing-off override beside it survives the read.
+    assert loaded["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
+    assert session_env.session_routing_enabled(controls) is False
