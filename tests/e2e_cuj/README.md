@@ -363,3 +363,35 @@ inference, successful paired responses, and a selected offered model applied to 
 These fixtures have small catalogs. The allow-all Bedrock startup and oversized-catalog cases
 remain separate staging validation and are not established by these CUJs.
 CI pins Codex 0.165.0 for CUJ7, matching CUJ4's routing-capable version.
+
+## Config overrides in CUJ10
+
+`test_cuj10_overrides.py` uses `https://dbc-02932cb9-3883.cloud.databricks.com`, workspace
+`7474659632952362` (with `databricks.aigo.aigateway.enableCodingAgentConfigOverrides` enabled),
+shared with the MDM E2E suite. The suite never creates, updates, or deletes the workspace's
+published `CodingAgentConfig` (GET-only, verified unchanged at teardown), while the wire-inference
+case sends billable `POST` Claude Code and Codex inference requests through the workspace gateway
+and SP2's `ug-e2e-child-group` override enables OTLP tracing (`tracing.enabled: true`), which
+exports spans to the workspace's `/ai-gateway/otel/v1/traces` endpoint.
+
+Two service principals exercise permission boundaries:
+
+- **SP1 (Admin):** `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET`, Workspace
+  Admin and member of none of the override groups.
+- **SP2 (Developer):** `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET`, non-admin with
+  `workspace-access` and direct member of `ug-e2e-child-group` (nested inside `ug-e2e-parent-group`).
+  `ug-e2e-other-group` has neither SP.
+
+The preconfigured `CodingAgentConfig` publishes a base config enabling Claude Code and Codex plus
+five ordered overrides (`SP2`, `ug-e2e-child-group`, `ug-e2e-parent-group`, `ug-e2e-other-group`,
+`ug-e2e-phantom@example.com`). Cases cover server/client `overrides` stripping, top-down precedence,
+RFC 7396 `managed_settings` merge and `null` key deletion, atomic model replacement, agent append,
+transitive group expansion, alias normalization, Codex native config, phantom/unmatched principals,
+fail-closed `PERMISSION_DENIED` (exit 4) for non-admin foreign targets, `--global --mdm` /
+`--dry-run` / `UG_SKIP_OS_SETTINGS=1` self-resolve, managed-workspace `--user` refusal, and live
+Claude/Codex wire inference through `TuiRequestRecorder`.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj10_overrides.py -v
+```
