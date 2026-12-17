@@ -1885,6 +1885,34 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
+# The owner roles the delegate instructions name. A spawn with no role, or with the
+# agent's native default role, is also the owner: roots often omit the role, and
+# re-routing that spawn would undo the prompt-time pick.
+_OWNER_ROLES = ("worker", "reviewer")
+_UNNAMED_ROLES = {AGENT_CLAUDE: ("general-purpose",), AGENT_CODEX: ("default",)}
+_OWNER_NAMESPACE = "ug-smart-router"
+
+
+def _owner_roles(payload: dict, agent: str) -> list[str] | None:
+    """The owner roles a root spawn requests, or None when it is not an owner spawn.
+
+    Every owner spawn of the routed task on the turn is pinned, so a second owner (a
+    reviewer after a worker, say) runs on the same pick instead of a fresh route. A role
+    counts only bare or under UG's own namespace: another plugin's ``worker`` is not UG's
+    owner. Explorers keep their own cheap-model path and children never inherit the pin.
+    """
+    if payload.get("agent_id"):
+        return None
+    roles = []
+    for name in _spawn_role_names(payload):
+        namespace, _, role = name.rpartition(":")
+        if namespace not in ("", _OWNER_NAMESPACE):
+            return None
+        roles.append(role)
+    owner_roles = _OWNER_ROLES + _UNNAMED_ROLES.get(agent, ())
+    return roles if all(role in owner_roles for role in roles) else None
+
+
 def pinned_pick(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> RoutingDecision | None:
@@ -1895,9 +1923,8 @@ def pinned_pick(
     """
     from ucode.smart_routing import routing
 
-    roles = spawn_roles(payload)
-    if payload.get("agent_id") or not roles or any(role != "worker" for role in roles):
-        # Only an owner worker may reuse the delegated owner's decision.
+    roles = _owner_roles(payload, agent)
+    if roles is None:
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
@@ -1914,6 +1941,10 @@ def pinned_pick(
         if not isinstance(model, str) or not model:
             return None
         if "task_sha256" in pick:
+            if "reviewer" in roles:
+                # A spawn-recorded pick is the first worker's own route; a reviewer of
+                # that work routes afresh. Only a prompt-time pick covers a reviewer.
+                return None
             if pick["task_sha256"] != owner_task_digest(payload):
                 return None
             task_path = _session_file(payload, "task")
@@ -1975,8 +2006,8 @@ def record_owner_pick(
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
-        or payload.get("agent_id")
-        or tool_input.get("subagent_type") != "ug-smart-router:worker"
+        or (roles := _owner_roles(payload, agent)) is None
+        or "reviewer" in roles
         or (agent == AGENT_CLAUDE and not task_sha256)
         or not _delegating_turn(payload, agent)
     ):
@@ -2272,8 +2303,25 @@ def _script_spawn_roles(text: str) -> list[str]:
                     if separator[1] == ":" and role[0] == "string":
                         name = role[1][1:-1]
                         if re.fullmatch(r"[\w:.-]+", name):
-                            roles.append(name.rsplit(":", 1)[-1].lower())
+                            roles.append(name.lower())
     return roles
+
+
+def _spawn_role_names(payload: dict) -> list[str]:
+    """A spawn's requested role names, lowercased, with any plugin namespace kept."""
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        roles = []
+        for field in ("subagent_type", "agent_type"):
+            value = tool_input.get(field)
+            if isinstance(value, str) and value.strip():
+                roles.append(value.strip().lower())
+        return roles
+    try:
+        text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
+    except (TypeError, ValueError):
+        return []
+    return _script_spawn_roles(text)
 
 
 def spawn_roles(payload: dict) -> list[str]:
@@ -2282,19 +2330,7 @@ def spawn_roles(payload: dict) -> list[str]:
     Free text in a prompt or message is never scanned — a pasted diff that mentions
     ``agent_type: "reviewer"`` must not turn a worker into a reviewer.
     """
-    tool_input = payload.get("tool_input")
-    if isinstance(tool_input, dict):
-        roles = []
-        for field in ("subagent_type", "agent_type"):
-            value = tool_input.get(field)
-            if isinstance(value, str) and value.strip():
-                roles.append(value.rsplit(":", 1)[-1].strip().lower())
-        return roles
-    try:
-        text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
-    except (TypeError, ValueError):
-        return []
-    return _script_spawn_roles(text)
+    return [name.rsplit(":", 1)[-1] for name in _spawn_role_names(payload)]
 
 
 def _is_explorer_spawn(payload: dict) -> bool:

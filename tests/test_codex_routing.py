@@ -764,3 +764,40 @@ def test_codex_session_log_record_matches_claude_record_shape(tmp_path, monkeypa
     assert codex["rationale"] == claude["rationale"] == "r" * 5000
     assert codex["candidates"] == claude["candidates"]
     assert codex["harness"] == "codex"
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"fork_context": True, "message": "Act as the sole implementation owner (worker)."},
+        {"agent_type": "worker", "message": "implement"},
+        {"agent_type": "reviewer", "message": "review"},
+        {"agent_type": "default", "message": "implement"},
+    ],
+    ids=["no-role", "worker", "reviewer", "default"],
+)
+def test_owner_spawn_on_a_delegating_turn_reuses_the_prompt_pick(monkeypatch, tmp_path, tool_input):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: pytest.fail("re-routed")
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_name": "multi_agent_v1__spawn_agent",
+        "tool_input": tool_input,
+    }
+    orchestrator._session_file(payload, "pick").write_text(
+        json.dumps({"model": "system.ai.gpt-5-6-luna"})
+    )
+
+    output = codex_routing.route_pre_tool_use(
+        payload,
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-luna", "system.ai.gpt-5-5"],
+    )
+
+    model = output["hookSpecificOutput"]["updatedInput"]["model"]
+    assert model == codex_routing.codex_model_id("system.ai.gpt-5-6-luna")

@@ -1244,7 +1244,13 @@ hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
 `test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
 including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
-an expensive reviewer is denied and logged without leaving a pending decision.
+an expensive reviewer is denied and logged without leaving a pending decision, and that an
+owner spawn on a delegating turn (worker, reviewer, `default` role or no role) reuses the
+prompt-time pick with no second router call. `test_smart_router.py` and
+`test_claude_smart_routing_v2.py` cover the owner-pin contract for both agents: worker,
+reviewer and unnamed owners pin, a reviewer never inherits a pick a worker recorded at spawn
+time, only worker and unnamed owners record a pick, and explorers, children, other roles and
+other plugins' namespaces never pin.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 

@@ -1895,19 +1895,128 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize(
-    ("field", "role"), [("subagent_type", "ug-smart-router:reviewer"), ("agent_type", "reviewer")]
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "general-purpose", "prompt": "Do the task."}),
+        (AGENT_CODEX, {"agent_type": "worker", "message": "implement"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+        (AGENT_CODEX, {"agent_type": "default", "message": "implement"}),
+        (AGENT_CODEX, {"fork_context": True, "message": "Act as the sole owner (worker)."}),
+        (AGENT_CODEX, 'spawn_agent({fork_context: true, message: "Act as the owner"})'),
+        (AGENT_CODEX, 'spawn_agent({agent_type: "reviewer", message: "review"})'),
+    ],
+    ids=[
+        "claude-worker",
+        "claude-reviewer",
+        "claude-no-role",
+        "claude-general-purpose",
+        "codex-worker",
+        "codex-reviewer",
+        "codex-default",
+        "codex-no-role",
+        # Unit-only: resolve_spawn_route passes only dict tool_input to pinned_pick.
+        "unit-codex-script-no-role",
+        "unit-codex-script-reviewer",
+    ],
 )
-def test_reviewer_is_not_pinned_to_owner_model(monkeypatch, tmp_path, field, role):
+def test_every_owner_spawn_reuses_the_prompt_pick(monkeypatch, tmp_path, agent, tool_input):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    payload = {"session_id": "s1", "tool_input": {field: role}}
+    payload = {"session_id": "s1", "tool_input": tool_input}
     orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
 
-    assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
-    worker = {**payload, "tool_input": {field: "worker"}}
-    pick = orchestrator.pinned_pick(worker, agent=AGENT_CLAUDE)
+    pick = orchestrator.pinned_pick(payload, agent=agent)
     assert pick is not None and pick.model == "owner-model"
+
+
+@pytest.mark.parametrize(
+    ("agent", "payload", "delegating"),
+    [
+        (AGENT_CODEX, {"tool_input": {"agent_type": "explorer", "message": "map"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:explorer"}}, True),
+        (AGENT_CODEX, {"tool_input": 'spawn_agent({agent_type: "explorer"})'}, True),
+        (AGENT_CODEX, {"agent_id": "child", "tool_input": {"message": "implement"}}, True),
+        (
+            AGENT_CLAUDE,
+            {"agent_id": "child", "tool_input": {"subagent_type": "ug-smart-router:worker"}},
+            True,
+        ),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Explore"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Plan"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "statusline-setup"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "claude-code-guide"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:tester"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:researcher"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "someplugin:worker"}}, True),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "someplugin:reviewer"}}, True),
+        (
+            AGENT_CODEX,
+            {
+                "tool_input": 'spawn_agent({agent_type: "worker"}); spawn_agent({agent_type: "explorer"})'
+            },
+            True,
+        ),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "worker", "message": "implement"}}, False),
+        (AGENT_CODEX, {"tool_input": {"message": "implement"}}, False),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:reviewer"}}, False),
+    ],
+    ids=[
+        "codex-explorer",
+        "claude-explorer",
+        "codex-script-explorer",
+        "codex-child",
+        "claude-child",
+        "claude-native-explore",
+        "claude-plan",
+        "claude-statusline-setup",
+        "claude-code-guide",
+        "claude-tester",
+        "claude-researcher",
+        "claude-foreign-namespace-worker",
+        "codex-foreign-namespace-reviewer",
+        "unit-codex-script-worker-and-explorer",
+        "codex-worker-native-turn",
+        "codex-no-role-native-turn",
+        "claude-reviewer-native-turn",
+    ],
+)
+def test_non_owner_spawns_are_not_pinned(monkeypatch, tmp_path, agent, payload, delegating):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: delegating)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", **payload}
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
+
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
+
+
+@pytest.mark.parametrize(
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "review"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+    ],
+    ids=["claude", "codex"],
+)
+def test_reviewer_pins_only_to_a_prompt_time_pick(monkeypatch, tmp_path, agent, tool_input):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": tool_input}
+    orchestrator._session_file(payload, "task").write_text("review it")
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "prompt-pick"}))
+    assert orchestrator.pinned_pick(payload, agent=agent).model == "prompt-pick"
+
+    # A pick a worker recorded at spawn time carries the task digest; a reviewer of that
+    # worker's result routes afresh instead of inheriting it.
+    digest = orchestrator.owner_task_digest(payload)
+    pick.write_text(json.dumps({"model": "worker-pick", "task_sha256": digest}))
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
 
 
 @pytest.mark.parametrize(
