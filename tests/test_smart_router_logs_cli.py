@@ -283,6 +283,11 @@ def lines_of(output):
     return lines
 
 
+def cells_of(line):
+    """Table cells split on the fixed two-space column gap."""
+    return [cell.strip() for cell in line.split("  ") if cell.strip()]
+
+
 def write_codex(
     session_id="c1", task="inspect parser", model="system.ai.databricks-gpt-5-6-sol", effort=None
 ):
@@ -336,8 +341,9 @@ def test_table_shows_the_recorded_routed_effort(log_dir):
     result = table()
     assert result.exit_code == 0
     lines = lines_of(result.output)
-    assert "high" in lines[3]
-    assert "  high    1234 ms" in lines[3]
+    header = cells_of(lines[2])
+    row = cells_of(lines[3])
+    assert row[header.index("EFFORT")] == "high"
 
 
 def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
@@ -917,11 +923,15 @@ def test_codex_validation_rows_list_in_the_table(log_dir, check, task):
         cli.app, ["smart-router-logs", "--session", "s1", "--harness", "codex", "--format", "table"]
     )
     assert result.exit_code == 0, result.output
-    # The effort column narrows the task column, so the fixed task text truncates.
-    shown_task = task if len(task) <= 29 else task[:28] + "…"
-    [row] = [line for line in result.output.splitlines() if shown_task in line]
-    cells = [cell.strip() for cell in row.strip("│").split("  ") if cell.strip()]
-    assert cells[-4:] == [shown_task, "—", "—", f"{check['validation_ms']} ms"]
+    # The task column truncates the fixed text, so a prefix identifies the row without
+    # pinning the column widths.
+    lines = lines_of(result.output)
+    header = cells_of(lines[2])
+    [row] = [cells_of(line) for line in lines[3:] if task[:11] in line]
+    assert row[header.index("TASK")].startswith(task[:11])
+    assert row[header.index("MODEL")] == "—"
+    assert row[header.index("EFFORT")] == "—"
+    assert row[header.index("ROUTING")] == f"{check['validation_ms']} ms"
 
 
 @pytest.mark.parametrize(

@@ -254,7 +254,7 @@ class TestSessionLogEffort:
     def test_record_and_detail_show_effort(self, monkeypatch, tmp_path):
         record = self._record(monkeypatch, tmp_path, "high")
         assert record["effort"] == "high"
-        assert "Routed effort:" in session_log.render_detail(record)
+        assert "Selected effort:" in session_log.render_detail(record)
         assert session_log.overview(record)["effort"] == "high"
 
     def test_record_without_effort_renders_as_before(self, monkeypatch, tmp_path):

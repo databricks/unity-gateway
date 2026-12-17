@@ -1574,7 +1574,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
   const cardTree = JSON.stringify(await card.drawn());
-  expect(cardTree).toContain('Effort:');
+  expect(cardTree).toContain('Launched Effort:');
   expect(cardTree).toContain('high');
   await card.unmount();
 });
@@ -1849,7 +1849,7 @@ test('explicit reasoning_effort prevents a routed override', async ($, on) => {
   expect(spawned.effort).toBe('low');
 });
 
-test('effort is shown only after a successful spawn', async ($, on) => {
+test('a denied spawn shows the proposed effort, never a launched one', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
   on('session.id', () => ({ value: 'effort-pending' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1859,14 +1859,16 @@ test('effort is shown only after a successful spawn', async ($, on) => {
   on('agent.spawn', () => ({ deny: 'Denied' }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-effort', ...originalInput });
   const ui = await $.ui.mount(row('denied-effort'));
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await $.agent.spawn({
     tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
     subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Launched Effort:');
   await ui.unmount();
 });
 

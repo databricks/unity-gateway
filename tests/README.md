@@ -1049,8 +1049,9 @@ stripping when optional display fields are absent or invalid. Desktop Markdown s
 recorded profile labels; these checks do not establish a live Desktop UI pass.
 Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. The table, its Markdown form and the
-native pane rows list the recorded routed effort beside the selected model, and drop a level
-Claude does not accept rather than showing it; older records without effort keep their layout.
+native pane rows list the recorded routed effort beside the selected model; the pane drops a
+level Claude does not accept rather than showing it, and the table shows `—` for older records
+without effort.
 Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader

@@ -1062,13 +1062,16 @@ Where a level applies:
 - The router currently proposes only `high` or `max`; other values leave native effort unchanged.
 - Codex spawns send the level only for hosted models listed in the catalog.
 - Claude's legacy hook records `high` without applying it. The native mod applies
-  the routed level when the call sets no effort of its own, on any model the route
-  selected; a routed `max` arrives as `high` on the Claude route.
+  the routed level when the call sets no effort of its own, whatever model the
+  session or the launch ends up running; a routed `max` arrives as `high` on the
+  Claude route.
 - Cowork never applies the routed effort.
 
-The applied level shows wherever the routed model does: on Claude's routing card once the
-spawn carries it, in Codex's routed-subagent notice, and in `/smart-router logs`, which lists
-the recorded level beside the selected model for every harness.
+The routed level shows wherever the routed model does: on Claude's routing card,
+which names the proposed level beside the selected model and the launched level
+beside the launched model, in Codex's routed-subagent notice, and in
+`/smart-router logs`, which lists the level the router requested beside the
+selected model for every harness.
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no

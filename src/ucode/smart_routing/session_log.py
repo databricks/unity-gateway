@@ -429,6 +429,7 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
     # The router's recorded level; a spawn that kept its own effort is reconciled
     # by the detail view's receipt, not by this row.
     effort = summary.get("effort")
+    routed_effort = _clean(" ".join(effort.split())) if isinstance(effort, str) else ""
     return (
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
@@ -436,7 +437,7 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _display_model(
             summary["selected_model"], record.get("display_model"), harness=record.get("harness")
         ),
-        effort if isinstance(effort, str) and effort else TABLE_EMPTY_CELL,
+        routed_effort or TABLE_EMPTY_CELL,
         f"{round(summary['routing_ms'])} ms",
     )
 
@@ -598,7 +599,7 @@ def render_detail(
     # Only the router's effort request is shown; a spawn or turn that kept its own
     # level is reconciled by its receipt, not by this record.
     if isinstance(record.get("effort"), str) and record["effort"]:
-        fields.append(("Routed effort:", record["effort"]))
+        fields.append(("Selected effort:", _clean(" ".join(record["effort"].split()))))
     fields.append(("Rationale:", _clean(" ".join(rationale.split()))))
     if markdown:
         rows = [(label.removesuffix(":"), value) for label, value in fields]

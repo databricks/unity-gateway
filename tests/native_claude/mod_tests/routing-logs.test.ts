@@ -328,6 +328,8 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   const runs: string[][] = [];
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('env.get', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
   on('process.run', ($, e) => {
     runs.push(e.argv);
     if (e.argv.includes('--decision')) return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify(decision) } };
@@ -339,12 +341,12 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   expect(runs[1]).toEqual(['/bin/ug', 'smart-router-logs', '--session', 'session-one', '--decision', 'd1']);
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  // Labels are dim and sit in one fixed-width column ('Prompt preview: ' is the
+  // Labels are dim and sit in one fixed-width column ('Launched Effort: ' is the
   // longest label; the width is its length plus a one-space gutter) that never
   // shrinks, and each value fills the rest of the row so values align.
   expect(tree).toContain('"props":{"dimColor":true},"children":["Prompt preview: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Agent type: "]');
-  expect(tree).toContain('"props":{"width":19,"flexShrink":0}');
+  expect(tree).toContain('"props":{"width":18,"flexShrink":0}');
   expect(tree).toContain('"props":{"flexGrow":1}');
   expect(tree.indexOf('Prompt preview: ')).toBeLessThan(tree.indexOf('Agent type: '));
   expect(tree).not.toContain('SHA-256');
@@ -981,13 +983,17 @@ test('optional effort is validated independently of the routing detail', { optio
   await ui.press({ key: 'd1' });
   let tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Requested Effort:');
+  // The malformed proposal is dropped; the receipt still names the launched level.
+  expect(tree).not.toContain('Selected Effort:');
+  expect(tree).toContain('"children":["high"]');
   await ui.press({ key: 'back' });
   effort = 'turbo';
   await ui.press({ key: 'd1' });
   tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Requested Effort:');
+  expect(tree).not.toContain('Selected Effort:');
+  expect(tree).not.toContain('turbo');
+  expect(tree).toContain('"children":["high"]');
   await ui.unmount();
 });
 
@@ -1012,17 +1018,19 @@ test('decision detail reports the routed effort requested on the spawn', { optio
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  // The mocked record's gated `high` replaces the native `low`, and the detail renders the level it requested.
+  // The mocked record's gated `high` replaces the native `low`, and the detail renders
+  // the level the spawn carried beside the launched model.
   expect(receipts.some(r => r.path === '/labels/session-one/effort-t1.json' && JSON.parse(r.text).effort === 'high' && JSON.parse(r.text).routed === true)).toBe(true);
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('Requested Effort:');
-  expect(tree).not.toContain('Routed Effort:');
-  expect(tree).toContain('high');
-  expect(tree).not.toContain('"max"');
-  expect(tree).not.toContain('"low"');
+  // The proposal is labeled beside the selection and the receipt's level beside the launch.
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).toContain('"children":["max"]');
+  expect(tree).toContain('Launched Effort:');
+  expect(tree).toContain('"children":["high"]');
+  expect(tree).not.toContain('"children":["low"]');
   await ui.unmount();
 });
 
@@ -1041,20 +1049,22 @@ test('decision detail uses a saved spawn effort after session restore', { option
   const ui = await $.ui.mount(pane);
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('Effort:');
-  expect(tree).not.toContain('Requested Effort:');
-  expect(tree).toContain('low');
-  expect(tree).not.toContain('"high"');
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).toContain('"children":["high"]');
+  expect(tree).toContain('Launched Effort:');
+  expect(tree).toContain('"children":["low"]');
   await ui.press({ key: 'back' });
   routed = true;
   await ui.press({ key: 'd1' });
   const routedTree = JSON.stringify(await ui.drawn());
-  expect(routedTree).toContain('Requested Effort:');
-  expect(routedTree).toContain('low');
+  expect(routedTree).toContain('Selected Effort:');
+  expect(routedTree).toContain('"children":["high"]');
+  expect(routedTree).toContain('Launched Effort:');
+  expect(routedTree).toContain('"children":["low"]');
   await ui.unmount();
 });
 
-test('a proposed effort without a spawn receipt is not presented as applied', { options }, async ($, on) => {
+test('a proposed effort without a spawn receipt is not shown as launched', { options }, async ($, on) => {
   on('session.id', () => ({ value: 'session-one' }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('env.get', () => ({ value: undefined }));
@@ -1066,7 +1076,8 @@ test('a proposed effort without a spawn receipt is not presented as applied', { 
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Requested Effort:');
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await ui.unmount();
 });
 
@@ -1098,7 +1109,8 @@ test('a receipt from another session cannot supply a decision effort', { options
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Requested Effort:');
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await ui.unmount();
 });
 
@@ -1127,6 +1139,7 @@ test('explicit call effort without a routed override is not shown as routed', { 
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
   expect(tree).toContain('Recorded prompt preview');
-  expect(tree).not.toContain('Effort:');
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await ui.unmount();
 });

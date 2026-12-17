@@ -67,7 +67,6 @@ type Detail = {
   showNumbers?: boolean;
   proposedEffort?: string;
   routedEffort?: string;
-  effortWasRouted?: boolean;
   sessionId?: string;
   toolUseId?: string;
 };
@@ -187,12 +186,12 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
       throw new Error(`decision command exited ${result.exitCode} or truncated output`);
     }
     const detail = parseDecision(result.stdout, id);
-    // A decision is only a proposal; display an effort only after a spawn receipt.
-    if (detail.proposedEffort && detail.sessionId === sessionId && detail.toolUseId) {
+    // The proposed effort matches the list row; the launch receipt names the level the
+    // spawn actually carried, which an agent definition may have overridden on the child.
+    if (detail.sessionId === sessionId && detail.toolUseId) {
       const spawned = routedSpawnEffort(sessionId, detail.toolUseId);
       if (spawned.kind === 'spawned') {
         detail.routedEffort = claudeEffort(spawned.effort);
-        detail.effortWasRouted = true;
       } else if (spawned.kind === 'unknown') {
         try {
           const root = await $.env.get('UCODE_AGENT_LABELS_DIR');
@@ -204,7 +203,6 @@ async function openDecision($: EngineInterface, options: PluginOptions, id: stri
               if (receipt?.session_id === sessionId && receipt.tool_use_id === detail.toolUseId &&
                   typeof receipt.routed === 'boolean') {
                 detail.routedEffort = claudeEffort(receipt.effort);
-                detail.effortWasRouted = receipt.routed;
               }
             }
           }
@@ -504,13 +502,14 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         if (detail.hint) children.push(Text({ dimColor: true, children: [detail.hint.slice(0, columns)] }));
       } else {
         // The label column is the longest label plus a one-space gutter, so no label wraps.
-        const labelWidth = Math.max('Prompt preview: '.length, 'Requested Effort: '.length) + 1;
+        const labelWidth = Math.max('Prompt preview: '.length, 'Launched Effort: '.length) + 1;
         children.push(labeledRow(labelWidth, 'Prompt preview: ', Text({ children: [detail.preview ?? '(prompt not recorded)'] })));
         if (detail.subagent) children.push(labeledRow(labelWidth, 'Agent type: ', Text({ children: [detail.subagent] })));
         children.push(labeledRow(labelWidth, 'Selected: ', Text({ color: 'green', bold: true, children: [shortModel(detail.selected, detail.selectedDisplayName)] })));
-        // A routed row names the level requested on the spawn, which an agent
-        // definition may have overridden on the child.
-        if (detail.routedEffort) children.push(labeledRow(labelWidth, detail.effortWasRouted ? 'Requested Effort: ' : 'Effort: ', Text({ children: [detail.routedEffort] })));
+        // Effort mirrors the selected/launched model pair: the proposal matches the list
+        // row's suffix, and the receipt names the level the spawn actually carried.
+        if (detail.proposedEffort) children.push(labeledRow(labelWidth, 'Selected Effort: ', Text({ children: [detail.proposedEffort] })));
+        if (detail.routedEffort) children.push(labeledRow(labelWidth, 'Launched Effort: ', Text({ children: [detail.routedEffort] })));
         children.push(labeledRow(labelWidth, 'Routing Time: ', Text({ children: [`${(detail.routing_ms / 1000).toFixed(1)}s`] })));
         children.push(labeledRow(labelWidth, 'Rationale: ', Text({ children: [detail.rationale?.trim() || 'No rationale returned.'] })));
         children.push(Text({ dimColor: true, children: ['Candidates'] }));
