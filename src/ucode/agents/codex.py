@@ -543,6 +543,12 @@ def configured_paths(state: dict) -> list[str]:
     return paths
 
 
+def _live_model_service_relay() -> bool:
+    """Whether the background service still runs a Codex model-service relay."""
+    relay = background_service.listener(CODEX_RELAY_LISTENER)
+    return relay is not None and bool(relay.args.get("model_service"))
+
+
 def write_tool_config(
     state: dict,
     model: str | None = None,
@@ -564,7 +570,8 @@ def write_tool_config(
     managed_catalog_path = (
         _managed_catalog_path() if static_models and not provider and not parent_schema else None
     )
-    # Interim opt-out: keep whatever catalog Codex already uses instead of rebuilding ug's here.
+    # Interim opt-out: skip the build, drop ug's own profile reference, and leave every
+    # other catalog file and reference exactly as it is.
     skip_catalog_build = bool(
         env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
         and static_models
@@ -675,33 +682,36 @@ def write_tool_config(
         and not is_dry_run()
         and (os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"]))
     ):
-        try:
-            schema_catalog = _fetch_codex_model_catalog(
-                workspace,
-                _launch_token(state, workspace),
-                source=CodexCatalogSource.PARENT_SCHEMA,
-                identifier=desktop_schema,
-            )
-            models = catalog_slugs(schema_catalog)
-            if use_model_service_relay(
-                {**state, "codex_static_models": models, "codex_default_model": None},
-                None,
-                configuring=True,
-                selected_only=False,
-            ).relayed:
-                validate_codex_catalog(SPEC["binary"], schema_catalog)
-                desktop_model_service_relay = True
-                desktop_catalog = schema_catalog
-        except RuntimeError as exc:
-            relay = background_service.listener(CODEX_RELAY_LISTENER)
-            if relay is not None and relay.args.get("model_service"):
-                raise RuntimeError(
-                    f"Could not refresh the Codex Desktop model location: {exc}. "
-                    "Existing settings were preserved; retry `ug configure`."
-                ) from exc
-            print_warning_err(
-                f"Could not check the Codex Desktop model location for relay auth: {exc}"
-            )
+        if skip_catalog_build:
+            # No refresh under the skip; a live relay keeps its settings.
+            desktop_model_service_relay = _live_model_service_relay()
+        else:
+            try:
+                schema_catalog = _fetch_codex_model_catalog(
+                    workspace,
+                    _launch_token(state, workspace),
+                    source=CodexCatalogSource.PARENT_SCHEMA,
+                    identifier=desktop_schema,
+                )
+                models = catalog_slugs(schema_catalog)
+                if use_model_service_relay(
+                    {**state, "codex_static_models": models, "codex_default_model": None},
+                    None,
+                    configuring=True,
+                    selected_only=False,
+                ).relayed:
+                    validate_codex_catalog(SPEC["binary"], schema_catalog)
+                    desktop_model_service_relay = True
+                    desktop_catalog = schema_catalog
+            except RuntimeError as exc:
+                if _live_model_service_relay():
+                    raise RuntimeError(
+                        f"Could not refresh the Codex Desktop model location: {exc}. "
+                        "Existing settings were preserved; retry `ug configure`."
+                    ) from exc
+                print_warning_err(
+                    f"Could not check the Codex Desktop model location for relay auth: {exc}"
+                )
 
     if not machine_wide_only():
         _remove_legacy_ucode_profile()
@@ -775,8 +785,8 @@ def write_tool_config(
     # Defer removing a legacy lock reference until the system config.toml actually names a catalog
     # (or we are dropping the static list). Updating system config.toml first keeps the legacy lock
     # usable if publication fails or is skipped headless. A skipped build never rewrites the system
-    # file, so it keeps the lock reference too.
-    keep_legacy_catalog = skip_catalog_build
+    # file, so it keeps the lock reference; a model location still clears it.
+    keep_legacy_catalog = skip_catalog_build and not parent_schema
 
     def compose_managed(base: dict) -> dict:
         if relayed:
@@ -815,16 +825,7 @@ def write_tool_config(
 
     with managed_write_session():
         system_catalog = catalog if managed_catalog_path is not None else None
-        if skip_catalog_build:
-            # Leave the machine-wide catalog and every reference to it exactly as-is.
-            managed_wrote = _reconcile_managed_config(
-                state,
-                compose_managed,
-                relayed=relay_compatible or desktop_model_service_relay,
-                requirements_passthrough=requirements_passthrough,
-            )
-            catalog_wrote = False
-        elif system_catalog is not None:
+        if system_catalog is not None:
             # Publish the overridable system catalog before removing any legacy lock reference so a
             # failed or skipped system write never strands an existing legacy deployment.
             catalog_wrote = _reconcile_system_catalog(system_catalog)
@@ -843,7 +844,8 @@ def write_tool_config(
                 relayed=relay_compatible or desktop_model_service_relay,
                 requirements_passthrough=requirements_passthrough,
             )
-            catalog_wrote = _reconcile_system_catalog(None)
+            # A skipped build leaves the machine-wide catalog and every reference as-is.
+            catalog_wrote = not skip_catalog_build and _reconcile_system_catalog(None)
         if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
 
@@ -877,6 +879,7 @@ def write_tool_config(
             parent_schema=parent_schema,
             catalog=desktop_catalog,
             model_service_relay=desktop_model_service_relay,
+            skip_catalog_build=skip_catalog_build,
         )
     _sync_desktop_tracing(workspace if tracing else None)
     return state
@@ -1274,12 +1277,15 @@ def _sync_desktop_relay(
     parent_schema: str | None,
     catalog: dict | None,
     model_service_relay: bool,
+    skip_catalog_build: bool = False,
 ) -> bool:
     """Point the Codex app at ug's background service as a ChatGPT relay for ``provider``; None removes.
 
     It goes in the Codex App settings (``ug codex`` sessions' own ``-c`` provider outranks it and
     keeps a per-session proxy). Its own provider name is ug's, like Claude Desktop's reserved
     profile, so a managed ``Databricks`` provider never merges into it.
+    With ``skip_catalog_build`` a relay that stays keeps its catalog file and reference exactly
+    as they are; tearing a relay down still removes them.
     Returns whether that file changed; setup problems only warn.
     """
     if current_os() == OS.OTHER or is_dry_run():
@@ -1293,7 +1299,7 @@ def _sync_desktop_relay(
         )
         catalog_path = _desktop_relay_catalog_path()
         previous_catalog = doc.get("model_catalog_json")
-        if previous_catalog == str(catalog_path):
+        if previous_catalog == str(catalog_path) and not skip_catalog_build:
             del doc["model_catalog_json"]
         if (
             workspace
@@ -1325,6 +1331,8 @@ def _sync_desktop_relay(
             selected = doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME
             if selected:
                 del doc["model_provider"]
+            if doc.get("model_catalog_json") == str(catalog_path):
+                del doc["model_catalog_json"]
             changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
             if changed:
                 write_toml_file(_legacy_config_path(), doc)
@@ -1374,7 +1382,7 @@ def _sync_desktop_relay(
         if (provider or model_service_relay) and (changed or catalog_changed):
             print_warning_err("Restart the Codex app and sign in with ChatGPT to use the relay.")
         (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
-        if doc.get("model_catalog_json") != str(catalog_path):
+        if not skip_catalog_build and doc.get("model_catalog_json") != str(catalog_path):
             catalog_path.unlink(missing_ok=True)
         return changed
     except (OSError, RuntimeError, ValueError) as exc:

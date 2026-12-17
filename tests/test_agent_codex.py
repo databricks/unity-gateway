@@ -1107,6 +1107,12 @@ class TestSkipCodexCatalogBuild:
         monkeypatch.setattr(
             codex, "_detach_app_catalog_after_failure", lambda: pytest.fail("no detach")
         )
+        # Keep the first-configure backup beside the isolated profile, not in the real home.
+        monkeypatch.setattr(
+            codex,
+            "CODEX_BACKUP_PATH",
+            codex.CODEX_CONFIG_PATH.parent / "codex-ucode-config.backup.toml",
+        )
         # Keep catalog precedence inside the test home: no managed or system config.
         monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: None)
         monkeypatch.setattr(codex_config, "codex_system_config_path", lambda: None)
@@ -4366,6 +4372,19 @@ class TestCodexManagedConfig:
         configure()
         assert read_toml_safe(app_path) == doc
 
+        if not schema:
+            # A repeat configure under UG_SKIP_CODEX_CATALOG_BUILD must leave the relay
+            # catalog file and its app reference exactly as they are.
+            catalog_bytes = path.read_bytes()
+            with pytest.MonkeyPatch.context() as skip:
+                skip.setattr(
+                    codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+                )
+                skip.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+                configure()
+            assert read_toml_safe(app_path) == doc
+            assert path.read_bytes() == catalog_bytes
+
         monkeypatch.setattr(codex, "_explicit_configure", False)
         configured = managed.read_bytes()
         with pytest.MonkeyPatch.context() as launch_patch:
@@ -4392,6 +4411,163 @@ class TestCodexManagedConfig:
         assert not background_service.installed(background_service.SERVICE)
         assert not path.exists()
         assert "model_catalog_json" not in read_toml_safe(app_path)
+
+    def test_skip_env_var_still_removes_a_torn_down_relay(self, tmp_path, monkeypatch, services):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        catalog = {"models": [{"slug": "main.team.mixed"}]}
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        state = {"workspace": WS, "codex_static_models": codex.catalog_slugs(catalog)}
+
+        codex.write_tool_config(dict(state), relayed=True)
+
+        app_path = codex._legacy_config_path()
+        relay_catalog = codex._desktop_relay_catalog_path()
+        doc = read_toml_safe(app_path)
+        assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert doc["model_catalog_json"] == str(relay_catalog)
+        assert json.loads(relay_catalog.read_text()) == catalog
+
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+        )
+        monkeypatch.setattr(codex, "relay_model_services", Mock(return_value=[]))
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        codex.write_tool_config(dict(state))
+
+        doc = read_toml_safe(app_path)
+        assert codex.CODEX_APP_RELAY_PROVIDER_NAME not in (doc.get("model_providers") or {})
+        assert doc.get("model_provider") != codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert "model_catalog_json" not in doc
+        assert not relay_catalog.exists()
+
+    def test_skip_env_var_keeps_a_live_schema_relay(self, tmp_path, monkeypatch, services):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        catalog = {"models": [{"slug": "main.team.mixed"}]}
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "relay_model_services", Mock(return_value=["main.team.mixed"]))
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        state = {"workspace": WS, "codex_static_models": codex.catalog_slugs(catalog)}
+
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+
+        app_path = codex._legacy_config_path()
+        doc = read_toml_safe(app_path)
+        assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
+        relay_catalog = Path(doc["model_catalog_json"])
+        relay_catalog_bytes = relay_catalog.read_bytes()
+        listeners = background_service.listeners()
+        assert listeners == {"codex-relay": _relay_listener(WS, model_service=True)}
+        assert "model_provider" not in read_toml_safe(managed)
+
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+        )
+        monkeypatch.setattr(
+            codex, "_fetch_codex_model_catalog", Mock(side_effect=RuntimeError("no fetch"))
+        )
+        monkeypatch.setattr(
+            codex, "validate_codex_catalog", Mock(side_effect=RuntimeError("no validation"))
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+
+        assert read_toml_safe(app_path) == doc
+        assert background_service.listeners() == listeners
+        assert relay_catalog.read_bytes() == relay_catalog_bytes
+        assert "model_provider" not in read_toml_safe(managed)
+
+    def test_skip_env_var_tears_down_a_signed_out_schema_relay(
+        self, tmp_path, monkeypatch, services
+    ):
+        managed, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "test-login")
+        monkeypatch.setattr(codex, "_launch_token", lambda *args: "workspace-token")
+        catalog = {"models": [{"slug": "main.team.mixed"}]}
+        monkeypatch.setattr(codex, "_fetch_codex_model_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "relay_model_services", Mock(return_value=["main.team.mixed"]))
+        monkeypatch.setattr(codex, "prepare_codex_catalog", Mock(return_value=catalog))
+        monkeypatch.setattr(codex, "validate_codex_catalog", Mock())
+        state = {"workspace": WS, "codex_static_models": codex.catalog_slugs(catalog)}
+
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+
+        app_path = codex._legacy_config_path()
+        doc = read_toml_safe(app_path)
+        assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert background_service.listeners() == {
+            "codex-relay": _relay_listener(WS, model_service=True)
+        }
+
+        monkeypatch.delenv("CODEX_ACCESS_TOKEN", raising=False)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", Mock(return_value=False))
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+        )
+        monkeypatch.setattr(
+            codex, "_fetch_codex_model_catalog", Mock(side_effect=RuntimeError("no fetch"))
+        )
+        monkeypatch.setattr(
+            codex, "validate_codex_catalog", Mock(side_effect=RuntimeError("no validation"))
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        codex.write_tool_config(dict(state), parent_schema="main.team")
+
+        doc = read_toml_safe(app_path)
+        assert codex.CODEX_APP_RELAY_PROVIDER_NAME not in (doc.get("model_providers") or {})
+        assert doc.get("model_provider") != codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert background_service.listeners() == {}
+        assert read_toml_safe(managed)["model_provider"] == "Databricks"
+
+    def test_skip_env_var_keeps_a_legacy_lock_reference(self, tmp_path, monkeypatch):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+        catalog_before = catalog_path.read_bytes()
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert read_toml_safe(managed_path)["model_catalog_json"] == str(catalog_path)
+        assert catalog_path.read_bytes() == catalog_before
+
+    def test_skip_env_var_clears_the_lock_reference_for_a_model_location(
+        self, tmp_path, monkeypatch
+    ):
+        _, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        managed_path.parent.mkdir(parents=True, exist_ok=True)
+        managed_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n")
+        catalog_path.write_text(json.dumps(self.CATALOG), encoding="utf-8")
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", Mock(side_effect=RuntimeError("no build"))
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+        codex.write_tool_config(
+            {"workspace": WS, "codex_static_models": ["gpt-5"]}, parent_schema="main.team"
+        )
+
+        assert "model_catalog_json" not in read_toml_safe(managed_path)
+        # A model-location launch must not be blocked by the leftover reference.
+        codex._reject_managed_model_catalog()
 
     @pytest.mark.parametrize(
         "failure", ["_launch_token", "_fetch_codex_model_catalog", "validate_codex_catalog"]

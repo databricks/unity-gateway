@@ -2342,6 +2342,7 @@ def launch_codex(
         )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
+        # With no catalog configured and the build opted out, subagent assignments stay encrypted.
         if catalog_path is not None or not env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR):
             overlay["model_catalog_json"] = _codex_routing_catalog(
                 binary,
@@ -2350,13 +2351,6 @@ def launch_codex(
                 routing.session_catalog_path(session_env_path),
                 workspace=workspace,
                 get_token=lambda: token,
-            )
-        else:
-            # No configured catalog and the build is opted out: subagent assignments stay
-            # encrypted, which still routes the requested model.
-            logging.getLogger(__name__).debug(
-                "%s set and no catalog configured; skipped building the routing catalog",
-                UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
             )
     except (OSError, RuntimeError) as exc:
         print_warning(
