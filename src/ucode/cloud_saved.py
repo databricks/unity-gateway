@@ -12,6 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ucode.cloud_terminal import agent_title, tmux_argv
 from ucode.os_compatibility.subprocess_cross_os import run
 
 RECORD_ENV = "_UG_CLOUD_BOOKMARK"
@@ -56,6 +57,9 @@ def hooks() -> dict:
 
     if workspace_headers():
         return {}
+    # Consume the launch marker once. The hook needs the record location, but a
+    # nested ug launched by the agent must not install a writer for the same terminal.
+    os.environ[RECORD_ENV] = "hook:" + os.environ[RECORD_ENV]
     command = shlex.join([sys.executable, "-I", "-m", "ucode.cloud_saved"])
     return {
         event: [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]
@@ -64,7 +68,10 @@ def hooks() -> dict:
 
 
 def add_codex_hooks(config: dict) -> None:
-    for event, groups in hooks().items():
+    bookmarks = hooks()
+    if bookmarks:
+        config["features.hooks"] = True
+    for event, groups in bookmarks.items():
         config.setdefault("hooks", {}).setdefault(event, []).extend(groups)
 
 
@@ -99,13 +106,14 @@ def _title(agent: str, session: str) -> str:
 
 
 def _save(payload: dict) -> None:
-    from ucode.cloud import _agent_title, _tmux
-
-    key, terminal = os.environ[RECORD_ENV].split("/")
+    marker = os.environ[RECORD_ENV]
+    if not marker.startswith("hook:"):
+        return
+    key, terminal = marker.removeprefix("hook:").split("/")
     if not ID.fullmatch(key) or not ID.fullmatch(terminal) or payload.get("agent_id"):
         return
     session = str(uuid.UUID(payload["session_id"]))
-    tmux = _tmux(terminal)
+    tmux = tmux_argv(terminal)
     pane = run(
         [
             *tmux,
@@ -121,20 +129,22 @@ def _save(payload: dict) -> None:
         timeout=2,
     )
     metadata, _, previous = pane.stdout.rstrip("\n").partition(":")
-    agent, directory, _ = json.loads(bytes.fromhex(metadata))
+    agent, directory, expected = json.loads(bytes.fromhex(metadata))
+    if expected and session != expected:
+        return
     record = {"agent": agent, "directory": directory, "session": session}
     try:
         title = _title(agent, session)
         # Title generation may finish just after the first reply. Never fall
         # back to the pane's temporary preview of the user's message.
-        if not title and payload.get("hook_event_name") == "Stop":
+        if not previous and not title and payload.get("hook_event_name") == "Stop":
             for _ in range(8):
                 time.sleep(0.25)
                 if title := _title(agent, session):
                     break
     except OSError:
         title = ""
-    record["title"] = _agent_title(record, title) if isinstance(title, str) else ""
+    record["title"] = agent_title(record, title) if isinstance(title, str) else ""
     data = json.dumps(record).encode()
     digest = hashlib.sha256(data).hexdigest()
     if previous == digest:

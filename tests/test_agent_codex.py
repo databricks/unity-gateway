@@ -2483,6 +2483,25 @@ class TestCodexLaunch:
         assert 'base_url = "https://example.databricks.com/ai-gateway/codex/v1"' in provider_arg
         assert "Upgrade Codex" not in capsys.readouterr().err
 
+    def test_cloud_bookmarks_enable_hooks_only_on_outer_codex_launch(self, tmp_path, monkeypatch):
+        from ucode.agents import claude
+
+        launches = self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv(codex.cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
+        profile = tmp_path / "ucode.config.toml"
+        profile.write_text(profile.read_text() + "\n[features]\nhooks = false\n")
+        codex.launch({"workspace": WS}, [], options=LaunchOptions())
+        assert "features.hooks=true" in launches[0]
+        for event in ("Stop", "UserPromptSubmit"):
+            assert any(
+                arg.startswith(f"hooks.{event}=") and "ucode.cloud_saved" in arg
+                for arg in launches[0]
+            )
+        # A nested ug claude -p inherits the outer environment.
+        nested = claude._build_claude_argv("claude", ["-p", "nested"])
+        assert "ucode.cloud_saved" not in " ".join(nested)
+        assert "hooks = false" in profile.read_text()
+
     def test_launch_does_not_forward_hook_trust_state(self, tmp_path, monkeypatch):
         launches = self._patch(tmp_path, monkeypatch)
         profile_path = tmp_path / "ucode.config.toml"

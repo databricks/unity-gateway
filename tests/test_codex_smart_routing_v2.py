@@ -1788,6 +1788,35 @@ class TestLaunchCodex:
         assert "--model system.ai.gpt-5-6-sol" in routing_commands[0]
         assert "--model old" not in routing_commands[0]
 
+    def test_cloud_bookmarks_keep_codex_routing_hooks(self, monkeypatch, tmp_path):
+        monkeypatch.setenv(v2.cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
+        monkeypatch.setattr(session_env.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.148.0")
+        monkeypatch.setattr(v2.route_validation, "start", lambda *_a, **_kw: None)
+        launches = []
+
+        def hand_off(argv):
+            launches.append(argv)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+        with pytest.raises(SystemExit):
+            v2.launch_codex(
+                {"workspace": WS, "codex_models": ["system.ai.gpt-5-6-sol"]},
+                ["app-server"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=codex.render_overlay,
+            )
+        argv = launches[0]
+        assert "features.hooks=true" in argv
+        assert any("codex-router-hook route-subagent" in arg for arg in argv)
+        for event in ("Stop", "UserPromptSubmit"):
+            assert any(
+                arg.startswith(f"hooks.{event}=") and "ucode.cloud_saved" in arg for arg in argv
+            )
+
     def test_missing_cached_models_starts_with_bootstrap_model(self, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(

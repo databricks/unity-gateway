@@ -70,6 +70,11 @@ processes, so check the last saved result before continuing an interrupted task.
 even while it is stopped. Save anything you want to keep elsewhere before running
 `ug cloud delete ID`. Existing Sandboxes keep their original storage settings.
 
+To use temporary storage, run `ug cloud --ephemeral` or `ug cloud --ephemeral codex`.
+Set `UG_CLOUD_EPHEMERAL=1` to make this your default, including for custom images.
+These interactive Sandboxes stay available after you disconnect, but their files and
+conversations are lost when the Sandbox stops.
+
 Startup shows brief progress and the Sandbox ID. Routine remote ug setup messages are hidden.
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.
@@ -110,9 +115,14 @@ Running sessions appear first. UG reads their live terminal titles over SSH. If 
 match, use the short terminal ID to tell them apart. The picker uses that ID to reconnect
 and the agent's own conversation ID to reopen saved history. A live session appears only once.
 
+With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
+session (`--fork-session`) has its own remote terminal. If your
+connection drops, you can reconnect to watch the agent work or read its result. A running
+agent keeps its original options. Omit additional agent arguments when reconnecting.
+
 ### What gets saved
 
-For interactive launches with `tmux` and a persistent home, UG uses prompt and stop hooks
+For interactive launches with `tmux`, `python3` and a persistent home, UG uses prompt and stop hooks
 to save the agent name, conversation ID, project directory and available session title.
 Codex may ask you to review the hooks. If you skip them, live reconnect still works, but
 a new conversation won't appear as saved after the terminal exits. The picker shows the
@@ -121,17 +131,19 @@ Sandbox ID when a title isn't available. A saved title can lag behind a rename.
 The record lives in your Databricks workspace home under
 `.ug-cloud-<sandbox-hash>/<terminal-id>.json` and requires workspace file access.
 Workspace permissions apply. Prompts, replies and credentials are excluded. The conversation
-history stays in the Sandbox home. Deleting a Sandbox removes its sessions from the picker.
-The small workspace files can remain until you remove them. A new Sandbox with the same
-name won't inherit those records.
+history stays in the Sandbox home. After deleting a Sandbox, `ug cloud delete ID` also
+removes its saved session records and the empty folder. If you delete the Sandbox outside
+UG or workspace cleanup fails, those records may remain. A new Sandbox with the same
+name won't inherit them.
 
 ### Local shortcuts and older sessions
 
+When no running or saved sessions are listed, UG reopens the latest local conversation for this directory.
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`. Sessions created by older launchers
-also use this path. Images without `tmux` show a warning and use the original `script` terminal
+also use this path. Images missing either tool show a warning and use the original `script` terminal
 where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 

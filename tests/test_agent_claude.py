@@ -6316,6 +6316,25 @@ class TestBuildClaudeArgv:
         assert merged["permissions"]["deny"] == ["WebSearch"]
         assert merged["permissions"].get("allow") == permissions.get("allow")
 
+    @pytest.mark.parametrize("routed", [False, True], ids=["plain", "v2"])
+    def test_cloud_bookmark_hooks_merge_with_claude_settings(self, monkeypatch, tmp_path, routed):
+        path = tmp_path / "settings.json"
+        original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "existing"}]}]}}
+        path.write_text(json.dumps(original))
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", path)
+        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
+        if routed:
+            settings, args = claude._compose_v2_settings(["hello"])
+            assert args == ["hello"]
+        else:
+            argv = claude._build_claude_argv("claude", ["hello"])
+            settings = json.loads(argv[argv.index("--settings") + 1])
+        assert settings["hooks"]["Stop"][0] == original["hooks"]["Stop"][0]
+        for event in ("Stop", "UserPromptSubmit"):
+            command = settings["hooks"][event][-1]["hooks"][0]["command"]
+            assert shlex.split(command) == [sys.executable, "-I", "-m", "ucode.cloud_saved"]
+        assert json.loads(path.read_text()) == original
+
     def test_no_caller_settings_uses_ucode_file(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         argv = claude._build_claude_argv("claude", ["-p", "hi"])
