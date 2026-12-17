@@ -431,6 +431,40 @@ attributes the session from ug's `User-Agent`. To name the coding agent yourself
   tool's copy of the mod, such as Isaac's, also counts. When none is enabled, or ug's is out of
   date, the launch warns and Claude doesn't send them.
 
+### Request tags and projects
+
+```bash
+AI_GATEWAY_REQUEST_TAGS='{"team":"infra","env":"prod"}' ug claude
+ug --project billing-api claude
+UG_PROJECT=billing-api ug codex
+```
+
+`AI_GATEWAY_REQUEST_TAGS` (one JSON object on a single line) is sent as the
+`Databricks-Ai-Gateway-Request-Tags` header on each model request from Claude Code, Codex, Copilot
+CLI, Pi, OpenCode, Kilo, and Antigravity. The gateway records it against the request.
+
+A **project** sets only the `project` key of those tags and keeps the others. It replaces a
+`project` key in `AI_GATEWAY_REQUEST_TAGS`. Precedence, highest first:
+
+1. `/project` inside a Claude Code session (see below).
+2. `ug --project <name>`, exported as `UG_PROJECT` to the agent and its child processes.
+3. An inherited `UG_PROJECT`.
+4. The nearest `.ug/config.toml` in the working directory or a parent directory:
+
+   ```toml
+   project = "billing-api"
+   ```
+
+When the workspace's coding agent config publishes a list of projects, a launch with any other
+project fails and lists the allowed ones. Without a list, any name is accepted.
+
+In Claude Code, `/project` opens a picker of the published projects (or shows the current project
+when none are published), `/project <name>` selects one, and `/project none` removes the tag. The
+choice lasts for the session only and is sent from the next request on; it never writes
+`.ug/config.toml`. The command comes from ug's recipe mod, which `ug configure` installs beside the
+managed settings (not under `--user` or `UG_SKIP_OS_SETTINGS`). Other agents take the project at
+launch.
+
 Available coding agents are `codex`, `claude`, `gemini`, `opencode`,
 `kilo`, `copilot`, `pi`, and `antigravity`. `cursor` can be included in `--agents` for MCP-only setup;
 Cursor models still run through your Cursor account. `vscode` can be included in `--agents` to

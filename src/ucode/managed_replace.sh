@@ -47,6 +47,7 @@ target_is_allowed() {
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/constants.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/extra-body.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/project-tag.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/routing-state.ts"|\
         "macos:/Library/Application Support/ClaudeCode/managed-settings.json"|\
         "macos:/Library/Managed Preferences/com.anthropic.claudefordesktop.plist"|\
@@ -68,6 +69,7 @@ target_is_allowed() {
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/constants.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/extra-body.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/project-tag.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/routing-state.ts") return 0 ;;
         *) return 1 ;;
     esac

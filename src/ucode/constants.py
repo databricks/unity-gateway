@@ -138,6 +138,15 @@ SMART_ROUTER_RECIPE_HEADER = "Databricks-Smart-Router-Recipe"
 # reads the env var lives in ``ucode.agents.request_tags`` (it needs ``ui``).
 AI_GATEWAY_REQUEST_TAGS_HEADER = "Databricks-Ai-Gateway-Request-Tags"
 AI_GATEWAY_REQUEST_TAGS_ENV_VAR = "AI_GATEWAY_REQUEST_TAGS"
+# The project a launch's requests are tagged with: ug sets only the `project` key of the
+# request-tags JSON and keeps every other tag. `ug --project` exports it; it can also come
+# from the nearest `.ug/config.toml` (`project = "..."`) in the working directory or a parent.
+UG_PROJECT_ENV_VAR = "UG_PROJECT"
+PROJECT_TAG_KEY = "project"
+PROJECT_CONFIG_RELATIVE_PATH = ".ug/config.toml"
+# JSON array of the workspace's published projects, passed to the Claude recipe mod's
+# `/project` command; its presence also marks a ug-launched Claude session.
+UG_AVAILABLE_PROJECTS_ENV_VAR = "UG_AVAILABLE_PROJECTS"
 # Extra Databricks request headers, one `Name: value` per line; `ug --header` adds to it.
 UG_HEADERS_ENV_VAR = "UG_HEADERS"
 # Launch-scoped opt-in to the Unity Gateway's server-side Anthropic web search for Claude Code.

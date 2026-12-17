@@ -13027,6 +13027,47 @@ class TestChildStdoutLaunch:
         assert "Coding agent config" in result.stderr
 
 
+class TestLaunchProjectTag:
+    """`ug --project` tags a launch's requests with the workspace's published projects."""
+
+    MANAGED = {
+        "update_time": "2026-12-01T09:00:00Z",
+        "enabled_agents": {"claude": {}},
+        "projects": ["alpha", "beta"],
+    }
+
+    @pytest.mark.parametrize("mode", list(CONFIGURE_MODES))
+    def test_listed_project_reaches_the_agent_configuration(self, mode, monkeypatch, tmp_path):
+        """Scenario: a launch with a published project, under each configure mode. Expected:
+        the agent configuration is written while the tag carries the project."""
+        from ucode.agents.request_tags import request_tags_header_value
+
+        _follow_configure_mode(monkeypatch, mode)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"infra"}')
+        seen: list[str | None] = []
+        with _launch_policy_patches(self.MANAGED) as mocks:
+            mocks["configure"].side_effect = lambda *a, **k: (
+                seen.append(request_tags_header_value()) or MINIMAL_STATE
+            )
+            result = runner.invoke(app, ["--project", "beta", "claude"])
+        assert result.exit_code == 0, result.output
+        assert seen and all(
+            json.loads(value or "{}") == {"team": "infra", "project": "beta"} for value in seen
+        )
+        assert json.loads(os.environ["UG_AVAILABLE_PROJECTS"]) == ["alpha", "beta"]
+
+    @pytest.mark.parametrize("mode", list(CONFIGURE_MODES))
+    def test_unlisted_project_blocks_the_launch(self, mode, monkeypatch, tmp_path):
+        _follow_configure_mode(monkeypatch, mode)
+        monkeypatch.chdir(tmp_path)
+        with _launch_policy_patches(self.MANAGED) as mocks:
+            result = runner.invoke(app, ["--project", "gamma", "claude"])
+        assert result.exit_code != 0
+        assert "alpha, beta" in result.output
+        mocks["launch"].assert_not_called()
+
+
 class TestHeadlessConfigureModelSource:
     """ug configure --model-location / --provider headless flags."""
 

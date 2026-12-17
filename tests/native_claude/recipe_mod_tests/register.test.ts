@@ -2,6 +2,7 @@ import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { DEFAULT_MODEL_FIELD, RECIPE_FIELD } from '../hooks/constants.ts';
 import { withEntrypoint } from '../hooks/register.ts';
+import { withProject } from '../hooks/project-tag.ts';
 
 const start = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
 const body = '{"caller_field":"keep"}';
@@ -442,4 +443,81 @@ test('repeated turns restore one entrypoint and preserve launch headers in both 
       );
     }
   }
+});
+
+const TAGS = 'Databricks-Ai-Gateway-Request-Tags';
+const tagsOf = (headers: string | undefined) => {
+  const line = (headers ?? '').split('\n').find((l) => l.startsWith(`${TAGS}:`));
+  return line === undefined ? undefined : JSON.parse(line.slice(line.indexOf(':') + 1));
+};
+
+function projectSetup(on: On, env: Record<string, string | undefined>) {
+  setup(on, env);
+  const panes: string[] = [];
+  on('command.register', () => ({ value: undefined }));
+  on('ui.open', ($, e) => { panes.push(e.id); return { value: { isPlaced: true } }; });
+  on('ui.close', () => ({ value: undefined }));
+  on('ui.toast', () => ({ value: undefined }));
+  on('command.run', () => ({ text: 'native' }));
+  return panes;
+}
+
+test('withProject sets only the project tag and keeps other lines', () => {
+  const headers = `User-Agent: ucode/1 claude/2\n${TAGS}: {"team":"infra","project":"old"}\nx-other: 1`;
+  const tagged = withProject(headers, 'new')!;
+  expect(tagsOf(tagged)).toEqual({ team: 'infra', project: 'new' });
+  expect(tagged.split('\n')[0]).toBe('User-Agent: ucode/1 claude/2');
+  expect(tagged.split('\n')[2]).toBe('x-other: 1');
+  expect(tagsOf(withProject('User-Agent: x', 'p'))).toEqual({ project: 'p' });
+  expect(withProject(headers.replace('"old"', '"new"'), 'new')).toBe(undefined);
+  expect(withProject(`${TAGS}: not json`, 'p')).toBe(undefined);
+  expect(tagsOf(withProject(`${TAGS}: {"team":"infra","project":"old"}`, null))).toEqual({ team: 'infra' });
+  expect(withProject(`User-Agent: x\n${TAGS}: {"project":"old"}`, null)).toBe('User-Agent: x');
+});
+
+test('a non-ug session leaves /project to Claude', async ($, on) => {
+  projectSetup(on, { ANTHROPIC_CUSTOM_HEADERS: 'User-Agent: x' });
+  await $.session.start(start);
+  const reply = await $.command.run({ command: 'project', args: 'alpha' });
+  expect(reply.text).toBe('native');
+});
+
+test('/project NAME retags the next request and validates published names', async ($, on) => {
+  const env: Record<string, string | undefined> = {
+    UG_AVAILABLE_PROJECTS: '["alpha","beta"]', UG_PROJECT: 'alpha',
+    ANTHROPIC_CUSTOM_HEADERS: `User-Agent: x\n${TAGS}: {"team":"infra","project":"alpha"}`,
+  };
+  projectSetup(on, env);
+  const { event, chunk, result } = turn(on);
+  await $.session.start(start);
+  const rejected = await $.command.run({ command: 'project', args: 'gamma' });
+  expect(rejected.text).toContain('beta');
+  expect(tagsOf(env.ANTHROPIC_CUSTOM_HEADERS)).toEqual({ team: 'infra', project: 'alpha' });
+  await $.command.run({ command: 'project', args: 'beta' });
+  // A settings reload restores the launch value; the next request carries the selection again.
+  env.ANTHROPIC_CUSTOM_HEADERS = `User-Agent: x\n${TAGS}: {"team":"infra","project":"alpha"}`;
+  await stepTurn($.turn.step(event), chunk, result);
+  expect(tagsOf(env.ANTHROPIC_CUSTOM_HEADERS)).toEqual({ team: 'infra', project: 'beta' });
+  expect(env.UG_PROJECT).toBe('beta');
+  await $.command.run({ command: 'project', args: 'none' });
+  await stepTurn($.turn.step(event), chunk, result);
+  expect(tagsOf(env.ANTHROPIC_CUSTOM_HEADERS)).toEqual({ team: 'infra' });
+});
+
+test('/project accepts free text when no projects are published', async ($, on) => {
+  const env: Record<string, string | undefined> = { UG_AVAILABLE_PROJECTS: '[]', ANTHROPIC_CUSTOM_HEADERS: 'User-Agent: x' };
+  const panes = projectSetup(on, env);
+  await $.session.start(start);
+  const usage = await $.command.run({ command: 'project', args: '' });
+  expect(usage.text).toContain('/project <name>');
+  expect(panes).toEqual([]);
+  await $.command.run({ command: 'project', args: 'my free project' });
+  expect(tagsOf(env.ANTHROPIC_CUSTOM_HEADERS)).toEqual({ project: 'my free project' });
+});
+
+test('/project opens the picker when projects are published', async ($, on) => {
+  const panes = projectSetup(on, { UG_AVAILABLE_PROJECTS: '["alpha"]', ANTHROPIC_CUSTOM_HEADERS: 'User-Agent: x' });
+  await $.session.start(start);
+  await $.command.run({ command: 'project', args: '' });
+  expect(panes).toEqual(['ug-project']);
 });

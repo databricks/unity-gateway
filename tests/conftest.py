@@ -195,6 +195,9 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_VSCODE_CODE",
         "UG_WORKSPACE",
         "UG_WORKSPACE_ID",
+        "UG_PROJECT",
+        "UG_AVAILABLE_PROJECTS",
+        "AI_GATEWAY_REQUEST_TAGS",
     ):
         # Track absence too: product code can set these without going through monkeypatch.
         monkeypatch.setenv(name, "")

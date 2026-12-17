@@ -28,6 +28,7 @@ from typer import _click
 from typer.core import HAS_RICH, TyperCommand, TyperGroup, TyperOption
 
 from ucode import custom_oauth, managed_files, metrics, tls
+from ucode import project as project_selection
 from ucode.agents import (
     GEMINI_API_TOOLS,
     MODEL_LOCATION_TOOLS,
@@ -80,6 +81,7 @@ from ucode.constants import (
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
     SMART_ROUTING_ENV_KEYS,
     UG_HEADERS_ENV_VAR,
+    UG_PROJECT_ENV_VAR,
 )
 from ucode.custom_oauth import (
     CUSTOM_OAUTH_CLI_ENV_VAR,
@@ -180,6 +182,7 @@ from ucode.managed_resolve import (
     managed_default_model,
     managed_enabled_tools,
     managed_launch_model,
+    managed_projects,
     managed_provider_family_models,
     managed_provider_service,
     managed_static_models,
@@ -4978,6 +4981,25 @@ def _picker_catalog(
     return picker_catalog
 
 
+def _apply_launch_project(managed: dict | None) -> None:
+    """Select this launch's ``project`` request tag and export it for the agent.
+
+    The project comes from ``--project``/``UG_PROJECT`` or the nearest ``.ug/config.toml``; a
+    workspace that publishes projects refuses any other name."""
+    available = managed_projects(managed)
+    try:
+        selection = project_selection.resolve_project()
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if error := project_selection.validate_project(selection, available):
+        raise RuntimeError(error)
+    project_selection.apply_project_environment(selection, available)
+    if selection is not None and not is_quiet_startup():
+        print_note(
+            f"Tagging requests with project {selection.name!r} (from {selection.describe_source()})."
+        )
+
+
 @smart_routing_config.version_scope()
 def _launch_tool(
     tool_name: str,
@@ -5136,6 +5158,8 @@ def _launch_tool(
             raise RuntimeError("--model-location must be `<catalog>.<schema>`.")
         # Checked before discovery, which can take tens of seconds, so a blocked launch fails fast.
         _reject_disabled_agent(managed, tool)
+        # Also before discovery: a project outside the published list blocks the launch.
+        _apply_launch_project(managed)
         # Taken before expansion, which adds per-run model lists that the Sandbox never sees.
         # Without a workspace there is nothing to name in a receipt, and reading the key the
         # fallback used would raise instead.
@@ -5834,6 +5858,14 @@ def default(
             "it here to set one.",
         ),
     ] = None,
+    project: Annotated[
+        str | None,
+        typer.Option(
+            "--project",
+            help="Tag this launch's model requests with this project (the `project` request "
+            "tag; other request tags are kept). Overrides UG_PROJECT and .ug/config.toml.",
+        ),
+    ] = None,
 ) -> None:
     """Configure and launch coding agents through Databricks Unity Gateway."""
     command = ctx.invoked_subcommand or "launch"
@@ -5861,6 +5893,12 @@ def default(
             os.environ[UG_HEADERS_ENV_VAR] = merged
         else:
             os.environ.pop(UG_HEADERS_ENV_VAR, None)
+    if project is not None:
+        name = project.strip()
+        if not name or "\n" in name or "\r" in name:
+            print_err("--project: expected a non-empty, single-line project name.")
+            raise typer.Exit(1)
+        os.environ[UG_PROJECT_ENV_VAR] = name
     if ctx.invoked_subcommand != "revert":
         set_config_scope(load_config_scope())
     ctx.call_on_close(export_mdm_os())
