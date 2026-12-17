@@ -692,8 +692,8 @@ class AppDesktop:
         return found
 
     def press(self, kind: str, name: str, timeout: float = STEP_TIMEOUT_S) -> dict:
-        """Click the first matching element: a mouse click on its frame on macOS, UIA Invoke (or
-        focus, for a text box) on Windows."""
+        """Click the first matching element: a mouse click on its frame on macOS (AXPress for a
+        model row), UIA Invoke (or focus, for a text box) on Windows."""
         target = self.wait(kind, name, timeout)[0]
         label = self.raw_labels.get(target["name"], target["name"])
         where = ""
@@ -701,16 +701,23 @@ class AppDesktop:
             if self.platform == "win32":
                 self._uia_request("click", target["role"], label, "10")
             else:
+                pid = str(self.ui_pid())
+                # A posted click doesn't select a row of the nested Model menu; AXPress does.
+                if kind == "model row":
+                    argv = ["press", pid, target["role"], label]
+                else:
+                    argv = ["click", pid, target["role"], label, "10"]
                 # Not session.run: a failed click prints the whole tree, account names included.
                 clicked = subprocess.run(
-                    [str(self.client), "click", str(self.ui_pid()), target["role"], label, "10"],
+                    [str(self.client), *argv],
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=60,
                 )
                 assert clicked.returncode == 0, clicked.stderr[-4000:]
-                where = f" at {clicked.stderr.strip().rpartition(' at ')[2]}"
+                if argv[0] == "click":
+                    where = f" at {clicked.stderr.strip().rpartition(' at ')[2]}"
         except AssertionError as error:
             self.fail(f"Clicking the {kind} {target['name']!r} failed: {error}")
         self.actions.append(f"press {kind} {target['name']!r}{where}")
