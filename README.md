@@ -1233,8 +1233,8 @@ to require a specific installed target. A mismatch stops before sign-in. Use
 
 ```sh
 ug smart-router doctor --all-harnesses
-ug smart-router demo --open
-ug smart-router demo --codex --open
+ug smart-router demo
+ug smart-router demo --codex
 ug smart-router demo tasks
 ug smart-router demo --tasks t2,t3
 ug smart-router demo --all
@@ -1278,8 +1278,9 @@ sandbox. `--yes` confirms execution and probe costs for unattended runs.
 The demo reuses the installed configuration. Interactive sign-in may save
 or refresh authentication credentials.
 
-**Follow a run** · `--open` opens a local browser view that refreshes during
-execution and becomes an offline summary. Expand any ticket to see the
+**Follow a run** · Interactive demos open a local browser view that refreshes
+during execution and becomes an offline summary. Use `--no-open` for the terminal
+only. JSON and noninteractive runs open the browser only with `--open`. Expand any ticket to see the
 router's rationale, worker and review costs and verification results.
 In a second terminal, watch a task or reopen a completed report.
 

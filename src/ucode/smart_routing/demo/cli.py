@@ -270,11 +270,12 @@ def _check_target(client: WorkspaceGateway, workspace: str | None, profile: str 
 def demo(
     ctx: typer.Context,
     open_browser: Annotated[
-        bool,
+        bool | None,
         typer.Option(
-            "--open", help="Open a live local browser view that becomes a shareable report."
+            "--open/--no-open",
+            help="Open the live report in your browser. On by default for interactive demos.",
         ),
-    ] = False,
+    ] = None,
     workspace: Annotated[
         str | None, typer.Option(help="Require this configured UG workspace URL.")
     ] = None,
@@ -312,6 +313,8 @@ def demo(
 ) -> None:
     if ctx.invoked_subcommand:
         return
+    if open_browser is None:
+        open_browser = sys.stdin.isatty() and not machine
     try:
         harness = "codex" if codex else "claude"
         client = WorkspaceGateway()

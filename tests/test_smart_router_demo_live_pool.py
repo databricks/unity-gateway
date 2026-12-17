@@ -233,3 +233,32 @@ def test_declining_demo_after_preview_preserves_budget_and_task_choice(
     assert "$1.75" in result.output
     assert manifest.tasks[1].title in result.output and manifest.tasks[0].title not in result.output
     assert not gateway.probes
+
+
+@pytest.mark.parametrize(
+    "tty,flags,expected",
+    [
+        (True, [], True),
+        (True, ["--no-open"], False),
+        (True, ["--json"], False),
+        (False, [], False),
+        (False, ["--open"], True),
+        (False, ["--json", "--open"], True),
+    ],
+)
+def test_demo_browser_choice(tmp_path, monkeypatch, manifest, tty, flags, expected):
+    import typer
+
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: tty)))
+    monkeypatch.setattr(cli, "demo_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "WorkspaceGateway", RecipeGateway)
+    monkeypatch.setattr(cli, "_open_source", lambda *a, **kw: DemoSource(FIXTURE, None, False))
+    monkeypatch.setattr(cli, "load_manifest", lambda root: manifest)
+
+    def check_browser(self):
+        assert self.open_browser is expected
+        raise typer.Exit(0)
+
+    monkeypatch.setattr(DemoRunner, "run", check_browser)
+    result = CliRunner().invoke(cli.app, ["demo", "--yes", *flags])
+    assert result.exit_code == 0, result.output

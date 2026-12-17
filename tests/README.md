@@ -14,7 +14,7 @@ unread saved state, and recover through an explicit load retry. Command hints an
 usage include debug only when its preview and Isaac executable are available.
 
 The Smart Router demo's `test_smart_router_demo_live_pool.py` checks the selected
-agent, model, tasks and budget before consent, cancellation without paid calls, batched
+agent, model, tasks and budget before consent, browser defaults and overrides, cancellation without paid calls, batched
 recipe eligibility, cross-family selection beyond the picker, billable probe
 scope, final pool rejection, doctor alternatives, transient throttling, worker
 and reviewer cost attribution, cache write tariffs, transcript filtering and
