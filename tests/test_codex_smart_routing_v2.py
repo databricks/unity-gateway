@@ -21,6 +21,7 @@ from ucode.constants import (
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.smart_routing import (
     codex_first_prompt_util,
@@ -3273,3 +3274,44 @@ def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypa
     assert received[0]["models"][0]["multi_agent_tools_in_code_mode"] is True
     assert received[0]["models"][0]["source"] == "external-config"
     assert source.read_text() == original
+
+
+@pytest.mark.parametrize(("skip", "custom"), [(False, False), (True, False), (True, True)])
+def test_skip_env_var_gates_the_routing_catalog_fallback(monkeypatch, tmp_path, skip, custom):
+    """`UG_SKIP_CODEX_CATALOG_BUILD` stops the fallback catalog build when nothing is
+    configured; a catalog the user configured still reaches the routing reader."""
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    custom_catalog = tmp_path / "custom.json"
+    monkeypatch.setattr(v2, "custom_catalog_path", lambda: custom_catalog if custom else None)
+    if custom:
+        custom_catalog.write_text(json.dumps({"models": [{"slug": "custom-model"}]}))
+    calls: list = []
+    monkeypatch.setattr(
+        v2,
+        "_codex_routing_catalog",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or str(tmp_path / "c.json"),
+    )
+
+    def hand_off(command):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    if skip:
+        monkeypatch.setenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+    else:
+        monkeypatch.delenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, raising=False)
+
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS},
+            ["app-server"],
+            binary="codex",
+            start_model="start-model",
+            render_overlay=lambda *_args, **_kwargs: {},
+            available_models=["start-model"],
+        )
+
+    assert bool(calls) is (custom or not skip)
+    if calls:
+        assert calls[0][0][1] == (custom_catalog if custom else None)

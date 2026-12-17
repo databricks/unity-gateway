@@ -60,6 +60,7 @@ from ucode.constants import (
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
+    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
@@ -73,6 +74,7 @@ from ucode.databricks import (
     maybe_add_gpt_1m_suffix,
     model_service_destination_models,
 )
+from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
 from ucode.os_compatibility import subprocess_cross_os
@@ -2340,14 +2342,22 @@ def launch_codex(
         )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
-        overlay["model_catalog_json"] = _codex_routing_catalog(
-            binary,
-            catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
-            routing.session_catalog_path(session_env_path),
-            workspace=workspace,
-            get_token=lambda: token,
-        )
+        if catalog_path is not None or not env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR):
+            overlay["model_catalog_json"] = _codex_routing_catalog(
+                binary,
+                catalog_path,
+                list(dict.fromkeys([*available_models, start_model])),
+                routing.session_catalog_path(session_env_path),
+                workspace=workspace,
+                get_token=lambda: token,
+            )
+        else:
+            # No configured catalog and the build is opted out: subagent assignments stay
+            # encrypted, which still routes the requested model.
+            logging.getLogger(__name__).debug(
+                "%s set and no catalog configured; skipped building the routing catalog",
+                UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
+            )
     except (OSError, RuntimeError) as exc:
         print_warning(
             f"Could not enable plaintext Codex task routing: {exc} "

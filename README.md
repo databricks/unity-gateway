@@ -229,6 +229,12 @@ UG warns and keeps generic defaults if destinations are unreadable or do not exp
 Lookups share a five-second budget. Offline `--from-file` previews keep generic metadata
 without signing in; authentication failures also warn and retain generic metadata.
 
+`UG_SKIP_CODEX_CATALOG_BUILD=1` skips rebuilding that catalog on `ug codex` launches and
+user-scope `ug configure` runs (the model-service lookups and `codex debug models`
+subprocesses). ug stops naming its own catalog in its profile layer, so Codex uses the
+`model_catalog_json` from `~/.codex/config.toml` (or the machine-wide config); the last
+catalog ug built stays on disk. `ug configure --global` still builds the machine-wide catalog.
+
 Codex loads the catalog at app-server startup. When ug reports a catalog change,
 finish active tasks, restart the app server on the **connected host**, then reconnect.
 Use `codex app-server daemon restart` for a standalone managed daemon; otherwise

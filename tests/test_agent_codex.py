@@ -14,7 +14,16 @@ import pytest
 import tomlkit
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
-from ucode import background_service, custom_oauth, databricks, gateway_proxy, managed_files, ui
+from ucode import (
+    background_service,
+    codex_config,
+    constants,
+    custom_oauth,
+    databricks,
+    gateway_proxy,
+    managed_files,
+    ui,
+)
 from ucode.agents import LaunchOptions, codex, codex_catalog, launch
 from ucode.config_io import read_toml_safe
 from ucode.smart_routing import codex_routing
@@ -1073,6 +1082,99 @@ class TestCodexAppCatalog:
 
         assert codex.revert_legacy_shared_config() is False
         assert shared_path.read_text() == original
+
+
+class TestSkipCodexCatalogBuild:
+    """`UG_SKIP_CODEX_CATALOG_BUILD` drops ug's own catalog reference instead of rebuilding."""
+
+    CATALOG = {"models": [{"slug": "gpt-5", "visibility": "list"}]}
+
+    def _isolate(self, monkeypatch, isaac_catalog: Path, profile_catalog: Path):
+        shared_path = codex.CODEX_CONFIG_PATH.parent / "config.toml"
+        shared_path.parent.mkdir(exist_ok=True)
+        shared_path.write_text(
+            "model_catalog_json = " + json.dumps(str(isaac_catalog)) + "\n", encoding="utf-8"
+        )
+        codex.CODEX_CONFIG_PATH.parent.mkdir(exist_ok=True)
+        codex.CODEX_CONFIG_PATH.write_text(
+            "model_catalog_json = " + json.dumps(str(profile_catalog)) + "\n", encoding="utf-8"
+        )
+        codex.CODEX_MODEL_CATALOG_PATH.write_text("previous ug catalog", encoding="utf-8")
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.134.0")
+        monkeypatch.setattr(codex, "save_state", lambda _: None)
+        monkeypatch.setattr(codex, "launch_token", lambda *a, **k: pytest.fail("no token lookups"))
+        monkeypatch.setattr(codex, "detach_app_model_catalog", lambda: pytest.fail("no detach"))
+        monkeypatch.setattr(
+            codex, "_detach_app_catalog_after_failure", lambda: pytest.fail("no detach")
+        )
+        # Keep catalog precedence inside the test home: no managed or system config.
+        monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(codex_config, "codex_system_config_path", lambda: None)
+        return shared_path
+
+    def _reject_build(self, monkeypatch):
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+
+    def test_drops_ugs_own_reference_and_keeps_the_users(self, tmp_path, monkeypatch):
+        isaac_catalog = tmp_path / "isaac-catalog.json"
+        isaac_catalog.write_text("{}", encoding="utf-8")
+        shared_path = self._isolate(
+            monkeypatch, isaac_catalog, profile_catalog=codex.CODEX_MODEL_CATALOG_PATH
+        )
+        self._reject_build(monkeypatch)
+
+        state = codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # ug stops naming its own catalog in the profile layer; Codex resolves the user's.
+        assert "model_catalog_json" not in read_toml_safe(codex.CODEX_CONFIG_PATH)
+        assert read_toml_safe(codex.CODEX_CONFIG_PATH)["model_provider"] == "Databricks"
+        assert read_toml_safe(shared_path)["model_catalog_json"] == str(isaac_catalog)
+        assert codex.CODEX_MODEL_CATALOG_PATH.read_text() == "previous ug catalog"
+        assert codex_config.custom_catalog_path() == isaac_catalog
+        assert codex.configured_paths(state) == [str(codex.CODEX_CONFIG_PATH)]
+
+    def test_keeps_a_non_ug_reference_in_the_profile_layer(self, tmp_path, monkeypatch):
+        isaac_catalog = tmp_path / "isaac-catalog.json"
+        isaac_catalog.write_text("{}", encoding="utf-8")
+        profile_catalog = tmp_path / "profile-catalog.json"
+        shared_path = self._isolate(monkeypatch, isaac_catalog, profile_catalog=profile_catalog)
+        self._reject_build(monkeypatch)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert read_toml_safe(codex.CODEX_CONFIG_PATH)["model_catalog_json"] == str(profile_catalog)
+        assert read_toml_safe(shared_path)["model_catalog_json"] == str(isaac_catalog)
+        assert codex_config.custom_catalog_path() == profile_catalog
+
+    def test_build_still_runs_when_unset(self, tmp_path, monkeypatch):
+        isaac_catalog = tmp_path / "isaac-catalog.json"
+        isaac_catalog.write_text("{}", encoding="utf-8")
+        shared_path = self._isolate(
+            monkeypatch, isaac_catalog, profile_catalog=codex.CODEX_MODEL_CATALOG_PATH
+        )
+        monkeypatch.delenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, raising=False)
+        builds = []
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", lambda *a, **k: builds.append(a) or self.CATALOG
+        )
+        monkeypatch.setattr(codex, "launch_token", lambda *a, **k: "token")
+
+        state = codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert len(builds) == 1
+        assert json.loads(codex.CODEX_MODEL_CATALOG_PATH.read_text()) == self.CATALOG
+        # ug still writes its own reference into the profile layer, and the shared
+        # config keeps a custom catalog it does not own.
+        assert read_toml_safe(codex.CODEX_CONFIG_PATH)["model_catalog_json"] == str(
+            codex.CODEX_MODEL_CATALOG_PATH
+        )
+        assert read_toml_safe(shared_path)["model_catalog_json"] == str(isaac_catalog)
+        assert str(codex.CODEX_MODEL_CATALOG_PATH) in codex.configured_paths(state)
 
 
 class TestCodexDefaultModel:
@@ -2663,6 +2765,52 @@ class TestCodexManagedConfig:
         assert read_toml_safe(config_path)["model_catalog_json"] == str(
             codex.CODEX_MODEL_CATALOG_PATH
         )
+
+    def test_skip_env_var_leaves_the_global_build_unchanged(self, tmp_path, monkeypatch):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        builds = []
+        monkeypatch.setattr(
+            codex, "prepare_codex_catalog", lambda *a, **k: builds.append(a) or self.CATALOG
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        managed_files.set_machine_wide_only(True)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert len(builds) == 1
+        assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
+        assert json.loads(catalog_path.read_text()) == self.CATALOG
+        assert not config_path.exists()
+
+    def test_skip_env_var_leaves_the_system_catalog_as_is(self, tmp_path, monkeypatch):
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        catalog_path = self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        system_path = self._system_config_path(managed_path)
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+        system_before = system_path.read_bytes()
+        catalog_before = catalog_path.read_bytes()
+        managed_before = managed_path.read_bytes()
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be rebuilt"),
+        )
+        monkeypatch.setenv(constants.UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        # Keep catalog precedence inside the test home: no managed or system config.
+        monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: None)
+        monkeypatch.setattr(codex_config, "codex_system_config_path", lambda: None)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        assert system_path.read_bytes() == system_before
+        assert catalog_path.read_bytes() == catalog_before
+        assert managed_path.read_bytes() == managed_before
+        # The per-user profile drops ug's own reference; Codex still resolves the kept
+        # catalog through the shared config.toml ug wrote earlier.
+        assert "model_catalog_json" not in read_toml_safe(config_path)
+        assert codex_config.custom_catalog_path() == codex.CODEX_MODEL_CATALOG_PATH
 
     def test_an_older_ugs_reference_is_removed_from_the_lock_file(self, tmp_path, monkeypatch):
         _, managed_path = self._patch(tmp_path, monkeypatch)

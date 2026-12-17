@@ -54,6 +54,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     SMART_ROUTER_RECIPE_HEADER,
+    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.custom_oauth import (
     CUSTOM_OAUTH_TIMEOUT_MS,
@@ -75,6 +76,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
+from ucode.env import env_bool
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
@@ -535,6 +537,7 @@ def configured_paths(state: dict) -> list[str]:
         isinstance(static_models, list)
         and static_models
         and not get_provider_service(state, "codex")
+        and not env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
     ):
         paths.append(str(CODEX_MODEL_CATALOG_PATH))
     return paths
@@ -560,6 +563,13 @@ def write_tool_config(
     # override, so only a plain static list is enforced machine-wide.
     managed_catalog_path = (
         _managed_catalog_path() if static_models and not provider and not parent_schema else None
+    )
+    # Interim opt-out: keep whatever catalog Codex already uses instead of rebuilding ug's here.
+    skip_catalog_build = bool(
+        env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
+        and static_models
+        and not provider
+        and not machine_wide_only()
     )
 
     if machine_wide_only():
@@ -632,16 +642,15 @@ def write_tool_config(
     # Build and validate before modifying config so failure cannot leave a stale
     # catalog enabled or partially rewrite the user's configuration.
     try:
-        catalog = (
-            prepare_codex_catalog(
+        if static_models and not provider and not skip_catalog_build:
+            catalog = prepare_codex_catalog(
                 SPEC["binary"],
                 static_models,
                 workspace=workspace,
                 get_token=lambda: launch_token(state, workspace),
             )
-            if static_models and not provider
-            else None
-        )
+        else:
+            catalog = None
     except RuntimeError:
         _detach_app_catalog_after_failure()
         raise
@@ -725,7 +734,11 @@ def write_tool_config(
             for key in ("model", "model_reasoning_effort"):
                 base.pop(key, None)
         if include_catalog:
-            if catalog_path:
+            if skip_catalog_build:
+                # Stop naming ug's own catalog; a reference to anything else is the user's.
+                if _is_ucode_catalog_reference(base.get("model_catalog_json")):
+                    base.pop("model_catalog_json", None)
+            elif catalog_path:
                 base["model_catalog_json"] = catalog_path
             else:
                 base.pop("model_catalog_json", None)
@@ -741,7 +754,7 @@ def write_tool_config(
                     _write_model_catalog(CODEX_MODEL_CATALOG_PATH, catalog)
             else:
                 sync_app_model_catalog(catalog)
-        elif not is_dry_run():
+        elif not skip_catalog_build and not is_dry_run():
             detach_app_model_catalog()
             if CODEX_MODEL_CATALOG_PATH.exists():
                 CODEX_MODEL_CATALOG_PATH.unlink()
@@ -761,8 +774,9 @@ def write_tool_config(
     system_config = codex_system_config_path()
     # Defer removing a legacy lock reference until the system config.toml actually names a catalog
     # (or we are dropping the static list). Updating system config.toml first keeps the legacy lock
-    # usable if publication fails or is skipped headless.
-    keep_legacy_catalog = False
+    # usable if publication fails or is skipped headless. A skipped build never rewrites the system
+    # file, so it keeps the lock reference too.
+    keep_legacy_catalog = skip_catalog_build
 
     def compose_managed(base: dict) -> dict:
         if relayed:
@@ -801,7 +815,16 @@ def write_tool_config(
 
     with managed_write_session():
         system_catalog = catalog if managed_catalog_path is not None else None
-        if system_catalog is not None:
+        if skip_catalog_build:
+            # Leave the machine-wide catalog and every reference to it exactly as-is.
+            managed_wrote = _reconcile_managed_config(
+                state,
+                compose_managed,
+                relayed=relay_compatible or desktop_model_service_relay,
+                requirements_passthrough=requirements_passthrough,
+            )
+            catalog_wrote = False
+        elif system_catalog is not None:
             # Publish the overridable system catalog before removing any legacy lock reference so a
             # failed or skipped system write never strands an existing legacy deployment.
             catalog_wrote = _reconcile_system_catalog(system_catalog)
