@@ -230,12 +230,13 @@ Lookups share a five-second budget. Offline `--from-file` previews keep generic 
 without signing in; authentication failures also warn and retain generic metadata.
 
 `UG_SKIP_CODEX_CATALOG_BUILD=1` skips rebuilding a managed static list's catalog on every
-run except `ug configure --global`: none of the build's model-service lookups or
-`codex debug models` subprocesses (relay checks still run), and ug stops naming its own
-catalog in its profile layer, so Codex uses the `model_catalog_json` from
-`~/.codex/config.toml` (or the machine-wide config); the last catalog ug built stays on
-disk. When no catalog is configured anywhere, smart-routed launches also skip the session
-routing catalog, so plaintext task routing is off and subagent assignments stay encrypted.
+run except `ug configure --global` or one with a saved model location: none of the build's
+model-service lookups or `codex debug models` subprocesses (relay checks still run), and ug
+stops naming its own catalog in its profile layer, so Codex uses the `model_catalog_json`
+from `~/.codex/config.toml` (or the machine-wide config); the last catalog ug built stays
+on disk even after a workspace switch. When no catalog is configured anywhere, smart-routed
+launches also skip the session routing catalog, so plaintext task routing is off and
+subagent assignments stay encrypted.
 
 Codex loads the catalog at app-server startup. When ug reports a catalog change,
 finish active tasks, restart the app server on the **connected host**, then reconnect.
