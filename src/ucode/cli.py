@@ -1403,6 +1403,10 @@ def _setup_single_agent(
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
     if apply_managed:
+        if tool in _FRESH_POLICY_AGENTS:
+            # The managed MCP and skills syncs after this configure run for every enabled agent,
+            # not just this one, so an enabled agent's managed file refuses `--user` here too.
+            refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
         # After every check above that can still refuse the run: the note says it is applying.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
@@ -1730,6 +1734,10 @@ def _configure_workspace_command(
         save_state(state)
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
+        # Before the requested subset is taken: the MCP and skills syncs below run for every
+        # enabled agent, Claude and Codex included, so an enabled agent's managed file refuses
+        # `--user` even when the run names only other agents.
+        refuse_user_scope_over_managed_files(managed_tools)
         if selected_tools is not None:
             managed_tools, unavailable_tools = _partition_selected_tools(
                 selected_tools, managed_tools
@@ -1741,9 +1749,6 @@ def _configure_workspace_command(
                     f"{displays}."
                 )
             if not managed_tools:
-                # The sync below registers servers and skills for every enabled agent, Claude and
-                # Codex included, so their managed files refuse here as any other `--user` run.
-                refuse_user_scope_over_managed_files(managed_enabled_tools(managed))
                 if not is_dry_run():
                     _configure_managed_mcp_servers(
                         managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
@@ -1752,7 +1757,6 @@ def _configure_workspace_command(
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
                 print_note("No coding agents selected — nothing to configure.")
                 return 0
-        refuse_user_scope_over_managed_files(managed_tools)
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)

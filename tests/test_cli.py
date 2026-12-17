@@ -9296,6 +9296,49 @@ class TestConfigureScopeFlags:
             mock_mcp.assert_called_once()
             mock_skills.assert_called_once()
 
+    @pytest.mark.parametrize("agent_args", [["--agent", "codex"], ["--agents", "codex"]])
+    @pytest.mark.parametrize("exists", [True, False])
+    def test_user_scope_refuses_over_any_enabled_agents_managed_file(
+        self, tmp_path, agent_args, exists
+    ):
+        # The managed MCP and skills syncs run for every enabled agent, so a run naming only Codex
+        # still refuses `--user` while enabled Claude's managed file exists, and proceeds without.
+        claude_managed = tmp_path / "managed-settings.json"
+        if exists:
+            claude_managed.write_text("{}", encoding="utf-8")
+        with (
+            self._single_agent_env({"enabled_agents": {"claude": {}, "codex": {}}}),
+            patch("ucode.agents.claude._managed_settings_path", return_value=claude_managed),
+            patch("ucode.cli.check_gateway_endpoint", return_value=True),
+            patch("ucode.agents.desktop.setup.configure_claude_desktop"),
+            patch("ucode.cli._configure_managed_mcp_servers", return_value=[]),
+            patch("ucode.cli._configure_managed_skills", return_value=True),
+            patch("ucode.cli._restore_mcp_after_workspace_switch"),
+            patch("ucode.cli._sync_claude_cowork_plugin"),
+            patch("ucode.cli.install_databricks_ai_tools_for_agents"),
+            patch("ucode.cli.configure_single_tool", side_effect=lambda _tool, state, **_k: state),
+            patch(
+                "ucode.cli.configure_selected_tools",
+                side_effect=lambda state, tools, **_k: {
+                    **state,
+                    "available_tools": tools,
+                    "last_configured_tools": tools,
+                },
+            ),
+        ):
+            result = runner.invoke(
+                app,
+                ["configure", *agent_args, "--workspace", "https://first.databricks.com", "--user"],
+            )
+        output = " ".join(_strip_ansi(result.output).split())
+        if exists:
+            assert result.exit_code == 1, output
+            assert "managed settings exist" in output
+            assert "applying the managed config" not in output
+        else:
+            assert result.exit_code == 0, output
+            assert "applying the managed config published by https://first.databricks.com" in output
+
     def test_global_scope_proceeds_with_managed_config(self):
         with (
             self._single_agent_env({"enabled_agents": {}}),
