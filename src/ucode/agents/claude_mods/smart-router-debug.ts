@@ -151,7 +151,11 @@ async function investigate(
 ): Promise<void> {
   const started = Date.now();
   try {
-    await checkpoint($, s);
+    try { await checkpoint($, s); }
+    catch {
+      s.note = 'Could not save the investigation. Your question has not been sent; try again.';
+      return;
+    }
     if (s.cancelled && s.context === undefined) {
       s.note = 'Investigation cancelled before feedback capture.';
       return;
@@ -175,7 +179,8 @@ async function investigate(
     const result = await $.model.complete({
       model: s.model, system: state.instructions,
       prompt: `Frozen evidence:\n${s.context}\n\nPrior diagnostic conversation:\n${s.history.join('\n')}\n\nUser question:\n${question}`,
-      maxTokens: 4096, effort: 'medium', timeoutMs: 45000,
+      // Leave room for native clients that add tokens to the requested reply budget.
+      maxTokens: 2048, effort: 'medium', timeoutMs: 45000,
     }, { signal: s.abort.signal });
     s.answerMs = Date.now() - answerStarted;
     s.outputTokens = result.usage.output_tokens;
@@ -225,15 +230,40 @@ async function investigate(
 
 type DebugSession = {
   current?: Investigation; input: string; note: string; opening: boolean; generation: number; showDetails: boolean;
-  active: Map<string, Investigation>;
+  active: Map<string, Investigation>; restoreFailed: boolean;
   target: { lastPromptId?: string | null }; auto?: AutoPicker; executable: string; instructions: string;
 };
+
+async function readSavedInvestigation($: EngineInterface, state: DebugSession): Promise<void> {
+  if (state.opening) return;
+  state.opening = true;
+  const generation = state.generation;
+  try {
+    const sessionId = await $.session.id();
+    // A cancelled capture may still be saving when the user resumes this session.
+    const active = state.active.get(sessionId);
+    const saved = active ? undefined : await $.store.get(key(sessionId));
+    if (generation !== state.generation || await $.session.id() !== sessionId) return;
+    state.current = active ?? restore(saved, sessionId);
+    state.restoreFailed = false;
+    state.note = saved && !state.current
+      ? 'Saved investigation could not be restored. Enter a question to start a new one.' : INITIAL_NOTE;
+  } catch {
+    if (generation !== state.generation) return;
+    state.restoreFailed = true;
+    state.note = 'Saved investigation could not be read. Choose Retry loading; your question has not been sent.';
+  } finally {
+    state.opening = false;
+    $.ui.invalidate('ui.render');
+  }
+}
 
 async function submit($: EngineInterface, state: DebugSession, question: string): Promise<void> {
   question = clean(question).trim();
   if (!question) return;
   if (question.length > 4000) { (state.current ?? state).note = 'Keep the question under 4,000 characters.'; $.ui.invalidate('ui.render'); return; }
   state.input = question;
+  if (state.restoreFailed) { $.ui.invalidate('ui.render'); return; }
   if (state.current?.captureUnsupported) { state.current.note = ISAAC_DEBUG_UNSUPPORTED; $.ui.invalidate('ui.render'); return; }
   if (state.opening || state.current?.busy) { $.ui.invalidate('ui.render'); return; }
   if (state.current?.pending) {
@@ -313,7 +343,7 @@ export function registerSmartRouterDebug(
   if (options.debugChatEnabled !== '1') return;
   const executable = options.isaacExecutable as string;
   const state: DebugSession = {
-    input: '', note: INITIAL_NOTE, opening: false, generation: 0, showDetails: false,
+    input: '', note: INITIAL_NOTE, opening: false, generation: 0, showDetails: false, restoreFailed: false,
     target, auto, executable, instructions: options.debugInstructions as string, active: new Map(),
   };
 
@@ -329,27 +359,20 @@ export function registerSmartRouterDebug(
     description: auto ? 'Diagnose Smart Routing' : 'Smart Routing controls, logs and diagnosis',
     argumentHint: auto ? 'debug [question]' : 'on|off|logs|usage|debug [question]',
   };
-  on('session.start', { surface: 'terminal' }, async ($, e, next) => {
-    if (!(await $.command.list()).some(command => command.name === 'smart-router')) {
-      await $.command.register({ name: 'smart-router', ...commandDetails, immediate: true });
-    }
-    return next(e);
-  });
-  on('command.describe', { command: 'smart-router' }, ($, e, next) => next({ ...e, ...commandDetails }));
+  if (executable) {
+    on('session.start', { surface: 'terminal' }, async ($, e, next) => {
+      if (!(await $.command.list()).some(command => command.name === 'smart-router')) {
+        await $.command.register({ name: 'smart-router', ...commandDetails, immediate: true });
+      }
+      return next(e);
+    });
+    on('command.describe', { command: 'smart-router' }, ($, e, next) => next({ ...e, ...commandDetails }));
+  }
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
     const match = /^debug(?:\s+([\s\S]*))?$/.exec(e.args.trim());
     if (!match) return next(e);
     if (!executable) return { text: 'Isaac feedback is required for Smart Router diagnosis.' };
-    if (!state.current) {
-      const sessionId = await $.session.id();
-      // A cancelled capture may still be saving when the user resumes this session.
-      state.current = state.active.get(sessionId);
-      if (!state.current) {
-        const saved = await $.store.get(key(sessionId));
-        state.current = restore(saved, sessionId);
-        if (saved && !state.current) state.note = 'Saved investigation could not be restored. Enter a question to start a new one.';
-      }
-    }
+    if (!state.current) await readSavedInvestigation($, state);
     const pane = await $.ui.open({ id: PANE, title: 'Smart Router debug', focus: true, closeOnEscape: true,
       rows: 24, columns: 64 });
     if (!pane.isPlaced) return { text: 'Could not open the diagnostic pane.' };
@@ -362,6 +385,7 @@ export function registerSmartRouterDebug(
     state.current = undefined;
     state.input = '';
     state.note = INITIAL_NOTE;
+    state.restoreFailed = false;
     state.showDetails = false;
     return next(e);
   });
@@ -380,6 +404,8 @@ export function registerSmartRouterDebug(
       if (s.answer) children.push(Box({ marginBottom: 1, children: [Markdown({ key: 'answer', text: s.answer })] }));
     }
     children.push(Box({ marginBottom: 1, children: [Text({ dimColor: !s?.busy && !s?.pending, children: [s?.note || state.note] })] }));
+    if (state.restoreFailed) children.push(Button({ key: 'retry-load', label: 'Retry loading',
+      onPress: () => readSavedInvestigation($, state) }));
     if (s?.busy) {
       children.push(Button({ key: 'stop', label: 'Stop investigation', onPress: cancel }));
     } else if (s?.pending) {

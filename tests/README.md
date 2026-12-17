@@ -9,6 +9,9 @@ and concurrent button presses. The native launch-options case checks debug enabl
 in one session and disabled in another. `test_claude_mod.py` checks the packaged
 guide, per-session launch options and matching capture environment capabilities.
 These component tests control the model and Isaac CLI; they do not prove live delivery.
+Storage-error cases keep the pending question without capture or inference, retain
+unread saved state, and recover through an explicit load retry. Command hints and
+usage include debug only when its preview and Isaac executable are available.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

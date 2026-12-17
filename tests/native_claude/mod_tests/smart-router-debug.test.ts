@@ -33,6 +33,8 @@ test(`debug command starts with installed skill ${installed}`, { options: OPTION
     argumentHint: '', isHidden: false, immediate: !installed });
   expect(described.immediate).toBe(!installed);
   expect(described.argumentHint).toContain('debug');
+  const usage = await $.command.run({ command: 'smart-router', args: 'unknown' });
+  expect(usage.text).toContain('debug');
   await $.command.run({ command: 'smart-router', args: 'debug' });
   const pane = await $.ui.mount(PANE);
   expect(JSON.stringify(await pane.drawn())).toContain('Smart Router debug');
@@ -72,6 +74,10 @@ function engine(on: On, model = 'sonnet') {
   let pendingCheckpointRejected = false;
   let rejectCapture: 'exit' | 'receipt' | 'unsupported' | undefined;
   let rejectDelete = false;
+  let rejectRead = false;
+  let rejectCheckpoint = false;
+  let checkpointRejected = false;
+  const failedCheckpoint = signal();
   let sessionId = 'session-1';
   let routing = '1';
   let context = 'task.jsonl:7: The user required tests; the child did not run them. Routing succeeded.';
@@ -95,8 +101,12 @@ function engine(on: On, model = 'sonnet') {
   });
   on('prompt.submit', () => { forbidden.push('prompt.submit'); return { text: '' }; });
   on('command.run', ($, e) => { forbidden.push(e.command); return {}; });
-  on('store.get', ($, e) => ({ value: saved[e.key] }));
+  on('store.get', ($, e) => {
+    if (rejectRead) throw new Error('read denied');
+    return { value: saved[e.key] };
+  });
   on('store.set', async ($, e) => {
+    if (rejectCheckpoint) { checkpointRejected = true; throw new Error('write denied'); }
     if (initialCheckpointGate && !e.value?.executing && e.value?.context === undefined) {
       initialCheckpointStarted.resolve();
       await initialCheckpointGate;
@@ -119,6 +129,7 @@ function engine(on: On, model = 'sonnet') {
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.close', () => ({ value: undefined }));
   on('ui.invalidate', ($, e, next) => {
+    if (checkpointRejected) failedCheckpoint.resolve();
     if (initialCheckpointReturned && captures.length === 0) cancelledBeforeCapture.resolve();
     if (!rejectAcknowledgment) for (const revision of acknowledged) finished[revision - 1]?.resolve();
     if (results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
@@ -166,7 +177,9 @@ function engine(on: On, model = 'sonnet') {
     blockTarget: (gate: Promise<void>) => { targetGate = gate; },
     blockCheckpoint: (gate: Promise<void>) => { checkpointGate = gate; },
     blockInitialCheckpoint: (gate: Promise<void>) => { initialCheckpointGate = gate; },
-    initialCheckpointStarted, cancelledBeforeCapture,
+    initialCheckpointStarted, cancelledBeforeCapture, failedCheckpoint,
+    rejectRead: (value: boolean) => { rejectRead = value; },
+    rejectCheckpoint: (value: boolean) => { rejectCheckpoint = value; },
     rejectResult: (value: boolean) => { rejectResult = value; },
     rejectAcknowledgment: (value: boolean) => { rejectAcknowledgment = value; },
     rejectPending: (value: boolean) => { rejectPending = value; },
@@ -197,7 +210,7 @@ test('debug in Auto returns while capture runs, reuses evidence and never change
   expect(host.results[0].schema_version).toBe(2);
   expect(host.results[0].question).toBe('Why were tests skipped?');
   expect(requests[0].model).toBe('sonnet');
-  expect(requests[0].maxTokens).toBe(4096);
+  expect(requests[0].maxTokens).toBe(2048);
   expect(requests[0].timeoutMs).toBe(45000);
   expect(requests[0].prompt).toContain('task.jsonl:7');
   const form = await $.ui.mount(PANE);
@@ -368,10 +381,16 @@ test('a failed new-investigation reset leaves the existing conversation usable',
 
 test('missing Isaac reports the prerequisite without capture or inference', { options: { ...OPTIONS, isaacExecutable: '' } }, async ($, on) => {
   const host = engine(on);
+  on('command.describe', ($, e) => e);
   let calls = 0;
   on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Unexpected', usage: USAGE } }; });
   const result = await $.command.run({ command: 'smart-router', args: 'debug Why was this slow?' });
   expect(result.text).toContain('Isaac feedback is required');
+  const described = await $.command.describe({ command: 'smart-router', description: 'Controls',
+    argumentHint: 'on|off|logs|usage', isHidden: false, immediate: true });
+  expect(described.argumentHint).not.toContain('debug');
+  const usage = await $.command.run({ command: 'smart-router', args: 'unknown' });
+  expect(usage.text).not.toContain('debug');
   expect(host.captures).toEqual([]);
   expect(calls).toBe(0);
 });
@@ -762,4 +781,76 @@ test('an overlong follow-up explains the limit without inference', { options: OP
   expect(host.captures.length).toBe(1);
   expect(host.results.length).toBe(1);
   await form.unmount();
+});
+
+test('an initial checkpoint failure keeps the question without claiming capture was attempted', { options: OPTIONS }, async ($, on) => {
+  const host = engine(on);
+  host.rejectCheckpoint(true);
+  let calls = 0;
+  on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'Recovered answer.', usage: USAGE } }; });
+  await $.command.run({ command: 'smart-router', args: 'debug Keep this question' });
+  await host.failedCheckpoint.ready;
+  const form = await $.ui.mount(PANE);
+  const drawn = JSON.stringify(await form.drawn());
+  expect(drawn).toContain('Could not save the investigation');
+  expect(drawn).toContain('Keep this question');
+  expect(drawn).not.toContain('Capture is unconfirmed');
+  expect(host.captures).toEqual([]);
+  expect(calls).toBe(0);
+  host.rejectCheckpoint(false);
+  await form.press({ key: 'retry-capture' });
+  await host.finished[0].ready;
+  expect(host.results[0].question).toBe('Keep this question');
+  expect(host.captures.length).toBe(1);
+  expect(calls).toBe(1);
+  await form.unmount();
+});
+
+for (const entry of ['bare', 'inline']) {
+  test(`a failed saved-investigation read preserves data and input for ${entry} debug`, { options: OPTIONS }, async ($, on) => {
+    const host = engine(on);
+    let calls = 0;
+    on('model.complete', () => { calls++; return { value: { isAnswered: true, text: 'The saved answer.', usage: USAGE } }; });
+    await $.command.run({ command: 'smart-router', args: 'debug Original question' });
+    await host.finished[0].ready;
+    const saved = JSON.stringify(host.saved);
+    await $.session.end({ reason: 'resume' });
+    host.rejectRead(true);
+    const question = 'Keep this follow-up';
+    await $.command.run({ command: 'smart-router', args: entry === 'inline' ? 'debug ' + question : 'debug' });
+    const form = await $.ui.mount(PANE);
+    expect(JSON.stringify(await form.drawn())).toContain('Saved investigation could not be read');
+    if (entry === 'inline') expect(JSON.stringify(await form.drawn())).toContain(question);
+    await form.input({ key: 'question', text: question });
+    expect(JSON.stringify(host.saved)).toBe(saved);
+    expect(host.captures.length).toBe(1);
+    expect(calls).toBe(1);
+    host.rejectRead(false);
+    await form.press({ key: 'retry-load' });
+    const restored = JSON.stringify(await form.drawn());
+    expect(restored).toContain('The saved answer.');
+    expect(restored).toContain(question);
+    expect(JSON.stringify(host.saved)).toBe(saved);
+    expect(calls).toBe(1);
+    await form.input({ key: 'question', text: question });
+    await host.finished[1].ready;
+    expect(host.captures.length).toBe(1);
+    expect(host.results[1].id).toBe(host.results[0].id);
+    expect(host.results[1].question).toBe(question);
+    expect(calls).toBe(2);
+    await form.unmount();
+  });
+}
+
+test('Auto keeps the debug hint hidden without an Isaac executable', { options: {
+  ...OPTIONS, isaacExecutable: '', ENABLE_SMART_ROUTER_AUTO_MODE: '1',
+  autoPicker: JSON.stringify({ model: 'auto', mainModel: 'sonnet', storeKey: 'main', description: 'Auto',
+    models: [{ model: 'sonnet', autoModel: 'auto', label: 'Sonnet' }] }),
+} }, async ($, on) => {
+  engine(on, 'auto');
+  on('command.describe', ($, e) => e);
+  const described = await $.command.describe({ command: 'smart-router', description: 'Controls',
+    argumentHint: 'on|off|logs|usage', isHidden: false, immediate: true });
+  expect(described.isHidden).toBe(true);
+  expect(described.argumentHint).not.toContain('debug');
 });

@@ -1409,7 +1409,7 @@ export function register(on: On, options: PluginOptions): void {
       return result;
     });
     on('command.describe', { command: ['auto', 'smart-router', 'smart-router-orchestrator'] }, ($, e, next) =>
-      next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1') }));
+      next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1' && Boolean(options.isaacExecutable)) }));
     on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
       ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
@@ -1646,7 +1646,8 @@ export function register(on: On, options: PluginOptions): void {
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
+    if (!command) return {text: options.debugChatEnabled === '1' && options.isaacExecutable
+      ? 'Usage: /smart-router on|off|logs|usage|debug [question]' : 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => {
