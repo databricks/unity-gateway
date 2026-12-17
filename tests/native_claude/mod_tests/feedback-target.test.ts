@@ -1,6 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
+import { formElement, registeredHandlers } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
 const LATER = '22222222-2222-4222-8222-222222222222';
@@ -94,20 +95,10 @@ test('cancelling feedback lets the next report select a new task', { options }, 
 
 test('externally closing feedback lets the next report select a new task', async () => {
   // The native test facade cannot dispatch a host pane close; use the registered event handlers.
-  const hooks = new Map<string, { filter: Record<string, unknown>; run: any }[]>();
-  registerIsaacFeedback(((event: string, ...args: any[]) => {
-    const entries = hooks.get(event) ?? [];
-    entries.push({ filter: args.length === 2 ? args[0] : {}, run: args.at(-1) });
-    hooks.set(event, entries);
-  }) as On, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+  const handlers = registeredHandlers();
+  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
   const targets: string[] = [];
-  const emit = async (event: string, input: any): Promise<any> => {
-    const entries = (hooks.get(event) ?? []).filter(({ filter }) => Object.entries(filter)
-      .every(([key, value]) => value === input[key]));
-    const next = async (index: number, value: any): Promise<any> => index === entries.length
-      ? {} : entries[index].run(engine, value, (forwarded: any) => next(index + 1, forwarded));
-    return next(0, input);
-  };
+  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
   const engine: any = {
     env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
     session: { id: async () => 'feedback-session' },
@@ -129,7 +120,7 @@ test('externally closing feedback lets the next report select a new task', async
   await emit('session.append', { door: 'prompt', uuid: LATER, message: {} });
   await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
   const form = await emit('ui.render', PANE);
-  await form.children.find((child: any) => child.key === 'reason').onSubmit('A later task failed');
+  await formElement(form, 'reason').onSubmit('A later task failed');
   expect(targets).toEqual([LATER]);
 });
 

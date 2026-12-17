@@ -2112,8 +2112,12 @@ form with an explicit or selected category, new reports after submission, Cancel
 from either form, external pane closure, and session clearing or resuming. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
-External pane closure uses the registered event handlers because the native test
-facade cannot dispatch that host event.
+External pane closure uses the shared registered-handler adapter because the
+native test facade cannot dispatch that host event. Auto component cases use the
+same adapter for post-command continuations and assert outgoing targets for
+manual-to-Auto reports, failed Auto-form retries, and abandonment through `/auto`
+or `/model`. Internal closes carry the plugin origin observed in the native
+terminal; they reach the registered close handlers.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,

@@ -253,6 +253,8 @@ async function openAutoRoutingOff(
       throw new Error('Smart Router controls are unavailable.');
     }
     if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
+    // A manual report and an Auto turn-off are separate feedback attempts.
+    if (!state.turnOff) state.pendingPromptId = undefined;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';

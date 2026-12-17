@@ -6,8 +6,8 @@
 An unavailable or throwing feedback form let a later prompt replace the report's
 selected task. Empty-session retries could also attach that later task. Keep a
 separate pending target through retries, releasing it on submission, cancellation,
-or session end. Explicit closes clear it directly because native dispatch skips
-the plugin's own close hook.
+or session end. Submission and explicit cancellation clear it directly; a close
+event also releases the target when the form was placed.
 
 The target-retention cases fail on the previous source and pass with the repair
 on Claude 2.1.325. Native feedback and Auto component checks also pass. Pane

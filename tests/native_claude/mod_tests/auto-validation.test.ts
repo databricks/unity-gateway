@@ -5,6 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
+import { formElement, registeredHandlers } from './support/registered-handlers.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
@@ -598,45 +599,35 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
   expect(session.selected()).toBe(MANUAL);
 });
 
-test('a failed Auto-form control write preserves routing and lets feedback finish', async () => {
-  // Auto opens feedback after next(session.append), which the native runner cannot complete
-  // without a transcript sink. Exercise that continuation through the registered handlers.
-  const hooks = new Map<string, {filter:Record<string, unknown>; run:any}[]>();
-  register(((event: string, ...args: any[]) => {
-    const entries = hooks.get(event) ?? [];
-    entries.push({filter:args.length === 2 ? args[0] : {}, run:args.at(-1)});
-    hooks.set(event, entries);
-  }) as On, {...OPTIONS, startupValidation:'0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
+function autoFeedbackSession(settings: {
+  placePane?: (id: string) => boolean; offError?: string; upload?: Promise<void>;
+} = {}) {
+  const handlers = registeredHandlers();
+  register(handlers.on, {...OPTIONS, startupValidation:'0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
   const env: Record<string, string | undefined> = {
     ...FLAGS, ISAAC_SMART_ROUTER_FEEDBACK:'1', UCODE_SMART_ROUTER_PYTHON:'/ug/python', UCODE_SESSION_ENV_FILE:'/session/env.json',
   };
   let selected = AUTO_ALIAS;
   let offAttempts = 0;
   let uploadStarted = false;
+  let controls = '{}';
+  const targets: string[] = [];
   const logs: string[] = [];
   const panes = new Set<string>();
   const scheduled: (() => Promise<void>)[] = [];
-  let submit: ((reason: string) => Promise<void>) | undefined;
-  let finishUpload = () => {};
-  const upload = new Promise<void>(resolve => { finishUpload = resolve; });
-  const emit = async (event: string, input: any, bottom = async (_input: any) => ({})): Promise<any> => {
-    const entries = (hooks.get(event) ?? []).filter(({filter}) => Object.entries(filter)
-      .every(([key, value]) => Array.isArray(value) ? value.includes(input[key]) : value === input[key]));
-    const next = async (index: number, value: any): Promise<any> => index === entries.length
-      ? bottom(value) : entries[index].run(engine, value, (forwarded: any) => next(index + 1, forwarded));
-    return next(0, input);
-  };
-  const modelNotice = (model: string, origin: PromptOrigin) => emit('session.append', {
+  const emit = (event: string, input: any, bottom?: (input: any) => Promise<any>) =>
+    handlers.emit(engine, event, input, bottom);
+  const modelNotice = (model: string, origin: PromptOrigin, kept = false) => emit('session.append', {
     door:'command', origin, uuid:'model-confirmation',
-    message:{type:'system', content:[{type:'text', text:`<local-command-stdout>Set model to \`${model}\`</local-command-stdout>`}]},
+    message:{type:'system', content:[{type:'text', text:`<local-command-stdout>${kept ? 'Kept model as' : 'Set model to'} \`${model}\`</local-command-stdout>`}]},
   });
   const engine: any = {
     plugin:{root:'/plugin'},
     env:{get:async (key: string) => env[key], set:async (key: string, value: string) => { env[key] = value; }},
-    session:{id:async () => 'auto-form-failure', model:async () => selected},
+    session:{id:async () => 'auto-form-feedback', model:async () => selected},
     settings:{read:async () => ({modelOverrides:{[AUTO_ALIAS]:MAIN}})},
     store:{get:async () => undefined},
-    fs:{exists:async () => false, read:async () => '{}'},
+    fs:{exists:async () => false, read:async () => controls},
     command:{register:async () => {}, run:async ({args}: {args: string}) => {
       selected = args;
       await modelNotice(args, {kind:'plugin', name:'ug-smart-router'});
@@ -650,37 +641,76 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
     process:{run:async (argv: string[]) => {
       if (argv.includes('--disable-smart-routing')) {
         offAttempts++;
-        return {exitCode:1, stdout:'', stderr:'Session controls could not be saved'};
+        if (settings.offError) return {exitCode:1, stdout:'', stderr:settings.offError};
+        controls = JSON.stringify({ENABLE_SMART_ROUTING_V2:'0', ENABLE_SMART_ROUTING_SUBAGENT_ONLY:'0'});
       }
-      if (argv.includes('--with-evidence')) { uploadStarted = true; await upload; }
-      return {exitCode:0, stdout:'', stderr:''};
+      if (argv.includes('--with-evidence')) {
+        targets.push(argv[argv.indexOf('--turn-id') + 1]);
+        uploadStarted = true;
+        await settings.upload;
+      }
+      return {exitCode:0, stdout:argv.includes('--inspect-target') ? '{"message_id":null}' : '', stderr:''};
     }},
     ui:{
       invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:() => {},
-      open:async ({id}: {id: string}) => { panes.add(id); return {isPlaced:true}; },
-      close:async ({id}: {id: string}) => emit('ui.close', {id}, async () => { panes.delete(id); return {}; }),
-      resolve:() => ({Box:(props: any) => props, Text:(props: any) => props, Button:(props: any) => props,
-        Input:(props: any) => { submit = props.onSubmit; return props; }}),
+      open:async ({id}: {id: string}) => {
+        const isPlaced = settings.placePane?.(id) ?? true;
+        if (isPlaced) panes.add(id);
+        return {isPlaced};
+      },
+      // Match the native host's plugin-origin close dispatch.
+      close:async ({id}: {id: string}) => emit('ui.close', {id, origin:{kind:'plugin'}}, async () => {
+        panes.delete(id);
+        return {};
+      }),
+      resolve:() => Object.fromEntries(['Box', 'Text', 'Input', 'Button', 'Select']
+        .map(kind => [kind, (props: any) => ({kind, ...props})])),
     },
   };
-  await emit('session.start', START);
-  await emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid:'prior-task', message:{type:'user', content:[]}});
-  selected = MANUAL;
-  await modelNotice(MANUAL, {kind:'engine'});
-  for (let index = 0; index < scheduled.length; index++) {
-    expect(index).toBeLessThan(10);
-    await scheduled[index]();
-  }
-  expect(panes.has('auto-main')).toBe(true);
-  await emit('ui.render', {component:'Pane', requestId:'auto-main', surface:'terminal'});
-  expect(submit).toBeDefined();
+  const drain = async () => {
+    for (let index = 0; scheduled.length; index++) {
+      expect(index).toBeLessThan(10);
+      await scheduled.shift()!();
+    }
+  };
+  return {
+    env, panes, targets, logs,
+    selected:() => selected, offAttempts:() => offAttempts, uploadStarted:() => uploadStarted,
+    start:() => emit('session.start', START),
+    prompt:(uuid: string) => emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid, message:{type:'user', content:[]}}),
+    manualFeedback:() => emit('command.run', {command:'isaac-feedback', args:'--category smart-routing'}),
+    async leaveAuto() {
+      selected = MANUAL;
+      await modelNotice(MANUAL, {kind:'engine'});
+      await drain();
+    },
+    async reselectAuto(command: 'auto' | 'model') {
+      await emit('command.run', {command, args:'', origin:{kind:'person'}}, async () => ({ref:1, text:''}));
+      if (command === 'model') await modelNotice(AUTO_ALIAS, {kind:'engine'}, true);
+      await drain();
+    },
+    async submit(id: string) {
+      const form = await emit('ui.render', {component:'Pane', requestId:id, surface:'terminal'});
+      await formElement(form, 'reason').onSubmit('The routed model missed the requested change.');
+    },
+  };
+}
+
+test('a failed Auto-form control write preserves routing and lets feedback finish', async () => {
+  let finishUpload = () => {};
+  const upload = new Promise<void>(resolve => { finishUpload = resolve; });
+  const session = autoFeedbackSession({offError:'Session controls could not be saved', upload});
+  await session.start();
+  await session.prompt('prior-task');
+  await session.leaveAuto();
+  expect(session.panes.has('auto-main')).toBe(true);
   try {
-    await submit!('The routed model missed the requested change.');
-    expect(offAttempts).toBe(1);
-    expect(uploadStarted).toBe(true);
-    expect(selected).toBe(AUTO_ALIAS);
-    expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
-    const shown = logs.join('\n');
+    await session.submit('auto-main');
+    expect(session.offAttempts()).toBe(1);
+    expect(session.uploadStarted()).toBe(true);
+    expect(session.selected()).toBe(AUTO_ALIAS);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    const shown = session.logs.join('\n');
     expect(shown).toContain('Could not turn Smart Router off');
     expect(shown).toContain('retry selecting a model in /model');
     expect(shown).not.toContain(SMART_ROUTER_OFF_REPLY);
@@ -689,8 +719,59 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
     finishUpload();
     await flush();
   }
-  expect(logs.join('\n')).toContain('Feedback submitted successfully');
+  expect(session.logs.join('\n')).toContain('Feedback submitted successfully');
 });
+
+test('leaving Auto starts a new report after a failed manual feedback form', async () => {
+  const session = autoFeedbackSession({placePane:id => id !== 'smart-router-feedback'});
+  await session.start();
+  await session.prompt('task-a');
+  const failed = await session.manualFeedback();
+  expect(failed.text).toContain('Could not open');
+  await session.prompt('task-b');
+  await session.leaveAuto();
+  expect(session.panes.has('auto-main')).toBe(true);
+  await session.submit('auto-main');
+  expect(session.targets).toEqual(['task-b']);
+});
+
+for (const failure of ['unplaced', 'thrown'] as const) {
+  test(`retrying the ${failure} leave-Auto form retains its task`, async () => {
+    let opens = 0;
+    const session = autoFeedbackSession({placePane:id => {
+      if (id !== 'auto-main' || ++opens > 1) return true;
+      if (failure === 'thrown') throw new Error('Pane unavailable');
+      return false;
+    }});
+    await session.start();
+    await session.prompt('task-a');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.targets).toEqual([]);
+    await session.prompt('task-b');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(true);
+    await session.submit('auto-main');
+    expect(session.targets).toEqual(['task-a']);
+  });
+}
+
+for (const command of ['auto', 'model'] as const) {
+  test(`reselecting Auto through /${command} releases an open feedback target`, async () => {
+    const session = autoFeedbackSession();
+    await session.start();
+    await session.prompt('task-a');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(true);
+    await session.reselectAuto(command);
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.targets).toEqual([]);
+    await session.prompt('task-b');
+    await session.manualFeedback();
+    await session.submit('smart-router-feedback');
+    expect(session.targets).toEqual(['task-b']);
+  });
+}
 
 test('restarting a session without turn completion does not defer an idle Auto fallback', {options:OPTIONS}, async ($, on) => {
   on('session.end', () => ({sessionId:'auto-validation'}));
