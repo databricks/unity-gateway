@@ -7,11 +7,34 @@ enforces that boundary).
 """
 
 import os
+import sys
 from pathlib import Path
 
 MANAGED_CONFIGS_PATH = "/api/ai-gateway/v2/coding-agent-configs"
 # One JSON CodingAgentConfig per scenario, in the GET shape `ug configure --file` will accept.
 MANAGED_CONFIG_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "managed_config"
+
+if sys.platform == "win32":
+    CLAUDE_MANAGED_SETTINGS_PATH = (
+        Path(
+            os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files"
+        )
+        / "ClaudeCode"
+        / "managed-settings.json"
+    )
+    UNITY_GATEWAY_POLICY_PATH = (
+        Path(os.environ.get("PROGRAMDATA", "").strip() or r"C:\ProgramData")
+        / "UnityGateway"
+        / "managed-settings.json"
+    )
+elif sys.platform == "darwin":
+    CLAUDE_MANAGED_SETTINGS_PATH = Path(
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
+    )
+    UNITY_GATEWAY_POLICY_PATH = Path("/etc/unitygateway/managed-settings.json")
+else:
+    CLAUDE_MANAGED_SETTINGS_PATH = Path("/etc/claude-code/managed-settings.json")
+    UNITY_GATEWAY_POLICY_PATH = Path("/etc/unitygateway/managed-settings.json")
 
 
 def use_managed_config_fixture(session, name: str) -> Path:

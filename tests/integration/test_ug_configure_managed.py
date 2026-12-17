@@ -9,14 +9,16 @@ model catalog). The expected model ids mirror that fixture; update both together
 """
 
 import json
-import os
-import sys
 import tomllib
 from pathlib import Path
 
 import pytest
 from utils.evidence import FileTask
-from utils.managed import use_managed_config_fixture
+from utils.managed import (
+    CLAUDE_MANAGED_SETTINGS_PATH,
+    UNITY_GATEWAY_POLICY_PATH,
+    use_managed_config_fixture,
+)
 from utils.terminal import AgentTerminal
 
 MANAGED_CLAUDE_MODELS = [
@@ -219,21 +221,8 @@ def test_ug_configure_managed_user_scope(live_session, workspace):
     """
     session = live_session
     use_managed_config_fixture(session, "managed_workspace_default")
-    if sys.platform == "win32":
-        claude_managed = (
-            Path(
-                os.environ.get("ProgramW6432")
-                or os.environ.get("ProgramFiles")
-                or r"C:\Program Files"
-            )
-            / "ClaudeCode"
-            / "managed-settings.json"
-        )
-    elif sys.platform == "darwin":
-        claude_managed = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
-    else:
-        claude_managed = Path("/etc/claude-code/managed-settings.json")
-    policy = Path("/etc/unitygateway/managed-settings.json")
+    claude_managed = CLAUDE_MANAGED_SETTINGS_PATH
+    policy = UNITY_GATEWAY_POLICY_PATH
     assert not claude_managed.exists(), "the journey needs a machine without OS-managed files"
     policy_before = policy.read_bytes() if policy.exists() else None
 
