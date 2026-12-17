@@ -136,6 +136,13 @@ def _is_root(event: dict, session_id: str) -> bool:
     )
 
 
+def _is_hand_back_pointer(text: str, agent_id: str) -> bool:
+    return text.removesuffix("\n") == (
+        f'This agent\'s report was delivered to you as a message from "{agent_id}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here."
+    )
+
+
 def _resolve_child(
     agent_id: str, events: list[dict], calls: dict[str, dict], session_id: str
 ) -> tuple[str, dict]:
@@ -211,11 +218,7 @@ def _resolve_child(
                         )
                     if summary == child_text:
                         answer, source = summary, "background_task_notification"
-                    elif (
-                        hand_back is not None
-                        and "SubagentHandback" in summary
-                        and f'"{agent_id}"' in summary
-                    ):
+                    elif hand_back is not None and _is_hand_back_pointer(summary, agent_id):
                         # A child that reports through SubagentHandback gets a notice that
                         # points at the hand-back message instead of repeating it.
                         answer, source = hand_back, "background_subagent_handback"
@@ -265,7 +268,7 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
-            if hand_back is not None and "SubagentHandback" in answer and f'"{agent_id}"' in answer:
+            if hand_back is not None and _is_hand_back_pointer(answer, agent_id):
                 # A foreground child that reports through SubagentHandback returns a pointer to
                 # the hand-back message instead of repeating it.
                 answer, source = hand_back, "foreground_subagent_handback"

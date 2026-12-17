@@ -248,18 +248,30 @@ def test_a_foreground_pointer_to_another_agent_is_not_replaced():
     assert events[-1]["result"] == text["text"]
 
 
-def test_a_foreground_report_quoting_its_agent_id_is_not_replaced():
+@pytest.mark.parametrize(
+    "report",
+    [
+        'Full report. The key "a" was renamed.',
+        'Full report. SubagentHandback for "a" completed.',
+        'Full report. This agent\'s report was delivered to you as a message from "a" (its '
+        "SubagentHandback call). Read it there; it is not repeated here. End of report.",
+    ],
+)
+def test_a_foreground_report_quoting_its_agent_id_is_not_replaced(report):
     children = _foreground_hand_back_child()
-    report = 'Full report. The key "a" was renamed.'
     children[-1]["tool_use_result"]["content"][0]["text"] = report
     events, receipts, failed = _deliver(_transcript(children))
     assert not failed and receipts[0]["source"] == "foreground_tool_result"
     assert events[-1]["result"] == report
 
 
-def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer():
+@pytest.mark.parametrize(
+    "summary",
+    ['Full report. The key "a" was renamed.', 'Full report. SubagentHandback for "a" completed.'],
+)
+def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer(summary):
     children = _hand_back_child()
-    children[-1]["summary"] = 'Full report. The key "a" was renamed.'
+    children[-1]["summary"] = summary
     assert _deliver(_transcript(children))[2]
 
 

@@ -84,7 +84,7 @@ must belong directly to this session and have completed its latest revision succ
 A `SendMessage` resume invalidates its previous answer. Background answers must match
 their completion notification. A child that reports through `SubagentHandback` instead
 delivers its latest hand-back message when its background notification or foreground
-tool result contains the `SubagentHandback` pointer marker and its quoted agent ID.
+tool result matches the complete native `SubagentHandback` pointer sentence for its agent ID.
 Invalid selections fail with a nonzero exit status.
 
 The launcher relays native stream-json output as it arrives. It holds back the latest root
