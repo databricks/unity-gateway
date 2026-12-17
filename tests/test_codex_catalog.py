@@ -196,11 +196,10 @@ def test_custom_service_gets_hidden_system_destination_aliases(bundled, target, 
         [],
         ["gpt-6-astra"],
         ["another.team.opaque"],
-        ["system.ai.gpt-6-astra", "system.ai.gpt-5-6-sol"],
-        ["system.ai.gpt-6-astra", "gpt-6-astra"],
+        ["gpt-6-astra", "gpt-5.6-sol"],
     ],
 )
-def test_custom_service_without_unambiguous_system_destination_gets_no_aliases(bundled, targets):
+def test_custom_service_without_system_destinations_gets_no_aliases(bundled, targets):
     name = "main.team.opaque"
 
     models = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"]
@@ -208,15 +207,88 @@ def test_custom_service_without_unambiguous_system_destination_gets_no_aliases(b
     assert [(model["slug"], model["visibility"]) for model in models] == [(name, "list")]
 
 
+@pytest.mark.parametrize("fallback_native_available", [True, False])
+@pytest.mark.parametrize(
+    "primary,fallback,short_aliases",
+    [
+        (
+            "system.ai.databricks-gpt-6-luna",
+            "system.ai.databricks-gpt-5-6-luna",
+            [],
+        ),
+        ("system.ai.gpt-6-luna", "system.ai.gpt-5-6-luna", ["gpt-6-luna", "gpt-5.6-luna"]),
+    ],
+)
+def test_multiple_system_destinations_get_primary_and_fallback_metadata(
+    bundled, fallback_native_available, primary, fallback, short_aliases
+):
+    name = "ai_devtools_prod.default.gpt-6-luna"
+    primary_native = {**bundled[2], "slug": "gpt-6-luna"}
+    fallback_native = {
+        **bundled[1],
+        "slug": "gpt-5.6-luna",
+        "context_window": 128000,
+        "input_modalities": ["text"],
+        "experimental_supported_tools": ["tool_search"],
+    }
+    native = [*bundled, primary_native]
+    if fallback_native_available:
+        native.append(fallback_native)
+    original = copy.deepcopy(native)
+
+    models = catalog.build_codex_catalog(native, [name], model_ids={name: [primary, fallback]})[
+        "models"
+    ]
+
+    service = models[0]
+    assert (service["slug"], service["visibility"]) == (name, "list")
+    aliases = {model["slug"]: model for model in models[1:]}
+    assert set(aliases) == {primary, fallback, *short_aliases}
+    fallback_source = fallback_native if fallback_native_available else service
+    for slug, alias in aliases.items():
+        source = fallback_source if slug in {fallback, "gpt-5.6-luna"} else service
+        assert alias == {**source, "slug": slug, "visibility": "hide"}
+        alias["future_field"]["nested"].append(2)
+    assert service["future_field"]["nested"] == [1]
+    assert native == original
+    if fallback_native_available:
+        assert aliases[fallback]["tool_mode"] == "code_mode_only"
+        assert aliases[fallback]["experimental_supported_tools"] == ["tool_search"]
+        assert service["tool_mode"] is None
+
+
+@pytest.mark.parametrize(
+    "targets,system_target",
+    [
+        (["gpt-6-astra", "system.ai.gpt-6-astra"], "system.ai.gpt-6-astra"),
+        (["system.ai.gpt-6-astra", "gpt-6-astra"], "system.ai.gpt-6-astra"),
+        (["gpt-6-astra", "system.ai.kimi-k3"], "system.ai.kimi-k3"),
+    ],
+)
+def test_mixed_destination_identities_alias_only_system_targets(bundled, targets, system_target):
+    name = "main.team.opaque"
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"]
+
+    aliases = {model["slug"] for model in models if model["visibility"] == "hide"}
+    expected = {system_target}
+    if system_target == "system.ai.gpt-6-astra":
+        expected.add("gpt-6-astra")
+    assert aliases == expected
+
+
 @pytest.mark.parametrize("visible_slug", ["system.ai.gpt-6-astra", "gpt-6-astra"])
 @pytest.mark.parametrize("custom_first", [True, False])
-def test_destination_alias_does_not_replace_explicit_model(bundled, visible_slug, custom_first):
+@pytest.mark.parametrize("destination_index", [0, 1])
+def test_destination_alias_does_not_replace_explicit_model(
+    bundled, visible_slug, custom_first, destination_index
+):
     name = "main.team.opaque"
     names = [name, visible_slug] if custom_first else [visible_slug, name]
+    targets = ["system.ai.gpt-5-6-sol"]
+    targets.insert(destination_index, "system.ai.gpt-6-astra")
 
-    models = catalog.build_codex_catalog(
-        bundled, names, model_ids={name: ["system.ai.gpt-6-astra"]}
-    )["models"]
+    models = catalog.build_codex_catalog(bundled, names, model_ids={name: targets})["models"]
 
     assert [model["slug"] for model in models if model["visibility"] == "list"] == names
     matches = [model for model in models if model["slug"] == visible_slug]
@@ -240,6 +312,66 @@ def test_shared_destination_alias_keeps_first_selected_service_metadata(bundled,
     assert {alias["slug"] for alias in aliases} == {target, "gpt-6-astra"}
     for alias in aliases:
         assert alias == {**models[0], "slug": alias["slug"], "visibility": "hide"}
+
+
+@pytest.mark.parametrize("first_destination_index", [0, 1])
+def test_primary_and_fallback_alias_collisions_keep_first_selected_service(
+    bundled, first_destination_index
+):
+    names = ["main.team.first", "main.team.second"]
+    target = "system.ai.gpt-6-astra"
+    other = "system.ai.gpt-5-6-sol"
+    targets = [other]
+    targets.insert(first_destination_index, target)
+
+    models = catalog.build_codex_catalog(
+        bundled, names, model_ids={names[0]: targets, names[1]: list(reversed(targets))}
+    )["models"]
+
+    for slug in (target, "gpt-6-astra"):
+        aliases = [model for model in models if model["slug"] == slug]
+        source = bundled[2] if first_destination_index else models[0]
+        assert aliases == [{**source, "slug": slug, "visibility": "hide"}]
+
+
+def test_prepared_aliases_follow_live_primary_then_error_and_budget_fallbacks(monkeypatch, bundled):
+    name = "main.team.opaque"
+    primary = "system.ai.gpt-6-astra"
+    fallback = "system.ai.gpt-5-6-sol"
+    budget = "system.ai.kimi-k3"
+
+    def destination(target, **kwargs):
+        return {"pay_per_token_config": {"model": f"models/{target}"}, **kwargs}
+
+    service = {
+        "config": {
+            "routing": {
+                "fallback": {"destinations": [destination(fallback)]},
+                "budget_fallbacks": [{"destination": destination(budget)}],
+                "destinations": [
+                    destination("system.ai.deleted", is_deleted=True),
+                    destination("system.ai.idle", traffic_percentage=0),
+                    destination(primary, traffic_percentage=100),
+                ],
+            }
+        }
+    }
+    monkeypatch.setattr(catalog, "get_model_service", lambda *a, **kw: (service, None))
+    monkeypatch.setattr(
+        catalog,
+        "_run_catalog_command",
+        lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
+    )
+
+    models = catalog.prepare_codex_catalog(
+        "/selected/codex", [name], workspace="https://selected", get_token=lambda: "token"
+    )["models"]
+
+    aliases = {model["slug"]: model for model in models if model["visibility"] == "hide"}
+    assert set(aliases) == {primary, "gpt-6-astra", fallback, "gpt-5.6-sol", budget}
+    assert aliases[primary] == {**models[0], "slug": primary, "visibility": "hide"}
+    assert aliases[fallback] == {**bundled[1], "slug": fallback, "visibility": "hide"}
+    assert aliases[budget] == {**models[0], "slug": budget, "visibility": "hide"}
 
 
 def test_custom_services_use_destination_metadata_and_keep_request_identity(bundled):

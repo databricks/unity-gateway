@@ -209,8 +209,9 @@ def build_codex_catalog(
     Preserve all native metadata (including unknown future fields), except picker
     slug/visibility/order and custom-service labels. Custom services and models without native
     metadata use their unqualified name, or the full id when labels collide. Only requested slugs are visible.
-    Hidden aliases cover unambiguous system-service destinations and the smart router's
-    native GPT-ID translation.
+    Hidden aliases cover every system-service destination and native GPT-ID translation.
+    The first destination retains service metadata; additional destinations use their own
+    bundled metadata when known, otherwise the service metadata.
     """
     by_slug = {model["slug"]: model for model in bundled_models}
     by_key = {_model_key(slug): model for slug, model in by_slug.items()}
@@ -251,15 +252,20 @@ def build_codex_catalog(
     requested = set(names)
     aliases = {}
     for model in models:
-        candidates = [codex_model_id(model["slug"])]
+        candidates = [(codex_model_id(model["slug"]), model)]
         targets = (model_ids or {}).get(model["slug"], [])
-        # Only a single explicit system-service destination establishes an alias.
-        if len(targets) == 1 and targets[0].startswith("system.ai."):
-            candidates.extend([targets[0], codex_model_id(targets[0])])
-        for alias_slug in candidates:
+        # Destination lookup preserves primary order, then error and budget fallbacks.
+        for index, target in enumerate(targets):
+            if not target.startswith("system.ai."):
+                continue
+            source = model
+            if index > 0:
+                source = by_slug.get(target) or by_key.get(_model_key(target)) or model
+            candidates.extend((slug, source) for slug in (target, codex_model_id(target)))
+        for alias_slug, source in candidates:
             if alias_slug == model["slug"] or alias_slug in requested:
                 continue
-            alias = copy.deepcopy(model)
+            alias = copy.deepcopy(source)
             alias.update(slug=alias_slug, visibility=ModelVisibility.HIDE)
             aliases.setdefault(alias_slug, alias)
     models.extend(aliases.values())
