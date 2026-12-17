@@ -173,7 +173,7 @@ def test_savings_footer_shows_amount_percentage_and_direction(
     )
     state = {"thread": {"id": "current", "model": {"display_name": "Main model"}}}
     tree = statusline.render(state)
-    assert f"{label} $1.23 (12% vs main model)" in _labels(tree)
+    assert f"{label} $1.23 (12% vs main model; excludes compaction)" in _labels(tree)
     assert "Main model" in _labels(tree)
     segment = next(
         child for child in tree["children"] if isinstance(child, dict) and label in _labels(child)

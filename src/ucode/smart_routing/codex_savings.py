@@ -169,7 +169,7 @@ def render_usage_report(report: dict[str, object]) -> str:
     stream = StringIO()
     console = Console(file=stream, width=80, color_system=None)
     console.print("Smart Routing usage")
-    console.print("Completed turns; current command excluded.")
+    console.print("Completed turns; current command excluded. Excludes compaction.")
     console.print(f"Actual estimated cost:   {_report_cost(usage['actual'])}")
     console.print(f"Baseline estimated cost: {_report_cost(usage['baseline'])}")
     label = "saved" if segment["saved"] else "extra cost"
@@ -210,6 +210,7 @@ class _Turn:
     baseline: str | None
     enabled: bool | None
     responses: list[tuple[str, dict | None, bool | None, float]] = field(default_factory=list)
+    compaction_response: bool = False
     completed: bool = False
 
 
@@ -450,10 +451,6 @@ class Accounting:
                     ),
                 )
         elif method == "rawResponse/completed":
-            if thread in self.compacting:
-                # Compaction's request model is not identified; its tokens stay out
-                # of the totals rather than being priced at a guessed model.
-                return
             self._response(params, enabled, document, time.time() if at is None else at)
         elif method == "turn/completed":
             turn = _object(params.get("turn"))
@@ -467,7 +464,8 @@ class Accounting:
             if pending:
                 pending.completed = True
                 if pending.enabled is not False and (
-                    turn.get("status") != "completed" or not pending.responses
+                    turn.get("status") != "completed"
+                    or not (pending.responses or pending.compaction_response)
                 ):
                     document["incomplete_usage"] = True
                 self._finish(key)
@@ -550,6 +548,12 @@ class Accounting:
         if key in seen:
             if seen[key] != digest:
                 document["incomplete_usage"] = True
+            return
+        if thread in self.compacting:
+            # Keep identities for replays, but never price the unidentified model.
+            seen[key] = digest
+            if pending is not None:
+                pending.compaction_response = True
             return
         if pending is None:
             if enabled is not False:

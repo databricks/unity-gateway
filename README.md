@@ -1097,9 +1097,9 @@ Saving totals removes other snapshots and interrupted-write files in that worksp
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
 Codex keeps separate workspace/session totals and uses exact native response events.
 Cold Codex resume hides the estimate because those events cannot be enabled on that
-API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
-leave usage incomplete, so the estimate stays hidden for that conversation. Start
-a new conversation for a fresh estimate. See
+API in Codex 0.171.0. Interrupted turns and native errors also leave usage incomplete,
+so the estimate stays hidden for that conversation. Compaction tokens are excluded from
+Codex costs and savings. Start a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
