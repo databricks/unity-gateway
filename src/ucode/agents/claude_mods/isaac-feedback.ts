@@ -94,7 +94,7 @@ export function createIsaacFeedbackState(): FeedbackState {
 }
 
 function promptPreview(text: string): string {
-  return Array.from(text.replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
+  return Array.from(text.slice(0, 2000).replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
 }
 
 function validControl(key: string, value: unknown): boolean {

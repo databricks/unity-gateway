@@ -407,23 +407,17 @@ form, evidence capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
-reports pin the current session's most recent task by its native user-message ID.
-The `session.append` hook remembers that ID; a session with no observed prompt uses
-Isaac's existing target inspection before opening the form. The target stays pinned
-through failed opens and empty-form retries. A form for an earlier task shows that
-choice and a single-line prompt preview when available. Cancel and reopen to select
-the latest task. The notice also appears when a new task starts while the form is open.
-A session change during target lookup or upload preparation stops the report; retry in the current session.
+feedback reports the latest task in the current session. If the form cannot open,
+retrying without new text keeps the same task. A form also keeps its task when
+later work starts, and shows an earlier-task notice and prompt preview.
 
-- Picking a non-Auto model in `/model` after manual feedback opens a new Smart Router turn-off report.
-- Retrying an unavailable Auto form keeps its original target. An empty
-  `/isaac-feedback` retry also keeps that target and leaves routing unchanged.
-- New feedback text starts a report about the latest task.
-- Any submission, including text-only Other feedback, Cancel, Escape, or session
-  end releases the pin.
+Cancel and reopen, or enter new feedback text, to report the latest task.
+After you submit or dismiss a report, the next one selects the latest task.
+Changing sessions ends the report; retry in the current session.
 
-Empty sessions use an unmatched `no-prior-task` selector so subsequent work cannot
-become their target.
+Choosing a non-Auto model in `/model` starts a new Smart Router turn-off report.
+An empty retry of that form keeps its original task and leaves routing unchanged.
+Empty sessions report that no earlier task was found.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.

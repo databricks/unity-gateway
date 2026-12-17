@@ -986,10 +986,12 @@ the latest task. Keep a feedback form open while completing another task, then n
 the terminal and verify the earlier-task notice, prompt preview, input and Cancel
 button remain visible. Clear the session with a feedback form open and verify that
 the old pane closes before a new report begins. Native component cases cover target
-selection, Cancel and the readable abbreviated preview with pane placement and Isaac
+selection, Cancel and readable abbreviated previews of large prompts, with pane placement
+and Isaac
 process boundaries replaced. They also cover retry after a failed history inspection,
 closing an already-open form, and closing a form whose placement completes after its
-session ends. Rejected pane-close promises must still allow session cleanup.
+session ends. Missing asynchronous starts fail bounded waits in those cases.
+Rejected pane-close promises must still allow session cleanup.
 Delayed placement and close rejection are component checks; live session lifecycle
 and target attribution require native and receiving-side checks.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved

@@ -2125,13 +2125,14 @@ from either form, external pane closure, and session clearing or resuming, inclu
 closing an already-open form and rejecting a target lookup, environment read or form
 placement that finishes after session end. A rejected pane close must still forward
 the session-end event and let a later report select the new task.
+Missing lookup, environment-read or pane-open events fail a bounded start wait.
 A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
 External pane closure and rejected close promises use the shared registered-handler
 adapter to exercise those host boundaries directly.
 A retained form identifies the earlier task with a readable, abbreviated prompt
-preview, including prompts containing newline, NUL and zero-width space. A form kept open
+preview, including large prompts containing newline, NUL and zero-width space. A form kept open
 across a new prompt updates this preview before any further input. Submitting
 text-only Other feedback releases that pending report before a later smart-routing report.
 The component renderer returns a semantic tree, so it does not check terminal

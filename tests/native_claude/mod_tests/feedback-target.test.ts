@@ -56,6 +56,20 @@ function feedbackSession(on: On, settings: {
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
 
+async function waitForStart(started: Promise<void>, operation: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      started,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}`)), 1000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function prompt($: any, uuid: string, text = 'A task'): Promise<void> {
   try {
     await $.session.append({ door: 'prompt', origin: { kind: 'person' }, uuid,
@@ -249,7 +263,7 @@ test('cancelling the category picker discards a retried form target', { options 
 
 test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
   const targets = feedbackSession(on, { failure: 'unplaced' });
-  const longContext = 'Additional task context. '.repeat(20);
+  const longContext = 'Additional task context. '.repeat(2000);
   await prompt($, ORIGINAL, 'Summarize\u200bthe\nparser\0error ' + longContext);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER, 'Explain the new cache entry');
@@ -291,7 +305,7 @@ test('a target lookup finishing after session end cannot restore the old report'
   const targets = feedbackSession(on, { historyTarget: () => { lookupStarted(); return inspection; } });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await started;
+  await waitForStart(started, 'target lookup');
   await $.session.end({ reason: 'clear' });
   await prompt($, LATER);
   finishLookup();
@@ -316,7 +330,7 @@ test('a session change while preparing the environment cannot upload the old tas
   await prompt($, ORIGINAL);
   defer = true;
   const sending = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The earlier task failed' });
-  await started;
+  await waitForStart(started, 'feedback environment read');
   await $.session.end({ reason: 'resume' });
   sessionId = 'resumed-feedback-session';
   await prompt($, LATER);
@@ -361,7 +375,7 @@ test('a form finishing opening after session end is closed before a new report',
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await started;
+  await waitForStart(started, 'feedback pane open');
   await $.session.end({ reason: 'resume' });
   await prompt($, LATER);
   defer = false;
