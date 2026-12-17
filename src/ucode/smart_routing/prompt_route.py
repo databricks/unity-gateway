@@ -21,7 +21,7 @@ import time
 from contextlib import redirect_stdout, suppress
 from contextvars import copy_context
 
-from ucode import custom_oauth, tls
+from ucode import custom_oauth, metrics, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
@@ -37,11 +37,12 @@ from ucode.workspace_key import workspace_key
 TOKEN_REFRESH_SUBPROCESS_S = 15.0
 # The UserPromptSubmit hook's registered timeout, with the same 2 s emission margin.
 PROMPT_HOOK_TIMEOUT_S = 35.0
-# One selection cap for both agents: a prompt route never hands the router more than
-# the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
-# hook's deadline — a slow routes:select blocks the turn for that long and no longer.
+# The selection cap for Codex prompt routes (Claude's shorter budget below applies on
+# top of it): a route never hands the router more than the launch's own 20 s selection
+# budget, whatever the refresh left of the hook's deadline.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
-# Claude prompt routing shares this budget across auth, attachments, and selection.
+# Claude prompt routing shares this budget across auth, attachments, and selection;
+# the PTY hook (cli.claude_router_hook_cmd) waits on the same value.
 CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
 # The least time the routing request keeps when the attachment resolver runs first.
 MIN_ROUTE_REQUEST_S = 5.0
@@ -244,6 +245,12 @@ def prompt_route_decision(
 
     threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
     if not done.wait(max(0.0, deadline - time.monotonic())) or time.monotonic() >= deadline:
+        # The abandoned worker's own duration sample can land after the hook exits.
+        metrics.failure(
+            metrics.ROUTING_DECISION_OPERATION,
+            "Claude prompt routing timed out at its deadline",
+            continued_with_fallback=True,
+        )
         return None
     if errors:
         raise errors[0]

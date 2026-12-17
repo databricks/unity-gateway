@@ -2,17 +2,18 @@
 
 import json
 import sys
+import threading
 import time
 
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
+from ucode import cli, metrics
 from ucode.constants import AGENT_CLAUDE
 from ucode.smart_routing import prompt_route, routing, v2
 
 if sys.platform != "win32":
-    from ucode.smart_routing import claude_pty
+    from ucode.smart_routing import claude_hooks, claude_pty
 
 
 def _call():
@@ -27,41 +28,47 @@ def _call():
     )
 
 
-@pytest.mark.parametrize("auth_delay", [0.0, 0.08])
-def test_auth_and_noncooperative_router_share_budget(monkeypatch, auth_delay):
-    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.18, raising=False)
+@pytest.fixture
+def misses(monkeypatch):
+    recorded = []
     monkeypatch.setattr(
-        prompt_route, "_router_hook_token", lambda *a, **k: (time.sleep(auth_delay), "token")[1]
+        metrics, "failure", lambda operation, error, **labels: recorded.append((operation, labels))
     )
-    monkeypatch.setattr(
-        "ucode.smart_routing.attachment_context.routing_payload", lambda *a, **k: None
-    )
+    return recorded
 
-    def slow(*args, **kwargs):
-        time.sleep(0.4)
+
+@pytest.fixture
+def release():
+    event = threading.Event()
+    yield event
+    event.set()
+
+
+@pytest.mark.parametrize("stalled_stage", ["auth", "selection"])
+def test_stalled_auth_or_router_is_abandoned_at_the_budget(
+    monkeypatch, misses, release, stalled_stage
+):
+    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.05, raising=False)
+    selections = []
+
+    def token(*args, **kwargs):
+        if stalled_stage == "auth":
+            release.wait(5)
+        return "token"
+
+    def select(*args, **kwargs):
+        selections.append(True)
+        release.wait(5)
         return routing.RoutingDecision(model="late", rationale=""), None
 
-    monkeypatch.setattr(v2, "request_claude_routing_decision", slow)
-    start = time.monotonic()
-    assert _call() is None
-    assert time.monotonic() - start < 0.32
-
-
-def test_late_selector_return_is_not_published(monkeypatch):
-    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.1, raising=False)
-    monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+    monkeypatch.setattr(prompt_route, "_router_hook_token", token)
     monkeypatch.setattr(
         "ucode.smart_routing.attachment_context.routing_payload", lambda *a, **k: None
     )
-    monkeypatch.setattr(
-        v2,
-        "request_claude_routing_decision",
-        lambda *a, **k: (
-            time.sleep(0.2),
-            (routing.RoutingDecision(model="late", rationale=""), None),
-        )[1],
-    )
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     assert _call() is None
+    assert bool(selections) is (stalled_stage == "selection")
+    assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
@@ -82,12 +89,22 @@ def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
     assert captured == [10.0]
 
 
+def _ask(path, deadline):
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(2)
+        client.connect(str(path))
+        request = {"method": "route_first_prompt", "prompt": "hello", "deadline": deadline}
+        client.sendall((json.dumps(request) + "\n").encode())
+        return json.loads(client.makefile("rb").readline())
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
 @pytest.mark.parametrize("initially_expired", [True, False])
-def test_socket_never_blocks_or_replays_after_deadline(tmp_path, initially_expired):
-    import socket
-    import threading
-
+def test_socket_never_blocks_or_replays_after_deadline(
+    tmp_path, misses, release, initially_expired
+):
     path = tmp_path / "hold.sock"
     ready, stop = threading.Event(), threading.Event()
     blocked = []
@@ -95,7 +112,7 @@ def test_socket_never_blocks_or_replays_after_deadline(tmp_path, initially_expir
 
     def route(*args):
         calls.append(True)
-        time.sleep(0.15)
+        release.wait(5)
         return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
 
     thread = claude_pty.serve_first_prompt_socket(
@@ -103,20 +120,16 @@ def test_socket_never_blocks_or_replays_after_deadline(tmp_path, initially_expir
     )
     assert ready.wait(2)
     try:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(2)
-            client.connect(str(path))
-            request = {
-                "method": "route_first_prompt",
-                "prompt": "hello",
-                "deadline": time.monotonic() + (-1 if initially_expired else 0.05),
-            }
-            client.sendall((json.dumps(request) + "\n").encode())
-            response = json.loads(client.makefile("rb").readline())
-        assert response["action"] == "allow"
+        deadline = time.monotonic() + (-1 if initially_expired else 0.05)
+        assert _ask(path, deadline)["action"] == "allow"
+        # The stalled router no longer holds the serve thread: the next request is answered.
+        assert _ask(path, time.monotonic() + 5)["action"] == "allow"
+        assert claude_hooks.held_prompt_record(path).read_text() == claude_hooks.HOLD_FAILED
         assert not blocked
         assert bool(calls) is not initially_expired
+        assert bool(misses) is not initially_expired
     finally:
+        release.set()
         stop.set()
         thread.join(2)
 
@@ -126,31 +139,8 @@ def test_short_budget_still_allows_fast_credential_refresh(monkeypatch):
     monkeypatch.delenv("OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(prompt_route, "_refresh_token_child", lambda *a, **k: "fresh")
     deadline = time.monotonic() + 1
-    assert (
-        prompt_route._router_hook_token(
-            "https://routing.invalid", None, False, deadline, allow_short_refresh=True
-        )
-        == "fresh"
-    )
-    assert prompt_route._router_hook_token("https://routing.invalid", None, False, deadline) is None
-
-
-def test_auth_cannot_start_selection_after_deadline(monkeypatch):
-    import threading
-
-    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.1)
-    finished = threading.Event()
-    routed = []
-
-    def slow_auth(*args, **kwargs):
-        time.sleep(0.2)
-        finished.set()
-        return "token"
-
-    monkeypatch.setattr(prompt_route, "_router_hook_token", slow_auth)
-    monkeypatch.setattr(v2, "request_claude_routing_decision", lambda *a, **k: routed.append(True))
-    started = time.monotonic()
-    assert _call() is None
-    assert time.monotonic() - started < 0.18
-    assert finished.wait(1)
-    assert not routed
+    host = "https://routing.invalid"
+    short = prompt_route._router_hook_token(host, None, False, deadline, allow_short_refresh=True)
+    default = prompt_route._router_hook_token(host, None, False, deadline)
+    assert short == "fresh"
+    assert default is None

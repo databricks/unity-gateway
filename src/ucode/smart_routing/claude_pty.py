@@ -267,6 +267,44 @@ def _retire_hold(path: Path) -> None:
     held_prompt_record(path).unlink(missing_ok=True)
 
 
+def _route_within_deadline(
+    route_prompt: Callable[[str, str | None], FirstPromptRoute],
+    prompt: str,
+    session_id: str | None,
+    deadline: float | None,
+) -> FirstPromptRoute | None:
+    """Run the router no later than the hook's deadline; a late pick is discarded.
+
+    The hook has already left at its deadline, so the serve thread must not keep
+    holding the claim or block the next connection on a pick nobody can use.
+    """
+    if deadline is None:
+        return route_prompt(prompt, session_id)
+    outcome: list[FirstPromptRoute] = []
+    errors: list[Exception] = []
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            outcome.append(route_prompt(prompt, session_id))
+        except Exception as exc:  # noqa: BLE001 - handed back to the serve thread
+            errors.append(exc)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="claude-first-prompt-route", daemon=True).start()
+    if not done.wait(max(0.0, deadline - time.monotonic())) or time.monotonic() >= deadline:
+        metrics.failure(
+            metrics.ROUTING_DECISION_OPERATION,
+            "first-prompt routing timed out at the hook deadline",
+            continued_with_fallback=True,
+        )
+        return None
+    if errors:
+        raise errors[0]
+    return outcome[0]
+
+
 def serve_first_prompt_socket(
     path: Path,
     route_prompt: Callable[[str, str | None], FirstPromptRoute],
@@ -356,15 +394,16 @@ def serve_first_prompt_socket(
                                 except OSError as exc:
                                     log(f"[ERR] first-prompt claim record: {exc!r}")
                                 session_id = request.get("session_id")
-                                routed = route_prompt(
-                                    prompt, session_id if isinstance(session_id, str) else None
+                                routed = _route_within_deadline(
+                                    route_prompt,
+                                    prompt,
+                                    session_id if isinstance(session_id, str) else None,
+                                    deadline,
                                 )
-                                model = routed.model
-                                display_model = routed.display_model
-                                rationale = routed.rationale
-                                if valid_model_name(model) and (
-                                    deadline is None or time.monotonic() < deadline
-                                ):
+                                model = routed.model if routed else None
+                                display_model = routed.display_model if routed else None
+                                rationale = routed.rationale if routed else None
+                                if routed and valid_model_name(model):
                                     claimed = True
                                     response = {
                                         "action": "block",
