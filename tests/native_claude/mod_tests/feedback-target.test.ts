@@ -271,6 +271,8 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   const form = await $.ui.mount(PANE);
   const drawn: any = await form.drawn();
   const rendered = JSON.stringify(drawn);
+  expect(rendered).toContain('earlier task');
+  expect(rendered).toContain('Cancel and reopen');
   const preview = drawn.children.find((node: any) => node.type === 'Text'
     && node.children?.some((text: unknown) => typeof text === 'string'
       && text.startsWith('Summarize the parser error')))?.children.join('');
@@ -385,6 +387,8 @@ test('an open feedback form identifies its earlier task after a new prompt', { o
 
   await prompt($, LATER, 'Explain the new cache entry');
   const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('earlier task');
+  expect(rendered).toContain('Cancel and reopen');
   expect(rendered).toContain('Summarize the parser error');
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.input({ key: 'reason', text: 'The earlier summary was incomplete' });

@@ -410,7 +410,7 @@ for a category when none was supplied, and for feedback text when the invocation
 feedback reports the latest task in the current session. If the form cannot open,
 or a direct-text submission cannot prepare its environment, retrying without new
 text keeps the same task. A form also keeps its task when
-later work starts, and shows an earlier-task notice and prompt preview.
+later work starts, and shows an earlier-task notice and, when known, a prompt preview.
 
 Cancel and reopen, or enter new feedback text, to report the latest task.
 After you submit or dismiss a report, the next one selects the latest task.
