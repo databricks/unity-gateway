@@ -974,7 +974,7 @@ immediate form dismissal without model requests, and completion during another t
 Verify the original task stays selected when a new prompt precedes capture or a
 failed form is reopened after another task. Supplying new feedback text must select
 the current task, both with an explicit category and through the category picker.
-Cancel and Escape must let a new report select the latest task; retrying a form
+Check Escape manually; the component suite covers Cancel. Both must let a new report select the latest task; retrying a form
 first opened in an empty session must retain the empty target. Resumed sessions
 must select from their own history. Leaving Auto after failed manual feedback
 must select the current task. Retrying a failed Auto form through `/model` or
@@ -982,7 +982,7 @@ must select the current task. Retrying a failed Auto form through `/model` or
 routing unchanged. Also retry Auto after an empty feedback retry fails; it must
 retain the original Auto target even after later tasks.
 Reselecting Auto abandons a displayed form; the next form-based report must select
-the latest task. Native component cases cover these transitions with pane placement
+the latest task. Native component cases cover target selection and Cancel with pane placement
 and Isaac process boundaries replaced. Live target attribution still requires
 the receiving-side check.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved

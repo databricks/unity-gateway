@@ -2136,8 +2136,10 @@ retries through `/model` or `/isaac-feedback` without new text, and abandonment
 through `/auto` or `/model`. Retrying through `/isaac-feedback` retains the target
 with either category entry and leaves routing enabled. A further failed empty-form
 retry also preserves the original Auto target when the person returns to Auto.
-Internal closes carry the
-plugin origin and reach the registered close handlers.
+The adapter simulates the plugin origin on internal closes and dispatches the
+registered close handlers; this does not establish native host dispatch behavior.
+A retained form shows the earlier task's prompt preview. Submitting text-only Other
+feedback releases that pending report before a later smart-routing report.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 Under quiet/narrow output, off must update persisted and live routing without

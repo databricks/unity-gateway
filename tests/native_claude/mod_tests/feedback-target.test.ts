@@ -46,10 +46,10 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget:
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
 
-async function prompt($: any, uuid: string): Promise<void> {
+async function prompt($: any, uuid: string, text = 'A task'): Promise<void> {
   try {
     await $.session.append({ door: 'prompt', origin: { kind: 'person' }, uuid,
-      message: { type: 'user', content: [{ type: 'text', text: 'A task' }] } });
+      message: { type: 'user', content: [{ type: 'text', text }] } });
   } catch (error) {
     // Older native component runners stop after delivering the append hook.
     if (!String(error).includes('no implementation for session.append')) throw error;
@@ -197,6 +197,39 @@ test('cancelling the category picker discards a retried form target', { options 
   await form.press({ key: 'cancel' });
   await form.unmount();
   expect(targets()).toEqual([]);
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+
+test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced');
+  await prompt($, ORIGINAL, 'Summarize the parser error');
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  await prompt($, LATER, 'Explain the new cache entry');
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  const form = await $.ui.mount(PANE);
+  const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('Summarize the parser error');
+  expect(rendered).not.toContain('Explain the new cache entry');
+  await form.press({ key: 'routing' });
+  await form.redraw();
+  await form.input({ key: 'reason', text: 'The earlier summary was incomplete' });
+  expect(targets()).toEqual([ORIGINAL]);
+  await form.unmount();
+});
+
+test('submitting Other feedback ends a pending report before the next task report', { options }, async ($, on) => {
+  const targets = feedbackSession(on, 'unplaced');
+  await prompt($, ORIGINAL);
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  await prompt($, LATER);
+  await $.command.run({ command: 'isaac-feedback', args: '' });
+  const form = await $.ui.mount(PANE);
+  await form.press({ key: 'other' });
+  await form.redraw();
+  await form.input({ key: 'reason', text: 'A general product suggestion' });
+  await form.unmount();
   await submit($);
   expect(targets()).toEqual([LATER]);
 });

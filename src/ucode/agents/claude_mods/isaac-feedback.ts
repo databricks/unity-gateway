@@ -8,7 +8,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
-type FeedbackTarget = { promptId: string | null; turnOff: boolean };
+type FeedbackTarget = { promptId: string | null; origin: 'manual' | 'auto-off'; promptPreview?: string };
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
@@ -74,6 +74,7 @@ type FeedbackState = {
   submitted: boolean;
   reason: string;
   lastPromptId?: string | null;
+  lastPromptPreview?: string;
   pendingTarget?: FeedbackTarget;
   formPlaced?: boolean;
   category?: FeedbackCategory;
@@ -138,7 +139,8 @@ async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<FeedbackTarget> {
   if (state.pendingTarget) return state.pendingTarget;
-  const target = { promptId: state.lastPromptId ?? null, turnOff: state.turnOff === true };
+  const target: FeedbackTarget = { promptId: state.lastPromptId ?? null,
+    origin: state.turnOff ? 'auto-off' : 'manual', promptPreview: state.lastPromptPreview };
   if (state.lastPromptId === undefined) {
     // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
     const result = await $.process.run(
@@ -237,7 +239,8 @@ async function openFeedbackForm(
   state.formPlaced = false;
   const pane = await $.ui.open({
     id: state.paneId ?? FEEDBACK_PANE, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
-    focus: true, closeOnEscape: true, rows: 6, columns: 56,
+    focus: true, closeOnEscape: true,
+    rows: state.pendingTarget && state.pendingTarget.promptId !== state.lastPromptId ? 10 : 6, columns: 56,
   });
   state.formPlaced = pane.isPlaced;
   if (pane.isPlaced) return true;
@@ -255,7 +258,7 @@ async function openAutoRoutingOff(
     }
     if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
     // A manual report and an Auto turn-off are separate feedback attempts.
-    if (state.pendingTarget && !state.pendingTarget.turnOff) state.pendingTarget = undefined;
+    if (state.pendingTarget?.origin === 'manual') state.pendingTarget = undefined;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -362,11 +365,18 @@ export function registerIsaacFeedback(
     return next(e);
   });
   on('session.append', { door: 'prompt' }, ($, e, next) => {
-    if (!e.agentId && !e.message.isMeta) state.lastPromptId = e.uuid;
+    if (!e.agentId && !e.message.isMeta) {
+      state.lastPromptId = e.uuid;
+      const content = e.message.content;
+      const text = typeof content === 'string' ? content
+        : (content ?? []).filter(block => block.type === 'text').map(block => block.text).join(' ');
+      state.lastPromptPreview = Array.from(text.replace(/\s+/g, ' ').replace(/\p{C}/gu, '').trim()).slice(0, 120).join('');
+    }
     return next(e);
   });
   on('session.end', ($, e, next) => {
     state.lastPromptId = undefined;
+    state.lastPromptPreview = undefined;
     state.pendingTarget = undefined;
     state.formPlaced = false;
     state.paneId = undefined;
@@ -440,6 +450,13 @@ export function registerIsaacFeedback(
   on('ui.render', { component: 'Pane' }, ($, e, next) => {
     if (e.requestId !== (state.paneId ?? FEEDBACK_PANE) || e.surface === 'mobile') return next(e);
     const { Box, Text, Input, Button } = $.ui.resolve(e);
+    const target = state.pendingTarget;
+    const targetNote = state.category !== 'other' && target && target.promptId !== state.lastPromptId
+      ? (target.promptId === null ? 'This report has no prior task.'
+        : `This report is for an earlier task${target.promptPreview ? ': ' + target.promptPreview : '.'}`)
+        + ' Cancel and reopen to report the latest task.'
+      : '';
+    const targetNotice = targetNote ? [Text({ children: [targetNote] })] : [];
     if (!state.category) {
       const choose = async (category: FeedbackCategory) => {
         state.category = category;
@@ -450,6 +467,7 @@ export function registerIsaacFeedback(
         $.ui.invalidate('ui.render');
       };
       return Box({ flexDirection: 'column', children: [
+        ...targetNotice,
         Text({ children: ['What is your feedback about?'] }),
         Button({ key: 'routing', label: 'Smart routing (with session details)', autoFocus: true, onPress: () => choose('smart-routing') }),
         Button({ key: 'other', label: 'Other (text only)', onPress: () => choose('other') }),
@@ -459,6 +477,7 @@ export function registerIsaacFeedback(
     return Box({
       flexDirection: 'column',
       children: [
+        ...targetNotice,
         Text({ children: [state.turnOff ? 'Why are you turning Smart Router off?' : 'What would you like to share?'] }),
         Text({ children: [state.turnOff
           ? 'Enter at least 16 characters. Your reason is sent to the Isaac team with this session\'s details.'
