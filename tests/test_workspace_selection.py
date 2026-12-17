@@ -234,6 +234,12 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_cloud_session_hook_requires_a_workspace_specific_host(self, selected, monkeypatch):
+        from ucode import cloud_saved
+
+        monkeypatch.setenv(cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
+        assert cloud_saved.hooks() == {}
+
     def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
         from ucode import managed_claude_relay
 

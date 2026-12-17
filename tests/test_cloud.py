@@ -28,7 +28,7 @@ import pytest
 from rich.panel import Panel
 from typer.testing import CliRunner
 
-from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, cloud_version, ui
+from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, cloud_saved, cloud_version, ui
 from ucode import managed_config as managed_config_mod
 from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.managed_files import OS
@@ -111,6 +111,8 @@ class FakeCloud:
     def __init__(self, monkeypatch, tmp_path):
         self.rows: list[dict] | None = [{"name": "sandboxes/existing"}]
         self.deleted: list[str] = []
+        self.started: list[str] = []
+        self.bookmarks: dict[str, dict] = {}
         self.created_names: list[str] = []
         self.created_images: list[str | None] = []
         self.created_persistence: list[bool] = []
@@ -258,8 +260,8 @@ class FakeCloud:
             return _ok()
         if "find " in command:
             # Only the exact saved `<session>.jsonl` exists remotely, as on a real Sandbox.
-            match = re.search(r"-name (\S+\.jsonl)", command)
-            name = match[1].strip("'\"") if match else ""
+            parts = shlex.split(shlex.split(command)[2])
+            name = parts[parts.index("-name") + 1]
             self.find_names.append(name)
             return _ok(self.transcripts.get(name, ""))
         if "mkdir -p -- " in command:
@@ -318,6 +320,7 @@ class FakeCloud:
             payload = dict(
                 self.probe,
                 protocol=2,
+                saved_sessions=True,
                 version=self.managed["version"],
                 executable="/home/sandbox-agent/.local/bin/ug",
             )
@@ -346,6 +349,23 @@ class FakeCloud:
         return _ok(json.dumps(payload))
 
     def _cli(self, args):
+        if args[1:3] == ["current-user", "me"]:
+            return _ok(json.dumps({"userName": "test@example.org"}))
+        if args[1:3] == ["workspace", "list"]:
+            return _ok(
+                json.dumps(
+                    [
+                        {"object_type": "FILE", "path": path, "size": len(json.dumps(row))}
+                        for path, row in self.bookmarks.items()
+                        if path.startswith(args[3] + "/")
+                    ]
+                )
+            )
+        if args[1:3] == ["workspace", "export"]:
+            return _ok(json.dumps(self.bookmarks[args[3]]))
+        if args[1:3] == ["sandbox", "start"]:
+            self.started.append(args[3])
+            return _ok()
         if "--version" in args:
             return _ok("Databricks CLI v1.31.0\n")
         if args[-1] == "-G":
@@ -1543,6 +1563,139 @@ def _running(sid):
     return {"name": f"sandboxes/{sid}", "status": {"state": "SANDBOX_STATE_RUNNING"}}
 
 
+def _persistent(*, stopped=True):
+    row = _running("existing")
+    row["create_time"] = "2026-12-17T01:00:00Z"
+    row["spec"] = {"storage": {"persistence_enabled": True}}
+    if stopped:
+        row["status"]["state"] = "SANDBOX_STATE_STOPPED"
+    return row
+
+
+@pytest.mark.parametrize("brief_create", [True, False])
+def test_fresh_interactive_session_uses_created_sandbox_identity(fake, monkeypatch, brief_create):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False) | {"name": "sandboxes/test-sbx"}
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True)
+
+    def create(t, name, *, persistent):
+        assert persistent
+        fake.rows = [row]
+        return json.dumps({"name": row["name"]} if brief_create else row)
+
+    monkeypatch.setattr(cloud, "create_sandbox", create)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))
+    key = cloud_saved.namespace(row)
+    assert f"{cloud_saved.RECORD_ENV}={key}/{saved['terminal']}" in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_auto_matches_remote_ug_only_when_saved_session_support_is_missing(
+    fake, local_ug, monkeypatch, supported
+):
+    interactive(monkeypatch)
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=supported)
+    local_ug.direct_url = {
+        "url": OFFICIAL,
+        "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
+    }
+    fake.rows = [_persistent(stopped=False)]
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    assert bool(fake.install_commands) is not supported
+    assert cloud_saved.RECORD_ENV in fake.session_argv[-1]
+    assert ("cannot save cloud sessions" in result.output) is not supported
+
+
+def test_bookmark_hooks_are_scoped_to_a_persistent_cloud_terminal(monkeypatch):
+    config = {"hooks": {"Stop": [{"hooks": [{"command": "existing"}]}]}}
+    monkeypatch.delenv(cloud_saved.RECORD_ENV, raising=False)
+    cloud_saved.add_codex_hooks(config)
+    assert list(config["hooks"]) == ["Stop"] and len(config["hooks"]["Stop"]) == 1
+    monkeypatch.setenv(cloud_saved.RECORD_ENV, uuid.uuid4().hex + "/" + uuid.uuid4().hex)
+    cloud_saved.add_codex_hooks(config)
+    assert config["hooks"]["Stop"][0]["hooks"][0]["command"] == "existing"
+    for event in ("Stop", "UserPromptSubmit"):
+        command = config["hooks"][event][-1]["hooks"][0]["command"]
+        assert shlex.split(command) == [sys.executable, "-I", "-m", "ucode.cloud_saved"]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_bookmark_only_saves_exact_session_metadata(monkeypatch, tmp_path, agent):
+    import databricks.sdk
+
+    key, terminal, session = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
+    monkeypatch.setenv(cloud_saved.RECORD_ENV, f"{key}/{terminal}")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    metadata = json.dumps([agent, "/src/app", None]).encode().hex()
+    pane = Mock(return_value=_ok(metadata + ":\n"))
+    monkeypatch.setattr(cloud_saved, "run", pane)
+    client = Mock()
+    client.current_user.me.return_value.user_name = "test@example.org"
+    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda: client)
+    payload = {
+        "session_id": session,
+        "prompt": "private prompt",
+        "hook_event_name": "UserPromptSubmit",
+    }
+    cloud_saved._save(payload | {"agent_id": "child"})
+    client.workspace.upload.assert_not_called()
+    cloud_saved._save(payload)
+    path, data = client.workspace.upload.call_args.args
+    assert path == f"/Users/test@example.org/.ug-cloud-{key}/{terminal}.json"
+    record = {"session": session, "agent": agent, "directory": "/src/app", "title": ""}
+    assert json.loads(data) == record
+    title = "Retry policy token=private"
+    if agent == "claude":
+        index = tmp_path / "projects" / "app" / f"{session}.jsonl"
+        index.parent.mkdir(parents=True)
+        rows = [
+            {"type": "ai-title", "aiTitle": title, "sessionId": session},
+            {"type": "user", "message": "private prompt", "sessionId": session},
+        ]
+    else:
+        index = tmp_path / "session_index.jsonl"
+        rows = [
+            {"id": session, "thread_name": title},
+            {"id": str(uuid.uuid4()), "thread_name": "Other task"},
+        ]
+    index.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    cloud_saved._save(payload | {"hook_event_name": "Stop"})
+    _, updated = client.workspace.upload.call_args.args
+    assert json.loads(updated) == record | {"title": "Retry policy token=<redacted>"}
+    digest = hashlib.sha256(updated).hexdigest()
+    pane.return_value = _ok(f"{metadata}:{digest}\n")
+    client.workspace.upload.reset_mock()
+    cloud_saved._save(payload)
+    client.workspace.upload.assert_not_called()
+
+
+def test_bookmark_failure_cannot_leak_hook_input_or_credentials(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"prompt":"private prompt"}'))
+    monkeypatch.setattr(cloud_saved, "_save", Mock(side_effect=RuntimeError("private token")))
+    cloud_saved.main()
+    out, err = capsys.readouterr()
+    assert out == "" and "could not save" in err and "private" not in err
+
+
+def _bookmark(fake, row, agent, title, *, terminal=None):
+    terminal = terminal or uuid.uuid4().hex
+    session = str(uuid.uuid4())
+    root = cloud_saved.folder("test@example.org", cloud_saved.namespace(row))
+    fake.bookmarks[f"{root}/{terminal}.json"] = {
+        "agent": agent,
+        "directory": cloud.DEFAULT_DIRECTORY,
+        "title": title,
+        "session": session,
+    }
+    return terminal, session
+
+
 def _picker(monkeypatch, answer):
     displayed = {}
 
@@ -1555,6 +1708,90 @@ def _picker(monkeypatch, answer):
     return displayed
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_saved_picker_restarts_only_the_selected_conversation(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    first, session = _bookmark(fake, row, agent, "Retry policy")
+    second, other = _bookmark(fake, row, agent, "Time zones")
+    third, _ = _bookmark(fake, row, "claude" if agent == "codex" else "codex", "Migration")
+    pattern = ("*-" if agent == "codex" else "") + session + ".jsonl"
+    fake.transcripts[pattern] = "/saved/conversation.jsonl"
+    displayed = _picker(monkeypatch, first)
+    assert not cloud.session_path(fake.target(), agent).exists()
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert set(displayed) == {first, second, third}
+    assert "Retry policy" in displayed[first] and "saved · stopped" in displayed[first]
+    assert "Restarting Sandbox existing" in result.output
+    assert "Interrupted work won't run automatically" in result.output
+    assert fake.started == ["existing"] and fake.probed_sandboxes == []
+    assert fake.created_names == fake.deleted == []
+    assert fake.find_names == [pattern]
+    command = fake.session_argv[-1]
+    expected = f"--resume {session}" if agent == "claude" else f"resume {session}"
+    assert expected in command and first in command and other not in command
+    assert "--last" not in command and "--continue" not in command
+    if agent == "codex":
+        assert cloud_saved.RECORD_ENV not in command
+
+
+def test_saved_picker_cancel_does_not_connect_or_start_compute(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    terminal, _ = _bookmark(fake, row, "claude", "Bearer private-key")
+    displayed = _picker(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [terminal] and "private-key" not in displayed[terminal]
+    assert fake.started == fake.created_names == fake.remote_commands == fake.deleted == []
+
+
+def test_saved_picker_rechecks_sandbox_identity_before_start(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    _bookmark(fake, row, "claude", "Migration")
+
+    def pick(prompt, options, *, searchable):
+        row["create_time"] = "2026-12-17T01:30:00Z"
+        return options[0][0]
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "changed or no longer exists" in result.output
+    assert fake.started == fake.remote_commands == fake.deleted == []
+
+
+def test_saved_picker_never_substitutes_a_missing_codex_conversation(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    terminal, _ = _bookmark(fake, row, "codex", "Retry policy")
+    _picker(monkeypatch, terminal)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "No saved Codex conversation" in result.output
+    assert fake.session_argv is None
+    assert fake.started == fake.created_names == fake.deleted == []
+
+
+def test_saved_picker_ignores_invalid_records_and_superseded_sandboxes(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    _bookmark(fake, row | {"create_time": "older"}, "claude", "Previous Sandbox")
+    _bookmark(fake, row, "unknown", "Unknown agent")
+    _bookmark(fake, row, "claude", "Bad file", terminal="../outside")
+    _bookmark(fake, row, "codex", "Bad UUID")
+    list(fake.bookmarks.values())[-1]["session"] = "--last"
+    displayed = _picker(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "No active cloud sessions" in result.output
+    assert not displayed and not fake.started and not fake.remote_commands
+
+
 def _open_session(fake, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECTORY):
     result = invoke("--profile", "test", "--id", sid, "--directory", directory, agent)
     assert result.exit_code == 0, result.output
@@ -1562,6 +1799,30 @@ def _open_session(fake, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECT
     terminal = cloud.read_json_safe(cloud.session_path(target, agent))["terminal"]
     fake.terminal_sandboxes[terminal] = (sid,)
     return terminal
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_live_session_wins_even_if_bookmark_storage_fails(fake, monkeypatch, denied):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    terminal = _open_session(fake, "codex")
+    assert cloud_saved.RECORD_ENV in fake.session_argv[-1]
+    _bookmark(fake, row, "codex", "Stale title", terminal=terminal)
+    other, _ = _bookmark(fake, row, "claude", "Migration")
+    if denied:
+        monkeypatch.setattr(
+            cloud, "_workspace_cli", Mock(side_effect=RuntimeError("private details"))
+        )
+    fake.terminal_states = {terminal: "agent:0:Live title"}
+    fake.terminal_status = _ok("live\n")
+    displayed = _picker(monkeypatch, terminal)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == ([terminal] if denied else [terminal, other])
+    assert "Live title" in displayed[terminal] and "Stale title" not in displayed[terminal]
+    assert "private details" not in result.output
+    assert "attach-session" in fake.session_argv[-1] and not fake.started
 
 
 @pytest.mark.parametrize("agent, other", [("claude", "codex"), ("codex", "claude")])

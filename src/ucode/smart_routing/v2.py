@@ -25,7 +25,7 @@ from typing import NoReturn, TextIO
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
-from ucode import claude_answer_delivery, config_io, metrics
+from ucode import claude_answer_delivery, cloud_saved, config_io, metrics
 from ucode.codex_config import (
     codex_config_args,
     codex_managed_config_path,
@@ -2278,6 +2278,7 @@ def launch_codex(
         if not app_server_launch:
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
+    cloud_saved.add_codex_hooks(overlay)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)

@@ -3415,6 +3415,9 @@ metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH fail
 Claude Code and Codex titles, renames, title redaction, duplicate titles, directory filters,
 cancellation and a terminal exiting during selection. The real terminal test also discovers
 the detached session without a local record.
+Saved session coverage includes cancellation without starting compute, restarting a selected
+Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,
+title redaction, workspace access errors, live session deduplication and capability detection.
 It checks that new interactive sessions request persistent homes, that one-off tasks use
 ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test

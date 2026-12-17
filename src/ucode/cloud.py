@@ -29,7 +29,7 @@ import typer
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
-from ucode import cloud_compat, cloud_probe, cloud_version, ui
+from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
@@ -126,6 +126,7 @@ class Target:
     image_uri: str | None = None
     # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
     selected: dict | None = None
+    bookmark_key: str | None = None
 
     @property
     def key(self) -> str:
@@ -527,7 +528,7 @@ def options(
         "--ug-version",
         envvar=cloud_version.ENV_VAR,
         help=(
-            "ug in the Sandbox: auto (default; use the image's ug when it can report its config, "
+            "ug in the Sandbox: auto (default; use the image's ug when it supports this launch, "
             "else install this machine's build), local (always this machine's build, for testing "
             "unreleased code), image (the Sandbox image's ug), an exact release such as 0.2.1, or "
             "git:<branch, tag or commit>."
@@ -1057,7 +1058,12 @@ def remote_command(
             # This option lives and dies with the terminal. Hex keeps arbitrary paths out
             # of tmux format syntax. Never include launch arguments, prompts or credentials.
             metadata = json.dumps([agent, t.directory, session]).encode().hex()
-            client = _terminal_client(terminal, launch, attach, metadata)
+            pane_launch = launch
+            if t.bookmark_key and not attach:
+                pane_launch = shlex.join(
+                    ["env", f"{cloud_saved.RECORD_ENV}={t.bookmark_key}/{terminal}", *launch_argv]
+                )
+            client = _terminal_client(terminal, pane_launch, attach, metadata)
             cmd = shlex.join(
                 [
                     *env,
@@ -1229,29 +1235,38 @@ def choose_previous(
     resume_args = (
         (["--resume", session] if session else ["--continue"])
         if agent == "claude"
-        else ["resume", "--last"]
+        else ["resume", session if session and saved.get("saved") else "--last"]
     )
     terminal = saved.get("terminal")
     if terminal is not None and not (
         isinstance(terminal, str) and re.fullmatch(r"[0-9a-f]{32}", terminal)
     ):
         raise RuntimeError("Invalid saved cloud terminal ID. Refusing to start a duplicate agent.")
+    if saved.get("saved") and (not session or not terminal):
+        raise RuntimeError("Invalid saved session. Refusing to open another conversation.")
     return sid, [*resume_args, *args], session, terminal
 
 
-def _require_saved_transcript(t: Target, endpoint: SSHEndpoint, sid: str, session: str) -> None:
-    """A launch can end during onboarding, before Claude writes a conversation."""
+def _require_saved_transcript(
+    t: Target, endpoint: SSHEndpoint, sid: str, session: str, agent: str = "claude"
+) -> None:
+    """A bookmark can outlive an agent's transcript. Never substitute a different task."""
+    root, pattern, label = (
+        ('"${CODEX_HOME:-$HOME/.codex}/sessions"', f"*-{session}.jsonl", "Codex")
+        if agent == "codex"
+        else ('"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"', session + ".jsonl", "Claude")
+    )
     found = remote_checked(
         t,
         endpoint,
         login_shell(
-            f'find "$HOME/.claude/projects" -type f -name {shlex.quote(session + ".jsonl")} -print -quit 2>/dev/null || true'
+            f"find {root} -type f -name {shlex.quote(pattern)} -print -quit 2>/dev/null || true"
         ),
     )
     if not found.strip():
         raise RuntimeError(
-            "No saved Claude conversation was found. Start a new conversation with "
-            f"{ug_cloud_command(t, '--id', sid, *_directory_scope(t), 'claude')}."
+            f"No saved {label} conversation was found. Start a new conversation with "
+            f"{ug_cloud_command(t, '--id', sid, *_directory_scope(t), agent)}."
         )
 
 
@@ -1382,6 +1397,7 @@ class RemoteStatus:
     cac_error: str | None = None
     # The ug version the Sandbox reports; None when its ug predates reporting one.
     version: str | None = None
+    saved_sessions: bool = False
 
 
 def _probe_command(host: str, *, managed: bool = False) -> str:
@@ -1481,6 +1497,7 @@ def _status(
         cac=cac if isinstance(cac, dict) and isinstance(cac.get("sha"), str) else None,
         cac_error=cac_error if isinstance(cac_error, str) and cac_error else None,
         version=ug_version if isinstance(ug_version, str) and ug_version else None,
+        saved_sessions=payload.get("saved_sessions") is True,
     )
 
 
@@ -1974,6 +1991,7 @@ def _run(
                     "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
                 )
             owned = sid
+            t.bookmark_key = cloud_saved.namespace(data)
             typer.echo(
                 f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
             )
@@ -1982,6 +2000,27 @@ def _run(
                     "Home storage persists across stops and is billed until you delete the Sandbox.",
                     err=True,
                 )
+        if not headless and not t.bookmark_key:
+            if t.selected and t.selected.get("saved"):
+                row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
+                if not t.selected.get("key") or cloud_saved.namespace(row) != t.selected["key"]:
+                    raise RuntimeError(
+                        "The saved Sandbox changed or no longer exists. Refresh ug cloud resume."
+                    )
+                # The terminal already has an exact bookmark. Don't make Codex ask
+                # for hook approval again just to read an existing conversation.
+                if agent != "codex":
+                    t.bookmark_key = t.selected["key"]
+                if row.get("status", {}).get("state") == "SANDBOX_STATE_STOPPED":
+                    typer.echo(f"Restarting Sandbox {sid}...", err=True)
+                    checked(t, t.cli("start", sid), timeout=630)
+            elif t.sandbox or owned:
+                # A reused Sandbox keeps its own storage policy. Metadata lookup is optional.
+                with contextlib.suppress(
+                    RuntimeError, OSError, subprocess.TimeoutExpired, ValueError
+                ):
+                    row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
+                    t.bookmark_key = cloud_saved.namespace(row)
         with timer.phase("ssh-endpoint"):
             endpoint = ssh_endpoint(t, sid)
 
@@ -2017,10 +2056,8 @@ def _run(
             }[remote_ug.how]
             typer.echo(f"Sandbox ug {remote_ug.version} ({how})", err=True)
         elif t.ug_version.kind == "auto":
-            # `auto` probes the image's own ug first (with ~/.local/bin off its PATH) and installs
-            # nothing when that ug can report its config. An image too old for that — including one
-            # whose ug cannot run the probe at all — falls back to this machine's build, resolved
-            # only now so no wheel is built for an image that needs none.
+            # Probe the image before building anything. Only persistent interactive
+            # launches need the remote ug to record native conversation IDs.
             image_status: RemoteStatus | None = None
             with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
                 try:
@@ -2028,7 +2065,11 @@ def _run(
                 except ImageUgUnusable:
                     pass  # No runnable image ug: the oldest image there is; install ours.
             reached = True
-            if image_status is not None and image_status.protocol >= cloud_probe.CAC_PROTOCOL:
+            if (
+                image_status is not None
+                and image_status.protocol >= cloud_probe.CAC_PROTOCOL
+                and (not t.bookmark_key or image_status.saved_sessions)
+            ):
                 status = image_status
             else:
                 with (
@@ -2047,11 +2088,12 @@ def _run(
                 how = "already matched" if remote_ug.how == "matched" else "installed"
                 # No image_status means the image's ug could not run at all (a custom image may
                 # carry none), which "predates ug cloud" would misdescribe.
-                why = (
-                    f"the image's ug {image_status.version or 'unknown'} predates ug cloud"
-                    if image_status is not None
-                    else "the image has no usable ug"
-                )
+                if image_status is None:
+                    why = "the image has no usable ug"
+                elif image_status.protocol < cloud_probe.CAC_PROTOCOL:
+                    why = f"the image's ug {image_status.version or 'unknown'} predates ug cloud"
+                else:
+                    why = "the image's ug cannot save cloud sessions"
                 typer.echo(f"Sandbox ug {remote_ug.version} ({how}: {why})", err=True)
                 status = None  # The managed ug, not the image's, must be probed below.
         if status is None:
@@ -2084,6 +2126,11 @@ def _run(
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
+        if t.bookmark_key and not status.saved_sessions:
+            ui.print_warning_err(
+                "This Sandbox ug cannot save new sessions across computers. "
+                "Use --ug-version local when starting a new session."
+            )
         if status.protocol <= cloud_compat.LEGACY_PROTOCOL:
             # stderr: a headless run's stdout belongs to the agent's output alone.
             ui.print_warning_err(
@@ -2095,7 +2142,7 @@ def _run(
         with timer.phase("policy-verify"):
             _verify_sandbox_policy(local_receipt, status, managed=managed)
         attach = terminal is not None and _live_terminal(t, endpoint, terminal)
-        if t.selected is not None and not attach:
+        if t.selected is not None and not t.selected.get("saved") and not attach:
             raise RuntimeError(
                 "The selected session has ended. Run ug cloud resume to refresh the list."
             )
@@ -2103,8 +2150,18 @@ def _run(
             raise RuntimeError(
                 "This agent is still running. Resume without additional arguments to reconnect."
             )
-        if resumed and not attach and agent == "claude" and session:
-            _require_saved_transcript(t, endpoint, sid, session)
+        if (
+            resumed
+            and not attach
+            and session
+            and (agent == "claude" or (t.selected and t.selected.get("saved")))
+        ):
+            _require_saved_transcript(t, endpoint, sid, session, agent)
+        if resumed and not attach and t.selected and t.selected.get("saved"):
+            typer.echo(
+                "Reopening the saved conversation. Interrupted work won't run automatically.",
+                err=True,
+            )
         if status.protocol > cloud_probe.PROBE_PROTOCOL:
             ui.print_warning_err(
                 "The Sandbox's ug speaks a newer cloud protocol than this ug. Upgrade ug locally "
@@ -2378,7 +2435,7 @@ def _discover_sessions(t: Target, sid: str) -> list[tuple[dict, _TerminalState]]
 
 
 def _agent_title(saved: dict, title: str) -> str:
-    """Keep display text only. Never save it, pass it to a shell or use it for selection."""
+    """Sanitize a display title. Never pass it to a shell or use it for selection."""
     if not title.isprintable():
         return ""
     directory = Path(saved["directory"]).name
@@ -2395,6 +2452,8 @@ def _agent_title(saved: dict, title: str) -> str:
 def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     agent = "Claude Code" if saved["agent"] == "claude" else "Codex"
     connection = "attached" if state.attached else "detached"
+    if saved.get("saved"):
+        connection = "saved · stopped" if saved["stopped"] else "saved"
     title = _agent_title(saved, state.title)
     parts = [title or saved["sandbox"], agent, connection]
     if shared:
@@ -2406,18 +2465,101 @@ def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     return " · ".join(parts)
 
 
+def _workspace_cli(t: Target, *args: str) -> str:
+    profile = ["-p", t.profile] if t.profile else []
+    return checked(t, [databricks_cli_path(), *args, *profile], timeout=15)
+
+
+def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _TerminalState]], bool]:
+    """List user-scoped records without SSH, including when no compute is running."""
+    eligible = []
+    for row in rows:
+        status = row.get("status")
+        state = status.get("state") if isinstance(status, dict) else None
+        sid, key = sandbox_id(row), cloud_saved.namespace(row)
+        if sid and key and state in {"SANDBOX_STATE_RUNNING", "SANDBOX_STATE_STOPPED"}:
+            eligible.append((sid, key, state == "SANDBOX_STATE_STOPPED"))
+    if not eligible:
+        return [], False
+    errors = (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError)
+    try:
+        user = json.loads(_workspace_cli(t, "current-user", "me", "-o", "json"))["userName"]
+    except errors:
+        return [], True
+    records = []
+    failed = False
+    for sid, key, stopped in eligible:
+        try:
+            root = cloud_saved.folder(user, key)
+            files = json.loads(_workspace_cli(t, "workspace", "list", root, "-o", "json")) or []
+        except errors as exc:
+            if "doesn't exist" not in str(exc) and "RESOURCE_DOES_NOT_EXIST" not in str(exc):
+                failed = True
+            continue
+        if not isinstance(files, list):
+            failed = True
+            continue
+        for f in files:
+            if not isinstance(f, dict) or f.get("object_type") != "FILE":
+                continue
+            match = re.fullmatch(re.escape(root) + r"/([0-9a-f]{32})\.json", str(f.get("path")))
+            if not match or not isinstance(f.get("size"), int) or not 0 < f["size"] <= 16384:
+                continue
+            try:
+                data = json.loads(
+                    _workspace_cli(t, "workspace", "export", f["path"], "--format", "AUTO")
+                )
+                if not isinstance(data, dict):
+                    continue
+                agent, directory = data["agent"], data["directory"]
+                session = str(uuid.UUID(str(data["session"])))
+                if (
+                    agent not in _AGENTS
+                    or not isinstance(directory, str)
+                    or not directory.startswith("/")
+                    or not directory.isprintable()
+                ):
+                    continue
+                title = data.get("title", "")
+                saved = {
+                    "sandbox": sid,
+                    "terminal": match[1],
+                    "agent": agent,
+                    "directory": directory,
+                    "session": session,
+                    "key": key,
+                    "saved": True,
+                    "stopped": stopped,
+                }
+                records.append(
+                    (
+                        saved,
+                        _TerminalState(
+                            False,
+                            title if isinstance(title, str) else "",
+                            int(f.get("modified_at") or 0),
+                        ),
+                    )
+                )
+            except errors:
+                failed = True
+    return records, failed
+
+
 def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     if not _terminal_attached():
         raise typer.BadParameter("Run ug cloud resume in an interactive terminal.")
     choices: dict[str, tuple[dict, _TerminalState]] = {}
     failed = []
     with (
-        _status_spinner("Checking active cloud sessions...", True),
+        _status_spinner("Checking running and saved cloud sessions...", True),
         ThreadPoolExecutor(max_workers=4) as pool,
     ):
+        rows = list_sandboxes(t)
+        bookmarks = pool.submit(_saved_sessions, t, rows)
         probes = {
             sid: pool.submit(_discover_sessions, t, sid)
-            for row in list_sandboxes(t)
+            for row in rows
             if (sid := sandbox_id(row))
             and isinstance(status := row.get("status"), dict)
             and status.get("state") == "SANDBOX_STATE_RUNNING"
@@ -2431,6 +2573,14 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
             for saved, state in sessions:
                 if not filter_directory or saved["directory"] == t.directory:
                     choices[f"{sid}:{saved['terminal']}"] = (saved, state)
+        records, unavailable = bookmarks.result()
+        for saved, state in records:
+            sid = saved["sandbox"]
+            if sid in failed or (filter_directory and saved["directory"] != t.directory):
+                continue
+            choices.setdefault(f"{sid}:{saved['terminal']}", (saved, state))
+        if unavailable:
+            _say("Some saved sessions could not be read. Check access to your workspace home.")
     if failed:
         message = f"Could not check sessions in {', '.join(failed)}. Check SSH and retry."
         if not choices:
@@ -2438,13 +2588,17 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
         _say(message)
     if not choices:
         raise RuntimeError(
-            "No active cloud sessions found for this workspace and profile. "
+            "No active cloud sessions or saved conversations found for this workspace and profile. "
             "Run ug cloud to start one, or ug cloud resume claude or ug cloud resume codex "
             "to reopen a saved conversation."
         )
     recent = sorted(
         choices,
-        key=lambda key: (not choices[key][1].attached, choices[key][1].created),
+        key=lambda key: (
+            not choices[key][0].get("saved"),
+            not choices[key][1].attached,
+            choices[key][1].created,
+        ),
         reverse=True,
     )
     counts = Counter(saved["sandbox"] for saved, _ in choices.values())
@@ -2460,7 +2614,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Choose a live Claude Code or Codex session by its agent-generated title. Pass claude or codex "
+        "Choose a running or saved Claude Code or Codex session. Pass claude or codex "
         "to resume that agent's latest conversation in the current remote directory.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "

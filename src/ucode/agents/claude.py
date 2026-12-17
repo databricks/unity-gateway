@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import managed_resolve, metrics
+from ucode import cloud_saved, managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -3368,6 +3368,8 @@ def _compose_v2_settings(
     for value in caller_values:
         settings = _merge_claude_settings(settings, _load_caller_settings(value))
     settings = _merge_claude_settings(settings, read_json_safe(CLAUDE_SETTINGS_PATH))
+    if bookmarks := cloud_saved.hooks():
+        settings = _merge_claude_settings(settings, {"hooks": bookmarks})
     if server_side_web_search:
         _enable_server_side_web_search(settings)
     return settings, remaining
@@ -3588,6 +3590,8 @@ def _build_claude_argv(
     :func:`_relayed_mcp_config_args`).
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
+    if bookmarks := cloud_saved.hooks():
+        settings_override = _merge_claude_settings(settings_override or {}, {"hooks": bookmarks})
     if (
         not caller_values
         and settings_override is None

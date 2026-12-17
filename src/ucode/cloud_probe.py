@@ -104,6 +104,7 @@ def status(host: str) -> dict[str, Any]:
         "version": ug_version(),
         "executable": executable,
         "quiet_startup": True,
+        "saved_sessions": True,
         "credential_available": credential,
         "configured": configured,
         "workspace": workspace,
