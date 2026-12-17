@@ -26,6 +26,7 @@ from ucode.os_compatibility.system_cross_os import process_running
 QUIET_S = 15.0
 IDLE_TIMEOUT_S = 180.0
 EXIT_TIMEOUT_S = 15.0
+CLOSE_GRACE_S = 5.0
 _POLL_S = 1.0
 _EXIT_POLL_S = 0.1
 _RELAUNCH_RETRY_S = 2.0
@@ -186,22 +187,31 @@ def restart_app(
     clock: Callable[[], float] = time.monotonic,
     env: Mapping[str, str] = os.environ,
 ) -> str:
-    """Close the app and start it again once it has exited. It's never forced closed, so an app
-    that stays up is left running."""
+    """Close the app and start it again once it has exited. On Windows, closing the window leaves
+    the app running in its tray by default, so an app still up after ``CLOSE_GRACE_S`` is forced
+    closed. An app that stays up even then is left running."""
+
+    def exited(timeout_s: float) -> bool:
+        deadline = clock() + timeout_s
+        while alive(target.pid):
+            if clock() >= deadline:
+                return False
+            sleep(_EXIT_POLL_S)
+        return True
+
     if target.platform == "darwin":
         if not run(["/usr/bin/osascript", "-e", f'quit app id "{target.app}"']):
             terminate(target.pid)
     elif target.platform == "win32":
-        # Without /F, taskkill closes the app's window as its close button does, which can leave
-        # the app running in the tray.
+        # Without /F, taskkill closes the app's window as its close button does.
         run(["taskkill", "/PID", str(target.pid)])
+        if not exited(CLOSE_GRACE_S):
+            # Not /T: this helper can be in the app's process tree.
+            run(["taskkill", "/F", "/PID", str(target.pid)])
     else:
         terminate(target.pid)
-    deadline = clock() + EXIT_TIMEOUT_S
-    while alive(target.pid):
-        if clock() >= deadline:
-            return "still_running"
-        sleep(_EXIT_POLL_S)
+    if not exited(EXIT_TIMEOUT_S):
+        return "still_running"
     argv = ["/usr/bin/open", "-b", target.app] if target.platform == "darwin" else [target.app]
     clean = session_env(env)
     for attempt in range(2):
