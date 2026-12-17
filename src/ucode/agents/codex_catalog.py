@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -72,11 +73,7 @@ _HOSTED_DEFAULTS = {
 }
 
 
-def _model_key(slug: str) -> str:
-    if "/" in slug:
-        bare = bare_model_name(slug)
-        if bare.startswith("gpt-"):
-            slug = bare
+def _native_alias_key(slug: str) -> str:
     # Reuse Codex's known gateway/legacy GPT aliases. Arbitrary UC service
     # names do not establish which underlying model serves them.
     return (
@@ -85,6 +82,24 @@ def _model_key(slug: str) -> str:
         .removeprefix("databricks-")
         .replace(".", "-")
     )
+
+
+def _model_key(slug: str) -> str:
+    namespace = re.split(r"\.(?!\d)", slug.lower())[:-1]
+    is_provider_model = (
+        len(namespace) >= 3
+        or namespace == ["openai"]
+        or (
+            len(namespace) == 2
+            and namespace[0] in {"us", "eu", "apac", "au", "jp", "global"}
+            and namespace[1] == "openai"
+        )
+    )
+    if "/" in slug or is_provider_model:
+        bare = bare_model_name(slug)
+        if bare.startswith("gpt-"):
+            slug = bare
+    return _native_alias_key(slug)
 
 
 def _reasoning_levels(efforts) -> list[dict]:
@@ -369,8 +384,8 @@ def prepare_codex_catalog(
             ):
                 raise ValueError("invalid bundled model catalog")
             if include_bundled:
-                native_keys = {_model_key(model["slug"]) for model in bundled}
-                names = [name for name in names if _model_key(name) not in native_keys]
+                native_keys = {_native_alias_key(model["slug"]) for model in bundled}
+                names = [name for name in names if _native_alias_key(name) not in native_keys]
             fallback_warnings: list[str] = []
             catalog = build_codex_catalog(
                 bundled, names, warn=fallback_warnings.append, model_ids=model_ids

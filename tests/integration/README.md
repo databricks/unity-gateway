@@ -349,6 +349,12 @@ catalog passed native validation and completed the same task with recorded `medi
 External services and provisioned endpoints have no new live coverage.
 Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
 the prefix normalization has not been validated through live inference.
+Dotted Bedrock GPT IDs and provider-qualified targets are included in those component checks,
+with native context/reasoning metadata and unchanged request IDs, with or without dotted
+model versions. Regional `openai` prefixes are interpreted as provider IDs. Other
+three-part custom services, including GPT-named ones with or without dotted
+versions, retain generic defaults until destination lookup. Live Bedrock validation is pending.
+Component checks also preserve distinct saved provider routes in unscoped native menus.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
