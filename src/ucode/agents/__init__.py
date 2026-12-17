@@ -613,13 +613,16 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     )
 
 
-def note_user_scope_over_managed_config(workspace: str | None, managed: dict | None) -> None:
+def note_user_scope_over_managed_config(
+    workspace: str | None, managed: dict | None, tools: list[str] | None = None
+) -> None:
     """Run by ``ug configure`` right after its forced managed-config read, before any agent is set up.
 
     A workspace that publishes a managed config is still applied by ``--user``, best effort: the
     enabled agents' model choices, MCP servers and skills land in this user's settings, and every
     machine-wide-only key is skipped. ``managed`` is the manifest from that read; None means no
-    managed config is present.
+    managed config is present. ``tools`` limits the skipped-native-settings list to the agents this
+    run configures; None means every agent the config enables.
     """
     if config_scope() != "user" or managed is None or published_agent_config_used():
         return
@@ -627,7 +630,7 @@ def note_user_scope_over_managed_config(workspace: str | None, managed: dict | N
 
     native = [
         TOOL_SPECS[tool]["display"]
-        for tool in managed_enabled_tools(managed)
+        for tool in (managed_enabled_tools(managed) if tools is None else tools)
         if _carries_admin_native_settings(managed, tool)
     ]
     skipped = (

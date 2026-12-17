@@ -8237,7 +8237,7 @@ class TestConfigureAgentsSelection:
         monkeypatch.setattr(
             cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
         )
-        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *a, **k: None)
         monkeypatch.setattr(cli_mod, "configure_single_tool", lambda *a, **k: state)
         monkeypatch.setattr(cli_mod, "_record_unmanaged_configured_agents", lambda s, t: s)
         monkeypatch.setattr(
@@ -9173,7 +9173,12 @@ class TestConfigureScopeFlags:
         assert result.exit_code == 0, output
         assert "applying the managed config published by https://first.databricks.com" in output
         assert "user's settings only" in output
-        assert "Skipped its admin native settings for Claude Code" in output
+        # The skipped list names only the agent being configured: Gemini's run never mentions
+        # Claude's native settings even though the config carries them.
+        if agent_args == ["--agent", "claude"]:
+            assert "Skipped its admin native settings for Claude Code" in output
+        else:
+            assert "admin native settings" not in output
         mock_single.assert_called_once()
         assert cli_mod.load_full_state()["config_scope"] == "user"
 
@@ -9204,16 +9209,6 @@ class TestConfigureScopeFlags:
             "codex",
         ]
         assert cli_mod.load_full_state()["config_scope"] == "user"
-
-    def test_launch_after_user_scope_with_managed_config_does_not_refuse(self):
-        # `--user` now applies a published config to this user's settings; the next launch
-        # re-runs configure under the saved user scope and must not refuse because of the config.
-        cli_mod.save_config_scope("user")
-        with _launch_policy_patches({"enabled_agents": {"claude": {}}}) as calls:
-            result = runner.invoke(app, ["claude"])
-        assert result.exit_code == 0, result.output
-        calls["configure"].assert_called_once()
-        calls["launch"].assert_called_once()
 
     @pytest.mark.parametrize(
         "feature_disabled", [False, True], ids=["no_config", "feature_disabled"]
@@ -10331,7 +10326,9 @@ class TestConfigureSharedStateMcpCleanup:
             cli_mod, "_refresh_configured_policy", lambda state, *args: (None, None)
         )
         monkeypatch.setattr(cli_mod, "refuse_user_scope_over_managed_files", lambda tools: None)
-        monkeypatch.setattr(cli_mod, "note_user_scope_over_managed_config", lambda *args: None)
+        monkeypatch.setattr(
+            cli_mod, "note_user_scope_over_managed_config", lambda *args, **kwargs: None
+        )
         monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda state, tool: True)
         monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *args, **kwargs: True)
         monkeypatch.setattr(

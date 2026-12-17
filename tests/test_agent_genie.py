@@ -310,6 +310,9 @@ def test_genie_launch_preserves_its_own_workspace(monkeypatch, genie_home):
 @pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
 def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
     state = {"workspace": "https://example.databricks.com", "profile": "work"}
+    # The workspace publishes a config whose Claude native settings user scope cannot apply; a
+    # Genie-only run must warn about it without naming an agent it never configured.
+    manifest = {"enabled_agents": {"claude": {"agent_native_settings": {"env": {"X": "1"}}}}}
     monkeypatch.setattr("ucode.cli.load_state", lambda: state)
     monkeypatch.setattr("ucode.cli.save_state", lambda value: None)
     monkeypatch.setattr("ucode.cli.install_databricks_cli", lambda: None)
@@ -320,8 +323,7 @@ def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
         "ucode.cli._configure_shared_workspace_states", lambda *args, **kwargs: [state]
     )
     monkeypatch.setattr("ucode.cli._restore_mcp_after_workspace_switch", lambda *args: None)
-    monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (None, False))
-    monkeypatch.setattr("ucode.cli.note_user_scope_over_managed_config", lambda *args: None)
+    monkeypatch.setattr("ucode.cli._refresh_configured_policy", lambda *args: (manifest, False))
     monkeypatch.setattr("ucode.cli._configure_managed_mcp_servers", lambda *args, **kwargs: [])
     monkeypatch.setattr("ucode.cli._configure_managed_skills", lambda *args: True)
     monkeypatch.setattr("ucode.cli._configure_global_from_agent_config", lambda **kwargs: None)
@@ -330,6 +332,12 @@ def test_configure_genie_by_scope(monkeypatch, genie_home, scope):
         app, ["configure", *scope, "--agents", "genie", "--profile", "work"]
     )
     assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    if scope == ["--user"]:
+        assert "applying the managed config published by https://example.databricks.com" in output
+        assert "admin native settings" not in output
+    else:
+        assert "applying the managed config" not in output
     if scope == ["--global"]:
         assert not genie.SETUP_STATE_PATH.exists()
     else:

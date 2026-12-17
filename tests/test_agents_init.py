@@ -1538,6 +1538,16 @@ class TestConfigureToolUserScope:
         out = " ".join(capsys.readouterr().out.split())
         assert "Skipped its admin native settings for Claude Code, Codex" in out
 
+    def test_user_scope_note_names_only_configured_agents(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {"enabled_agents": {"claude": {"agent_native_settings": {"x": 1}}, "codex": {}}}
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["codex"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert "applying the managed config published by" in out
+        assert "admin native settings" not in out
+
     def test_user_scope_note_is_silent_under_published_marker(self, monkeypatch, capsys):
         monkeypatch.setattr(agents_mod, "published_agent_config_used", lambda: True)
         managed_files.set_config_scope("user")

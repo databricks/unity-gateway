@@ -1390,7 +1390,7 @@ def _setup_single_agent(
         # Other agents only read the policy; they never install it.
         managed, _ = _read_policy_for_other_agent(state, previous_workspace)
     if apply_managed:
-        note_user_scope_over_managed_config(state.get("workspace"), managed)
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
         _reject_disabled_agent(managed, tool)
         if managed is not None:
@@ -1720,14 +1720,22 @@ def _configure_workspace_command(
     # enabled agent when `--agents` is omitted, or only the requested subset when `--agents` is set.
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
-    note_user_scope_over_managed_config(state.get("workspace"), managed)
+    managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    note_user_scope_over_managed_config(
+        state.get("workspace"),
+        managed,
+        tools=(
+            [tool for tool in managed_tools if selected_tools is None or tool in selected_tools]
+            if managed is not None
+            else None
+        ),
+    )
     if genie_client:
         from ucode.agents import genie
 
         genie.register_setup()
         state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
         save_state(state)
-    managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -6908,7 +6916,9 @@ def configure(
                 state = load_state()
                 if not model_agent_names:
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
-                    note_user_scope_over_managed_config(state.get("workspace"), managed)
+                    note_user_scope_over_managed_config(
+                        state.get("workspace"), managed, tools=[AGENT_GENIE]
+                    )
                     genie.register_setup()
                     state["mcp_clients"] = sorted(
                         set(state.get("mcp_clients") or []) | {AGENT_GENIE}
