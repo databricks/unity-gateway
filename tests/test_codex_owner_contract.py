@@ -247,10 +247,12 @@ def test_shipped_skill_carries_at_most_one_intact_owner_contract():
         assert "<!-- DELEGATED_OWNER_CONTRACT_END -->" not in SHIPPED_SKILL
 
 
-def test_shipped_codex_skill_closes_only_running_children():
+def test_shipped_codex_skill_closes_running_and_unneeded_returned_children():
     normalized = " ".join(SHIPPED_SKILL.split())
-    assert "Close only a child that is still running and must be stopped" in normalized
-    assert "a child whose result has returned needs no close call" in normalized
+    assert "still running" in normalized
+    assert "returned child you will not follow up with" in normalized
+    assert "spawn another agent" in normalized
+    assert "needs no close call" in normalized
 
 
 def test_codex_orchestrator_leaves_the_spawn_model_to_routing():

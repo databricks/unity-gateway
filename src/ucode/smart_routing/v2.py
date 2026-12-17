@@ -156,6 +156,14 @@ Use `spawn_agent` to create an agent, `followup_task` to start another turn on a
 All agents share the current working directory and filesystem; coordinate edits. Messages identify their sender and recipient. Child final answers are delivered to their parent. Use `wait_agent` when a result is needed and no independent work remains; prefer longer waits to repeated polling.
 """
 
+# Only the root spawns for the user's task and owns the slot budget; a child's tool set and
+# limits may differ, so it gets no close rule.
+CODEX_V2_ROOT_SLOT_GUIDANCE = (
+    "Completed children keep occupying a concurrency slot until closed. Use `close_agent` on a "
+    "returned child you will not follow up with before you spawn another agent; when the session "
+    "will not spawn again, a returned child needs no close call.\n"
+)
+
 CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace with smart router.
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 
@@ -2323,6 +2331,7 @@ def launch_codex(
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
         "You are /root, the primary agent coordinating the user's task.\n\n"
         + CODEX_V2_COLLABORATION_GUIDANCE
+        + CODEX_V2_ROOT_SLOT_GUIDANCE
     )
     overlay["features.multi_agent_v2.subagent_usage_hint_text"] = (
         "You are a child agent completing the task assigned by your parent. "

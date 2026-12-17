@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3279,6 +3280,21 @@ def test_routing_capture_retains_matching_parent_child_and_decision(harness, tas
         child.read_text(),
         history.read_text(),
     }
+
+
+def test_capture_admits_a_transcript_within_the_mtime_slack(harness, tasks):
+    transcript = tasks.session_root() / "org/account/projects/session/current.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text('"Delegate the file read"\n')
+    started = transcript.stat().st_mtime + 1
+    task = {
+        "capability": "routing",
+        "prompt": "Delegate the file read",
+        "startedAfter": datetime.fromtimestamp(started, tz=UTC).isoformat(),
+        "routerLogDirectory": str(harness.root / "no-history"),
+    }
+    tasks.capture_sessions(harness.probe, task)
+    assert transcript.read_text() in {p.read_text() for p in harness.probe.EVIDENCE.iterdir()}
 
 
 @pytest.mark.parametrize(
