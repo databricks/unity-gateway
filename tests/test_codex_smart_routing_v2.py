@@ -199,15 +199,11 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
-def test_collaboration_guidance_closes_returned_children_before_respawning():
-    # Completed children keep occupying a concurrency slot, so without this
-    # rule the root's next spawn stalls once every slot holds a finished child.
-    guidance = " ".join(v2.CODEX_V2_COLLABORATION_GUIDANCE.split())
-    assert "close_agent" in guidance
-    assert "returned child you will not follow up with" in guidance
-    assert "before you spawn another agent" in guidance
-    # The saving #2070 added: no close call once the session is done spawning.
-    assert "when the session will not spawn again" in guidance
+def test_only_the_root_hint_tells_it_to_close_returned_children():
+    # Completed children hold a concurrency slot, so the root must close them before respawning;
+    # a child's tool set and slot budget are its own, so its hint must not mention closing.
+    assert "close_agent" in v2.CODEX_V2_ROOT_SLOT_GUIDANCE
+    assert "close_agent" not in v2.CODEX_V2_COLLABORATION_GUIDANCE
 
 
 class TestLaunchCodex:
@@ -734,6 +730,8 @@ class TestLaunchCodex:
             )
             assert hint.startswith(role)
             assert v2.CODEX_V2_COLLABORATION_GUIDANCE in hint
+            assert (v2.CODEX_V2_ROOT_SLOT_GUIDANCE in hint) == (key == "root_agent_usage_hint_text")
+            assert ("close_agent" in hint) == (key == "root_agent_usage_hint_text")
             assert native_overrides[key] == hint
         assert user_config.read_bytes() == saved_config
         assert (
