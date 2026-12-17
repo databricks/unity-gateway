@@ -185,7 +185,7 @@ def _router_hook_token(
 
     The launch-time OAUTH_TOKEN is never refreshed, so a long session must not
     reuse it expired. By default a refresh starts only when its first token subprocess
-    fits; a short Claude budget may instead start it with a hard child deadline.
+    fits; a short hook budget may instead start it with a hard child deadline.
     """
     if use_pat and not ensure_pat_bearer(profile):
         return None
