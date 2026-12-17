@@ -34,8 +34,8 @@ plain footer.
 
 `--enable-smart-routing` and managed routing default to
 `subagent_orch_savings_v1_blind_subagent_model`, with savings on and Auto off.
-Savings appear as `est. saved $… (…% vs main model; excludes compaction)` in the footer
-in green, or `est. extra cost $… (…% vs main model; excludes compaction)` in yellow.
+Savings appear as `est. saved $… (…% vs main model)` in the footer in green, or
+`est. extra cost $… (…% vs main model)` in yellow.
 Select `subagent_auto_savings_v0` explicitly to enable Auto with savings.
 Savings remain off in other Codex presets. Without a preset, set
 `ENABLE_SMART_ROUTING_SAVINGS=1` alongside the legacy routing flags.
@@ -74,7 +74,7 @@ conflicting models and in-flight turns hide the estimate.
 Interrupted turns and native errors leave that conversation's accounting incomplete. Its
 estimate stays hidden; start a new conversation for a fresh one. Compaction instead leaves its
 tokens out of both costs and savings — its request model is not identified — and the estimate
-keeps covering every other request. The footer and report label this exclusion.
+keeps covering every other request.
 Known hosted GPT Responses models use the shared base cache-write rate, with writes
 subtracted from ordinary input, including verified custom services backed by those models.
 Other models' positive cache-write counts hide the estimate because Codex does not retain

@@ -1437,7 +1437,6 @@ def test_compaction_excludes_only_its_own_tokens(events):
     assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
     events.start(turn="usage")
     report = events.account.usage_report("root", "usage")
-    assert "excludes compaction" in report.lower()
     assert "Actual estimated cost:   $12.1000" in report
     assert "Baseline estimated cost: $22.0000" in report
 

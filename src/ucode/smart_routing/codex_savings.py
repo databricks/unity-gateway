@@ -169,7 +169,7 @@ def render_usage_report(report: dict[str, object]) -> str:
     stream = StringIO()
     console = Console(file=stream, width=80, color_system=None)
     console.print("Smart Routing usage")
-    console.print("Completed turns; current command excluded. Excludes compaction.")
+    console.print("Completed turns; current command excluded.")
     console.print(f"Actual estimated cost:   {_report_cost(usage['actual'])}")
     console.print(f"Baseline estimated cost: {_report_cost(usage['baseline'])}")
     label = "saved" if segment["saved"] else "extra cost"
