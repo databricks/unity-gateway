@@ -948,6 +948,12 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
     desktop.press("model row", f"^{re.escape(label)}(, .+)?$")
     if not _wait_until(lambda: _chip_shows(desktop, model), 10):
         desktop.fail(f"The composer never showed {model!r} as its model")
+    # AXPress picks the row but leaves the menu open, and typing then goes to its model search.
+    desktop.key("Escape", "Escape")
+    if not _wait_until(lambda: not desktop.find("menu item", r"^Model, "), 5):
+        desktop.fail("The model picker stayed open after the pick")
+    if not _chip_shows(desktop, model):
+        desktop.fail(f"Closing the picker changed the model from {model!r}")
 
 
 def send(desktop: AppDesktop, prompt: str, expect: str, timeout: float = 180) -> str:
