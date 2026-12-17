@@ -412,7 +412,7 @@ The `session.append` hook remembers that ID; a session with no observed prompt u
 Isaac's existing target inspection before opening the form. The target stays pinned
 through failed opens and empty-form retries. A form for an earlier task shows that
 choice and a single-line prompt preview when available. Cancel and reopen to select
-the latest task. The form reserves room for this notice before another task starts.
+the latest task. The notice also appears when a new task starts while the form is open.
 A session change during target lookup or upload preparation stops the report; retry in the current session.
 
 - Picking a non-Auto model in `/model` after manual feedback opens a new Smart Router turn-off report.

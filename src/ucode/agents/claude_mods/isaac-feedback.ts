@@ -380,6 +380,7 @@ export function registerIsaacFeedback(
       const text = typeof content === 'string' ? content
         : (content ?? []).filter(block => block.type === 'text').map(block => block.text).join(' ');
       state.lastPromptPreview = promptPreview(text);
+      if (state.pendingTarget) $.ui.invalidate('ui.render');
     }
     return next(e);
   });

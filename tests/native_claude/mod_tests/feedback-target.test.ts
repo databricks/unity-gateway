@@ -36,7 +36,6 @@ function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget:
     return { value: { isPlaced: true } };
   });
   on('ui.close', () => ({ value: undefined }));
-  on('ui.invalidate', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('ui.toast', () => ({ value: undefined }));
   on('process.run', async ($, e) => {
@@ -279,4 +278,20 @@ test('a session change while preparing the environment cannot upload the old tas
   expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
+});
+
+test('an open feedback form identifies its earlier task after a new prompt', { options }, async ($, on) => {
+  const targets = feedbackSession(on);
+  await prompt($, ORIGINAL, 'Summarize the parser error');
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  const form = await $.ui.mount(PANE);
+  expect(JSON.stringify(await form.drawn())).not.toContain('Summarize the parser error');
+
+  await prompt($, LATER, 'Explain the new cache entry');
+  const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('Summarize the parser error');
+  expect(rendered).not.toContain('Explain the new cache entry');
+  await form.input({ key: 'reason', text: 'The earlier summary was incomplete' });
+  expect(targets()).toEqual([ORIGINAL]);
+  await form.unmount();
 });

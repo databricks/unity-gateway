@@ -2126,7 +2126,7 @@ native engine runs the production mod; pane placement and the outgoing Isaac pro
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the
 native test facade cannot dispatch that host event.
-A retained form shows the earlier task's prompt preview, with format characters treated as spacing. Submitting text-only Other
+A retained form shows the earlier task's prompt preview, with format characters treated as spacing. A form kept open across a new prompt updates this preview before any further input. Submitting text-only Other
 feedback releases that pending report before a later smart-routing report.
 The component renderer returns a semantic tree, so it does not check terminal
 clipping. Native acceptance must also check a form kept open across a later task,
