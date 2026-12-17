@@ -2666,10 +2666,11 @@ def _record_acceptance_receipt(payload: dict) -> None:
         "shell_or_other_tools": other_tools,
     }
     for target in sorted(targets):
-        if len(json.dumps(receipt)) + len(json.dumps(target)) > 4000:
+        receipt["edit_targets"].append(target)
+        if len(json.dumps(receipt)) > ACCEPTANCE_RECEIPT_BUDGET:
+            receipt["edit_targets"].pop()
             receipt["incomplete"] = True
             break
-        receipt["edit_targets"].append(target)
     if not entries:
         receipt["transcript"] = "unavailable"
     digest = hashlib.sha256(child.encode("utf-8")).hexdigest()[:32]
@@ -2690,7 +2691,7 @@ def _pending_acceptance(payload: dict) -> tuple[str, list[Path]]:
         except (OSError, UnicodeError) as error:
             _log_state_failure("acceptance receipt read", error)
             text = '{"transcript":"unavailable","incomplete":true}'
-        if sum(map(len, parts)) + len(text) > ACCEPTANCE_RECEIPT_BUDGET:
+        if parts and sum(map(len, parts)) + len(parts) + len(text) > ACCEPTANCE_RECEIPT_BUDGET:
             parts.append(
                 f"More edit receipts remain at {path.parent}/{path.name.rsplit('-', 1)[0]}-*; read them before accepting."
             )

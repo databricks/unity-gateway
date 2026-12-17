@@ -2159,7 +2159,9 @@ commands, substitutions, other variables, and different conditions remain reject
 checks the delivered output: edit evidence from a finished helper reaches the root once, ahead of
 the standing context and inside Claude's 10,000-character cap (evidence that cannot share the cap
 is delivered alone and none is dropped), is bounded for large transcripts, ignores other sessions
-and child-agent hooks, and is cleaned up at session end. Codex gets no receipts.
+and child-agent hooks, and is cleaned up at session end. The tests also check that Codex records
+and receives no receipts, disabled orchestration records and delivers none, and hook sync preserves
+user hooks when orchestration is disabled.
 
 `test_skills.py` checks agent-specific instruction installation, bundle updates,
 and matching prompt/compaction hook content for Claude and Codex. It also checks the

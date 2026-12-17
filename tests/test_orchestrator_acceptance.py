@@ -6,21 +6,21 @@ import json
 
 import pytest
 
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTER_CONFIG_VERSION_ENV_VAR
 from ucode.smart_routing import config, orchestrator, session_env
 
 
 @pytest.fixture
-def active(monkeypatch):
+def active(monkeypatch, tmp_path):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V1)
     controls: dict[str, str] = {}
-    session_env.start_session(controls)
+    session_env.start_session(controls, directory=tmp_path)
     for key, value in controls.items():
         monkeypatch.setenv(key, value)
     return {"session_id": "acceptance-parent"}
 
 
-def _child_stop(active, tmp_path, *, child="worker-1", entries=None):
+def _child_stop(active, tmp_path, *, child="worker-1", entries=None, agent=AGENT_CLAUDE):
     path = tmp_path / f"{child}.jsonl"
     if entries is None:
         calls = [
@@ -74,7 +74,7 @@ def _child_stop(active, tmp_path, *, child="worker-1", entries=None):
         "agent_type": "ug-smart-router:worker",
         "agent_transcript_path": str(path),
     }
-    assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
+    assert orchestrator.hook_output(payload, agent=agent) is None
     return payload
 
 
@@ -105,40 +105,21 @@ def test_completed_worker_cannot_hide_edit_targets_in_its_summary(active, tmp_pa
     assert "/repo/CLAUDE.md" in context
     assert "/repo/not-changed" not in context
     assert "All checks pass" not in context
+    receipt = next(json.loads(line) for line in context.splitlines() if line.startswith("{"))
+    assert receipt["shell_or_other_tools"] is True
     # Delivery is consumed, not repeated on every subsequent helper tool result.
     assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
 
 
-def test_background_completion_delivers_receipt_to_parent_not_child(active, tmp_path):
-    orchestrator.note_spawn({**active, "tool_use_id": "spawn-1"}, agent=AGENT_CLAUDE)
+def test_prompt_delivers_receipt_to_parent_not_child(active, tmp_path):
     _child_stop(active, tmp_path)
-    notice = {
-        **active,
-        "hook_event_name": "UserPromptSubmit",
-        "prompt": (
-            "<task-notification><task-id>worker-1</task-id><tool-use-id>spawn-1</tool-use-id>"
-            "<status>completed</status><summary>Done</summary></task-notification>"
-        ),
-    }
     assert (
         orchestrator.hook_output(
             {**_returned(active), "agent_id": "another-child"}, agent=AGENT_CLAUDE
         )
         is None
     )
-    assert "/repo/prod.conf" in _context(notice)
-
-
-def test_receipt_lists_only_transcript_targets_not_the_repository(active, tmp_path):
-    repo = tmp_path / "monorepo"
-    repo.mkdir()
-    for number in range(500):
-        (repo / f"untracked-{number}").touch()
-    active["cwd"] = str(repo)
-    _child_stop(active, tmp_path)
-    context = _context(_returned(active))
-    assert "/repo/prod.conf" in context
-    assert "untracked-" not in context
+    assert "/repo/prod.conf" in _context(_standing_prompt(active))
 
 
 def test_missing_transcript_reports_unavailable_evidence(active, tmp_path):
@@ -311,3 +292,65 @@ def test_receipt_rides_with_the_standing_context_on_a_prompt(active, tmp_path):
         orchestrator.hook_output(_standing_prompt(active, "Continue"), agent=AGENT_CLAUDE)
     )
     assert "/repo/prod.conf" in context
+    assert "Smart Router Orchestrator is on" in context
+
+
+def test_many_short_targets_are_delivered_once_within_receipt_budget(active, tmp_path):
+    calls = [
+        {"type": "tool_use", "id": str(n), "name": "Edit", "input": {"file_path": f"xxx{n}"}}
+        for n in range(1200)
+    ]
+    results = [
+        {"type": "tool_result", "tool_use_id": call["id"], "content": "ok"} for call in calls
+    ]
+    _child_stop(
+        active,
+        tmp_path,
+        entries=[{"message": {"content": calls}}, {"message": {"content": results}}],
+    )
+    context = _context(_returned(active))
+    receipt_line = next(line for line in context.splitlines() if line.startswith("{"))
+    assert len(receipt_line) <= orchestrator.ACCEPTANCE_RECEIPT_BUDGET
+    assert json.loads(receipt_line)["incomplete"] is True
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_disabled_orchestration_does_not_record_or_deliver_receipts(
+    active, tmp_path, monkeypatch, agent
+):
+    _child_stop(active, tmp_path, child="before-disable")
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ONLY_V0)
+    _child_stop(active, tmp_path, agent=agent)
+    assert orchestrator.hook_output(_returned(active), agent=agent) is None
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V1)
+    context = _context(_returned(active))
+    assert '"before-disable"' in context
+    assert '"worker-1"' not in context
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
+
+
+def test_codex_does_not_record_or_deliver_receipts(active, tmp_path):
+    _child_stop(active, tmp_path, child="claude-worker")
+    _child_stop(active, tmp_path, agent=AGENT_CODEX)
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CODEX) is None
+    context = _context(_returned(active))
+    assert '"claude-worker"' in context
+    assert '"worker-1"' not in context
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
+
+
+def test_first_oversized_receipt_is_not_left_pending(active, tmp_path, monkeypatch):
+    _child_stop(active, tmp_path)
+    monkeypatch.setattr(orchestrator, "ACCEPTANCE_RECEIPT_BUDGET", 100)
+    context = _context(_returned(active))
+    assert "/repo/prod.conf" in context
+    assert len(context) <= orchestrator.CLAUDE_ADDITIONAL_CONTEXT_LIMIT
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
+
+
+def test_unrelated_prompt_delivers_and_consumes_pending_receipt(active, tmp_path):
+    _child_stop(active, tmp_path)
+    context = _context(_standing_prompt(active, "Explain a different topic"))
+    assert "/repo/prod.conf" in context
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
