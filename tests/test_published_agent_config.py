@@ -2391,6 +2391,33 @@ class TestOrdinaryKiloNativeConfig:
         kilo.write_tool_config(state, "claude-sonnet", token="tok")
         assert self.path().exists() is explicit
 
+    def test_global_without_a_published_config_writes_only_the_machine_file(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.agents import kilo
+
+        user_config = tmp_path / "user" / "kilo.json"
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", user_config)
+        managed = _kilo_manifest({"share": "disabled"})
+        monkeypatch.setattr(managed_files_mod, "_machine_wide_only", True)
+        assert cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
+        assert not user_config.exists()
+
+    def test_global_reports_a_failed_write(self, monkeypatch, capsys):
+        def fail(*_a, **_k):
+            raise RuntimeError("sudo refused")
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", fail)
+        managed = _kilo_manifest({"share": "disabled"})
+        assert not cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert "Could not write managed Kilo Code settings: sudo refused" in capsys.readouterr().out
+
+    def test_user_scope_writes_no_machine_file(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
+        assert not machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert not self.path().exists()
+
 
 class TestGlobalKilo:
     @staticmethod

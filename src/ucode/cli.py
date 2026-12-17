@@ -1764,9 +1764,16 @@ def _configure_workspace_command(
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
+        kilo_failed = False
+        if machine_wide_only() and "kilo" in managed_tools:
+            # Kilo's only machine-wide file is the admin's native config; its per-user config
+            # stays untouched under --global.
+            managed_tools = [tool for tool in managed_tools if tool != "kilo"]
+            kilo_failed = not _apply_kilo_native_config_machine_wide(managed, state)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
-            # Only agents with per-user settings remain: nothing to write.
+            # Only agents with per-user settings remain: nothing more to write.
+            _fail_machine_wide_run(["kilo"] if kilo_failed else [])
             return 0
         enabled_agents = managed.get("enabled_agents")
         summary_managed = (
@@ -1875,7 +1882,7 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
-        _fail_machine_wide_run(failed_tools)
+        _fail_machine_wide_run([*failed_tools, *(["kilo"] if kilo_failed else [])])
         return 0
 
     available_on_workspace: list[str] = []
@@ -2000,6 +2007,21 @@ def _configure_workspace_command(
         _configure_optional_setup(state, picked)
     _fail_machine_wide_run([tool_name for tool_name in picked if tool_name not in configured_set])
     return 0
+
+
+def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
+    """Write the admin's Kilo keys into Kilo's machine-wide ``kilo.json`` for ``--global``.
+
+    Returns False when the write failed, after warning, so the run can fail once everything ran.
+    """
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+    except RuntimeError as exc:
+        print_warning(f"Could not write managed Kilo Code settings: {exc}")
+        return False
+    return True
 
 
 def _fail_machine_wide_run(failed_tools: list[str]) -> None:
@@ -6652,7 +6674,8 @@ def configure(
         bool,
         typer.Option(
             "--global",
-            help="Write only machine-wide Claude Code/Codex settings and, on macOS, provision Claude "
+            help="Write only machine-wide Claude Code/Codex settings and Kilo Code admin keys and, on "
+            "macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
             "from it (see docs/admin-managed-settings-reference.md). "
@@ -7363,7 +7386,7 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
         return agent, agents
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code and Codex have them."
+        "settings, and only Claude Code, Codex and Kilo Code have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:
