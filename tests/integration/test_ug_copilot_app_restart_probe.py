@@ -70,7 +70,7 @@ def test_zz_probe_ug_restart_of_the_signed_out_app(live_session):
             "platform": sys.platform,
             "pid": pid,
             "app": app,
-            "home": str(desktop.home),
+            "home": session.env.get("COPILOT_HOME") or str(desktop.home / ".copilot"),
             "log": str(log),
         }
         started = time.monotonic()
