@@ -10,6 +10,7 @@ import pytest
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
+    AGENT_COPILOT,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -786,6 +787,14 @@ def test_legacy_behavior_flags_map_only_a_no_selector_launch(
         # No mapping: an unknown selector and an absent one alike leave the
         # routing keys untouched.
         assert source == exported
+
+
+@pytest.mark.parametrize("flag", sorted(config.RETIRED_BEHAVIOR_FLAGS))
+def test_retired_flags_leave_tools_without_a_routing_preset_unchanged(flag, capsys):
+    env = {flag: "1"}
+    assert config.apply_config(env, agent=AGENT_COPILOT) == {}
+    assert env == {flag: "1"}
+    assert not capsys.readouterr().err
 
 
 @pytest.mark.parametrize("flag", sorted(config.RETIRED_BEHAVIOR_FLAGS))

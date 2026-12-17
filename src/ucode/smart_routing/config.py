@@ -673,7 +673,9 @@ def apply_config(
 ) -> dict[str, str | None]:
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
-    warn_retired_routing_flags(target)
+    default_preset = _VERSIONS[DEFAULT_ENABLED_VERSION].get(agent)
+    if default_preset is not None:
+        warn_retired_routing_flags(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
@@ -694,10 +696,9 @@ def apply_config(
             # scoped selection: without it the launch would expand the
             # default's flags but record no revision, and the capabilities
             # the mapping promises would stay empty.
-            if legacy_behavior_requested(target):
-                preset = _VERSIONS[DEFAULT_ENABLED_VERSION][agent]
+            if default_preset is not None and legacy_behavior_requested(target):
                 previous = {key: target.get(key) for key in _RESTORE_KEYS}
-                target.update(preset)
+                target.update(default_preset)
                 target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
                 if target is os.environ:
                     _selected_version.set(DEFAULT_ENABLED_VERSION)
@@ -760,7 +761,6 @@ def apply_enabled_version(
     applying to the process environment, which restores the version identity on exit.
     """
     target = os.environ if env is None else env
-    warn_retired_routing_flags(target)
     previous = {key: target.get(key) for key in _RESTORE_KEYS}
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
