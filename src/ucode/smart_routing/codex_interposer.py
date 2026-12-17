@@ -1049,9 +1049,11 @@ async def _serve(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    tui_ws_token: str | None = None,
 ):
     # Browsers send Origin, so refusing it keeps web pages off the port; no token means no access.
-    expected = f"Bearer {ws_token}".encode() if ws_token else None
+    client_token = tui_ws_token if tui_ws_token is not None else ws_token
+    expected = f"Bearer {client_token}".encode() if client_token else None
 
     def authorize(connection, request):
         if request.headers.get("Origin") is not None:
@@ -1107,6 +1109,7 @@ def start_interposer_thread(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    tui_ws_token: str | None = None,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -1143,6 +1146,7 @@ def start_interposer_thread(
                     validate_model_list,
                     startup_verdict,
                     ws_token=ws_token,
+                    tui_ws_token=tui_ws_token,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]

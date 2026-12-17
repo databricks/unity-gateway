@@ -31,7 +31,8 @@ def run_child(argv: list[str], *, env: dict[str, str] | None = None) -> int:
     try:
         return proc.wait()
     except KeyboardInterrupt:
-        proc.send_signal(signal.SIGINT)
+        if os.name == "nt":
+            proc.send_signal(signal.SIGINT)
         return proc.wait()
 
 

@@ -178,7 +178,7 @@ class TestCustomClientToken:
 
     @pytest.mark.parametrize("cached", ["fresh", "expired", "revoked", "missing"])
     def test_attachment_price_refresh_never_opens_custom_oauth_login(
-        self, tmp_path, monkeypatch, capsys, cached
+        self, tmp_path, monkeypatch, capsys, metrics_recorder, cached
     ):
         monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
         if cached != "missing":
@@ -219,6 +219,10 @@ class TestCustomClientToken:
                 )
             else:
                 prices.assert_not_called()
+                [(count, labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+                assert count == 1
+                assert labels["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+                assert labels["continued_with_fallback"] is True
         finally:
             if worker is not None:
                 worker.join(2)

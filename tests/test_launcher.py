@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
 import sys
+import time
+from contextlib import suppress
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,6 +32,51 @@ def test_run_child_does_not_inherit_quiet_startup(monkeypatch, explicit_environm
     assert "UCODE_QUIET_STARTUP" not in os.environ
     if environment is not None:
         assert environment["UCODE_QUIET_STARTUP"] == "1"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX foreground process-group signals")
+def test_run_child_receives_one_interrupt_from_foreground_group(tmp_path):
+    ready = tmp_path / "ready"
+    child = """
+import signal, sys, time
+from pathlib import Path
+received = []
+def interrupt(signum, frame):
+    received.append(signum)
+signal.signal(signal.SIGINT, interrupt)
+Path(sys.argv[1]).touch()
+while not received:
+    time.sleep(0.01)
+time.sleep(0.6)
+print(len(received), flush=True)
+sys.exit(0 if len(received) == 1 else 42)
+"""
+    parent = (
+        "import sys; from ucode.launcher import run_child; "
+        f"sys.exit(run_child([sys.executable, '-c', {child!r}, {str(ready)!r}]))"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(launcher.__file__).resolve().parent.parent)}
+    proc = subprocess.Popen(
+        [sys.executable, "-c", parent],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        os.killpg(proc.pid, signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=5)
+        assert proc.returncode == 0, (stdout, stderr)
+        assert stdout.strip() == "1"
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
 
 
 class TestExecOrSpawn:

@@ -15,6 +15,8 @@ validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
 Headless inactivity-policy and savings-accounting component coverage is described in
 [the test index](../README.md).
 That index also covers noninteractive authentication during Codex attachment price refresh.
+Attachment authorization, configuration scope and POSIX interrupt checks are component
+coverage in the same index; they do not establish native integration coverage.
 No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,

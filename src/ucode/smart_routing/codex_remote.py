@@ -225,14 +225,16 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
         workspace = state_workspace_key(state)
         if remote is None or workspace is None:
             return
-        token = os.environ.get(remote.token_environment) if remote.token_environment else None
-        if remote.token_environment and not token:
+        upstream_token = (
+            os.environ.get(remote.token_environment) if remote.token_environment else None
+        )
+        if remote.token_environment and not upstream_token:
             return
         found: list[Session | None] = []
 
         def discover() -> None:
             try:
-                found.append(asyncio.run(_discover(remote, token, workspace)))
+                found.append(asyncio.run(_discover(remote, upstream_token, workspace)))
             except (
                 KeyError,
                 AttributeError,
@@ -252,9 +254,13 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
         session = found[0] if found else None
         if session is None:
             return
-        token = token or secrets.token_urlsafe(32)
+        tui_token = secrets.token_urlsafe(32)
         port, stop = codex_interposer.start_interposer_thread(
-            LOOPBACK_HOST, remote.url, session_controls=session.controls, ws_token=token
+            LOOPBACK_HOST,
+            remote.url,
+            session_controls=session.controls,
+            ws_token=upstream_token,
+            tui_ws_token=tui_token,
         )
     except (
         KeyError,
@@ -283,7 +289,7 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
                 CODEX_INTERPOSER_TOKEN_ENV_VAR,
                 *remote.arguments,
             ],
-            env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: token},
+            env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: tui_token},
         )
     finally:
         writes.close()

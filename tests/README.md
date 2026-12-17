@@ -3160,7 +3160,9 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_remote_savings.py` covers opted-in external app-server preparation and
-local terminal attachment, which does not depend on configuration scope. It checks native
+local terminal attachment in global and user configuration scopes.
+`test_cli.py::TestConfigureScopeFlags` checks that bare configure and `--global`
+select global scope, while `--user` selects user scope. The attachment tests check native
 argument preservation, authentication, workspace and private-directory validation,
 disabled or unavailable discovery, interposer-startup failure, bounded startup and
 app-server survival after terminal exit. Discovery consumes the real launch writer's
@@ -3169,8 +3171,11 @@ collector, checks actual/baseline costs and the footer, then reconnects to the
 original server. The CLI boundary retains the remote savings opt-in while suppressing
 local routing, including tracing, resume and savings-off launches. Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
-valid publication outside the owning root. `test_launcher.py` checks a real child
-receives inherited and explicit environments without UG's quiet-startup flag.
+valid publication outside the owning root. A loopback server rejects unexpected
+credentials to check authenticated and unauthenticated upstream attachment while
+the local listener still requires its own token. `test_launcher.py` checks that a real child
+receives inherited and explicit environments without UG's quiet-startup flag and
+receives only one interrupt when its POSIX foreground process group is interrupted.
 These are component checks;
 live native attachment needs a separate
 recording. POSIX filesystem checks are excluded on Windows, which retains native
@@ -3201,7 +3206,8 @@ background. The trickling-response case checks readiness before that refresh sta
 and terminal progress while its response remains incomplete.
 `test_custom_oauth.py` verifies that attachment refresh reuses or renews the configured
 SDK credentials, but never opens a browser or writes terminal output when credentials
-are missing or revoked. `test_databricks.py` checks the same failure boundary through
+are missing or revoked; those optional misses record a recovered token-fetch failure.
+`test_databricks.py` checks the same failure boundary through
 the CLI, preserving ordinary, saved custom and derived custom profiles without re-auth.
 External app-server configuration points attached collectors at the persistent workspace
 price cache. Failed lookups and rate requests remain retryable.

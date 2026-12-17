@@ -14,8 +14,9 @@ from unittest.mock import Mock
 import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidStatus
 
-from ucode import cli, gateway_proxy
+from ucode import cli, gateway_proxy, managed_files
 from ucode.agents import codex
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -377,6 +378,61 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("upstream_token", [None, "server-token"])
+def test_remote_attachment_keeps_server_auth_separate(remote_session, monkeypatch, upstream_token):
+    _, response = remote_session
+    handshakes = []
+
+    def authorize(connection, request):
+        supplied = request.headers.get("Authorization")
+        handshakes.append(supplied)
+        expected = f"Bearer {upstream_token}" if upstream_token else None
+        if supplied != expected:
+            return connection.respond(401, "Unexpected server credentials")
+        return None
+
+    async def handle(client):
+        async for raw in client:
+            message = json.loads(raw)
+            if "id" not in message:
+                continue
+            result = response if message["method"] == "config/read" else {"result": {}}
+            await client.send(json.dumps({"id": message["id"], **result}))
+
+    def terminal(argv, *, env):
+        async def exchange():
+            uri = argv[argv.index("--remote") + 1]
+            with pytest.raises(InvalidStatus) as error:
+                async with connect(uri):
+                    pytest.fail("The local attachment accepted a client without its token")
+            assert error.value.response.status_code == 401
+            headers = {"Authorization": f"Bearer {env[v2.CODEX_INTERPOSER_TOKEN_ENV_VAR]}"}
+            async with asyncio.timeout(3), connect(uri, additional_headers=headers) as client:
+                await client.send(json.dumps({"id": 9, "method": "thread/list", "params": {}}))
+                assert json.loads(await client.recv()) == {"id": 9, "result": {}}
+
+        asyncio.run(exchange())
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(subprocess_cross_os, "popen", terminal)
+    monkeypatch.setattr(codex_remote, "start_attachment_price_refresh", lambda *_args: None)
+    if upstream_token:
+        monkeypatch.setenv("UG_TEST_REMOTE_TOKEN", upstream_token)
+
+    async def run():
+        async with serve(handle, "127.0.0.1", 0, process_request=authorize) as server:
+            args = ["--remote", f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"]
+            if upstream_token:
+                args += ["--remote-auth-token-env", "UG_TEST_REMOTE_TOKEN"]
+            with pytest.raises(SystemExit) as exit_status:
+                await asyncio.to_thread(codex_remote.launch, {"workspace": WS}, ["codex"], args)
+            assert exit_status.value.code == 0
+
+    asyncio.run(run())
+    assert len(handshakes) >= 2
+    assert set(handshakes) == {f"Bearer {upstream_token}" if upstream_token else None}
+
+
 def test_remote_terminal_uses_existing_collector_and_preserves_exit(remote_session, monkeypatch):
     controls, _ = remote_session
     calls = []
@@ -467,7 +523,11 @@ def test_interposer_start_failure_preserves_native_launch(remote_session, monkey
         (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
     ],
 )
-def test_cli_remote_attachment_keeps_savings_opt_in(tmp_path, monkeypatch, enabled, tracing, args):
+@pytest.mark.parametrize("scope", ["global", "user"])
+def test_cli_remote_attachment_keeps_savings_opt_in(
+    tmp_path, monkeypatch, enabled, tracing, args, scope
+):
+    monkeypatch.setattr(managed_files, "_config_scope", scope)
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if enabled else "0")
