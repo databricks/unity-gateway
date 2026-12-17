@@ -212,12 +212,23 @@ def _notification_turn(**fields):
 
 
 def test_an_empty_notification_turn_keeps_the_roots_earlier_answer():
-    events, receipts, failed = _deliver(_transcript(final="ordinary answer") + [_notification_turn()])
+    events, receipts, failed = _deliver(
+        _transcript(final="ordinary answer") + [_notification_turn()]
+    )
+    assert not failed and receipts == [] and events[-1]["result"] == "ordinary answer"
+
+
+def test_two_empty_notification_turns_keep_the_roots_earlier_answer():
+    events, receipts, failed = _deliver(
+        _transcript(final="ordinary answer") + [_notification_turn(), _notification_turn()]
+    )
     assert not failed and receipts == [] and events[-1]["result"] == "ordinary answer"
 
 
 def test_an_empty_notification_turn_keeps_a_delivered_selection():
-    events, receipts, failed = _deliver(_transcript(_child(background=True)) + [_notification_turn()])
+    events, receipts, failed = _deliver(
+        _transcript(_child(background=True)) + [_notification_turn()]
+    )
     assert not failed and events[-1]["result"] == "answer a"
     assert receipts[0]["status"] != "rejected"
 

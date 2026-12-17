@@ -442,6 +442,7 @@ def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
                 for event in reversed(events[:result_index])
                 if event.get("type") == "result"
                 and event.get("session_id") == terminal.get("session_id")
+                and not _empty_notification_turn(event)
             ),
             None,
         )
