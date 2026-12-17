@@ -708,12 +708,12 @@ def configure_from_policy(state: dict, *, explicit: bool = False) -> None:
             policy=policy,
             policy_loaded=True,
         )
-    from ucode.agents.desktop.codex_hook_approval import approve_hook
+    from ucode.agents.desktop.codex_hook_approval import MANUAL_APPROVAL_GUIDANCE, approve_hook
 
     if installed_before is not None and _installed_binding() == installed_before and not explicit:
         return  # an unchanged binding keeps its native approval
     if not approve_hook():
-        print_warning("Codex Desktop routing hook needs approval in Codex Settings > Hooks.")
+        print_warning(MANUAL_APPROVAL_GUIDANCE)
 
 
 def remove(state: dict | None = None, *, include_legacy: bool = False) -> bool:

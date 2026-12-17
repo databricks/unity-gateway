@@ -264,7 +264,7 @@ def test_user_hook_cannot_claim_managed_source(managed_device):
 
 
 def command(action, *flags):
-    return CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", action, *flags])
+    return CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", action, *flags])
 
 
 def read_hooks():
@@ -650,7 +650,9 @@ def test_explicit_reconfigure_retries_failed_native_approval(
     monkeypatch.setattr(codex_hook_approval, "approve_hook", approve)
     desktop.configure_from_policy(device.state, explicit=True)
     assert attempts == [True]
-    assert "needs approval" in capsys.readouterr().out
+    output = " ".join(capsys.readouterr().out.split())
+    assert "not active until the hook is trusted" in output
+    assert "Desktop Settings > Hooks" in output
     desktop.configure_from_policy(device.state)
     assert attempts == [True]
     desktop.configure_from_policy(device.state, explicit=True)
@@ -927,7 +929,7 @@ def test_on_never_repairs_or_takes_over_native_configuration(device, kind):
 @pytest.mark.parametrize("action", ["on", "off", "status"])
 def test_global_refused_and_dry_run_is_read_only(device, action):
     assert command(action, "--global").exit_code == 2
-    result = CliRunner().invoke(cli.app, ["--dry-run", "codex-desktop-smart-routing", action])
+    result = CliRunner().invoke(cli.app, ["--dry-run", "chatgpt-desktop-smart-routing", action])
     assert result.exit_code == 0 and not desktop.hooks_path().exists()
 
 

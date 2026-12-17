@@ -138,7 +138,7 @@ def windows_hook(tmp_path, spaced_python):
     device = SimpleNamespace(
         python=spaced_python, env=env, work=work, home=home, state_path=state_path
     )
-    result = run_python(device, "-m", "ucode.cli", "codex-desktop-smart-routing", "on")
+    result = run_python(device, "-m", "ucode.cli", "chatgpt-desktop-smart-routing", "on")
     assert result.returncode == 0, result.stdout + result.stderr
     group = json.loads((codex_home / "hooks.json").read_text(encoding="utf-8"))["hooks"][
         "PreToolUse"
@@ -223,7 +223,7 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
         )
         windows_hook.env["DATABRICKS_BEARER"] = "synthetic-token"
         configured = run_python(
-            windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "on"
+            windows_hook, "-m", "ucode.cli", "chatgpt-desktop-smart-routing", "on"
         )
         assert configured.returncode == 0, configured.stdout + configured.stderr
         group = json.loads(
@@ -265,9 +265,9 @@ def test_enabled_windows_hook_routes_through_generated_command(windows_hook):
 
 
 def test_disabled_windows_hook_preserves_native_fallback(windows_hook):
-    result = run_python(windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "off")
+    result = run_python(windows_hook, "-m", "ucode.cli", "chatgpt-desktop-smart-routing", "off")
     assert result.returncode == 0, result.stdout + result.stderr
-    status = run_python(windows_hook, "-m", "ucode.cli", "codex-desktop-smart-routing", "status")
+    status = run_python(windows_hook, "-m", "ucode.cli", "chatgpt-desktop-smart-routing", "status")
     assert status.returncode == 0, status.stdout + status.stderr
     assert "preference: off" in " ".join(status.stdout.lower().split())
     result = run_windows_hook(windows_hook, windows_hook.payload)

@@ -2845,8 +2845,9 @@ Subagent-routing failures have shared warning coverage in `test_codex_routing.py
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
 
-The live macOS Desktop v2 case keeps the managed GPT parent and offers both GPT and GLM for
-delegation. It matches the routing decision to the native child that read the file on the chosen model.
+The macOS Desktop v2 case enables routing solely through workspace policy and ordinary configure.
+It keeps the managed GPT parent, offers GPT and GLM, and checks the native child's file read on
+the selected model. The v1 case covers explicit terminal opt-in without workspace routing enabled.
 
 Managed Desktop hook tests route both `Codex Desktop` and `codex_work_desktop` transcripts
 while leaving CLI spawns unchanged.

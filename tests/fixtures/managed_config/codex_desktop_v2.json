@@ -8,7 +8,8 @@
                 "models": {
                     "model_services": ["system.ai.gpt-5-6-sol", "system.ai.glm-5-3-flash"]
                 },
-                "default_models": {"default_model": "system.ai.gpt-5-6-sol"}
+                "default_models": {"default_model": "system.ai.gpt-5-6-sol"},
+                "smart_routing": {"enabled": true}
             }
         }
     ]

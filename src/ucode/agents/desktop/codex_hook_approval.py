@@ -13,6 +13,11 @@ from ucode.agents.desktop import codex_routing as routing
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.ui import print_note, print_warning
 
+MANUAL_APPROVAL_GUIDANCE = (
+    "Automatic approval failed. Desktop routing is not active until the hook is trusted. "
+    "In Desktop Settings > Hooks, approve only Unity Gateway's PreToolUse handler."
+)
+
 
 @contextmanager
 def _native_client():

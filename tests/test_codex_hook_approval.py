@@ -57,7 +57,7 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     calls, _ = native
     path = device.home / "config.toml"
     original = path.read_bytes()
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"])
     assert result.exit_code == 0, result.output
     writes = [params for method, params in calls if method == "config/value/write"]
     assert writes == [
@@ -78,11 +78,11 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
     expected["features"] = {"multi_agent_v2": {"non_code_mode_only": False}}
     assert tomlkit.parse(path.read_bytes()) == expected
     before_status = list(calls)
-    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "status"]).exit_code == 0
+    assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "status"]).exit_code == 0
     assert calls == before_status
-    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"]).exit_code == 0
     assert len([method for method, _ in calls if method == "config/value/write"]) == 1
-    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "off"]).exit_code == 0
+    assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "off"]).exit_code == 0
     assert path.read_bytes() == original
 
 
@@ -104,7 +104,7 @@ def test_noninteractive_on_approves_only_native_identity(device, native):
 def test_foreign_or_disabled_metadata_cannot_be_approved(device, native, field, value):
     calls, overrides = native
     overrides[field] = value
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="y\n")
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"], input="y\n")
     assert result.exit_code == 0, result.output
     assert not any(method == "config/value/write" for method, _ in calls)
     assert "Automatic approval failed" in result.output
@@ -121,7 +121,7 @@ def test_hook_change_during_approval_never_writes_trust(device, native, monkeypa
         return hook
 
     monkeypatch.setattr(approval, "_reviewable_hook", changed)
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"])
     assert result.exit_code == 0
     assert not any(method == "config/value/write" for method, _ in calls)
 
@@ -140,7 +140,7 @@ def test_hook_changed_after_write_is_not_reported_trusted(device, native, monkey
         return hook
 
     monkeypatch.setattr(approval, "_reviewable_hook", changed)
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"])
     assert any(method == "config/value/write" for method, _ in calls)
     assert "Automatic approval failed" in result.output
     assert "installed and trusted" not in result.output
@@ -148,7 +148,7 @@ def test_hook_changed_after_write_is_not_reported_trusted(device, native, monkey
 
 def test_dry_run_never_starts_approval(device, monkeypatch):
     monkeypatch.setattr(approval, "_native_client", lambda: pytest.fail("approval started"))
-    result = CliRunner().invoke(cli.app, ["--dry-run", "codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["--dry-run", "chatgpt-desktop-smart-routing", "on"])
     assert result.exit_code == 0, result.output
 
 
@@ -157,16 +157,18 @@ def test_unavailable_native_api_leaves_hook_installed_and_reports_manual_path(de
     monkeypatch.setattr(
         approval, "_native_client", lambda: (_ for _ in ()).throw(OSError("unavailable"))
     )
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"])
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"])
     assert result.exit_code == 0
     assert routing._installed_binding() is not None
-    assert "Automatic approval failed" in result.output
+    output = " ".join(result.output.split())
+    assert "not active until the hook is trusted" in output
+    assert "Desktop Settings > Hooks" in output
 
 
 def test_native_does_not_confirm_approval_is_reported_honestly(device, native):
     calls, overrides = native
     overrides["trustStatus"] = "untrusted"
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="y\n")
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"], input="y\n")
     assert result.exit_code == 0
     assert any(method == "config/value/write" for method, _ in calls)
     assert "approved by native Codex" not in result.output
@@ -237,7 +239,7 @@ def test_native_cleanup_timeout_preserves_installed_hook_and_manual_guidance(
         raise subprocess.TimeoutExpired("codex", 5)
 
     monkeypatch.setattr(approval, "_native_client", slow_cleanup)
-    result = CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"], input="n\n")
+    result = CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"], input="n\n")
     assert result.exit_code == 0, result.output
     assert routing.installed_group() is not None
     assert "Automatic approval failed" in result.output
@@ -259,7 +261,7 @@ def test_manual_codex_configure_retries_failed_native_approval(device, native, m
 
     calls, overrides = native
     overrides["source"] = "project"
-    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"]).exit_code == 0
     assert not any(method == "config/value/write" for method, _ in calls)
     overrides.clear()
     monkeypatch.setattr(codex, "_explicit_configure", False)
@@ -281,7 +283,7 @@ def test_configure_command_retries_native_approval_in_user_scopes(
 
     calls, overrides = native
     overrides["source"] = "project"
-    assert CliRunner().invoke(cli.app, ["codex-desktop-smart-routing", "on"]).exit_code == 0
+    assert CliRunner().invoke(cli.app, ["chatgpt-desktop-smart-routing", "on"]).exit_code == 0
     overrides.clear()
     monkeypatch.setattr(codex, "_explicit_configure", False)
     monkeypatch.setattr(cli, "install_databricks_cli", lambda: None)

@@ -3479,8 +3479,8 @@ def cowork_smart_routing_cmd(
     print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
 
 
-@app.command("codex-desktop-smart-routing")
-def codex_desktop_smart_routing_cmd(
+@app.command("chatgpt-desktop-smart-routing")
+def chatgpt_desktop_smart_routing_cmd(
     action: Annotated[str, typer.Argument(help="on, off, or status.")],
     ctx: typer.Context,
 ) -> None:
@@ -3494,10 +3494,6 @@ def codex_desktop_smart_routing_cmd(
     if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
         print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
         return
-    approval_guidance = (
-        "Automatic approval failed: choose Review hooks or Settings > Hooks in Codex Desktop, "
-        "or /hooks in its bundled CLI, and allow only UG's PreToolUse handler."
-    )
     try:
         if action == "status":
             status = codex_routing.status(load_state())
@@ -3515,12 +3511,15 @@ def codex_desktop_smart_routing_cmd(
             if codex_routing.managed_binding() is not None:
                 print_success("Codex Desktop routing enabled. Hook is trusted by managed policy.")
             else:
-                from ucode.agents.desktop.codex_hook_approval import approve_hook
+                from ucode.agents.desktop.codex_hook_approval import (
+                    MANUAL_APPROVAL_GUIDANCE,
+                    approve_hook,
+                )
 
                 if approve_hook():
                     print_success("Codex Desktop routing hook installed and trusted.")
                 else:
-                    print_note(approval_guidance)
+                    print_note(MANUAL_APPROVAL_GUIDANCE)
             print_note("Restart Desktop and start a fresh conversation.")
         else:
             if codex_routing.remove(load_state()):

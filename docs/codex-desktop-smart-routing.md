@@ -15,7 +15,7 @@ when it runs, without referring to MDM's root-account home or profile. A new use
 route children among the models in the installed machine policy before ever launching
 `ug codex`. Without a matching configured model, native delegation continues unchanged.
 
-Managed hooks remain installed when a user runs `ug codex-desktop-smart-routing off`;
+Managed hooks remain installed when a user runs `ug chatgpt-desktop-smart-routing off`;
 a per-user, workspace-scoped preference disables routing. On re-enables it without
 approval. User configure removes unchanged UG user hooks superseded by the managed
 source; retained user hooks cannot also route. Other hooks and edited handlers stay
@@ -29,11 +29,12 @@ or a live Desktop inference run.
 
 ## User installation
 
-Configure Codex for your chosen workspace/profile, then enable routing:
+Configure Codex for your chosen workspace/profile. If workspace policy already enables
+Smart Routing, the first command is enough. Otherwise opt in with the second:
 
 ```bash
 ug configure --agents codex
-ug codex-desktop-smart-routing on
+ug chatgpt-desktop-smart-routing on
 ```
 
 Ordinary `ug configure` and MDM's `ug configure --global` configure both CLI and Desktop.
@@ -61,9 +62,9 @@ not delete native trust entries. If desired,
 revoke approval through Codex's native hook controls before removing the hook.
 This uses the installed Codex app-server's hook API (verified with Codex 0.177.4).
 
-Disabled hooks or an unavailable API leaves approval
-manual and says so. Choose **Review hooks** in the composer when offered, or
-**Settings > Hooks**, and allow only UG's `PreToolUse` handler. If Desktop has no hook
+If automatic approval fails, the hook stays installed. Routing is not active until
+Codex trusts it. Choose **Review hooks** in the composer when offered, or
+**Settings > Hooks**, and approve only UG's `PreToolUse` handler. If Desktop has no hook
 approval UI, launch its bundled Codex CLI and type `/hooks` interactively. The usual macOS path is
 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
 Restart Desktop and start a fresh conversation after approval.
@@ -75,8 +76,8 @@ the chosen model and rationale:
 
 ```bash
 ug smart-router-logs --harness codex --session <session-id> --format table
-ug codex-desktop-smart-routing status
-ug codex-desktop-smart-routing off
+ug chatgpt-desktop-smart-routing status
+ug chatgpt-desktop-smart-routing off
 ```
 
 For a user installation, on records a workspace-scoped opt-in. Off records an override and removes it while preserving other

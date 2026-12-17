@@ -172,7 +172,7 @@ def assert_desktop_parent_version(session, version: str) -> None:
 
 
 def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
-    """Scenario: configure managed Codex, then route and preserve native Desktop children.
+    """Scenario: configure Codex, explicitly turn on Desktop routing, then delegate to children.
 
     Expected: the app completes a gateway turn, automatically trusts UG's owned PreToolUse handler,
     routes fresh children without an explicit model, and keeps the
@@ -199,7 +199,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         "--skip-upgrade",
         timeout=240,
     )
-    session.run("codex-desktop-smart-routing", "on")
+    session.run("chatgpt-desktop-smart-routing", "on")
     assert_desktop_routing_hook_trusted(session, CHATGPT_CODEX_CLI)
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
@@ -249,7 +249,7 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert_child_task_model(session, explicit_task, DESKTOP_V1_PARENT_MODEL)
         assert routing_decisions(session)[len(decisions_before) :] == []
 
-        session.run("codex-desktop-smart-routing", "off")
+        session.run("chatgpt-desktop-smart-routing", "off")
         off_task = FileTask(session)
         decisions_before = routing_decisions(session)
         run_desktop_child_task(app, session, off_task, desktop_child_prompt(off_task))
@@ -289,12 +289,11 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
 
 
 def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspace):
-    """Scenario: configure the managed default GPT model, then route a native Desktop child.
+    """Scenario: run ordinary configure with workspace routing enabled, then open Desktop.
 
-    Expected: the app completes a gateway turn on the managed default, its parent context uses
-    native v2 collaboration, UG's owned hook is automatically trusted, and each fresh child reads
-    the file on the model selected for its assignment. Onboarding and the
-    prompt use visible native controls; nothing is seeded.
+    Expected: configure alone installs a trusted hook without a separate opt-in or approval.
+    The app completes a gateway turn on the managed GPT default and spawns a native v2 child
+    that reads the file on the router-selected model.
     """
     session = live_session
     marker = fresh_id()
@@ -310,7 +309,6 @@ def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspa
         "--skip-upgrade",
         timeout=240,
     )
-    session.run("codex-desktop-smart-routing", "on")
     assert_desktop_routing_hook_trusted(session, CHATGPT_CODEX_CLI)
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
