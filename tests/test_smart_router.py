@@ -162,12 +162,9 @@ def test_explorer_root_fallback_is_not_declined(monkeypatch, tmp_path, agent):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
-    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
-    monkeypatch.setattr(
-        orchestrator,
-        "_blended",
-        lambda _prices, model: Decimal(10 if model == "root" else 11),
-    )
+    prices = {"root": Decimal(10), "costly": Decimal(11)}
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", prices))
+    monkeypatch.setattr(orchestrator, "_blended", lambda rates, model: rates[model])
     payload = {
         "session_id": "s1",
         "tool_name": "Agent" if agent == AGENT_CLAUDE else "spawn_agent",
