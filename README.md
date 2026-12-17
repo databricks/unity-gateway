@@ -1043,32 +1043,31 @@ version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
 selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
 Every preset other than the two `routed_effort` revisions turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
-`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
-per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
+The orchestrator's per-prompt route is on whenever the orchestrator is on. Each prompt
+gets one `routes:select` decision: delegate the turn to a
 cheaper owner, or run it natively. A native turn still honors an explicit request for a
 subagent, a named agent or a named model. A route that gets no router verdict falls
 back to the standing orchestrator workflow; a route whose pick cannot be published runs
 the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
-instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
-turns the route on for orchestrated sessions. Launch with
+stays Off. To leave the root's prompts unrouted, launch a version without orchestration,
+such as `subagent_only_v1`. The revision
+`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` now selects the same
+flags as `..._routed_effort_v0`; its selector still resolves for configurations that
+saved it. Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
-version preset sets it to `0`, so with a version selected it is turned on through the session
-controls (session overrides apply after the version); with no version selector an inherited
-`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
+The attachment-context resolver follows the orchestrator as well. With the orchestrator
+on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
 `ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
 resolver's metadata for the prompt's links and files as
 `route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
 routing hooks and receives the prompt text, so only install one you trust. It gets at
 most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
-silent resolver just leaves the field out. Without the flag, no resolver code runs.
+silent resolver just leaves the field out. Without the orchestrator, no resolver code runs.
 
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use

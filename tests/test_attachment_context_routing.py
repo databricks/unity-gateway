@@ -22,7 +22,7 @@ from ucode.agents.desktop import cowork_routing
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+    ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
 )
 from ucode.smart_routing import attachment_context, codex_routing, prompt_route, routing, v2
 
@@ -77,7 +77,7 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
-    monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+    monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
 
 
 CALL_RECORDING_RESOLVER = f"""
@@ -336,34 +336,34 @@ def claude_first_prompt(monkeypatch):
 
 
 class TestPayloadDegradation:
-    def test_installed_resolver_stays_off_without_the_opt_in(self, monkeypatch, tmp_path):
+    def test_installed_resolver_stays_off_with_the_orchestrator_off(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR)
+        monkeypatch.delenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR)
 
         body = claude_first_prompt(monkeypatch)
 
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
         assert recorded_calls(tmp_path) == []
 
-    def test_version_presets_keep_it_off_and_a_session_override_turns_it_on(
-        self, monkeypatch, tmp_path
-    ):
+    def test_the_payload_follows_the_orchestrator_flag(self, monkeypatch, tmp_path):
         from ucode.smart_routing import config, session_env
 
-        monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+        # An orchestrated version preset turns the resolver on.
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
         assert attachment_context.enabled(AGENT_CLAUDE)
 
-        # A version preset owns the flag, so an inherited value no longer applies.
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
+        # A version without orchestration keeps the payload off every request.
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ONLY_V0)
         assert not attachment_context.enabled(AGENT_CLAUDE)
 
-        # Session overrides apply after the version, so a session can opt in.
+        # Session overrides apply after the version, so a session can turn it back off.
+        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
         controls: dict[str, str] = {}
         session_env.start_session(controls, directory=tmp_path)
         for key, value in controls.items():
             monkeypatch.setenv(key, value)
-        session_env.set_session_environment({ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1"})
-        assert attachment_context.enabled(AGENT_CLAUDE)
+        session_env.set_session_environment({ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0"})
+        assert not attachment_context.enabled(AGENT_CLAUDE)
 
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)

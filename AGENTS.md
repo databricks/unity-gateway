@@ -331,10 +331,6 @@ a launch never installs or rewrites machine-wide configuration.
    controls. Session overrides must apply after version resolution.
    Update the native Claude mod's literal setters and registry coverage test in the same change.
 
-`SMART_ROUTING_CONFIG_KEYS` extends the key set with revision-scoped flags that version
-tables, session overrides, restoration, and the native mod's setters must carry, while the
-routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
-
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.
 If a new parameter needs nonbinary values, add parameter-specific validation and tests.

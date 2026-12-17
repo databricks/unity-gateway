@@ -39,8 +39,8 @@ ROUTING_FILE_ENV_VAR = "UG_CODEX_FIRST_PROMPT_ROUTING_FILE"
 ROUTING_FILE_VERSION = 1
 ROUTE_COMMAND = "smart-router-first-prompt-route"
 # The launch's environment the command needs, since the client's own lacks it.
-# The route command only picks the launch's first prompt; the revision flag it
-# does not need, because the preset resolver reads the selector itself.
+# The route command only picks the launch's first prompt; it needs no routing
+# flag of its own, because the preset resolver reads the selector itself.
 _ROUTE_ENV_KEYS = (
     *SMART_ROUTING_ENV_KEYS,
     ROUTER_NAME_ENV_VAR,

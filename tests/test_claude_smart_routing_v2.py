@@ -1511,22 +1511,20 @@ class TestV2Launch:
     def test_prompt_route_launch_waits_for_its_first_turns_prices(self, tmp_path, monkeypatch):
         """A launch whose prompts route waits for its first turn's rates.
 
-        Only the wait is asserted here: the revision resolves the flag on, so
-        the launch passes the app-server refresh bound for its missing rates
-        and warms the workspace's persistent cache, while the sibling restore
-        test holds the full launch shape for every other launch.
+        Only the wait is asserted here: the orchestrator turns the prompt route
+        on, so the launch passes the app-server refresh bound for its missing
+        rates and warms the workspace's persistent cache, while the sibling
+        restore test holds the full launch shape for every other launch.
         """
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
-        # The PTY harness below drives the full-V2 launch path; under the
-        # revision's subagent-only selector that path exits 1 on its --print
-        # probe, so the raw flag combination stands in for the same resolved
-        # environment the revision produces.
+        # The PTY harness below drives the full-V2 launch path; the subagent-only
+        # selector exits 1 on its --print probe, so the raw flag combination stands
+        # in for the same resolved environment an orchestrated launch produces.
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "1")
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
         state = {"workspace": "https://example.com", "workspace_id": "111"}
@@ -5096,30 +5094,31 @@ def _launch_wait(agent, services):
 
 
 def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, tmp_path):
-    """Every existing version and a bare prompt-route flag never wait for rates.
+    """An orchestrated version waits for rates; routing off never waits.
 
-    The wait belongs to the revision alone: without its selector (or with the
-    flag merely set over routing that is off), the launch keeps the
-    non-blocking refresh.
+    The wait belongs to the prompt route, which follows the orchestrator flag:
+    without routing — flag or not — the launch keeps the non-blocking refresh.
     """
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
 
     def join_timeout(version):
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
         return _launch_wait(config.AGENT_CLAUDE, services)
 
-    assert join_timeout(config.DEFAULT_ENABLED_VERSION) is None
-    assert join_timeout(config.SUBAGENT_ORCH_V0) is None
-    # A bare flag with the selector cleared exercises the legacy path itself:
-    # routing off means no wait, whatever the flag says.
+    assert (
+        join_timeout(config.DEFAULT_ENABLED_VERSION) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    )
+    assert join_timeout(config.SUBAGENT_ORCH_V0) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    # Routing off means no wait, whatever the orchestrator flag says.
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
 
-def test_price_refresh_join_timeout_waits_only_under_the_revision(monkeypatch, tmp_path):
-    """The revision's real gate makes a cold Claude or Codex launch wait for its rates."""
+def test_price_refresh_join_timeout_waits_for_every_orchestrated_agent(monkeypatch, tmp_path):
+    """The orchestrator's real gate makes a cold Claude or Codex launch wait for its rates."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     monkeypatch.setenv(
@@ -5163,25 +5162,6 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
     # After the refresh warmed the persistent cache, the next launch seeds and
     # never waits: measured by the gate's own decision, not wall time.
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
-
-
-def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
-    """The Python override clears the config-key set like the mod's off write.
-
-    A routing-off launch leaves no revision flag behind in the environment,
-    so a session that later turns routing back on starts from a clean flag.
-    """
-    # The v1 revision turns the flag on, so without the clear it would stay "1".
-    source = {
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: (
-            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1
-        ),
-        "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "1",
-    }
-    previous = v2.override_smart_routing(False, source, agent=config.AGENT_CLAUDE)
-    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "0"
-    v2.restore_smart_routing_env(previous, source)
-    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "1"
 
 
 def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):

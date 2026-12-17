@@ -3,8 +3,8 @@
 The user's machine may run an attachment resolver hook that fetches and
 caches link and file metadata. This module loads that resolver and asks it for
 the payload the Smart Router reads as routing features; ucode treats the
-payload as an opaque JSON object. The resolver is opt-in: it runs, and sees the
-prompt, only when ``ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1`` is set. The resolver is user-owned code that routing
+payload as an opaque JSON object. The resolver runs, and sees the
+prompt, only while the Smart Router orchestrator is on. The resolver is user-owned code that routing
 must never depend on: a missing file, an exception, a resolver that outlives
 its budget, or a payload that is not plain JSON within the size cap each yield
 ``None``, and the request goes out without the payload. Nothing here ever logs
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR
 
 # The routing budget the resolver contract gives itself. Loading and calling the
 # resolver both run inside it, so a stuck import or call delays one routing call
@@ -123,10 +123,11 @@ def _load_resolver(path: Path) -> Any:
 
 
 def enabled(agent: str) -> bool:
-    """Whether this session opted into the attachment resolver.
+    """Whether this session's routing calls carry the attachment resolver's payload.
 
-    Read like the sibling routing flags: version presets keep it off, and the
-    inherited environment or a session override turns it on.
+    The resolver follows the orchestrator flag, read like the sibling routing
+    flags: a version preset or a session override that turns the orchestrator
+    off keeps the payload off every routing request.
     """
     from ucode.smart_routing.session_env import effective_environment
 
@@ -134,8 +135,7 @@ def enabled(agent: str) -> bool:
         environment = effective_environment(agent=agent)
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return False
-    value = environment.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "")
-    return value.strip().lower() in TRUE_ENV_VALUES
+    return environment.get(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR) == "1"
 
 
 def _is_file(path: Path) -> bool:
