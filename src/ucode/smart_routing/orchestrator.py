@@ -1517,11 +1517,11 @@ def prompt_route_active(
 
     if not v2.smart_routing_enabled(environment, default=False, agent=agent):
         return False
+    if first_prompt_routing_enabled(environment, agent=agent):
+        return True
     if revision is None:
         revision = session_revision(environment)
-    return first_prompt_routing_enabled(environment, agent=agent) or _prompt_route_revision(
-        revision, environment
-    )
+    return _prompt_route_revision(revision, environment)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1772,13 +1772,6 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     answers the turn.
     """
     if launch is None:
-        # A pinned or headless launch supplies no route options: its prompts
-        # never route here, but the session still orchestrates, so a Codex root
-        # keeps the forced delegation instruction an unrouted prompt gets. A
-        # Claude root returns to the standing delivery, as every other
-        # non-routing path does.
-        if agent == AGENT_CODEX and enabled(agent=agent):
-            return unrouted_delegate_output()
         return None
     if agent == AGENT_CLAUDE:
         from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
@@ -1797,7 +1790,10 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         # Unreadable controls close the gate, as _orchestrating does, and attach nothing.
         environment = {}
         brief_environment = None
-    if not prompt_route_active(agent, environment=environment):
+    # One record read serves both the routing gate and the native verdict's
+    # revision: the record does not change mid-session.
+    revision = session_revision(environment)
+    if not prompt_route_active(agent, environment=environment, revision=revision):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A routed Codex session whose revision carries no per-prompt route
             # (a _v0 subagent revision): no router call, no claim, no pinned
@@ -1814,8 +1810,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     # session routed by the first-prompt hold alone (a _v0 preset or a
     # no-selector launch) keeps their existing no-spawning instruction,
     # and only a revision carrying the per-prompt route honors an explicit
-    # spawn request. The same single controls read the gate used feeds it.
-    prompt_route_revision = _prompt_route_revision(session_revision(environment), environment)
+    # spawn request. The same single record read the gate used feeds it.
+    prompt_route_revision = _prompt_route_revision(revision, environment)
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
