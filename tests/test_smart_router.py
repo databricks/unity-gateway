@@ -74,8 +74,8 @@ def test_subagent_hand_back_continues_the_turn(monkeypatch, tmp_path):
     # An unclosed envelope or one naming another agent is the user's own text.
     for typed in (hand_back.removesuffix("</agent-message>"), hand_back.replace("a16b9", "ffff9")):
         assert not orchestrator.synthetic_prompt({**payload, "prompt": typed})
-    orchestrator._remember_user_task({**payload, "prompt": typed}, agent=AGENT_CLAUDE)
-    assert task.read_text() == typed
+        orchestrator._remember_user_task({**payload, "prompt": typed}, agent=AGENT_CLAUDE)
+        assert task.read_text() == typed
 
 
 def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):

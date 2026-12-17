@@ -2552,7 +2552,7 @@ class TestSubcommandRouting:
         }
         assert not orchestrator.synthetic_prompt(hand_back)
 
-        with patch("ucode.smart_routing.claude_routing.record_subagent_start", return_value={}):
+        with patch("ucode.smart_routing.routing.record_subagent_start", return_value={}):
             result = runner.invoke(
                 app,
                 ["claude-router-hook", "record-subagent"],
