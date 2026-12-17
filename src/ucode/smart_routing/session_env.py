@@ -73,7 +73,7 @@ def start_session(
     return path
 
 
-_CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
+CODEX_APP_SERVER_PID_FILE = ".codex-app-server.pid"
 
 
 def codex_app_server_root(*, create: bool) -> Path | None:
@@ -109,7 +109,7 @@ def process_alive(pid: int) -> bool:
 
 
 def _write_pid_marker(directory: Path) -> None:
-    atomic_write_json(directory / _CODEX_APP_SERVER_PID_FILE, os.getpid())
+    atomic_write_json(directory / CODEX_APP_SERVER_PID_FILE, os.getpid())
 
 
 def mark_codex_app_server_session(controls: Path) -> None:
@@ -144,7 +144,7 @@ def prune_stale_codex_app_server_sessions() -> None:
     if root is None:
         return
     for directory in root.glob(f"{SESSION_DIRECTORY_PREFIX}*"):
-        marker = directory / _CODEX_APP_SERVER_PID_FILE
+        marker = directory / CODEX_APP_SERVER_PID_FILE
         try:
             if directory.is_symlink() or marker.is_symlink():
                 continue

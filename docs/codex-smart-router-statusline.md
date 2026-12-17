@@ -99,7 +99,8 @@ must enable savings and select the same workspace. The terminal reuses the exist
 accounting adapter and leaves the caller's app-server running when it exits.
 Tracing-enabled terminals use the same adapter. Savings-only app-servers do not
 wait for prices at startup; the attached terminal refreshes missing rates in the
-background. Orchestration keeps its existing bounded price prewarm.
+background without interactive sign-in. Missing credentials leave prices unavailable
+until a later authenticated attachment. Orchestration keeps its existing bounded price prewarm.
 Loopback IPv6 is also supported. Other hosts, transports and Windows keep native
 attachment behavior. Discovery reads only the live app-server's private UG files
 and has a bounded startup wait; unavailable discovery leaves native attachment intact.

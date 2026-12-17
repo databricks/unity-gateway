@@ -22,7 +22,14 @@ from ucode.codex_config import codex_config_args
 from ucode.config_io import APP_DIR
 from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, LOOPBACK_HOST
 from ucode.launcher import run_child
-from ucode.smart_routing import codex_interposer, codex_statusline, pricing, savings, session_env
+from ucode.smart_routing import (
+    codex_interposer,
+    codex_savings,
+    codex_statusline,
+    pricing,
+    savings,
+    session_env,
+)
 from ucode.smart_routing.config import resolve_environment
 from ucode.smart_routing.v2 import CODEX_INTERPOSER_TOKEN_ENV_VAR, start_attachment_price_refresh
 from ucode.ui import print_warning_err
@@ -130,7 +137,7 @@ def _session(response: dict, workspace: str) -> Session | None:
                 raise ValueError("Oversized savings configuration")
             return json.loads(raw)
 
-        config = read("env.savings-config.json")
+        config = read(codex_savings.config_path(controls).name)
         if (
             not isinstance(config, dict)
             or config.get("workspace") != workspace
@@ -148,13 +155,13 @@ def _session(response: dict, workspace: str) -> Session | None:
             pricing.price_cache_path(APP_DIR / "price-cache", workspace)
         ):
             return None
-        values = session_env.validate_overrides(read("env.json"))
+        values = session_env.validate_overrides(read(controls.name))
         if (
             not session_env.routing_enabled_from_overrides(values)
             or values.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "0"
         ):
             return None
-        pid = read(".codex-app-server.pid")
+        pid = read(session_env.CODEX_APP_SERVER_PID_FILE)
         if type(pid) is not int or pid <= 1 or not session_env.process_alive(pid):
             return None
     # Native remote terminals replace the app-server's features table. Carry

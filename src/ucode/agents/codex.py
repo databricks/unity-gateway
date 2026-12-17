@@ -2900,11 +2900,10 @@ def preserved_subcommand_env(args: list[str]) -> tuple[str, ...]:
 def _launch_codex_terminal(
     state: dict, base_argv: list[str], tool_args: list[str], *, keep_parent: bool = False
 ) -> None:
-    if os.environ.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1":
-        from ucode.smart_routing import codex_remote
+    from ucode.smart_routing import codex_remote
 
-        if codex_remote.has_remote_option(tool_args):
-            codex_remote.launch(state, base_argv, tool_args)
+    if codex_remote.has_remote_option(tool_args):
+        codex_remote.launch(state, base_argv, tool_args)
     if keep_parent:
         metrics.agent_handoff()
         raise SystemExit(run_child([*base_argv, *tool_args]))

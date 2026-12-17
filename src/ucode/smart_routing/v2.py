@@ -1013,7 +1013,7 @@ def start_attachment_price_refresh(
             missing = [name for name in model_services if pricing.model_key(name) not in cached]
             if not missing:
                 return
-            token = launch_token(state, workspace)
+            token = launch_token(state, workspace, allow_reauth=False)
             cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _refresh_savings_prices(workspace, token, missing, cache, file_writes)
         except Exception as exc:  # noqa: BLE001 - optional background pricing

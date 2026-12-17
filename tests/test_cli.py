@@ -2756,6 +2756,7 @@ class TestSubcommandRouting:
             scopes=["offline_access", "all-apis"],
             profile="custom-profile",
             force_refresh=True,
+            allow_reauth=True,
         )
         assert route.call_args.kwargs["token"] == "custom-token"
 

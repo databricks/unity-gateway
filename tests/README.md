@@ -3199,6 +3199,10 @@ keeps the orchestration app-server wait bounded. Savings-only app-servers issue 
 price requests at startup; the attaching terminal refreshes missing rates in the
 background. The trickling-response case checks readiness before that refresh starts
 and terminal progress while its response remains incomplete.
+`test_custom_oauth.py` verifies that attachment refresh reuses or renews the configured
+SDK credentials, but never opens a browser or writes terminal output when credentials
+are missing or revoked. `test_databricks.py` checks the same failure boundary through
+the CLI, preserving ordinary, saved custom and derived custom profiles without re-auth.
 External app-server configuration points attached collectors at the persistent workspace
 price cache. Failed lookups and rate requests remain retryable.
 Cache-copy and prompt-route launch tests verify that a changed custom billing model

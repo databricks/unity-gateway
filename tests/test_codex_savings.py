@@ -1359,7 +1359,7 @@ def test_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, mo
     writes = SessionFileWrites()
     refresh = None
     workspace = f"http://127.0.0.1:{server.server_port}"
-    monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     try:
         before = time.monotonic()
         with v2._codex_savings_launch(

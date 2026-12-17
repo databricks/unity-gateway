@@ -64,6 +64,8 @@ from ucode.databricks import (
     workspace_hostname,
     workspace_origin,
 )
+from ucode.smart_routing import v2
+from ucode.smart_routing.session_env import SessionFileWrites
 
 WS = "https://example.databricks.com"
 WS_HOST = "example.databricks.com"
@@ -4073,6 +4075,51 @@ class TestGetDatabricksToken:
         calls = log.read_text().splitlines()
         assert sum("auth token" in call for call in calls) == 2
         assert calls.count("auth login --help") == 1
+
+    @pytest.mark.parametrize("backend", ["cli", "custom-profile", "custom-derived-profile"])
+    def test_attachment_price_refresh_never_reauthenticates_cli(
+        self, tmp_path, monkeypatch, capfd, backend
+    ):
+        env, log = self._logging_fake(
+            tmp_path,
+            self._HELP_WITH_NO_BROWSER
+            + "print('invalid refresh token', file=sys.stderr)\n"
+            + "sys.exit(1)",
+        )
+        monkeypatch.setattr("os.environ", env)
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        state = {"workspace": WS, "profile": "saved-profile"}
+        profile = "saved-profile"
+        if backend != "cli":
+            state["custom_oauth"] = {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+            }
+            if backend == "custom-profile":
+                profile = "custom-profile"
+                state["custom_oauth"]["profile"] = profile
+            else:
+                profile = f"ug-oauth-{WS_HOST}-custom-client"
+        prices = Mock()
+        monkeypatch.setattr(v2, "_refresh_savings_prices", prices)
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(5)
+            assert not worker.is_alive()
+            calls = log.read_text().splitlines()
+            assert any("auth token" in call and f"--profile {profile}" in call for call in calls)
+            assert not any("auth login" in call for call in calls)
+            prices.assert_not_called()
+            assert capfd.readouterr() == ("", "")
+        finally:
+            if worker is not None:
+                worker.join(5)
+            writes.close()
 
     def test_skipped_reauth_failure_is_not_memoized(self, tmp_path, monkeypatch):
         """The speculative non-reauth fetch must not poison configure's own fetch: a

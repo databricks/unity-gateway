@@ -22,6 +22,8 @@ from ucode.custom_oauth import (
     build_custom_auth_token_argv,
     get_custom_client_token,
 )
+from ucode.smart_routing import v2
+from ucode.smart_routing.session_env import SessionFileWrites
 
 WS = "https://example.databricks.com"
 TEST_SCOPES = ("offline_access", "catalog.catalogs:read")
@@ -173,6 +175,54 @@ class TestCustomClientToken:
         output = capsys.readouterr()
         assert "Sign in again" in output.err
         assert "sensitive server response" not in output.err
+
+    @pytest.mark.parametrize("cached", ["fresh", "expired", "revoked", "missing"])
+    def test_attachment_price_refresh_never_opens_custom_oauth_login(
+        self, tmp_path, monkeypatch, capsys, cached
+    ):
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        if cached != "missing":
+            self._cache().save(self._credentials("cached", "refresh"))
+            if cached != "fresh":
+                cache_path = Path(self._cache().filename)
+                payload = json.loads(cache_path.read_text())
+                payload["token"]["expiry"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+                cache_path.write_text(json.dumps(payload))
+        if cached == "revoked":
+            self.refresh.side_effect = ValueError("revoked refresh token")
+        prices = Mock()
+        monkeypatch.setattr(v2, "_refresh_savings_prices", prices)
+        state = {
+            "workspace": WS,
+            "profile": "unrelated-profile",
+            "custom_oauth": {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": list(TEST_SCOPES),
+            },
+        }
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(2)
+            assert not worker.is_alive()
+            self.browser.assert_not_called()
+            output = capsys.readouterr()
+            assert output.out == output.err == ""
+            if cached in {"fresh", "expired"}:
+                prices.assert_called_once()
+                assert prices.call_args.args[:2] == (
+                    WS,
+                    "cached" if cached == "fresh" else "refreshed",
+                )
+            else:
+                prices.assert_not_called()
+        finally:
+            if worker is not None:
+                worker.join(2)
+            writes.close()
 
     def test_invalid_redirect_fails_before_network(self):
         with pytest.raises(RuntimeError, match="--redirect-url must be"):

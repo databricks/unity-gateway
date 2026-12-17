@@ -227,7 +227,7 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
     }
 
     async def run():
-        async def server(client):
+        async def handle(client):
             assert client.request.headers["Authorization"] == "Bearer test-token"
             async for raw in client:
                 message = json.loads(raw)
@@ -309,7 +309,7 @@ def test_discovery_uses_native_authenticated_config_read(remote_session):
                         json.dumps({"id": message["id"], "result": {"data": threads}})
                     )
 
-        async with serve(server, "127.0.0.1", 0) as server:
+        async with serve(handle, "127.0.0.1", 0) as server:
             remote = codex_remote.Attachment(
                 f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", None, []
             )
@@ -467,40 +467,57 @@ def test_interposer_start_failure_preserves_native_launch(remote_session, monkey
         (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
     ],
 )
-def test_cli_remote_attachment_keeps_savings_opt_in(monkeypatch, enabled, tracing, args):
+def test_cli_remote_attachment_keeps_savings_opt_in(tmp_path, monkeypatch, enabled, tracing, args):
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if enabled else "0")
     attachments = []
-    monkeypatch.setattr(codex_remote, "launch", lambda *_args: attachments.append(_args))
+
+    async def discover(*args):
+        attachments.append(args)
+        return codex_remote.Session(tmp_path / "env.json", [])
+
+    monkeypatch.setattr(codex_remote, "_discover", discover)
+    stop = Mock()
+    monkeypatch.setattr(
+        codex_remote.codex_interposer,
+        "start_interposer_thread",
+        lambda *_args, **_kwargs: (4321, stop),
+    )
     monkeypatch.setattr(codex, "exec_or_spawn", lambda _args: None)
     server, cache, client = Mock(), Mock(), Mock()
     server.server_address = ("127.0.0.1", 54321)
     monkeypatch.setattr(gateway_proxy, "start_otel_proxy", lambda *_args: (server, cache, client))
-    monkeypatch.setattr(
-        codex.subprocess_cross_os,
-        "popen",
-        lambda *_args, **_kwargs: SimpleNamespace(wait=lambda: 0),
-    )
+    terminal = Mock(return_value=SimpleNamespace(wait=lambda: 0))
+    monkeypatch.setattr(codex.subprocess_cross_os, "popen", terminal)
     context = SimpleNamespace(args=args, meta={})
+    eligible = enabled and hasattr(os, "getuid")
     with cli._disable_smart_routing_for_subcommand("codex", context):
         assert not v2.smart_routing_enabled(None, default=False, agent="codex")
-        if tracing:
+        if tracing or eligible:
             with pytest.raises(SystemExit) as exit_status:
                 codex._run_codex(
-                    {"workspace": WS}, ["codex"], args, otel_tracing=True, workspace=WS, relay=None
+                    {"workspace": WS},
+                    ["codex"],
+                    args,
+                    otel_tracing=tracing,
+                    workspace=WS,
+                    relay=None,
                 )
             assert exit_status.value.code == 0
-            cache.stop.assert_called_once_with()
-            server.shutdown.assert_called_once_with()
-            client.close.assert_called_once_with()
         else:
             codex._run_codex(
                 {"workspace": WS}, ["codex"], args, otel_tracing=False, workspace=WS, relay=None
             )
-    assert bool(attachments) is enabled
-    if tracing and enabled:
-        assert any("http://127.0.0.1:54321/v1/traces" in arg for arg in attachments[0][1])
+        if tracing:
+            cache.stop.assert_called_once_with()
+            server.shutdown.assert_called_once_with()
+            client.close.assert_called_once_with()
+    assert bool(attachments) is eligible
+    if eligible:
+        stop.assert_called_once_with()
+    if tracing and eligible:
+        assert any("http://127.0.0.1:54321/v1/traces" in arg for arg in terminal.call_args.args[0])
     assert os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == ("1" if enabled else "0")
 
 
@@ -514,7 +531,7 @@ def test_stalled_optional_discovery_does_not_hold_native_launch(monkeypatch):
         entered.set()
         try:
             assert release.wait(10)
-            return Path("unused")
+            return None
         finally:
             finished.set()
 

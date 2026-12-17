@@ -2437,13 +2437,15 @@ def fetch_databricks_token_untimed(
 def fetch_databricks_token_without_reauth(
     workspace: str,
     profile: str | None = None,
+    *,
+    force_refresh: bool = False,
 ) -> str:
     """The best-effort token fetch: it never re-auths or opens a browser, and a credential
     failure raises :class:`DatabricksLoginRequiredError` as a recovered error."""
     return _fetch_databricks_token(
         workspace,
         profile,
-        force_refresh=False,
+        force_refresh=force_refresh,
         browser_login=False,
         allow_reauth=False,
         untimed=False,

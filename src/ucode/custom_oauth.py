@@ -12,11 +12,13 @@ from urllib.parse import urlparse
 from ucode import metrics
 from ucode.constants import LOCALHOST, LOOPBACK_HOST
 from ucode.databricks import (
+    DatabricksLoginRequiredError,
     build_auth_token_argv,
     clear_databricks_token_cache,
     databricks_cli_path,
     ensure_databricks_cli_version,
     external_bearer_configured,
+    fetch_databricks_token_without_reauth,
     get_databricks_token,
     has_valid_databricks_auth,
     run,
@@ -202,13 +204,15 @@ def get_custom_client_token(
     scopes: Sequence[str],
     profile: str | None = None,
     force_refresh: bool = False,
+    allow_reauth: bool = True,
 ) -> str:
     """Fetch a custom-client token through the selected SDK or CLI backend."""
     config = create_custom_oauth_config(client_id, scopes, redirect_url)
     workspace = normalize_workspace_url(workspace)
     if custom_oauth_cli_enabled(config):
         profile = profile or _custom_cli_profile(workspace, config["client_id"])
-        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
+        fetch = get_databricks_token if allow_reauth else fetch_databricks_token_without_reauth
+        return fetch(workspace, profile, force_refresh=force_refresh)
     # `databricks.sdk` eagerly imports every service module (~0.7s); only the SDK backend needs it.
     from databricks.sdk import oauth
 
@@ -242,12 +246,20 @@ def get_custom_client_token(
                                 redirect_url=config["redirect_url"],
                             )
                         credentials.token()
-                    except Exception:
+                    except Exception as exc:
+                        if not allow_reauth:
+                            raise DatabricksLoginRequiredError(
+                                "Cached custom-client OAuth credentials could not be refreshed."
+                            ) from exc
                         print_warning_err(
                             "Cached OAuth token could not be refreshed. Sign in again."
                         )
                         credentials = None
                 if credentials is None:
+                    if not allow_reauth:
+                        raise DatabricksLoginRequiredError(
+                            "No cached custom-client OAuth credentials."
+                        )
                     client = oauth.OAuthClient(
                         oidc_endpoints=endpoints,
                         client_id=config["client_id"],
@@ -274,6 +286,8 @@ def get_custom_client_token(
                 cache.save(credentials)
                 metrics.bind(workspace, token)
                 return token
+        except DatabricksLoginRequiredError:
+            raise
         except Exception as exc:
             raise RuntimeError(
                 "Custom-client OAuth failed. Check the workspace, client ID, and registered "
@@ -282,9 +296,11 @@ def get_custom_client_token(
             ) from exc
 
 
-def launch_token(state: dict, workspace: str, *, force_refresh: bool = False) -> str:
+def launch_token(
+    state: dict, workspace: str, *, force_refresh: bool = False, allow_reauth: bool = True
+) -> str:
     """The token an agent launch authenticates with: the custom-OAuth client token when
-    configured, else the CLI profile's."""
+    configured, else the CLI profile's. Optional background work disables re-auth."""
     custom_oauth = state.get("custom_oauth")
     if isinstance(custom_oauth, dict):
         return get_custom_client_token(
@@ -294,5 +310,7 @@ def launch_token(state: dict, workspace: str, *, force_refresh: bool = False) ->
             scopes=custom_oauth["scopes"],
             profile=custom_oauth.get("profile"),
             force_refresh=force_refresh,
+            allow_reauth=allow_reauth,
         )
-    return get_databricks_token(workspace, state.get("profile"), force_refresh=force_refresh)
+    fetch = get_databricks_token if allow_reauth else fetch_databricks_token_without_reauth
+    return fetch(workspace, state.get("profile"), force_refresh=force_refresh)
