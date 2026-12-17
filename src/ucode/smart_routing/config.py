@@ -193,9 +193,19 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
 )
 
 
-def attachment_context_accepted(revision: str) -> bool:
-    """Whether a routing select may carry the attachment-context payload."""
-    return revision in _ATTACHMENT_CONTEXT_REVISIONS
+def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
+    """Whether a routing select may carry the attachment-context payload.
+
+    A known revision decides alone; a launch that selected none keeps the
+    legacy opt-in, the flag set to a true value while routing is already on.
+    """
+    if revision in _VERSIONS:
+        return revision in _ATTACHMENT_CONTEXT_REVISIONS
+    exported = env.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "").strip().lower()
+    return exported in TRUE_ENV_VALUES and "1" in (
+        env.get(ENABLE_SMART_ROUTING_ENV_VAR),
+        env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+    )
 
 
 # A version token is at least two characters so a stray flag value ("0"/"1")
@@ -610,8 +620,8 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
         )
     else:
         notice = (
-            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} is ignored: attachment context follows the "
-            "selected revision now."
+            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} is retired: attachment context follows the "
+            "selected revision, and the flag only applies when no revision is selected."
         )
     print(f"Unity Gateway: {notice}", file=sys.stderr)
 

@@ -164,10 +164,15 @@ def _resolver_enabled(agent: str, revision: str | None = None) -> bool:
     )
     from ucode.smart_routing.session_env import effective_environment, session_revision
 
-    if attachment_context_opted_out(effective_environment(agent=agent)):
+    # Strict: controls that cannot be read may hold the opt-out, so send nothing.
+    try:
+        environment = effective_environment(agent=agent, strict=True)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    if attachment_context_opted_out(environment):
         return False
     selected = revision if revision is not None else session_revision()
-    return attachment_context_accepted(selected)
+    return attachment_context_accepted(selected, environment)
 
 
 def _routing_payload(

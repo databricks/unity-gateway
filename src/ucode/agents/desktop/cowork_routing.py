@@ -89,9 +89,7 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
-        # Only a selector's preset expands — a launch without a selector keeps
-        # the shell's own resolution, exactly as before the revision was
-        # recorded beside it.
+        # Without a selector, the shell's own resolution applies.
         "policy_version": routing.configured_policy_version(
             resolve_environment(agent=AGENT_CLAUDE)
         ),

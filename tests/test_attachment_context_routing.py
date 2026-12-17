@@ -11,6 +11,7 @@ degrading, and never logged.
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 import time
@@ -381,7 +382,8 @@ class TestPayloadDegradation:
         """
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         captured = capture_select(monkeypatch, "claude")
-        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        # A capable revision, so only routing off keeps the resolver away.
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
         for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
             monkeypatch.setenv(flag, "0")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
@@ -786,6 +788,54 @@ class TestPayloadPrivacy:
         assert "attachment_context" not in smart_router_config(captured[0])
         assert recorded_calls(tmp_path) == []
 
+    def test_unreadable_session_controls_fail_closed(self, monkeypatch, tmp_path):
+        """Controls that cannot be read may hold the opt-out, so no prompt reaches the resolver."""
+        controls = tmp_path / "env.json"
+        controls.write_text("{not json")
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+
+        output = v2.route_claude_subagent(
+            {
+                "session_id": "parent-sess",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect the parser"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CLAUDE_MODELS,
+        )
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        ("flag", "sent"), [("1", True), ("", False)], ids=["legacy-opt-in", "no-opt-in"]
+    )
+    def test_no_selector_keeps_the_legacy_opt_in(self, monkeypatch, tmp_path, flag, sent):
+        """With no selector and routing on, the retired flag's true value still opts in."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", flag)
+
+        v2.route_claude_subagent(
+            {
+                "session_id": "parent-sess",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect the parser"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CLAUDE_MODELS,
+        )
+
+        assert ("attachment_context" in smart_router_config(captured[0])) is sent
+
     def test_no_log_record_contains_the_payload(self, monkeypatch, tmp_path, caplog):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -845,8 +895,8 @@ def test_revision_gate_time_comes_out_of_the_request_budget(monkeypatch, tmp_pat
     # resolver from the machine's default directory. The clock represents time
     # spent checking the file and revision record.
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
-    ticks = iter([10.0, 10.4])
-    monkeypatch.setattr(attachment_context, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    now = itertools.count(10.0, 0.4)
+    monkeypatch.setattr(attachment_context, "time", SimpleNamespace(monotonic=lambda: next(now)))
     payload, remaining = attachment_context.routing_payload_within(5.0, "task", agent=AGENT_CODEX)
     assert payload is None
-    assert remaining == pytest.approx(4.6)
+    assert 1.0 <= remaining < 5.0

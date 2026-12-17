@@ -1162,7 +1162,43 @@ def test_attachment_opt_out_notice_quotes_the_exported_value(
     assert "still opts this process out" in notice.err
     assert notice.out == ""
     # The opted-out flag draws the tombstone, never the retirement notice.
-    assert "no longer controls" not in notice.err
+    assert "attachment context follows the selected revision" not in notice.err
+
+
+def test_retired_attachment_flag_notice_fires_once_and_for_true_values(
+    monkeypatch, tmp_path, capsys
+):
+    """A true value draws the retirement text once; the marker silences repeats."""
+    from ucode import config_io
+
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    flag = {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: "1"}
+
+    config.warn_retired_attachment_flag(flag)
+    first = capsys.readouterr().err
+    config.warn_retired_attachment_flag(flag)
+    second = capsys.readouterr().err
+
+    assert "is retired: attachment context follows the selected revision" in first
+    assert second == ""
+    assert config_io.warn_once_marker_shown("retired-attachment-context")
+
+
+def test_retired_attachment_flag_notice_is_non_fatal_when_the_marker_is_unwritable(
+    monkeypatch, tmp_path, capsys
+):
+    """An unwritable state directory repeats the notice but never raises."""
+    from ucode import config_io
+
+    blocker = tmp_path / "state"
+    blocker.write_text("")
+    monkeypatch.setattr(config_io, "APP_DIR", blocker)
+    flag = {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: "1"}
+
+    config.warn_retired_attachment_flag(flag)
+    config.warn_retired_attachment_flag(flag)
+
+    assert capsys.readouterr().err.count("is retired") == 2
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

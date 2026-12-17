@@ -339,7 +339,9 @@ routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROU
 
 The retired attachment-context flag is not a preset or session-control key. An inherited
 off value remains a process privacy opt-out; do not overwrite it when expanding a preset.
-Attachment payloads follow the selected revision, and Cowork uses its saved revision.
+Attachment payloads follow the selected revision, and Cowork uses its saved revision. A launch
+with no selector keeps the legacy opt-in (flag true, routing on), like routed effort.
+Unreadable session controls send no payload.
 
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.
