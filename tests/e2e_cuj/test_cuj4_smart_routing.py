@@ -1004,8 +1004,9 @@ class TestCujSmartRouting(BaseCujTest):
                 assert completed_children, (agent, children.keys())
                 decisions = read_jsonl(decisions_path)[decision_count:]
                 requests = recorder.requests_after(checkpoint)
+                # These launches list Codex's bundled catalog, so a GPT child spawns under its slug.
                 routed_requests = assert_subagent_routing_evidence(
-                    recorder, requests, agent, decisions
+                    recorder, requests, agent, decisions, bundled_catalog=True
                 )
                 assert bool(routed_requests) == subagent_routed, (agent, routed_requests)
                 if subagent_routed:
