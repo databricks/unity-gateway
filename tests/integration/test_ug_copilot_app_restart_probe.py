@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -73,8 +74,21 @@ def test_zz_probe_ug_restart_of_the_signed_out_app(live_session):
             "home": session.env.get("COPILOT_HOME") or str(desktop.home / ".copilot"),
             "log": str(log),
         }
+        # The test launched the app, so it reaps the quit app, as the journey's polls do.
+        done = threading.Event()
+
+        def reap():
+            while not done.wait(0.5):
+                desktop.alive(pid)
+
+        reaper = threading.Thread(target=reap, daemon=True)
+        reaper.start()
         started = time.monotonic()
-        session.run("copilot-app-restart", json.dumps(target), timeout=300)
+        try:
+            session.run("copilot-app-restart", json.dumps(target), timeout=300)
+        finally:
+            done.set()
+            reaper.join()
         seconds = round(time.monotonic() - started, 1)
         outcome = log.read_text().strip() if log.is_file() else None
         relaunched = _wait_until(lambda: (p := desktop.owner_pid()) and p != pid and p, 90)
