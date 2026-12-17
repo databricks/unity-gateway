@@ -4185,6 +4185,7 @@ def smart_router_logs_cmd(
 def smart_router_usage_cmd(
     config_path: Annotated[Path, typer.Option("--config")],
     session: Annotated[str, typer.Option("--session")],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
     load: Annotated[bool, typer.Option("--load")] = False,
     save_only: Annotated[bool, typer.Option("--save")] = False,
 ) -> None:
@@ -4203,6 +4204,11 @@ def smart_router_usage_cmd(
         config = json.loads(config_path.read_text(encoding="utf-8"))
         if not isinstance(config, dict) or config.get("version") != 1:
             raise ValueError("unsupported Cowork routing config")
+        configured_id = config.get("workspace_id")
+        if workspace_id and configured_id and workspace_id != configured_id:
+            raise ValueError("workspace selection does not match Cowork config")
+        if selected_id := workspace_id or configured_id:
+            pin(config["workspace"], selected_id)
         if load:
             document = cowork_routing.read_usage(config, session)
             if document is not None:
@@ -4215,10 +4221,9 @@ def smart_router_usage_cmd(
             cowork_routing.save_usage(config, session, snapshot)
             return
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
-        if save_only:
+        if save_only or load:
             raise typer.Exit(1) from None
-        if not load:
-            emit(USAGE_UNAVAILABLE)
+        emit(USAGE_UNAVAILABLE)
         return
     emit(cowork_routing.usage_report(config, session, snapshot))
 

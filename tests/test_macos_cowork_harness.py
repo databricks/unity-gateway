@@ -3101,6 +3101,7 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
 
 
 @pytest.mark.parametrize("native_format", ["system", "assistant"])
+@pytest.mark.parametrize("usage_error", [False, True])
 @pytest.mark.parametrize(
     ("display_model", "selected_model", "rendered_model", "passes"),
     [
@@ -3120,6 +3121,7 @@ def test_toggle_logs_validate_readable_model_labels(
     selected_model,
     rendered_model,
     passes,
+    usage_error,
 ):
     if selected_model == "encoded":
         selected_model = (
@@ -3143,7 +3145,11 @@ def test_toggle_logs_validate_readable_model_labels(
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
         elif action == "usage":
-            output[0] = "Smart Routing usage\nActual estimated cost:   $0.000525"
+            output[0] = (
+                "Could not read this task’s usage estimate. Retry the command."
+                if usage_error
+                else "Smart Routing usage\nActual estimated cost:   $0.000525"
+            )
         else:
             assert action == "logs --id abcd1234"
             output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"
@@ -3180,7 +3186,14 @@ def test_toggle_logs_validate_readable_model_labels(
         assert not report["togglePhases"][0]["passed"]
         assert "logsDisplayVerified" not in report["togglePhases"][0]
         return
+    if usage_error:
+        with pytest.raises(RuntimeError, match="did not complete locally"):
+            tasks.run_session_toggles(desktop, task, report)
+        assert not report["togglePhases"][1]["passed"]
+        assert "usageVerified" not in report["togglePhases"][1]
+        return
     tasks.run_session_toggles(desktop, task, report)
+    assert report["togglePhases"][1]["usageVerified"] is True
     assert [phase["action"] for phase in report["togglePhases"]] == ["off", "on"]
     assert all(
         phase["passed"] and phase["nativeCommandVerified"] and phase["logsDisplayVerified"]

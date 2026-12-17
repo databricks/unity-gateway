@@ -32,17 +32,22 @@ type UsageState = {
   entries: Map<string, UsageEntry>;
   requests: {entry: UsageEntry; at?: number}[];
   routedAgents: Set<string>;
+  routedBaselines: Map<string, string>;
   mainModel: string | null;
   incomplete: boolean;
   historyComplete: boolean;
   pending: number;
+  ready: Promise<void>;
+  writes: Promise<void>;
+  loadFailed: boolean;
 };
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
 function freshUsage(): UsageState {
   return {
-    sessionId: null, entries: new Map(), requests: [], routedAgents: new Set(),
+    sessionId: null, entries: new Map(), requests: [], routedAgents: new Set(), routedBaselines: new Map(),
     mainModel: null, incomplete: false, historyComplete: true, pending: 0,
+    ready: Promise.resolve(), writes: Promise.resolve(), loadFailed: false,
   };
 }
 
@@ -89,7 +94,7 @@ function accumulateUsage(
     }};
     state.entries.set(key, entry);
   }
-  for (const token of TOKEN_KEYS) entry.usage[token] += counts[token];
+  for (const token of TOKEN_KEYS) entry.usage[token] = num(entry.usage[token]) + counts[token];
   if (counts.cache_creation) {
     const sums = entry.usage.cache_creation ?? {};
     for (const token of CACHE_SPLIT_KEYS) {
@@ -105,6 +110,7 @@ function accumulateUsage(
 }
 
 async function recordUsage(state: UsageState, $: any, event: Record<string, any>, result: any): Promise<boolean> {
+  await state.ready;
   const raw = result?.usage;
   if (!validTokenUsage(raw)) return false;
   const agentId = typeof event.agentId === 'string' && event.agentId ? event.agentId : null;
@@ -112,14 +118,14 @@ async function recordUsage(state: UsageState, $: any, event: Record<string, any>
     || (typeof raw.model === 'string' && raw.model) || null;
   // Only a routed child claims a saving against the main model; other work prices at its own rate.
   const routed = agentId !== null && state.routedAgents.has(agentId);
-  const baseline = agentId === null || !routed ? served : state.mainModel;
+  const baseline = agentId === null || !routed ? served : state.routedBaselines.get(agentId);
   if (!served || !baseline) return false;
   let at: number | undefined;
   try {
     const now = await $.clock.now();
     if (typeof now === 'number' && Number.isFinite(now)) at = now / 1000;
   } catch {}
-  accumulateUsage(state, agentId ?? 'main', baseline, served, routed || undefined, raw, at);
+  accumulateUsage(state, agentId ?? 'main', baseline, served, agentId === null ? undefined : routed, raw, at);
   return true;
 }
 
@@ -129,6 +135,7 @@ function usageSnapshot(sessionId: string, state: UsageState): Record<string, unk
     session_id: sessionId,
     main_model: state.mainModel,
     routed_agents: [...state.routedAgents],
+    routed_baselines: Object.fromEntries(state.routedBaselines),
     entries: [...state.entries.values()],
     requests: state.requests,
     request_history_complete: state.historyComplete,
@@ -138,17 +145,33 @@ function usageSnapshot(sessionId: string, state: UsageState): Record<string, unk
 }
 
 function restoreUsage(saved: any, state: UsageState): void {
-  if (!saved || saved.version !== 2 || !Array.isArray(saved.entries)) return;
-  state.entries = new Map(
-    saved.entries.filter(validUsageEntry)
-      .map((entry: UsageEntry) => [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), entry]),
-  );
-  state.requests = Array.isArray(saved.requests)
-    ? saved.requests.filter((request: any) => validUsageEntry(request?.entry)) : [];
-  state.routedAgents = new Set(Array.isArray(saved.routed_agents)
-    ? saved.routed_agents.filter((agent: unknown): agent is string => typeof agent === 'string' && !!agent) : []);
-  state.mainModel = typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
-  state.incomplete = saved.incomplete_usage === true;
+  if (!saved || saved.version !== 2 || !Array.isArray(saved.entries)
+    || !saved.entries.every(validUsageEntry)
+    || (saved.requests !== undefined && (!Array.isArray(saved.requests)
+      || !saved.requests.every((request: any) => validUsageEntry(request?.entry))))
+    || (saved.pending_steps !== undefined && (!Number.isInteger(saved.pending_steps) || saved.pending_steps < 0))) {
+    throw new Error('Invalid saved usage');
+  }
+  state.entries = new Map(saved.entries.map((entry: UsageEntry) => {
+    const usage = {...entry.usage};
+    if (usage.cache_creation_input_tokens === undefined) {
+      usage.cache_creation_input_tokens = CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
+    }
+    for (const key of TOKEN_KEYS) usage[key] = num(usage[key]);
+    return [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), {...entry, usage}];
+  }));
+  if (state.entries.size !== saved.entries.length) throw new Error('Duplicate saved usage');
+  state.requests = saved.requests ?? [];
+  for (const agent of Array.isArray(saved.routed_agents) ? saved.routed_agents : []) {
+    if (typeof agent === 'string' && agent) state.routedAgents.add(agent);
+  }
+  if (saved.routed_baselines && typeof saved.routed_baselines === 'object') {
+    for (const [agent, model] of Object.entries(saved.routed_baselines)) {
+      if (typeof model === 'string' && model && !state.routedBaselines.has(agent)) state.routedBaselines.set(agent, model);
+    }
+  }
+  state.mainModel ??= typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
+  state.incomplete ||= saved.incomplete_usage === true || saved.pending_steps > 0;
   state.historyComplete = saved.request_history_complete !== false;
 }
 async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
@@ -166,32 +189,42 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 
-async function runUsageCommand($: any, flags: string[], stdin?: string) {
+async function runUsageCommand($: any, flags: string[], stdin?: string, sessionId?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  const session = await $.session.id();
+  const session = sessionId ?? await $.session.id();
   return $.process.run([...config.usageCommand, '--config', `${$.plugin.root}/cowork-routing.json`,
     '--session', session, ...flags], {stdin, timeoutMs: 45000});
 }
 
 async function startUsage($: any, state: UsageState): Promise<void> {
-  try { state.sessionId = await $.session.id(); } catch {}
   try {
-    const result = await runUsageCommand($, ['--load']);
-    if (result.exitCode === 0 && result.stdout.trim()) restoreUsage(JSON.parse(result.stdout), state);
-  } catch { /* A task without saved usage starts from empty. */ }
+    state.sessionId = await $.session.id();
+    const result = await runUsageCommand($, ['--load'], undefined, state.sessionId);
+    if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Usage load failed');
+    if (result.stdout.trim()) restoreUsage(JSON.parse(result.stdout), state);
+  } catch { state.loadFailed = true; }
 }
 
 async function usageReport($: any, state: UsageState) {
-  const session = state.sessionId ?? await $.session.id();
-  const result = await runUsageCommand($, [], JSON.stringify(usageSnapshot(session, state)));
-  const text = result.stdout.trimEnd();
-  if (result.isStdoutTruncated || result.exitCode !== 0 || !text) throw new Error('Usage unavailable');
-  return {text};
+  const report = state.writes.then(async () => {
+    await state.ready;
+    if (state.loadFailed) throw new Error('Usage unavailable');
+    state.sessionId ??= await $.session.id();
+    const result = await runUsageCommand($, [], JSON.stringify(usageSnapshot(state.sessionId, state)), state.sessionId);
+    const text = result.stdout.trimEnd();
+    if (result.isStdoutTruncated || result.exitCode !== 0 || !text) throw new Error('Usage unavailable');
+    return {text};
+  });
+  state.writes = report.then(() => {}, () => {});
+  return report;
 }
 
 function flushUsage($: any, state: UsageState): void {
-  if (!state.sessionId) return;
-  void runUsageCommand($, ['--save'], JSON.stringify(usageSnapshot(state.sessionId, state))).catch(() => {});
+  state.writes = state.writes.then(async () => {
+    await state.ready;
+    if (state.loadFailed || !state.sessionId) return;
+    await runUsageCommand($, ['--save'], JSON.stringify(usageSnapshot(state.sessionId, state)), state.sessionId);
+  }).catch(() => {});
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});
@@ -245,7 +278,7 @@ export function register(on: On): void {
     } catch {}
     try { await controls($, state, applied); } catch {}
     usage = freshUsage();
-    await startUsage($, usage);
+    usage.ready = startUsage($, usage);
     return next(event);
   });
 
@@ -384,6 +417,7 @@ export function register(on: On): void {
 
   on('agent.spawn', async ($, event, next) => {
     const decision = !event.resume && !event.fork && decisions.get(event.tool_use_id);
+    const baseline = usage.mainModel;
     const result = await next(decision ? {...event, model: decision.model} : event);
     if (decision) {
       applied.add(event.tool_use_id);
@@ -391,6 +425,7 @@ export function register(on: On): void {
       // Their later responses price against the main model even after routing turns off.
       if (typeof result?.agentId === 'string' && result.agentId && !result.deny) {
         usage.routedAgents.add(result.agentId);
+        if (baseline) usage.routedBaselines.set(result.agentId, baseline);
       }
     }
     return result;

@@ -461,12 +461,13 @@ modified more than 30 days ago.
 `/smart-router usage` displays this task's estimated token costs and Smart Routing
 savings in the conversation, with per-request rows and per-model totals, like the
 Claude Code and Codex reports. The display module records each native response's
-usage — routed children price against the parent model that ran when they launched;
-unrouted work prices at its own rate in both totals — and persists the snapshot
-after every parent turn under `~/.ucode/cowork-savings/`, so a restarted task
-restores its accounting. Reports need complete usage and current prices: a response
-without usable usage hides the estimate, and rates refresh on demand through the
-workspace price cache the routed Claude and Codex launches share. The report says
+usage — routed children price against the main model at launch; unrouted work prices
+at its own rate in both totals — and persists the snapshot after every parent turn
+under `~/.ucode/cowork-savings/`, so a restarted task restores its accounting. A failed
+restore leaves the saved snapshot untouched and the estimate unavailable. Reports need
+complete usage and current prices: interrupted or missing response usage hides the
+estimate, and rates refresh on demand through the workspace price cache the routed
+Claude and Codex launches share. The report says
 when nothing has completed yet, or when prices are unavailable. It makes no model
 request.
 

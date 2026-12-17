@@ -941,7 +941,7 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
 
     write_usage_prices(configured)
     monkeypatch.setattr(
-        v2, "_refresh_savings_prices", lambda *args, **kwargs: pytest.fail("cached rates")
+        v2, "refresh_savings_prices", lambda *args, **kwargs: pytest.fail("cached rates")
     )
     report = cowork_routing.usage_report(configured, "session", usage_snapshot())
     assert "Smart Routing usage" in report
@@ -956,6 +956,29 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
     )
 
 
+def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
+    write_usage_prices(configured)
+    snapshot = usage_snapshot()
+    for entry in snapshot["entries"]:
+        entry["served"] = routing.encode_anthropic_gateway_model(entry["served"])
+        entry["baseline"] = routing.encode_anthropic_gateway_model(entry["baseline"])
+    snapshot["requests"][0]["entry"]["served"] = routing.encode_anthropic_gateway_model(HAIKU)
+    snapshot["requests"][0]["entry"]["baseline"] = routing.encode_anthropic_gateway_model(SONNET)
+    snapshot["entries"].append(
+        {
+            "agent": "unrouted",
+            "served": HAIKU,
+            "baseline": HAIKU,
+            "routed": False,
+            "usage": {"input_tokens": 50, "output_tokens": 5},
+        }
+    )
+    report = cowork_routing.usage_report(configured, "session", snapshot)
+    assert "Actual estimated cost:   $0.000600" in report
+    assert "Baseline estimated cost: $0.000750" in report
+    assert cowork_routing.read_usage(configured, "session")["entries"] == snapshot["entries"]
+
+
 def test_cowork_usage_report_empty_session_names_no_completed_requests(configured):
     report = cowork_routing.usage_report(
         configured, "session", usage_snapshot(entries=[], requests=[], routed_agents=[])
@@ -964,14 +987,11 @@ def test_cowork_usage_report_empty_session_names_no_completed_requests(configure
 
 
 def test_cowork_usage_report_missing_prices_stays_unavailable(configured, monkeypatch):
-    from ucode.smart_routing import v2
+    from ucode.smart_routing import codex_savings, v2
 
-    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *args, **kwargs: None)
+    monkeypatch.setattr(v2, "refresh_savings_prices", lambda *args, **kwargs: None)
     report = cowork_routing.usage_report(configured, "session", usage_snapshot())
-    assert report == (
-        "A Smart Routing usage estimate is not available yet. "
-        "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
-    )
+    assert report == codex_savings.USAGE_UNAVAILABLE
     assert cowork_routing.read_usage(configured, "session") is not None
 
 
@@ -995,6 +1015,42 @@ def test_cowork_usage_command_save_load_and_report(configured, tmp_path):
     malformed = runner.invoke(cli.app, args, input="{broken")
     assert malformed.exit_code == 0, malformed.output
     assert "not available yet" in malformed.output
+
+
+def test_cowork_usage_load_failure_is_not_an_empty_snapshot(configured, tmp_path, monkeypatch):
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured), encoding="utf-8")
+    cowork_routing.save_usage(configured, "session", usage_snapshot())
+    path = cowork_routing.usage_path(configured, "session")
+    before = path.read_bytes()
+
+    def fail_read(*args):
+        raise PermissionError("cannot read")
+
+    monkeypatch.setattr(cowork_routing, "read_usage", fail_read)
+    result = CliRunner().invoke(
+        cli.app,
+        ["smart-router-usage", "--config", str(config_path), "--session", "session", "--load"],
+    )
+    assert result.exit_code != 0
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("contents", ["{broken", "null", '{"version": 2, "entries": []}'])
+def test_cowork_usage_load_rejects_corrupt_or_misattributed_snapshot(
+    configured, tmp_path, contents
+):
+    config_path = tmp_path / "cowork-routing.json"
+    config_path.write_text(json.dumps(configured), encoding="utf-8")
+    path = cowork_routing.usage_path(configured, "session")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    result = CliRunner().invoke(
+        cli.app,
+        ["smart-router-usage", "--config", str(config_path), "--session", "session", "--load"],
+    )
+    assert result.exit_code != 0
+    assert path.read_text(encoding="utf-8") == contents
 
 
 def test_cowork_smart_routing_without_action_shows_examples_without_loading_state(monkeypatch):
