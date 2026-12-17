@@ -1,4 +1,4 @@
-"""Read-only workspace checks, with an injectable gateway boundary."""
+"""Model checks against one authenticated workspace, with an injectable gateway boundary."""
 
 from __future__ import annotations
 
@@ -56,14 +56,20 @@ class PreflightResult:
     request_tagging: dict[str, bool] = field(default_factory=dict)
     probe_plan: dict[str, list[str]] = field(default_factory=dict)
     probes_executed: dict[str, list[str]] = field(default_factory=dict)
+    workspace: dict = field(default_factory=dict)
+    skipped_harnesses: list[str] = field(default_factory=list)
 
     @property
     def blocked(self) -> bool:
-        return any(not row["ok"] and row["blocking"] for row in self.checks)
+        return bool(self.workspace and not self.workspace.get("signed_in")) or any(
+            not row["ok"] and row["blocking"] for row in self.checks
+        )
 
     def document(self) -> dict:
         return {
             "checks": self.checks,
+            "workspace": self.workspace,
+            "skipped_harnesses": self.skipped_harnesses,
             "blocked": self.blocked,
             "main_models": self.main_models,
             "skipped_models": self.skipped_models,
@@ -95,7 +101,7 @@ def preflight(
     confirm_probes: Callable[[int], bool] | None = None,
     max_unconfirmed_probes: int = 25,
 ) -> PreflightResult:
-    result = PreflightResult()
+    result = PreflightResult(workspace=dict(getattr(client, "workspace_info", {})))
     notify = announce or (lambda text: print(text, file=sys.stderr))
     notify(AUTH_CACHE_NOTICE)
 
@@ -168,6 +174,7 @@ def preflight(
                 str(exc),
                 "Run `ug claude` once to sign in, then retry.",
             )
+            result.skipped_harnesses.append(harness)
             continue
         inventories[harness] = inventory
         result.main_models[harness] = inventory.main_model
@@ -350,6 +357,8 @@ def preflight(
                     "Use --skip-missing to waive unknown callability, or resolve the missing probe prerequisites.",
                     blocking=(mandatory or key in offered) and not skip_missing,
                 )
+                if skip_missing and (mandatory or key in offered):
+                    result.skipped_models.append(f"{harness}: {candidate}")
                 if (
                     blocking
                     and not mandatory
@@ -364,6 +373,9 @@ def preflight(
                     and skip_missing
                 ):
                     result.skipped_models.append(f"{harness}: {candidate}")
+    if not unions and result.skipped_harnesses:
+        notify("Model checks SKIPPED: workspace sign-in or harness readiness is required.")
+        return result
     count = sum(map(len, result.probe_plan.values()))
     details = ", ".join(f"{harness} {len(models)}" for harness, models in result.probe_plan.items())
     notify(
@@ -519,7 +531,7 @@ def recipe_table(
 
 
 class WorkspaceGateway:
-    """Uses the installed workspace/profile without changing either or configuring agents."""
+    """Gateway for a confirmed workspace; source reconfiguration requires separate consent."""
 
     def __init__(
         self, state: dict | None = None, *, workdirs: tuple[Path, ...] | None = None
@@ -528,9 +540,19 @@ class WorkspaceGateway:
 
         self.state = state if state is not None else load_state()
         self.workdirs = workdirs
+        self.workspace_info: dict = {}
         self._token: str | None = None
         self._providers: dict[str, str | None] = {}
         self._billing_aliases: dict[str, str] = {}
+
+    def prepare_workspace(self, *, interactive: bool, yes: bool, confirm, announce) -> dict:
+        from ucode.smart_routing.demo.workspace_setup import prepare_workspace
+
+        state, info, token = prepare_workspace(
+            self.state, interactive=interactive, yes=yes, confirm=confirm, announce=announce
+        )
+        self.state, self.workspace_info, self._token = state, info, token
+        return info
 
     def source(self, harness: str, model: str | None = None) -> SourceConfiguration:
         if harness != "claude" or not self.workdirs:
@@ -604,6 +626,8 @@ class WorkspaceGateway:
         workspace = state_workspace_key(self.state)
         if not workspace:
             raise RuntimeError("No installed workspace. Run ug configure before using the demo.")
+        if self.workspace_info and workspace != self.workspace_info.get("workspace"):
+            raise RuntimeError("Workspace changed after confirmation; model checks were skipped.")
         if self._token is None:
             self._token = noninteractive_token(self.state, workspace)
         return workspace, self._token

@@ -46,6 +46,16 @@ class FakeGateway:
         self.probes = []
         self.harnesses = []
 
+    def prepare_workspace(self, **kwargs):
+        self.workspace_info = {
+            "workspace": "https://workspace.invalid",
+            "profile": "workspace-profile",
+            "auth_type": "CLI OAuth",
+            "resolution": "state.json current_workspace",
+            "signed_in": True,
+        }
+        return self.workspace_info
+
     def source(self, harness, model=None):
         from ucode.smart_routing.demo.configuration import SourceConfiguration
 

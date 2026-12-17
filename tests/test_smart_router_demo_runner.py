@@ -227,7 +227,8 @@ def test_cli_registered_on_ug_root_without_network():
     assert [row["id"] for row in json.loads(result.stdout)] == ["fix", "trace"]
 
 
-def test_cli_default_is_actionable_and_needs_no_auth(monkeypatch):
+def test_cli_default_is_actionable_after_workspace_step(monkeypatch):
+    monkeypatch.setattr(demo_cli, "WorkspaceGateway", FakeGateway)
     monkeypatch.setattr(content, "development_source", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "unknown")
     result = CliRunner().invoke(demo_cli.app, ["demo", "--json"])
@@ -235,7 +236,8 @@ def test_cli_default_is_actionable_and_needs_no_auth(monkeypatch):
     assert "unreleased" in json.loads(result.stdout)["error"]
 
 
-def test_cli_requires_confirmation_before_gateway_access():
+def test_cli_requires_cost_confirmation_before_model_access(monkeypatch):
+    monkeypatch.setattr(demo_cli, "WorkspaceGateway", FakeGateway)
     result = CliRunner().invoke(demo_cli.app, ["demo", "--json"])
     assert result.exit_code == 1
     assert "--yes" in json.loads(result.stdout)["error"]

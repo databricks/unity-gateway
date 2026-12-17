@@ -1244,11 +1244,17 @@ ordinary agent launches rewrite native configuration, so the demo does not
 silently switch sources. An interactive run offers a separate, default-no
 reconfiguration prompt that changes future sessions. `--yes` confirms only the
 execution/cost notice; it never authorizes reconfiguration. Declining or running
-noninteractively prints the exact configure command instead. Doctor and demo
-preflight never change ug/agent settings or offer reconfiguration, and never start
-login or browser consent. They reuse existing credentials or refresh an existing
-grant silently; that may update OAuth token-cache and lock files, as disclosed in
-the output. Missing/expired credentials produce a sign-in instruction instead.
+noninteractively prints the exact configure command instead. Doctor and demo preflight do not change ug/Claude/Codex configuration or offer
+reconfiguration. Workspace selection and sign-in are their first step: the
+installed workspace, state/profile resolution and auth type are shown before
+model checks. Interactive runs confirm `Check workspace <url>? [Y/n]` unless
+`--yes` was passed. Declining prints the workspace-switch command and stops.
+Existing named CLI profiles, configured PATs, environment bearers and custom
+OAuth grants are reused through UG's normal auth functions. If sign-in is needed,
+TTY runs announce it and use the normal CLI/custom OAuth flow; non-TTY or `--json`
+runs fail without opening consent. Sign-in may save a CLI auth profile and refresh
+token-cache/lock files, but never switches workspaces or rewrites agent settings.
+Model checks are explicitly SKIPPED when sign-in is unavailable.
 
 Content lives under [`demo/smart-router/`](demo/smart-router/) but is excluded from
 both wheel and source distributions. A development checkout uses it in place,
@@ -1294,6 +1300,14 @@ Request tags use launch-only `UG_HEADERS`, never persistent demo headers. Withou
 Claude's installed header mod, tags are omitted and the report marks gateway
 reconciliation unavailable. No core Codex routing predicates or writers are
 changed by the demo.
+
+Doctor and demo preflight use compact, color-coded, wrapped human output by
+default. `--verbose` shows the full diagnostic table; `--json` retains the detailed
+machine-readable document. Model labels omit catalog/schema prefixes and use a
+`1M` tag for context variants. Ineligible models are grouped, explanations and
+fixes appear only on failures, and the final verdict is last. The billable-probe
+and token-refresh notices share one footer. Demo execution puts its no-sandbox
+warning in the cost confirmation and `--verbose` output.
 
 Doctor shares the recipe/model checks with demo preflight without loading demo
 content. One validation request per harness contains the union of the session's

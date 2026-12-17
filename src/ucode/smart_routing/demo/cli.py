@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +17,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from ucode.config_io import APP_DIR
 from ucode.smart_routing.demo.accounting import event_from_line, transcript_lines
@@ -25,6 +28,7 @@ from ucode.smart_routing.demo.content import (
     DemoSource,
     load_manifest,
 )
+from ucode.smart_routing.demo.diagnostics import print_diagnostics, print_workspace
 from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway, preflight
 from ucode.smart_routing.demo.presentation import render_report
 
@@ -39,9 +43,9 @@ def demo_root() -> Path:
     return APP_DIR / "smart-router" / "demo"
 
 
-def _open_source(destination: Path) -> DemoSource:
+def _open_source(destination: Path, *, announce: bool = True) -> DemoSource:
     source = DemoSource.open(destination)
-    if source.development:
+    if source.development and announce:
         typer.echo(f"Development demo content: {source.root} (not release-pinned).", err=True)
     return source
 
@@ -69,7 +73,7 @@ def _run_directory(run_id: str | None) -> Path:
     return directory
 
 
-def _show_preflight(result: PreflightResult) -> None:
+def _show_preflight_verbose(result: PreflightResult) -> None:
     table = Table(title="Smart Router preflight — tiny billable model probes, no coding sessions")
     for column in ("Harness", "Check", "Status", "Detail / fix"):
         table.add_column(column)
@@ -109,6 +113,75 @@ def _show_preflight(result: PreflightResult) -> None:
         console.print(recipe["caveat"], markup=False)
 
 
+def _console() -> Console:
+    return Console(stderr=True, width=min(shutil.get_terminal_size((80, 24)).columns, 80))
+
+
+def _show_preflight(
+    result: PreflightResult,
+    *,
+    verbose: bool = False,
+    title: str = "Smart Router doctor",
+    started: bool = False,
+) -> None:
+    if verbose:
+        _show_preflight_verbose(result)
+    print_diagnostics(result, _console(), title=title, header=not started, workspace=not started)
+
+
+def _begin_workspace(
+    client: WorkspaceGateway, harnesses: tuple[str, ...], *, yes: bool, machine: bool, title: str
+) -> PreflightResult | None:
+    console = _console()
+    if not machine:
+        console.print(title, style="bold")
+        console.print()
+    try:
+        info = client.prepare_workspace(
+            interactive=sys.stdin.isatty() and not machine,
+            yes=yes,
+            confirm=lambda question: typer.confirm(
+                textwrap.fill(question, width=max(console.width - 7, 20)), default=True, err=True
+            ),
+            announce=lambda message: console.print(message, markup=False),
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        info = {
+            "workspace": None,
+            "signed_in": False,
+            "error": str(error),
+            "fix": "Run `ug configure` to select a workspace, then retry.",
+        }
+        client.workspace_info = info
+    if not machine:
+        print_workspace(console, info)
+    else:
+        typer.echo(
+            f"Workspace: {info.get('workspace') or 'not configured'}; profile: {info.get('profile') or 'automatic'}; auth: {info.get('auth_type') or 'unknown'}; source: {info.get('resolution') or 'installed state'}",
+            err=True,
+        )
+    if info.get("signed_in"):
+        return None
+    result = PreflightResult(workspace=info, skipped_harnesses=list(harnesses))
+    if machine:
+        typer.echo("Model checks SKIPPED until you're signed in.", err=True)
+        typer.echo(json.dumps(result.document(), indent=2))
+    else:
+        _show_preflight(result, title=title, started=True)
+    return result
+
+
+def _diagnostic_notices(verbose: bool, machine: bool):
+    if verbose:
+        return None
+
+    def notice(text: str) -> None:
+        if machine and text.startswith("Planned billable model probes:"):
+            typer.echo(text, err=True)
+
+    return notice
+
+
 def _confirm_probes(count: int) -> bool:
     if not sys.stdin.isatty():
         return False
@@ -123,7 +196,9 @@ def _fail(exc: Exception, *, machine: bool = False) -> None:
     if machine:
         typer.echo(json.dumps({"error": str(exc)}))
     else:
-        typer.echo(f"Error: {exc}", err=True)
+        console = _console()
+        console.print(Text("  ✗ " + str(exc), style="red"), overflow="fold")
+        console.print(Text("  1 issue blocks the demo", style="bold red"))
     raise typer.Exit(1) from exc
 
 
@@ -158,11 +233,23 @@ def demo(
     machine: Annotated[
         bool, typer.Option("--json", help="Print machine-readable output to stdout.")
     ] = False,
+    verbose: Annotated[
+        bool, typer.Option("--verbose", help="Show full diagnostics and execution warnings.")
+    ] = False,
 ) -> None:
     if ctx.invoked_subcommand:
         return
     try:
-        require_demo_harness("codex" if codex else "claude")
+        harness = "codex" if codex else "claude"
+        client = WorkspaceGateway()
+        if (
+            _begin_workspace(
+                client, (harness,), yes=yes, machine=machine, title="Smart Router demo"
+            )
+            is not None
+        ):
+            raise typer.Exit(1)
+        require_demo_harness(harness)
         if not math.isfinite(max_cost_per_arm):
             raise ValueError("--max-cost-per-arm must be finite.")
         from ucode.smart_routing.demo.runner import DemoRunner, prepare_run_projects
@@ -170,27 +257,36 @@ def demo(
         run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         directory = demo_root() / run_id
         # Source resolution and content validation happen before any gateway calls.
-        source = _open_source(directory / "repo")
+        source = _open_source(directory / "repo", announce=verbose)
         manifest = load_manifest(source.root)
         selected = manifest.select(tasks, all_tasks=all_tasks)
         estimate = 2 * sum(task.estimate_usd for task in selected)
-        typer.echo(
-            f"Demo only: {len(selected)} tasks × 2 arms; estimated ${estimate:.2f}, observed cap ${max_cost_per_arm:.2f}/arm.\n"
-            "Agents and external verifier code run with your user's permissions, without a sandbox.\n"
-            "Preflight sends tiny billable model probes (outside the comparison). In-flight usage may exceed the cap.",
-            err=True,
-        )
+        if not machine:
+            _console().print(
+                f"  Run: {manifest.name} · {len(selected)} tasks × 2 · est ${estimate:.2f} · cap ${max_cost_per_arm:.2f}/arm"
+                + (" · dev content" if source.development else ""),
+                markup=False,
+            )
+        if verbose:
+            typer.echo(
+                "Coding agents and external verifiers run with your permissions, without a sandbox. Preflight probes are separately billable; in-flight usage may exceed the observed cap.",
+                err=True,
+            )
         if not yes and (machine or not sys.stdin.isatty()):
             raise ValueError(
                 "Noninteractive demos require --yes after reviewing the execution/cost notice."
             )
         if not yes and not typer.confirm(
-            "Run this demo and its preflight probes?", default=False, err=True
+            textwrap.fill(
+                "Run this demo and its probes? Agents and external verifier code run with your permissions and no sandbox.",
+                width=max(_console().width - 7, 20),
+            ),
+            default=False,
+            err=True,
         ):
             raise typer.Exit(0)
         workdirs = prepare_run_projects(directory, source, manifest, selected)
-        harness = "codex" if codex else "claude"
-        client = WorkspaceGateway(workdirs=workdirs)
+        client.workdirs = workdirs
         changes = ensure_hosted_sources(
             client,
             (harness,),
@@ -207,9 +303,11 @@ def demo(
             skip_missing=skip_missing,
             yes=yes,
             confirm_probes=None if machine else _confirm_probes,
+            announce=_diagnostic_notices(verbose, machine),
         )
         checks.configuration_changes = changes
-        _show_preflight(checks)
+        if not machine:
+            _show_preflight(checks, verbose=verbose, title="Smart Router demo", started=True)
         if checks.blocked:
             if machine:
                 typer.echo(json.dumps({"preflight": checks.document()}))
@@ -232,6 +330,8 @@ def demo(
             raise typer.Exit(130)
         if any(not row["passed"] for row in report["sessions"]):
             raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         _fail(exc, machine=machine)
 
@@ -243,6 +343,7 @@ def preflight_command(
     ] = None,
     skip_missing: Annotated[bool, typer.Option()] = False,
     machine: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[bool, typer.Option("--verbose")] = False,
     yes: Annotated[
         bool,
         typer.Option(
@@ -253,30 +354,48 @@ def preflight_command(
 ) -> None:
     """Check both harnesses; tiny billable probes, no coding sessions."""
     try:
+        client = WorkspaceGateway()
+        if (
+            _begin_workspace(
+                client,
+                ("claude", "codex"),
+                yes=yes,
+                machine=machine,
+                title="Smart Router demo preflight",
+            )
+            is not None
+        ):
+            raise typer.Exit(1)
         from ucode.smart_routing.demo.runner import prepare_run_projects
 
         demo_root().mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="preflight-", dir=demo_root()) as temporary:
             root = Path(temporary)
-            source = _open_source(root / "repo")
+            source = _open_source(root / "repo", announce=verbose)
             manifest = load_manifest(source.root)
             workdirs = prepare_run_projects(
                 root, source, manifest, manifest.select(), check_project=False
             )
+            client.workdirs = workdirs
             result = preflight(
                 manifest,
-                WorkspaceGateway(workdirs=workdirs),
+                client,
                 model=model,
                 skip_missing=skip_missing,
                 yes=yes,
                 confirm_probes=None if machine else _confirm_probes,
+                announce=_diagnostic_notices(verbose, machine),
             )
         if machine:
             typer.echo(json.dumps(result.document(), indent=2))
         else:
-            _show_preflight(result)
+            _show_preflight(
+                result, verbose=verbose, title="Smart Router demo preflight", started=True
+            )
         if result.blocked:
             raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         _fail(exc, machine=machine)
 
@@ -406,6 +525,9 @@ def doctor_command(
     ] = False,
     all_harnesses: Annotated[bool, typer.Option(help="Check Claude Code and Codex.")] = False,
     machine: Annotated[bool, typer.Option("--json")] = False,
+    verbose: Annotated[
+        bool, typer.Option("--verbose", help="Show the full diagnostic table and notes.")
+    ] = False,
     skip_missing: Annotated[
         bool, typer.Option(help="Waive UNKNOWN model callability without claiming it passed.")
     ] = False,
@@ -416,28 +538,35 @@ def doctor_command(
         ),
     ] = False,
 ) -> None:
-    """Read-only recipe/model readiness checks, including tiny billable inference probes."""
+    """Check model readiness; may sign in interactively, never reconfigure ug or agents."""
     try:
         if codex and all_harnesses:
             raise ValueError("Use --codex or --all-harnesses, not both.")
-        typer.echo(
-            "Smart Router doctor: read-only checks with tiny billable model probes; no configuration changes.",
-            err=True,
-        )
         harnesses = ("claude", "codex") if all_harnesses else ("codex",) if codex else ("claude",)
+        client = WorkspaceGateway()
+        if (
+            _begin_workspace(
+                client, harnesses, yes=yes, machine=machine, title="Smart Router doctor"
+            )
+            is not None
+        ):
+            raise typer.Exit(1)
         result = preflight(
             None,
-            WorkspaceGateway(),
+            client,
             harnesses=harnesses,
             skip_missing=skip_missing,
             yes=yes,
             confirm_probes=None if machine else _confirm_probes,
+            announce=_diagnostic_notices(verbose, machine),
         )
         if machine:
             typer.echo(json.dumps(result.document(), indent=2))
         else:
-            _show_preflight(result)
+            _show_preflight(result, verbose=verbose, title="Smart Router doctor", started=True)
         if result.blocked:
             raise typer.Exit(1)
+    except typer.Exit:
+        raise
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         _fail(exc, machine=machine)

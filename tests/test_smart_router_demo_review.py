@@ -74,11 +74,13 @@ def test_codex_demo_fails_before_content_auth_or_launcher(tmp_path, monkeypatch)
     def forbidden(*args, **kwargs):
         raise AssertionError("Unsupported demo must fail before any side effects.")
 
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", forbidden)
+    client = FakeGateway()
+    monkeypatch.setattr(demo_cli, "WorkspaceGateway", lambda: client)
     monkeypatch.setattr(demo_cli, "_open_source", forbidden)
     output = CliRunner().invoke(demo_cli.app, ["demo", "--codex", "--yes", "--json"])
     assert output.exit_code == 1
     assert json.loads(output.stdout)["error"] == CODEX_DEMO_UNSUPPORTED
+    assert client.workspace_info["signed_in"]
     client = FakeGateway()
     result = preflight(load_manifest(FIXTURE), client, harnesses=("codex",))
     assert result.blocked and not client.harnesses and not client.probes
@@ -217,7 +219,6 @@ def test_normal_and_custom_cli_auth_never_call_login_backends(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("Interactive credential path called.")
 
-    monkeypatch.setattr(custom_oauth, "launch_token", forbidden)
     monkeypatch.setattr(custom_oauth, "get_custom_client_token", forbidden)
     monkeypatch.setattr(databricks, "get_databricks_token", forbidden)
     monkeypatch.setattr(databricks, "_browser_login", forbidden)
@@ -254,7 +255,7 @@ def test_custom_sdk_uses_only_cached_grant_without_consent(tmp_path, monkeypatch
 
     cache = SimpleNamespace(
         filename=str(path),
-        load=lambda: SimpleNamespace(token=token),
+        load=lambda: None if cache_state == "missing" else SimpleNamespace(token=token),
         save=lambda credentials: saved.append(credentials),
     )
     monkeypatch.setattr(oauth, "TokenCache", lambda **kwargs: cache)

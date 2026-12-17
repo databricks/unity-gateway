@@ -5,7 +5,9 @@ Smart Router demo/doctor coverage is component-only in
 subprocesses, plus workspace-selector checks in `../test_workspace_selection.py`.
 Native shared config writers are isolated to temporary paths. Review regressions
 also cover native predicate gating, terminal whole-tree usage, positive ON proof,
-noninteractive auth, context resolution, probe counts and verifier process groups.
+cached and interactive-auth flows with fake providers, context resolution, probe
+counts and verifier process groups. Human diagnostics have deterministic snapshots;
+no real browser/keychain/device sign-in is performed by these component checks.
 No live demo,
 workspace recipe inventory, or complete Codex accounting is established by those
 checks. The sample content under `demo/smart-router/` is excluded from package

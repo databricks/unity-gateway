@@ -5,10 +5,12 @@ selection, partial/sparse local-git fetches without solution blobs, manifest and
 launch contracts, source classification and separately consented reconfiguration,
 raw supported/unsupported recipe diagnostics, authoritative whole-tree terminal
 usage with stream/cache cross-checks, positive routing evidence and invalid-run
-handling, fail-fast Codex demo gating, silent credential reuse/PAT restoration,
+handling, fail-fast Codex demo gating, credential reuse/PAT restoration,
 actual-workdir settings, validation-first probe planning, startup serialization
 with overlapping execution, cancellation/limits, verifier process groups,
-reports, and Typer registration. Gateway and agent boundaries are synthetic;
+reports, and Typer registration. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
+PATs and environment bearers without real sign-in. Compact pass/block/skipped/
+narrow output has deterministic snapshots. Gateway and agent boundaries are synthetic;
 subprocess lifecycle and native JSON/TOML config writers are real but isolated.
 Claude persistent settings are byte-identical across routing arms, and neither
 harness persists demo tags. `test_workspace_selection.py::TestHelperArgv` checks
