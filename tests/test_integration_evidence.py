@@ -617,7 +617,12 @@ def _claude_peer_delivery(child_id, value):
         ("failure", "unknown-model", True),
         ("failure", "mismatch", False),
         ("failure", "failure", False),
-        ("missing", "match", False),
+        ("missing", "match", True),
+        ("missing", "missing", False),
+        ("start-only", "start-only", False),
+        ("start-only", "match", True),
+        ("start-mismatch", "match", False),
+        ("unmatched-result", "match", False),
         ("unmatched-failure", "match", False),
         ("unidentified-child", "match", False),
         ("mismatch", "match", False),
@@ -625,7 +630,7 @@ def _claude_peer_delivery(child_id, value):
         ("unknown-model", "match", True),
     ],
 )
-def test_claude_routing_recovery_requires_an_outcome_for_every_decision(
+def test_claude_routing_recovery_validates_observed_spawn_outcomes(
     tmp_path, initial_outcome, recovery_outcome, accepted
 ):
     decision_ids = ("initial", "recovery")
@@ -633,6 +638,7 @@ def test_claude_routing_recovery_requires_an_outcome_for_every_decision(
         {
             "decision_id": decision_id,
             "session_id": "parent",
+            "tool_use_id": decision_id + "-call",
             "requested_model": "routed-model",
             "router_model": "routed-model",
         }
@@ -643,16 +649,25 @@ def test_claude_routing_recovery_requires_an_outcome_for_every_decision(
         if outcome == "missing":
             continue
         failed = outcome in {"failure", "unmatched-failure"}
+        start_only = outcome in {"start-only", "start-mismatch"}
         audit.append(
             {
-                "event": "subagent_failure" if failed else "subagent_result",
-                "decision_id": None if outcome == "unmatched-failure" else decision_id,
+                "event": "subagent_failure"
+                if failed
+                else "subagent_start"
+                if start_only
+                else "subagent_result",
+                "session_id": "parent",
+                "tool_use_id": decision_id + "-call",
+                "decision_id": None
+                if outcome in {"unmatched-failure", "unmatched-result"}
+                else decision_id,
                 "agent_id": None
                 if failed or outcome == "unidentified-child"
                 else f"{decision_id}-child",
                 "matches_router_decision": None
                 if failed or outcome == "unknown-model"
-                else outcome != "mismatch",
+                else outcome not in {"mismatch", "start-mismatch"},
             }
         )
     directory = tmp_path / ".ucode"

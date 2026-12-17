@@ -392,7 +392,7 @@ def assert_subagent_routed(
     child_ids: set[str] | None = None,
     file_read_evidence: bool = False,
 ) -> None:
-    """Require routed child evidence and account for every selected decision."""
+    """Require routed child evidence and validate every observed spawn outcome."""
     assert not file_read_evidence or (agent == "codex" and isinstance(task, FileTask)), (
         "file_read_evidence requires a Codex FileTask"
     )
@@ -488,15 +488,28 @@ def assert_subagent_routed(
             )
         return
     decision_ids = {decision["decision_id"] for decision in decisions}
-    outcomes = [row for row in audit if row.get("decision_id") in decision_ids]
-    # Only an explicit failed spawn can lack a child. Successful recovery cannot
-    # explain other decisions with no recorded outcome.
-    routed_starts = [row for row in outcomes if row.get("event") != "subagent_failure"]
-    assert routed_starts and all(row.get("agent_id") for row in routed_starts), audit
-    assert {row["decision_id"] for row in outcomes} == decision_ids, (
-        "A routing decision had neither an identified child nor an explicit failure"
+    calls = {
+        (decision["session_id"], decision["tool_use_id"])
+        for decision in decisions
+        if decision.get("session_id") and decision.get("tool_use_id")
+    }
+    observed = [
+        row
+        for row in audit
+        if row.get("decision_id") in decision_ids
+        or (row.get("session_id"), row.get("tool_use_id")) in calls
+    ]
+    outcomes = [
+        row for row in observed if row.get("event") in {"subagent_result", "subagent_failure"}
+    ]
+    # PreToolUse can be followed by a denial or interruption before a spawn.
+    # A start alone is not a successful result; completed outcomes need identity.
+    assert all(row.get("decision_id") in decision_ids for row in outcomes), (
+        "A native spawn outcome has no identified routing decision"
     )
-    assert all(row.get("matches_router_decision") is not False for row in outcomes), audit
+    results = [row for row in outcomes if row["event"] == "subagent_result"]
+    assert results and all(row.get("agent_id") for row in results), audit
+    assert all(row.get("matches_router_decision") is not False for row in observed), audit
     # Identity comes from the native spawn result, independently of its model.
     # Older clients may omit the resolved model; preserve that unknown verdict.
 

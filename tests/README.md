@@ -1018,9 +1018,11 @@ hooks exercise the recorder. A subprocess check covers Claude's direct Python
 entrypoint, session controls, unrelated tools, unknown call IDs, explicit failures
 and model-visibility settings without loading the CLI. A separate process test
 starts a child-start recorder and spawn-result recorder together and requires both
-rows and their identified model comparison to survive. A lock-timeout case requires a debug diagnostic without exception
-details or a false model verification. Failure text and task content are not copied
-into the audit.
+rows and their identified model comparison to survive. Verification notices appear
+once per decision across both event orders and duplicate results. Cleanup removes
+the audit lock for both agents while preserving unrelated files. A lock-timeout
+case requires a debug diagnostic without exception details or a false model
+verification. Failure text and task content are not copied into the audit.
 
 Starts without a known call ID remain unmatched until an identified result
 arrives. Neither model equality nor a sole pending decision establishes identity;
@@ -1029,12 +1031,13 @@ by call ID. No age cutoff discards slow starts, and abandoned decisions cannot
 interfere with later identified results. Missing child models remain unknown;
 the parent hook's model is never used as the child's model. These are component
 checks, not live agent coverage.
-`test_integration_evidence.py` covers Claude routing evidence after a failed spawn:
-every selected decision needs an identified child or an explicit failure, and at
-least one identified child is required. Missing outcomes (including unrecorded
-abandonment), failures without a matching decision, unidentified successful results,
-and any child-model mismatch still fail. Unknown child models remain unknown.
-These offline helper checks do not establish a new live recovery run.
+`test_integration_evidence.py` covers Claude routing evidence after a failed or
+interrupted attempt. Every observed result or failure for a selected call needs
+a matching decision, and at least one successful result must identify a child.
+A decision without a result or failure does not invalidate successful recovery;
+start-only evidence cannot establish success. Unmatched outcomes, unidentified
+successful results and any observed child-model mismatch still fail. Unknown
+child models remain unknown. These offline checks do not establish a live run.
 `test_smart_router_session_log.py` covers per-session records, privacy, retention,
 permissions, failure handling and Claude subagent wiring; these are local component checks,
 not live agent, Windows, or gateway coverage.

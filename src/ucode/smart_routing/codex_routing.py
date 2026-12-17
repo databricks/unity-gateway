@@ -285,8 +285,10 @@ def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def clear_routing_artifacts() -> None:
-    """Remove ucode-owned routing canary and audit files."""
-    routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
+    """Remove ucode-owned routing canary, audit, lock, and decision files."""
+    routing.clear_artifacts(
+        (CANARY_PATH, AUDIT_PATH, AUDIT_PATH.with_suffix(".lock"), DECISIONS_PATH)
+    )
 
 
 def codex_model_id(model: str) -> str:

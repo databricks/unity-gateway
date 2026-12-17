@@ -128,16 +128,88 @@ def test_spawn_result_identifies_child_independently_of_model(
     assert "private text" not in audit.read_text()
 
 
-def _record_parallel_event(decisions, audit, record, payload, barrier):
+@pytest.mark.parametrize("result_first", [False, True])
+@pytest.mark.parametrize("result_model", [None, "routed-model"])
+def test_successful_spawn_verification_is_reported_once(tmp_path, result_first, result_model):
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    for call_id in ("first", "second"):
+        _decision(decisions, call_id)
+        child = call_id + "-child"
+        result = {
+            "session_id": "parent",
+            "tool_use_id": call_id,
+            "hook_event_name": "PostToolUse",
+            "tool_response": {"agent_id": child, "resolvedModel": result_model},
+        }
+        events = [
+            (
+                routing.record_subagent_start,
+                {"session_id": child, "agent_id": child, "model": "routed-model"},
+            ),
+            (routing.record_subagent_result, result),
+        ]
+        if result_first:
+            events.reverse()
+        events.append((routing.record_subagent_result, result))
+        notices = [
+            routing.subagent_hook_output(
+                record(decisions, audit, payload), agent_name="Codex", show_model=True
+            )
+            for record, payload in events
+        ]
+        assert sum(notice is not None for notice in notices) == 1
+    assert all(
+        row.get("matches_router_decision") is not False
+        for row in map(json.loads, audit.read_text().splitlines())
+    )
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_clear_routing_artifacts_removes_audit_lock(tmp_path, monkeypatch, agent):
+    from ucode.smart_routing import claude_routing, codex_routing, session_log
+
+    recorder = {"claude": claude_routing, "codex": codex_routing}[agent]
+    canary, decisions, audit = (
+        tmp_path / name for name in ("canary.json", "decisions.jsonl", "audit.jsonl")
+    )
+    monkeypatch.setattr(recorder, "CANARY_PATH", canary)
+    monkeypatch.setattr(recorder, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(recorder, "AUDIT_PATH", audit)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    unrelated = tmp_path / "user.json"
+    unrelated.write_text("preserve")
+    recorder.record_session_start({"session_id": "parent"})
+    _decision(decisions, "call")
+    recorder.record_subagent_start(
+        {
+            "session_id": "parent",
+            "tool_use_id": "call",
+            "agent_id": "child",
+            "model": "routed-model",
+        }
+    )
+    artifacts = (canary, decisions, audit, audit.with_suffix(".lock"))
+    assert all(path.exists() for path in artifacts)
+
+    recorder.clear_routing_artifacts()
+
+    assert not any(path.exists() for path in artifacts)
+    assert unrelated.read_text() == "preserve"
+
+
+def _record_parallel_event(decisions, audit, record, payload, barrier, notices):
     barrier.wait(timeout=10)
-    record(decisions, audit, payload)
+    recorded = record(decisions, audit, payload)
+    notices.put(routing.subagent_hook_output(recorded, agent_name="Codex", show_model=True))
 
 
-def test_overlapping_start_and_result_processes_preserve_correlation(tmp_path):
+@pytest.mark.parametrize("result_model", [None, "routed-model"])
+def test_overlapping_start_and_result_processes_preserve_correlation(tmp_path, result_model):
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
     _decision(decisions, "call")
     context = multiprocessing.get_context("spawn")
     barrier = context.Barrier(3)
+    notices = context.Queue()
     events = [
         (
             routing.record_subagent_start,
@@ -149,13 +221,14 @@ def test_overlapping_start_and_result_processes_preserve_correlation(tmp_path):
                 "session_id": "parent",
                 "tool_use_id": "call",
                 "hook_event_name": "PostToolUse",
-                "tool_response": {"agent_id": "child"},
+                "tool_response": {"agent_id": "child", "resolvedModel": result_model},
             },
         ),
     ]
     processes = [
         context.Process(
-            target=_record_parallel_event, args=(decisions, audit, record, payload, barrier)
+            target=_record_parallel_event,
+            args=(decisions, audit, record, payload, barrier, notices),
         )
         for record, payload in events
     ]
@@ -171,6 +244,10 @@ def test_overlapping_start_and_result_processes_preserve_correlation(tmp_path):
                     process.kill()
                     process.join(5)
     assert all(process.exitcode == 0 for process in processes)
+    outputs = [notices.get(timeout=2) for _ in processes]
+    notices.close()
+    notices.join_thread()
+    assert sum(output is not None for output in outputs) == 1
     rows = list(map(json.loads, audit.read_text().splitlines()))
     assert {row["event"] for row in rows} == {"subagent_start", "subagent_result"}
     assert len(rows) == 2
@@ -250,29 +327,60 @@ def test_result_never_uses_the_parent_model_as_the_child_model(tmp_path):
     assert record["matches_router_decision"] is None
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, agent):
+def test_generated_claude_result_hook_records_native_identity(tmp_path, monkeypatch):
+    from ucode.smart_routing import claude_hooks, claude_routing, session_env
+
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    monkeypatch.setattr(claude_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(claude_routing, "AUDIT_PATH", audit)
+    # Isolate user controls; the generated command and recorder stay real.
+    monkeypatch.setattr(
+        session_env, "effective_environment", lambda **_: {"ENABLE_SMART_ROUTING_V2": "1"}
+    )
+    _decision(decisions, "call")
+    doc = {}
+    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
+    assert "record-subagent" in json.dumps(doc["hooks"]["SubagentStart"])
+    command = next(
+        hook["command"]
+        for group in doc["hooks"]["PostToolUse"]
+        for hook in group["hooks"]
+        if "record-subagent-result" in hook["command"]
+    )
+    payload = {
+        "session_id": "parent",
+        "tool_use_id": "call",
+        "tool_name": "Agent",
+        "hook_event_name": "PostToolUse",
+        "tool_response": {"agentId": "child", "resolvedModel": "wrong-model"},
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    argv = shlex.split(command)
+    claude_routing.main(argv[argv.index(claude_routing.__name__) + 1 :])
+    recorded = json.loads(audit.read_text().splitlines()[-1])
+    assert recorded["agent_id"] == "child"
+    assert recorded["tool_use_id"] == "call"
+    assert recorded["matches_router_decision"] is False
+
+    claude_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
+    assert "record-subagent-result" not in json.dumps(doc)
+
+
+def test_generated_codex_result_hook_records_native_identity(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from ucode import cli
-    from ucode.smart_routing import claude_hooks, claude_routing, codex_hooks, codex_routing, v2
+    from ucode.smart_routing import codex_hooks, codex_routing, v2
 
-    hooks, recorder = (
-        (claude_hooks, claude_routing) if agent == "claude" else (codex_hooks, codex_routing)
-    )
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
-    monkeypatch.setattr(recorder, "DECISIONS_PATH", decisions)
-    monkeypatch.setattr(recorder, "AUDIT_PATH", audit)
-    # Isolate user configuration; the generated command and recorder stay real.
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(codex_routing, "AUDIT_PATH", audit)
+    # Isolate user controls; the generated command and recorder stay real.
     monkeypatch.setattr(cli, "effective_environment", lambda **_: {"ENABLE_SMART_ROUTING_V2": "1"})
     _decision(decisions, "call")
     doc = {}
-    hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
-    launch_hooks = (
-        v2._v2_hooks({"workspace": "https://example.com"}, ["routed-model"])
-        if agent == "codex"
-        else doc["hooks"]
-    )
+    codex_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=True)
+    launch_hooks = v2._v2_hooks({"workspace": "https://example.com"}, ["routed-model"])
     assert "record-subagent" in json.dumps(launch_hooks["SubagentStart"])
     command = next(
         hook["command"]
@@ -280,34 +388,24 @@ def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, ag
         for hook in group["hooks"]
         if "record-subagent-result" in hook["command"]
     )
-    response = {"agentId": "child", "resolvedModel": "wrong-model"}
-    if agent == "codex":
-        recorder.record_subagent_start(
-            {"session_id": "child", "agent_id": "child", "model": "wrong-model"}
-        )
-        response = json.dumps({"agent_id": "child"})
+    codex_routing.record_subagent_start(
+        {"session_id": "child", "agent_id": "child", "model": "wrong-model"}
+    )
     payload = {
         "session_id": "parent",
         "tool_use_id": "call",
-        "tool_name": "Agent" if agent == "claude" else "collaboration.spawn_agent",
+        "tool_name": "collaboration.spawn_agent",
         "hook_event_name": "PostToolUse",
-        "tool_response": response,
+        "tool_response": json.dumps({"agent_id": "child"}),
     }
-    if agent == "claude":
-        from ucode.smart_routing import session_env
-
-        monkeypatch.setattr(session_env, "effective_environment", cli.effective_environment)
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
-        recorder.main(shlex.split(command)[4:])
-    else:
-        result = CliRunner().invoke(cli.app, shlex.split(command)[1:], input=json.dumps(payload))
-        assert result.exit_code == 0, result.output
+    result = CliRunner().invoke(cli.app, shlex.split(command)[1:], input=json.dumps(payload))
+    assert result.exit_code == 0, result.output
     recorded = json.loads(audit.read_text().splitlines()[-1])
     assert recorded["agent_id"] == "child"
     assert recorded["tool_use_id"] == "call"
     assert recorded["matches_router_decision"] is False
 
-    hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
+    codex_hooks.sync_smart_routing_hooks(doc, {"workspace": "https://example.com"}, enabled=False)
     assert "record-subagent-result" not in json.dumps(doc)
 
 

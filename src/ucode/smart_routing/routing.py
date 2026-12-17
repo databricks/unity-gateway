@@ -1133,7 +1133,7 @@ def subagent_hook_output(
     if record is None:
         return None
     matched = record.get("matches_router_decision")
-    if matched is True and show_model:
+    if matched is True and show_model and not record.get("verification_already_recorded"):
         return {
             "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
         }
@@ -1230,6 +1230,13 @@ def _correlate_subagent_event(
             else None
         ),
     )
+    if record["matches_router_decision"] is True:
+        # Both hooks may confirm the same spawn. Claim its notice under the audit lock.
+        record["verification_already_recorded"] = any(
+            row.get("decision_id") == record["decision_id"]
+            and row.get("matches_router_decision") is True
+            for row in audit
+        )
 
 
 def write_decision_record(
