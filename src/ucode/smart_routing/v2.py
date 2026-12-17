@@ -2158,7 +2158,14 @@ def _cached_routing_models(state: dict) -> list[str]:
     return routing_models(state)
 
 
-def _v2_hooks(state: dict, available_models: list[str]) -> dict:
+def _v2_hooks(
+    state: dict, available_models: list[str], *, managed_hooks: bool | None = None
+) -> dict:
+    from ucode.smart_routing import codex_admin
+
+    use_managed = managed_hooks if managed_hooks is not None else codex_admin.available()
+    if use_managed:
+        return {}
     # Codex combines hook sources itself; copying user hooks here would register them twice.
     doc = {
         "hooks": {
@@ -2292,6 +2299,9 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    from ucode.smart_routing import codex_admin
+
+    managed_hooks = codex_admin.available()
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
@@ -2306,7 +2316,7 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(state, available_models)
+    overlay["hooks"] = _v2_hooks(state, available_models, managed_hooks=managed_hooks)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
@@ -2440,7 +2450,15 @@ def launch_codex(
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
-            exec_or_spawn([binary, *config_args, *tool_args])
+            if managed_hooks:
+                exec_or_spawn(
+                    [binary, *config_args, *tool_args],
+                    on_spawn=lambda pid: codex_admin.write_session(
+                        session_env_path, state, available_models, pid
+                    ),
+                )
+            else:
+                exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
@@ -2472,6 +2490,8 @@ def launch_codex(
         )
         stop_interposer = None
         try:
+            if managed_hooks:
+                codex_admin.write_session(session_env_path, state, available_models, app_server.pid)
             if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
                 raise RuntimeError(
                     "Codex app-server did not become ready for smart routing; check workspace auth."

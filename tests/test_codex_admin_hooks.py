@@ -1,0 +1,388 @@
+"""Component coverage for administrator-owned routing, without changing host policy."""
+
+import io
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import tomlkit
+
+from ucode import config_io, managed_files
+from ucode.smart_routing import codex_admin, orchestrator, v2
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+
+@pytest.fixture
+def policy(tmp_path, monkeypatch):
+    path = tmp_path / "requirements.toml"
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: path)
+    monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/opt/ug/bin/databricks")
+    )
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+    monkeypatch.setattr(managed_files, "managed_settings_skipped", lambda: False)
+    monkeypatch.setattr(config_io, "_dry_run", False)
+    return path
+
+
+def test_provision_update_revert_preserve_foreign_policy(policy, monkeypatch):
+    foreign = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    initial = {
+        "allow_managed_hooks_only": True,
+        "allowed_approval_policies": ["untrusted"],
+        "hooks": {"PreToolUse": [foreign], "managed_dir": "/opt/security"},
+    }
+    policy.write_text(tomlkit.dumps(initial))
+    codex_admin.provision()
+    first = policy.read_text()
+    codex_admin.provision()
+    assert policy.read_text() == first
+    assert codex_admin.available()
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/ug2/bin/python", "/opt/ug/bin/databricks")
+    )
+    codex_admin.provision()
+    doc = tomlkit.parse(policy.read_text())
+    assert doc["allow_managed_hooks_only"] is True
+    assert doc["allowed_approval_policies"] == ["untrusted"]
+    assert doc["hooks"]["managed_dir"] == "/opt/security"
+    assert len(doc["hooks"]["PreToolUse"]) == 2
+    assert "/opt/ug2/bin/python" in doc["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
+    assert "/opt/ug/bin/python " not in policy.read_text()
+    codex_admin.revert()
+    assert tomlkit.parse(policy.read_text()) == initial
+    codex_admin.revert()
+    assert not policy.with_name(codex_admin.MANIFEST_NAME).exists()
+
+
+@pytest.mark.parametrize("scope", ["bare", "global", "user", "skip-os", "dry-run", "unprivileged"])
+def test_only_explicit_admin_global_provisions(policy, monkeypatch, scope):
+    monkeypatch.setattr(managed_files, "_machine_wide_only", scope not in ("bare", "user"))
+    monkeypatch.setattr(
+        managed_files, "managed_settings_skipped", lambda: scope in ("skip-os", "user")
+    )
+    monkeypatch.setattr(config_io, "_dry_run", scope == "dry-run")
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: scope != "unprivileged")
+    if scope == "unprivileged":
+        with pytest.raises(RuntimeError, match="administrator"):
+            codex_admin.provision()
+    else:
+        codex_admin.provision()
+    assert policy.exists() is (scope == "global")
+
+
+def test_interrupted_update_does_not_duplicate_handlers(policy, monkeypatch):
+    codex_admin.provision()
+    monkeypatch.setattr(
+        codex_admin, "_runtime", lambda: ("/opt/new/bin/python", "/opt/ug/bin/databricks")
+    )
+    writer = codex_admin._write_public
+
+    def fail_policy(path, content):
+        if path == policy:
+            raise OSError("disk full")
+        writer(path, content)
+
+    monkeypatch.setattr(codex_admin, "_write_public", fail_policy)
+    with pytest.raises(OSError, match="disk full"):
+        codex_admin.provision()
+    monkeypatch.setattr(codex_admin, "_write_public", writer)
+    codex_admin.provision()
+    doc = tomlkit.parse(policy.read_text())
+    assert all(len(doc["hooks"][event]) == 1 for event in codex_admin._EVENTS)
+    assert "/opt/ug/bin/python " not in policy.read_text()
+
+
+@pytest.mark.parametrize("feature_table", ["features", "feature_requirements"])
+def test_published_rebuild_preserves_foreign_hooks(policy, feature_table):
+    foreign = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    initial = {
+        "allow_managed_hooks_only": True,
+        feature_table: {"hooks": False},
+        "hooks": {"PreToolUse": [foreign]},
+    }
+    policy.write_text(tomlkit.dumps(initial))
+    with codex_admin.published_configure(enabled=True):
+        policy.write_text('model_provider = "Databricks"\n')
+    doc = tomlkit.parse(policy.read_text())
+    assert doc["model_provider"] == "Databricks"
+    assert doc["allow_managed_hooks_only"] is True
+    assert doc[feature_table]["hooks"] is False
+    assert doc["hooks"]["PreToolUse"][0] == foreign
+    with codex_admin.published_configure(enabled=False):
+        policy.unlink()
+    assert tomlkit.parse(policy.read_text()) == initial
+
+
+def test_unrecognized_ownership_is_not_overwritten(policy):
+    marker = policy.with_name(codex_admin.MANIFEST_NAME)
+    marker.write_text('{"protocol": 99}')
+    with pytest.raises(RuntimeError, match="ownership"):
+        codex_admin.provision()
+    assert marker.read_text() == '{"protocol": 99}'
+    assert not policy.exists()
+
+
+def test_unmanaged_hooks_keep_normal_trust_and_managed_hooks_are_not_injected(policy, monkeypatch):
+    monkeypatch.setattr(orchestrator, "feature_enabled", lambda **kw: True)
+    unmanaged = v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"])
+    assert unmanaged["PreToolUse"]
+    assert unmanaged["UserPromptSubmit"]
+    codex_admin.provision()
+    assert v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"]) == {}
+    doc = tomlkit.parse(policy.read_text())
+    doc["hooks"]["PreToolUse"] = []
+    policy.write_text(tomlkit.dumps(doc))
+    assert not codex_admin.available()
+    assert v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"])["PreToolUse"]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"command": "echo untrusted"},
+        {"pid": "123"},
+        {"host": "file:///tmp/code"},
+        {"host": "https://name:password@example.com"},
+        {"models": ["bad\nmodel"]},
+        {"profile": ["not-a-profile"]},
+        {"use_pat": "false"},
+        {"protocol": 99},
+    ],
+)
+def test_session_data_cannot_select_code(policy, tmp_path, mutation):
+    controls = tmp_path / "session" / "env.json"
+    controls.parent.mkdir()
+    codex_admin.write_session(
+        controls, {"workspace": "https://example.com"}, ["system.ai.model"], 123
+    )
+    session = json.loads((controls.parent / codex_admin.SESSION_NAME).read_text())
+    with pytest.raises(ValueError):
+        codex_admin._validate_launch({**session, **mutation})
+
+
+@pytest.mark.parametrize(
+    "ancestry, expected",
+    [
+        ({40: (30, "sh"), 30: (20, "codex")}, True),
+        ({40: (30, "codex"), 30: (20, "node")}, True),
+        ({40: (39, "sh"), 39: (38, "codex"), 38: (30, "sh")}, False),
+        ({40: (30, "python")}, False),
+        ({40: (39, "codex.exe"), 39: (30, "node.exe"), 30: (20, "cmd.exe")}, True),
+    ],
+)
+def test_process_binding_rejects_direct_nested_codex(monkeypatch, ancestry, expected):
+    monkeypatch.setattr(codex_admin.os, "getppid", lambda: 40)
+    monkeypatch.setattr(codex_admin, "_parent", lambda pid: ancestry[pid])
+    assert codex_admin._owns_hook(30) is expected
+
+
+def test_no_session_or_wrong_process_never_authenticates(policy, tmp_path, monkeypatch):
+    from ucode import cli
+
+    callback = Mock()
+    monkeypatch.setattr(cli, "codex_router_hook_cmd", callback)
+    monkeypatch.setattr(sys, "argv", ["managed-hook", "route-subagent"])
+    monkeypatch.delenv(SESSION_ENV_VAR, raising=False)
+    codex_admin.main()
+    controls = tmp_path / "env.json"
+    codex_admin.write_session(controls, {"workspace": "https://example.com"}, [], 123)
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda pid: False)
+    codex_admin.main()
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_managed_dispatch_retains_session_off_and_fixed_auth_runtime(
+    policy, tmp_path, monkeypatch, enabled
+):
+    from ucode import databricks
+    from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
+    from ucode.smart_routing import codex_routing
+
+    codex_admin.provision()
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1" if enabled else "0"}))
+    codex_admin.write_session(
+        controls,
+        {"workspace": "https://example.com", "profile": "developer"},
+        ["system.ai.model"],
+        os.getpid(),
+    )
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", "must never execute")
+    monkeypatch.setenv("OAUTH_TOKEN", "not-an-oauth-token")
+    monkeypatch.setenv("PYTHONPATH", "/tmp/untrusted")
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("PYTHONNOUSERSITE", os.environ.get("PYTHONNOUSERSITE", ""))
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda pid: True)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda path: (1, 27, 0))
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(sys, "argv", ["managed-hook", "route-subagent"])
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.TextIOWrapper(
+            io.BytesIO(
+                json.dumps(
+                    {
+                        "tool_name": "spawn_agent",
+                        "tool_input": {"message": "inspect"},
+                        "session_id": "test-session",
+                        "hook_event_name": "PreToolUse",
+                    }
+                ).encode()
+            )
+        ),
+    )
+    from ucode import cli
+
+    token = Mock(return_value="synthetic")
+    route = Mock(return_value=None)
+    monkeypatch.setattr(cli, "_router_hook_token", token)
+    monkeypatch.setattr(codex_routing, "route_pre_tool_use", route)
+    monkeypatch.setattr(codex_routing, "is_spawn_agent_tool", lambda name: True)
+    codex_admin.main()
+    assert token.called is enabled
+    assert route.called is enabled
+    assert "DATABRICKS_BEARER_COMMAND" not in os.environ
+    assert "PYTHONPATH" not in os.environ
+    assert databricks.databricks_cli_path() == "/opt/ug/bin/databricks"
+
+
+def test_writable_or_linked_runtime_is_rejected(tmp_path):
+    path = tmp_path / "python"
+    path.write_text("not a runtime")
+    with pytest.raises(RuntimeError, match="root-owned|writable|administrator"):
+        codex_admin._protected(path)
+    linked = tmp_path / "linked"
+    linked.symlink_to(path)
+    with pytest.raises(RuntimeError, match="linked"):
+        codex_admin._protected(linked)
+
+
+@pytest.mark.parametrize("admin_owned", [False, True])
+def test_windows_policy_uses_machine_folder_and_requires_protected_acl(
+    tmp_path, monkeypatch, admin_owned
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "windows_program_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(codex_admin.windows_machine_paths, "reject_links", lambda path: None)
+    monkeypatch.setattr(
+        codex_admin.windows_machine_paths, "is_admin_owned", lambda path: admin_owned
+    )
+    path = codex_admin.policy_path()
+    assert path == tmp_path / "OpenAI/Codex/requirements.toml"
+    if admin_owned:
+        codex_admin._protected(path, required=False)
+    else:
+        with pytest.raises(RuntimeError, match="administrator-owned"):
+            codex_admin._protected(path, required=False)
+
+
+def test_windows_policy_rejects_link_before_considering_acl(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="win32"))
+
+    def reject_link(path):
+        raise RuntimeError("linked administrator path")
+
+    monkeypatch.setattr(codex_admin.windows_machine_paths, "reject_links", reject_link)
+    monkeypatch.setattr(
+        codex_admin.windows_machine_paths,
+        "is_admin_owned",
+        lambda path: pytest.fail("ACL acceptance must not admit linked policy"),
+    )
+    with pytest.raises(RuntimeError, match="linked"):
+        codex_admin._protected(tmp_path, required=False)
+
+
+def test_windows_protected_leaf_cannot_hide_writable_ancestor(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(codex_admin.windows_machine_paths, "reject_links", lambda path: None)
+    monkeypatch.setattr(
+        codex_admin.windows_machine_paths, "is_admin_owned", lambda path: path != tmp_path.parent
+    )
+    with pytest.raises(RuntimeError, match="administrator-owned"):
+        codex_admin._protected(tmp_path)
+
+
+@pytest.mark.parametrize("bad", ["linked", "large", "shared", "relative"])
+def test_session_files_are_private_bounded_regular_files(tmp_path, bad):
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    codex_admin.write_session(controls, {"workspace": "https://example.com"}, [], 123)
+    path = tmp_path / codex_admin.SESSION_NAME
+    if bad == "linked":
+        contents = path.read_text()
+        path.unlink()
+        target = tmp_path / "other.json"
+        target.write_text(contents)
+        path.symlink_to(target)
+    elif bad == "large":
+        path.write_bytes(b" " * (1024 * 1024 + 1))
+    elif bad == "shared":
+        tmp_path.chmod(0o755)
+    else:
+        controls = Path("relative/env.json")
+    with pytest.raises(ValueError):
+        codex_admin._read_session(controls)
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_launcher_binds_the_native_process_and_cleans_failed_binding(monkeypatch, platform):
+    from types import SimpleNamespace
+
+    from ucode import launcher
+
+    monkeypatch.setattr(
+        launcher,
+        "os",
+        SimpleNamespace(
+            name=platform,
+            environ=os.environ,
+            getpid=lambda: 123,
+            execvp=Mock(),
+        ),
+    )
+    process = Mock(pid=456)
+    process.wait.return_value = 0
+    monkeypatch.setattr(launcher.subprocess_cross_os, "popen", lambda argv: process)
+    bind = Mock()
+    if platform == "nt":
+        with pytest.raises(SystemExit):
+            launcher.exec_or_spawn(["codex"], on_spawn=bind)
+        bind.assert_called_once_with(456)
+        with pytest.raises(RuntimeError, match="disk full"):
+            launcher.exec_or_spawn(["codex"], on_spawn=Mock(side_effect=RuntimeError("disk full")))
+        process.terminate.assert_called_once()
+    else:
+        launcher.exec_or_spawn(["codex"], on_spawn=bind)
+        bind.assert_called_once_with(123)
+
+
+def test_only_fixed_isolated_operations_are_registered():
+    for groups in codex_admin.hook_groups("/opt/ug/bin/python").values():
+        for group in groups:
+            hook = group["hooks"][0]
+            assert shlex.split(hook["command"])[:4] == [
+                "/opt/ug/bin/python",
+                "-I",
+                "-m",
+                codex_admin.MODULE,
+            ]
+            assert len(shlex.split(hook["command"])) == 5
+            assert "--host" not in hook["command"]

@@ -847,6 +847,9 @@ def write_tool_config(
     save_state(state)
     # The desktop proxy reads authentication from the saved workspace.
     if machine_wide_only():
+        from ucode.smart_routing import codex_admin
+
+        codex_admin.configure()
         # The Codex app settings in ~/.codex/config.toml are per-user.
         return state
     if _explicit_configure:  # like Claude Desktop, only `ug configure` changes the app

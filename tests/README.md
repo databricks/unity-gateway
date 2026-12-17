@@ -13,6 +13,15 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+`test_codex_admin_hooks.py` covers explicit administrator/global-only provisioning,
+foreign policy and trust preservation, unmanaged fallback, fixed isolated commands,
+idempotence, interrupted runtime updates, published rebuild/removal, private bounded
+session data, process binding, session off, and cleanup. It uses temporary files and
+mocked administrator checks, never host policy. The offline native Codex 0.171.0 probe
+in `scripts/validate_codex_admin_hooks.py` verifies the requirements source and actual
+prompt-hook execution in disposable Linux mounts. It does not establish live gateway
+routing, a completed inference task, or native macOS/Windows support.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

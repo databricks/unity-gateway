@@ -51,18 +51,24 @@ in_managed_file = false
 note = "It would replace the exporter `ug codex` points at its tracing proxy."
 
 [[requirements]]
-path = "allow_managed_hooks_only"
-class = "conditionally_reserved"
-feature = "smart_routing"
-in_managed_file = false
-note = "It would turn off the hooks that smart routing installs."
+path = "hooks.PreToolUse"
+class = "shared_list"
+note = "Administrator-run global configure adds only UG's fixed managed routing handler. Other hooks and trust policy are preserved."
 
 [[requirements]]
-path = "features.hooks"
-class = "conditionally_reserved"
-feature = "smart_routing"
-in_managed_file = false
-note = "It would turn off the hooks that smart routing installs."
+path = "hooks.UserPromptSubmit"
+class = "shared_list"
+note = "Administrator-run global configure adds UG's fixed session-gated orchestration handler."
+
+[[requirements]]
+path = "hooks.SessionStart"
+class = "shared_list"
+note = "Administrator-run global configure adds UG's fixed session-gated orchestration handler."
+
+[[requirements]]
+path = "hooks.SessionEnd"
+class = "shared_list"
+note = "Administrator-run global configure adds UG's fixed session-gated cleanup handler."
 
 [[requirements]]
 path = "mcp_servers"

@@ -11,6 +11,13 @@ Storage recovery and command availability have native component coverage. Live
 request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
+Administrator-managed Codex hook coverage is component/offline-native only:
+`../test_codex_admin_hooks.py` and `../../scripts/validate_codex_admin_hooks.py`.
+The native probe uses disposable Linux policy mounts and no workspace credentials.
+It verifies managed trust and prompt-hook execution, not a completed model task or
+full public configure workflow. Live routing and native macOS/Windows validation
+remain gaps; see `../../docs/codex-managed-hooks.md`.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

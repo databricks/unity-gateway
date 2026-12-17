@@ -237,8 +237,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
-| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
+| `hooks.PreToolUse` | Shared list |  | Yes |  | Administrator-run global configure adds only UG's fixed managed routing handler. Other hooks and trust policy are preserved. |
+| `hooks.UserPromptSubmit` | Shared list |  | Yes |  | Administrator-run global configure adds UG's fixed session-gated orchestration handler. |
+| `hooks.SessionStart` | Shared list |  | Yes |  | Administrator-run global configure adds UG's fixed session-gated orchestration handler. |
+| `hooks.SessionEnd` | Shared list |  | Yes |  | Administrator-run global configure adds UG's fixed session-gated cleanup handler. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 
 ### Codex: `codex.config`

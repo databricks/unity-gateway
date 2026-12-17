@@ -129,6 +129,50 @@ and profile blocks, while leaving shared Git and execution policy unchanged.
 For which settings a managed configure run owns, see the
 [admin-managed agent settings reference](../../docs/admin-managed-settings-reference.md).
 
+## Codex Smart Routing Hooks
+
+An administrator-run `ug configure --global` also provisions UG's fixed smart-routing
+handlers in Codex's native `requirements.toml`. This applies with or without a published
+workspace configuration, even when routing is not the workspace default, so a subsequent
+`ug codex --enable-smart-routing` can use them. Routed launches require Codex 0.171.0 or
+newer through UG's existing version gate.
+
+Codex recognizes these handlers as administrator-managed: they do not need a separate
+`/hooks` approval. UG does not approve any user/project hooks, write hook trust records,
+or relax `allow_managed_hooks_only` or an administrator's `features.hooks` requirement.
+Other managed hook entries and unrelated policy
+fields are preserved by the hook provisioner. Published workspace configuration retains
+its existing ownership rules for non-hook settings.
+
+Only explicit `--global` setup may install these handlers. Bare configure, `--user`,
+`UG_SKIP_OS_SETTINGS`, and dry runs do not provision them. UG requires an already
+elevated process and a protected shared UG/Python installation, including importable
+dependencies and the Databricks CLI. A user-owned or writable runtime (including an
+editable checkout), a linked policy path, or an unknown ownership record is refused
+with a warning. Unsupported
+or unmanaged installations retain Codex's normal hook trust behavior.
+
+Handlers contain fixed isolated Python entry points, not workspace-specific shell
+commands. Validated workspace/profile/model data lives only in the private routing
+session directory. The hook checks the launched Codex process (including supported
+Node/cmd wrappers) before using it. Direct launches, nested non-UG Codex processes,
+and routing-off launches do not activate managed routing. Session routing controls
+continue to apply. A managed launch omits UG's session-injected hooks to avoid running
+both sets. No background service or extra runtime is installed.
+
+Repeat global setup updates the same entries and ownership journal,
+`ug-routing-hooks.json`, beside `requirements.toml`. Interrupted updates retain both
+runtime identities for retry; old handlers are removed without removing foreign ones.
+Administrator-run `ug revert` removes the recorded UG handlers and journal. An
+unprivileged revert warns and leaves machine policy for an administrator to remove.
+Removing Codex from a selected published global configuration also removes UG's handlers.
+
+Linux native policy discovery and execution have an offline probe in
+`scripts/validate_codex_admin_hooks.py`; see [validation](../../docs/codex-managed-hooks.md).
+macOS and Windows publication/process-binding paths have component coverage only and
+still require native-host validation before fleet rollout. These checks do not establish
+live gateway routing or a completed model task.
+
 ## Linux
 
 `linux-provision.sh` does the same as the macOS script for an MDM or configuration management tool

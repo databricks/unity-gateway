@@ -2350,8 +2350,13 @@ def _revert_published_agent_config() -> str | None:
 def revert() -> int:
     from ucode.agents import genie
     from ucode.agents.desktop.setup import revert_desktop
+    from ucode.smart_routing import codex_admin
 
     state = load_state()
+    try:
+        codex_admin.revert()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_warning(f"Could not remove managed Codex routing hooks: {exc}")
     auto_targets = {
         **get_claude_auto_revert_targets(),
         **claude_agent.auto_model_targets(),
@@ -7209,15 +7214,25 @@ def _configure_global_from_agent_config(
                         install_tool_binary(tool_name, strict=False)
                     except RuntimeError as exc:
                         print_warning(str(exc))
-        published_agent_config.run(
-            key=key,
-            raw=raw,
-            agents=selected,
-            dry_run=dry_run,
-            source=from_file,
-            profile=profile,
-            token=token,
+        from contextlib import nullcontext
+
+        from ucode.smart_routing import codex_admin
+
+        hook_policy = (
+            codex_admin.published_configure(enabled="codex" in enabled)
+            if "codex" in selected
+            else nullcontext()
         )
+        with hook_policy:
+            published_agent_config.run(
+                key=key,
+                raw=raw,
+                agents=selected,
+                dry_run=dry_run,
+                source=from_file,
+                profile=profile,
+                token=token,
+            )
         if not dry_run:
             save_requested_mdm_os()
         if from_file is None and "claude" in selected:

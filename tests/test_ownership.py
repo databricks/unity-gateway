@@ -145,10 +145,15 @@ class TestCodexParity:
         )
         assert not settings["model_provider"].in_managed_file
 
-    def test_hook_lockdowns_are_reserved_while_smart_routing(self):
-        requirements = _codex_entries("requirements")
-        for key in ("allow_managed_hooks_only", "features.hooks"):
-            assert requirements[key].feature == "smart_routing"
+    def test_managed_hook_policy_is_preserved_while_smart_routing(self):
+        composed = ownership.compose(
+            ownership.load_table("codex").section("requirements"),
+            native={"allow_managed_hooks_only": True, "features": {"hooks": False}},
+            ug_values={},
+            features={"smart_routing"},
+        )
+        assert composed.doc["allow_managed_hooks_only"] is True
+        assert composed.doc["features"]["hooks"] is False
 
 
 class TestCompose:
