@@ -3141,6 +3141,8 @@ def test_toggle_logs_validate_readable_model_labels(
             output[0] = f"Smart Router is {action}"
         elif action == "logs":
             output[0] = "1 routed subagents this session abcd1234"
+        elif action == "usage":
+            output[0] = "Smart Routing usage\nActual estimated cost:   $0.000525"
         else:
             assert action == "logs --id abcd1234"
             output[0] = f"### Routing decision abcd1234\n\n| Selected | {rendered_model} |"

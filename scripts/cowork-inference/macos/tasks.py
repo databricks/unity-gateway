@@ -635,7 +635,7 @@ def _run_task(desktop, task, report, deadline, record):
 def run_session_command(desktop, transcript, action, expected, name="command", *, task_page):
     phase = (
         action
-        if action in {"off", "on", "logs"}
+        if action in {"off", "on", "logs", "usage"}
         else "logs-detail"
         if name == "logs-detail"
         else "other"
@@ -784,6 +784,20 @@ def run_session_toggles(desktop, task, report):
                 "logs-detail",
                 task_page=task_page,
             )
+            if action == "on":
+                # Prices cannot be guaranteed on every workspace, so any recognized
+                # usage reply passes: the report header and the documented empty and
+                # unavailable messages all carry this phrase; errors and help text
+                # never do.
+                run_session_command(
+                    desktop,
+                    transcript,
+                    "usage",
+                    ["Smart Routing usage"],
+                    "usage",
+                    task_page=task_page,
+                )
+                phase_report["usageVerified"] = True
             phase_report["pendingWork"] = None
             phase_report["passed"] = True
             phase_report["logsDisplayVerified"] = True
