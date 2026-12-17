@@ -82,6 +82,7 @@ type SavingsFixture = {
   nativeContext?: unknown;
   nativeStartedAt?: unknown;
   clockNow?: number;
+  clockDelay?: () => Promise<void>;
   denyNativeUsage?: boolean;
   storedUsage?: Record<string, unknown>;
   requestRows?: unknown[];
@@ -116,7 +117,14 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
-  const clock = mock.clock(on, { now: fixture.clockNow ?? 0 });
+  const clockOn = ((...args: any[]) => {
+    if (args[0] === 'clock.now' && fixture.clockDelay) {
+      const handler = args[1];
+      args[1] = async (...event: any[]) => { await fixture.clockDelay!(); return handler(...event); };
+    }
+    return (on as any)(...args);
+  }) as On;
+  const clock = mock.clock(clockOn, { now: fixture.clockNow ?? 0 });
   const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
@@ -287,6 +295,34 @@ const publicationOptions = {
   ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
   savings_publication_ttl_ms: 2500,
 };
+
+test('savings tracking does not block a completed step on the clock', { options }, async ($, on) => {
+  let afterResponse = false;
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const { state, clock } = await savingsFixture($, on, {
+    usageFile: 'missing', expectEstimate: false,
+    clockDelay: async () => { if (afterResponse) await blocked; },
+  });
+  state.stepStarted = () => { afterResponse = true; };
+  let timer!: ReturnType<typeof setTimeout>;
+  try {
+    const result = await Promise.race([
+      $.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel })
+        .next().then(() => 'completed'),
+      new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 1000); }),
+    ]);
+    expect(result).toBe('completed');
+  } finally {
+    clearTimeout(timer);
+    afterResponse = false;
+    release();
+  }
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(1);
+  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.output_tokens).toBe(1);
+  expect(state.usage.requests.find((request: any) => request.entry.agent === 'main').at).toBeDefined();
+});
 
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {

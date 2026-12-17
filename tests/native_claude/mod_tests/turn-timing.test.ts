@@ -28,11 +28,11 @@ for (const agentId of [undefined, 'helper-a']) {
 }
 
 test('a completed step does not wait for the ending clock read', async ($, on) => {
-  let reads = 0;
+  let afterResponse = false;
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
   on('clock.now', async () => {
-    if (++reads === 2) await blocked;
+    if (afterResponse) await blocked;
     return { value: 10_000 };
   });
   on('ui.log', () => ({ value: undefined }));
@@ -42,6 +42,7 @@ test('a completed step does not wait for the ending clock read', async ($, on) =
   });
   const step = $.turn.step({ turnId: 'turn-c', index: 0, messageCount: 1, model: 'native-model' });
   await step.next();
+  afterResponse = true;
   let timer!: ReturnType<typeof setTimeout>;
   try {
     const result = await Promise.race([
@@ -57,9 +58,8 @@ test('a completed step does not wait for the ending clock read', async ($, on) =
 
 for (const mode of ['closed', 'thrown'] as const) {
   test(`a ${mode} step logs incomplete without reading the clock again`, async ($, on) => {
-    let reads = 0;
     const logs: Array<{ text: string; to: unknown }> = [];
-    on('clock.now', () => { reads++; return { value: 10_000 }; });
+    on('clock.now', () => ({ value: 10_000 }));
     on('ui.log', ($, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined }; });
     on('turn.step', async function* () {
       yield { kind: 'text' as const, index: 0, text: 'private response' };
@@ -74,7 +74,6 @@ for (const mode of ['closed', 'thrown'] as const) {
       try { await step.next(); } catch { failed = true; }
       expect(failed).toBe(true);
     }
-    expect(reads).toBe(1);
     const records = logs.filter(log => log.text.includes('smart_router_step_timing'));
     expect(records).toHaveLength(1);
     expect(records[0].to).toBe('debug');

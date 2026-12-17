@@ -1023,6 +1023,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       let forwarded = false;
+      const stepTiming: { ended?: Promise<number | undefined>; at?: number } = {};
       async function* modelStep() {
         forwarded = true;
         const started = await savingsNow($);
@@ -1033,18 +1034,22 @@ export function register(on: On, options: PluginOptions): void {
           return result;
         } finally {
           const report = (ended?: number) => {
-            if (finished && (started === undefined || ended === undefined || ended < started)) return;
+            const durationMs = started !== undefined && ended !== undefined && ended >= started
+              ? ended - started : undefined;
+            if (finished && durationMs === undefined) return;
             try {
               $.ui.log(JSON.stringify({
                 event: 'smart_router_step_timing', turn_id: request.turnId,
                 agent_id: request.agentId ?? 'main', step_index: request.index,
-                duration_ms: finished ? ended! - started! : undefined,
+                duration_ms: finished ? durationMs : undefined,
                 outcome: finished ? 'completed' : 'incomplete',
               }), { to: 'debug' });
             } catch {}
           };
-          if (finished) void savingsNow($).then(report);
-          else report();
+          if (finished) {
+            stepTiming.ended = savingsNow($);
+            void stepTiming.ended.then(ended => { stepTiming.at = ended; report(ended); });
+          } else report();
         }
       }
       try {
@@ -1052,7 +1057,6 @@ export function register(on: On, options: PluginOptions): void {
         completed = true;
         // A bounded inspection can end before any request reaches the provider.
         if (!forwarded) return result;
-        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -1065,7 +1069,8 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
-                state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
+                const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
+                state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
                   // The pricer sorts every displayed history; this sort chooses eviction.
                   // Async control reads can append responses out of completion order.
@@ -1074,6 +1079,12 @@ export function register(on: On, options: PluginOptions): void {
                   state.requestHistoryComplete = false;
                 }
                 state.dirty = true;
+                void stepTiming.ended?.then(ended => {
+                  if (ended === undefined || !state.requests.includes(row)) return;
+                  row.at = ended / 1000;
+                  state.dirty = true;
+                  if (state.turnCompleted || state !== sessionUsage || !savingsSessionActive) void flush($);
+                });
               }
             }
           }

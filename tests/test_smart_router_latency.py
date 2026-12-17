@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -25,7 +26,12 @@ def test_route_selection_has_one_attempt_with_the_harness_deadline(monkeypatch, 
     transport = Mock(side_effect=request)
     monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
     if selector == "claude":
-        resolver = Mock(return_value={"items": []})
+
+        def resolve(*_args, **_kwargs):
+            time.sleep(0.05)
+            return {"items": []}
+
+        resolver = Mock(side_effect=resolve)
         monkeypatch.setattr(attachment_context, "enabled", lambda _agent: True)
         monkeypatch.setattr(attachment_context, "_is_file", lambda _path: True)
         monkeypatch.setattr(attachment_context, "routing_payload", resolver)
