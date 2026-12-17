@@ -596,9 +596,9 @@ class TestKnownAiDevtoolsServices:
             }
 
     def test_other_services_still_resolve_destination_metadata(self, monkeypatch, prepare):
-        known = "ai_devtools_prod.default.gpt-6-astra"
+        known = "ai_devtools_prod.default.gpt-6-astra[1m]"
         others = [
-            "other.default.gpt-6-astra",
+            "other.default.gpt-6-astra[1m]",
             "ai_devtools_prod.other.gpt-6-astra",
             "ai_devtools_prod.default.unlisted",
         ]
@@ -625,8 +625,10 @@ class TestKnownAiDevtoolsServices:
         )["models"]
 
         assert requests == [
-            f"https://selected/api/2.1/unity-catalog/model-services/{name}" for name in others
+            f"https://selected/api/2.1/unity-catalog/model-services/{name.removesuffix('[1m]')}"
+            for name in others
         ]
+        assert [model["slug"] for model in models] == [known, *others]
         assert models[0]["base_instructions"] == "Prompt for gpt-6-astra"
         assert all(model["default_reasoning_level"] == "max" for model in models[1:])
 

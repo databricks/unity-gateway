@@ -324,9 +324,9 @@ def _model_service_model_ids(
 ) -> dict[str, list[str]]:
     services = list(dict.fromkeys(custom_model_services(names)))
     model_ids = {
-        name: [_KNOWN_MODEL_SERVICE_MODELS[name]]
+        name: [model]
         for name in services
-        if name in _KNOWN_MODEL_SERVICE_MODELS
+        if (model := _KNOWN_MODEL_SERVICE_MODELS.get(name.removesuffix("[1m]"))) is not None
     }
     services = [name for name in services if name not in model_ids]
     if not services or not workspace or get_token is None:
