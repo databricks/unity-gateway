@@ -3409,7 +3409,9 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
-reopening a saved conversation after exit and refusing to relaunch on a failed terminal probe.
+reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
+refusing to relaunch on a failed terminal probe. Without tmux or python3, ug warns and runs
+the original `script` terminal.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless

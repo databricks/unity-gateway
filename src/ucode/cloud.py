@@ -958,11 +958,20 @@ def _live_terminal(t: Target, endpoint: SSHEndpoint, terminal: str) -> bool:
     check = shlex.join([*_tmux(terminal), "has-session", "-t", "=agent"])
     # Transport failures must propagate. Trying transcript resume after a broken probe could
     # start a second writer against a live conversation.
-    result = remote_checked(
-        t, endpoint, login_shell(f"if {check} 2>/dev/null; then echo live; else echo ended; fi")
-    )
+    probe = f"""
+if error=$(LC_ALL=C {check} 2>&1); then
+    echo live
+elif [[ $? == 1 ]]; then
+    case "$error" in
+        "no server running on "*|"error connecting to "*" (No such file or directory)") echo ended ;;
+    esac
+fi
+"""
+    result = remote_checked(t, endpoint, login_shell(probe))
     if result.strip() not in {"live", "ended"}:
-        raise RuntimeError("Could not determine whether the remote agent is still running.")
+        raise RuntimeError(
+            "Could not determine whether the remote agent is still running. Check tmux on the Sandbox and retry."
+        )
     return result.strip() == "live"
 
 
@@ -993,8 +1002,25 @@ def _terminal_client(terminal: str, launch: str, attach: bool) -> list[str]:
     # A tmux client normally exits with zero. Report the agent's status to whichever
     # client is attached when it finishes, without writing session output to disk.
     pane = f'{launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    # Configure the server before the first pane starts. The outer TERM describes the
+    # client, while the pane needs a terminfo entry for the terminal tmux emulates.
+    options = [
+        "set-option",
+        "-s",
+        "escape-time",
+        "0",
+        ";",
+        "set-option",
+        "-g",
+        "default-terminal",
+        "screen-256color",
+        ";",
+    ]
+    if os.environ.get("COLORTERM", "").lower() in {"truecolor", "24bit"}:
+        options += ["set-option", "-as", "terminal-overrides", ",*:Tc", ";"]
     return [
         *tmux,
+        *options,
         "new-session",
         "-s",
         "agent",
@@ -1008,6 +1034,9 @@ def _terminal_client(terminal: str, launch: str, attach: bool) -> list[str]:
         "prefix",
         "None",
     ]
+
+
+_TERMINAL_TOOLS = "command -v tmux >/dev/null && command -v python3 >/dev/null"
 
 
 def remote_command(
@@ -1062,9 +1091,9 @@ def remote_command(
                 # Never start a second agent when the session disappears during attach.
                 steps.append(f"exec {cmd}")
                 return login_shell(" && ".join(steps), managed=managed)
-            steps.append(f"if command -v tmux >/dev/null; then exec {cmd}; fi")
+            steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
             steps.append(
-                "echo 'Live resume unavailable: install tmux in the Sandbox image. "
+                "echo 'Live resume unavailable: install tmux and python3 in the Sandbox image. "
                 "A disconnect may interrupt this task.' >&2"
             )
         launch = shlex.join(
@@ -1215,7 +1244,11 @@ def choose_previous(
     if terminal is not None and not (
         isinstance(terminal, str) and re.fullmatch(r"[0-9a-f]{32}", terminal)
     ):
-        raise RuntimeError("Invalid saved cloud terminal ID. Refusing to start a duplicate agent.")
+        raise RuntimeError(
+            f"Invalid saved cloud terminal ID in {session_path(t, agent)}. "
+            f"Check for a running agent with {ug_cloud_command(t, 'shell', sid)} before "
+            "removing the shortcut or starting another agent."
+        )
     return sid, [*resume_args, *args], session, terminal
 
 
@@ -1357,12 +1390,14 @@ class RemoteStatus:
     cac_error: str | None = None
     # The ug version the Sandbox reports; None when its ug predates reporting one.
     version: str | None = None
+    live_terminal: bool = True
 
 
 def _probe_command(host: str, *, managed: bool = False) -> str:
     probe = shlex.join(["env", *_forwarded_environment(), "ug", "cloud-probe", host])
     return login_shell(
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
+        f"{_TERMINAL_TOOLS} || echo UG_TERMINAL=script; "
         f"exec {probe}",
         managed=managed,
         image=not managed,
@@ -1391,7 +1426,9 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
                 "The Sandbox's ug returned an unreadable startup status. Upgrade ug in the "
                 "Sandbox image to match this ug, then retry."
             )
-        return _status(payload)
+        return _status(
+            payload, live_terminal="UG_TERMINAL=script" not in result.stdout.splitlines()
+        )
     if cloud_compat.is_legacy_image(result.stderr or ""):
         legacy = remote_run(
             t,
@@ -1410,7 +1447,11 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         payload = _parse_probe(_remote_output(endpoint, legacy))
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
-        return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
+        return _status(
+            payload,
+            default_protocol=cloud_compat.LEGACY_PROTOCOL,
+            live_terminal="UG_TERMINAL=script" not in result.stdout.splitlines(),
+        )
     if result.returncode == 127:
         # The image-mode probe's own guard exits 127 when the image has no ug on PATH.
         raise ImageUgUnusable(
@@ -1435,7 +1476,10 @@ def _parse_probe(text: str) -> dict | None:
 
 
 def _status(
-    payload: dict, *, default_protocol: int = cloud_probe.MODERN_LAUNCH_PROTOCOL
+    payload: dict,
+    *,
+    default_protocol: int = cloud_probe.MODERN_LAUNCH_PROTOCOL,
+    live_terminal: bool = True,
 ) -> RemoteStatus:
     protocol = payload.get("protocol")
     workspace = payload.get("workspace")
@@ -1445,6 +1489,7 @@ def _status(
     cac_error = payload.get("cac_error")
     ug_version = payload.get("version")
     return RemoteStatus(
+        live_terminal=live_terminal,
         protocol=protocol if isinstance(protocol, int) else default_protocol,
         credential_available=payload.get("credential_available") is True,
         configured=payload.get("configured") is True,
@@ -2079,8 +2124,15 @@ def _run(
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
         forked = _forks_session(agent, region)
-        if not headless and not forked and terminal is None:
-            terminal = uuid.uuid4().hex
+        if not headless and not forked and not attach:
+            if status.live_terminal:
+                terminal = terminal or uuid.uuid4().hex
+            else:
+                terminal = None
+                ui.print_warning_err(
+                    "Live resume unavailable: install tmux and python3 in the Sandbox image. "
+                    "A disconnect may interrupt this task."
+                )
         # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
         onboarding = (
             claude_trust_prelude(t.directory) if agent == "claude" and not headless else None

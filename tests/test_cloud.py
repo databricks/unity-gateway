@@ -949,9 +949,10 @@ def test_resume_does_not_risk_a_duplicate_or_drop_arguments(fake, monkeypatch, r
 
 
 @_POSIX_ONLY
-def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path):
-    # Give the remote shell the original dependencies, but no tmux. Stand in for Linux
-    # util-linux script on macOS, where the system script accepts different arguments.
+@pytest.mark.parametrize("missing", ["python3", "tmux"])
+def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path, missing):
+    # Only the missing executable should prevent a live terminal.
+    (tmp_path / ("tmux" if missing == "python3" else "python3")).symlink_to("/bin/false")
     for tool in ("mkdir", "env"):
         (tmp_path / tool).symlink_to(shutil.which(tool))
     script = tmp_path / "script"
@@ -968,7 +969,7 @@ def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path):
     )
     assert result.returncode == 17
     assert "exec ug codex" in result.stdout
-    assert "tmux" in result.stderr
+    assert missing in result.stderr
 
 
 @_POSIX_ONLY
@@ -979,6 +980,7 @@ def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(tmp_pat
     # after a macOS PTY reports EOF, unlike the Python 3.12 Sandbox.
     monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLORTERM", "truecolor")
     monkeypatch.delenv("TMUX", raising=False)
     terminal = uuid.uuid4().hex
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
@@ -1027,6 +1029,15 @@ sys.exit(17)
     try:
         with connect(False) as first:
             pid = wait_for_screen(first)
+
+            def option(name):
+                return subprocess.check_output(
+                    [*cloud._tmux(terminal), "show-options", "-sv", name], text=True, timeout=5
+                ).strip()
+
+            assert option("escape-time") == "0"
+            assert option("default-terminal") == "screen-256color"
+            assert "*:Tc" in option("terminal-overrides")
             first.stdin.close()
             first.wait(timeout=10)
         with connect(True) as second:
@@ -1038,6 +1049,42 @@ sys.exit(17)
         assert (Path(target.directory) / "received").read_bytes() == b"x"
     finally:
         subprocess.run([*cloud._tmux(terminal), "kill-server"], capture_output=True, timeout=5)
+
+
+def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    cloud.atomic_write_json(path, {"sandbox": "existing", "terminal": "bad"})
+    result = invoke("--profile", "test", "resume", "codex")
+    assert result.exit_code != 0
+    assert str(path) in result.output
+    assert fake.session_argv is None
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("failure", ["missing", "denied", "ended"])
+def test_probe_only_resumes_after_confirmed_exit(monkeypatch, tmp_path, failure):
+    if failure != "missing":
+        tmux = tmp_path / "tmux"
+        reason = "permission denied" if failure == "denied" else "no server running on /tmp/socket"
+        tmux.write_text(f"#!/bin/sh\necho '{reason}' >&2\nexit 1\n")
+        tmux.chmod(0o755)
+
+    def remote(_t, _endpoint, command):
+        return subprocess.run(
+            ["/bin/bash", "-c", shlex.split(command)[2]],
+            env={"PATH": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    monkeypatch.setattr(cloud, "remote_checked", remote)
+    if failure == "ended":
+        assert not cloud._live_terminal(None, None, uuid.uuid4().hex)
+    else:
+        with pytest.raises(RuntimeError, match="Check tmux"):
+            cloud._live_terminal(None, None, uuid.uuid4().hex)
 
 
 def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):

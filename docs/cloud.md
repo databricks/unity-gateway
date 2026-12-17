@@ -84,7 +84,8 @@ transcript export is not included.
 Run `ug cloud resume` on the same machine with the same workspace, profile and remote directory.
 Add `claude` or `codex` to select the last conversation for that agent.
 
-With `tmux` in the Sandbox, ug gives each new interactive session its own remote terminal.
+With `tmux` and `python3` in the Sandbox, ug gives each interactive session its own remote
+terminal, except for forked Claude sessions (`--fork-session`).
 If your connection drops, the agent can keep working. Resume reconnects to that terminal,
 detaching any previous client. You can watch the task in progress or read the result if it
 finished while you were away. A running agent keeps its original options. To reconnect,
@@ -92,7 +93,7 @@ omit additional agent arguments.
 
 If the agent has exited, ug reopens the saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`. Sessions created by older launchers
-also use this path. Images without `tmux` show a warning and use the original `script` terminal
+also use this path. Images missing either tool show a warning and use the original `script` terminal
 where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 
