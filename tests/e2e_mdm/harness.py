@@ -143,7 +143,8 @@ def load_config(env: Mapping[str, str]) -> E2EConfig:
         caller_client_secret=caller_secret,
         caller_bearer=caller_bearer,
         test_group=_optional(env, ENV_TEST_GROUP),
-        test_principal=_optional(env, ENV_TEST_PRINCIPAL),
+        # Lets CI reuse the caller's client id as the override principal without a second input.
+        test_principal=_optional(env, ENV_TEST_PRINCIPAL) or caller_id,
         windows_system_context=system_context,
         windows_shell=shell,
         artifact_dir=_optional(env, ENV_ARTIFACT_DIR) or DEFAULT_ARTIFACT_DIR,

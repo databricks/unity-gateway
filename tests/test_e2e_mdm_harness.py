@@ -133,6 +133,25 @@ class TestLoadConfig:
         assert config.artifact_dir == "run-artifacts"
         assert load_config(BASE_ENV).artifact_dir == "mdm-e2e-artifacts"
 
+    def test_test_principal_defaults_to_caller_client_id(self):
+        config = load_config(
+            env(MDM_E2E_CALLER_CLIENT_ID="caller-app-id", MDM_E2E_CALLER_CLIENT_SECRET="secret")
+        )
+        assert config.test_principal == "caller-app-id"
+
+    def test_explicit_test_principal_overrides_caller_client_id(self):
+        config = load_config(
+            env(
+                MDM_E2E_CALLER_CLIENT_ID="caller-app-id",
+                MDM_E2E_CALLER_CLIENT_SECRET="secret",
+                MDM_E2E_TEST_PRINCIPAL="user@example.com",
+            )
+        )
+        assert config.test_principal == "user@example.com"
+
+    def test_test_principal_is_none_without_principal_or_caller(self):
+        assert load_config(BASE_ENV).test_principal is None
+
 
 class TestRedaction:
     def test_redact_replaces_secret_values(self):

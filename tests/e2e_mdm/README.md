@@ -49,8 +49,8 @@ named explicitly.
 | `MDM_E2E_UG_REF` | no | The git ref `UG_REF` the provisioning scripts install (`main` by default; CI pins the tested SHA). |
 | `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` | no | SP2's credentials; the smoke-turn test skips cleanly when unset. |
 | `MDM_E2E_CALLER_BEARER` | no | A pre-minted caller token, instead of minting one from SP2. |
-| `MDM_E2E_TEST_GROUP` | no | A workspace group with a configured override, for the `$8`/`-Group` plumbing check (skips when unset). |
-| `MDM_E2E_TEST_PRINCIPAL` | no | SP2's principal (user email or SP application id), for the `$7`/`-Principal` plumbing check (skips when unset). |
+| `MDM_E2E_TEST_GROUP` | no | A workspace group with a configured override, for the `$8`/`-Group` plumbing check. The workflow defaults it to `ug-e2e-other-group` (override with `vars.MDM_E2E_TEST_GROUP`); the check skips when empty. |
+| `MDM_E2E_TEST_PRINCIPAL` | no | SP2's principal (user email or SP application id), for the `$7`/`-Principal` plumbing check. Defaults to `MDM_E2E_CALLER_CLIENT_ID` when unset; the check skips when neither is set. |
 | `MDM_E2E_WINDOWS_SYSTEM_CONTEXT` | no (`1`) | Runs the Windows re-provisioning leg through an `NT AUTHORITY\SYSTEM` scheduled task. |
 | `MDM_E2E_WINDOWS_SHELL` | no | `powershell.exe` (5.1, default) or `pwsh.exe` (7): the shell the standard-user stage drives. |
 | `MDM_E2E_ARTIFACT_DIR` | no | Where redacted failure diagnostics land (`mdm-e2e-artifacts` by default). |

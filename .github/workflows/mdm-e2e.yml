@@ -64,9 +64,9 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           TARGET_OS: ${{ inputs.target_os }}
-          WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
-          PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
-          PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
+          MDM_E2E_WORKSPACE: ${{ secrets.MDM_E2E_WORKSPACE }}
+          MDM_E2E_PROVISION_CLIENT_ID: ${{ secrets.MDM_E2E_PROVISION_CLIENT_ID }}
+          MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
         run: |
           target="$TARGET_OS"
           if [ -z "$target" ]; then target=all; fi
@@ -81,7 +81,7 @@ jobs:
               echo "run-$lane=false" >> "$GITHUB_OUTPUT"
             fi
           done
-          if [ -n "$WORKSPACE" ] && [ -n "$PROVISION_CLIENT_ID" ] && [ -n "$PROVISION_CLIENT_SECRET" ]; then
+          if [ -n "$MDM_E2E_WORKSPACE" ] && [ -n "$MDM_E2E_PROVISION_CLIENT_ID" ] && [ -n "$MDM_E2E_PROVISION_CLIENT_SECRET" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -114,8 +114,7 @@ jobs:
       MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
       MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
       MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
-      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
-      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP || 'ug-e2e-other-group' }}
       MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
     steps:
       - name: Install the container toolchain
@@ -163,8 +162,7 @@ jobs:
       MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
       MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
       MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
-      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
-      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP || 'ug-e2e-other-group' }}
       MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -204,8 +202,7 @@ jobs:
       MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
       MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
       MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
-      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
-      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP || 'ug-e2e-other-group' }}
       MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -255,8 +252,7 @@ jobs:
       MDM_E2E_PROVISION_CLIENT_SECRET: ${{ secrets.MDM_E2E_PROVISION_CLIENT_SECRET }}
       MDM_E2E_CALLER_CLIENT_ID: ${{ secrets.MDM_E2E_CALLER_CLIENT_ID }}
       MDM_E2E_CALLER_CLIENT_SECRET: ${{ secrets.MDM_E2E_CALLER_CLIENT_SECRET }}
-      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP }}
-      MDM_E2E_TEST_PRINCIPAL: ${{ vars.MDM_E2E_TEST_PRINCIPAL }}
+      MDM_E2E_TEST_GROUP: ${{ vars.MDM_E2E_TEST_GROUP || 'ug-e2e-other-group' }}
       MDM_E2E_UG_REF: ${{ inputs.ref || github.event.pull_request.head.sha || 'main' }}
       MDM_E2E_WINDOWS_SHELL: ${{ matrix.windows_shell }}
       MDM_E2E_WINDOWS_SYSTEM_CONTEXT: ${{ matrix.system_context }}
