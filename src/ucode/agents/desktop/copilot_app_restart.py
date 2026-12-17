@@ -21,7 +21,7 @@ from typing import Any, Protocol
 
 from ucode.agents.desktop import copilot_app
 from ucode.os_compatibility import subprocess_cross_os
-from ucode.os_compatibility.system_cross_os import process_running
+from ucode.os_compatibility.system_cross_os import process_image, process_running
 
 QUIET_S = 15.0
 IDLE_TIMEOUT_S = 180.0
@@ -57,8 +57,9 @@ class Target:
 
     platform: str
     pid: int
-    # The executable to start again, or the bundle id on macOS.
-    app: str
+    # The executable to start again, or the bundle id on macOS. On Windows the helper reads it from
+    # the running app instead.
+    app: str | None
     home: Path
     log: Path | None = None
 
@@ -78,8 +79,7 @@ def parse_target(text: str) -> Target | None:
         or not isinstance(pid, int)
         or isinstance(pid, bool)
         or pid <= 1
-        or not isinstance(app, str)
-        or not app
+        or not (isinstance(app, str) and app or platform == "win32" and app is None)
         or not isinstance(home, str)
     ):
         return None
@@ -186,6 +186,7 @@ def restart_app(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     env: Mapping[str, str] = os.environ,
+    image: Callable[[int], str | None] = process_image,
 ) -> str:
     """Close the app and start it again once it has exited. On Windows, closing the window leaves
     the app running in its tray by default, so an app still up after ``CLOSE_GRACE_S`` is forced
@@ -199,8 +200,11 @@ def restart_app(
             sleep(_EXIT_POLL_S)
         return True
 
+    app = target.app or image(target.pid)
+    if not app:
+        return "no_executable"
     if target.platform == "darwin":
-        if not run(["/usr/bin/osascript", "-e", f'quit app id "{target.app}"']):
+        if not run(["/usr/bin/osascript", "-e", f'quit app id "{app}"']):
             terminate(target.pid)
     elif target.platform == "win32":
         # Without /F, taskkill closes the app's window as its close button does.
@@ -212,7 +216,7 @@ def restart_app(
         terminate(target.pid)
     if not exited(EXIT_TIMEOUT_S):
         return "still_running"
-    argv = ["/usr/bin/open", "-b", target.app] if target.platform == "darwin" else [target.app]
+    argv = ["/usr/bin/open", "-b", app] if target.platform == "darwin" else [app]
     clean = session_env(env)
     for attempt in range(2):
         if attempt:

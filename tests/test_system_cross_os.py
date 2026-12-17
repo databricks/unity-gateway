@@ -109,3 +109,19 @@ def test_process_running():
     child.wait()
     assert not system_cross_os.process_running(child.pid)
     assert not system_cross_os.process_running(0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads a Windows process's image")
+def test_process_image_reads_a_running_processs_executable():
+    # A venv's python.exe can be a launcher for the base interpreter, which is then this process.
+    image = Path(system_cross_os.process_image(os.getpid()) or "")
+    assert image.is_file() and image.name.lower() == Path(sys.executable).name.lower(), image
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    assert system_cross_os.process_image(child.pid) is None
+    assert system_cross_os.process_image(0) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the other platforms have no reader")
+def test_process_image_is_windows_only():
+    assert system_cross_os.process_image(os.getpid()) is None
