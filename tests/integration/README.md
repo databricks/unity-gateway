@@ -840,6 +840,8 @@ It reuses the session, terminal, file-task, and transcript helpers in `utils/`.
 Its Claude/Codex evidence helpers keep scenario-specific assertions separate from shared mechanics.
 Workspace config/catalog reads use its base class's Databricks SDK client. Configuration
 is read-only and checked for changes at teardown; concurrent readers need no reservation.
+CUJ10 checks that `--user` applies resolved managed models in user scope and skips machine-wide
+and admin native settings; its configuration checks do not establish inference.
 CUJ2 has four separately collected cases for exact published MPS/MCP configuration, Codex
 inference, Claude inference, and Claude smart routing with an MPS. Its catalog checks require the fixture's exact native APIs,
 model, provider type and target restrictions. Offline checks accept Responses alongside Chat

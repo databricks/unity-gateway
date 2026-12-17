@@ -388,8 +388,9 @@ five ordered overrides (`SP2`, `ug-e2e-child-group`, `ug-e2e-parent-group`, `ug-
 RFC 7396 `managed_settings` merge and `null` key deletion, atomic model replacement, agent append,
 transitive group expansion, alias normalization, Codex native config, phantom/unmatched principals,
 fail-closed `PERMISSION_DENIED` (exit 4) for non-admin foreign targets, `--global --mdm` /
-`--dry-run` / `UG_SKIP_OS_SETTINGS=1` self-resolve, managed-workspace `--user` refusal, and live
-Claude/Codex wire inference through `TuiRequestRecorder`.
+`--dry-run` / `UG_SKIP_OS_SETTINGS=1` self-resolve, managed-workspace `--user` best-effort
+application without machine-wide or admin native settings, and live Claude/Codex wire inference
+through `TuiRequestRecorder`.
 
 ```bash
 uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
