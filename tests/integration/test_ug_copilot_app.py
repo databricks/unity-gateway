@@ -175,9 +175,9 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
         desktop.launch()
         desktop.wait("entry", r"^Message$", 120)
         desktop.press("button", r"^New$")
-        # The submenu has rendered once it lists the account's own Copilot rows, or says it has none;
-        # the menu bar's items match any pattern before then.
-        after = open_model_rows(desktop, r", GitHub Copilot$|\(Databricks\)", empty=True)
+        # The submenu's rows have rendered once its closing "More models" row shows, or it says it
+        # has none; the menu bar's items match any pattern before then.
+        after = open_model_rows(desktop, r"^More models$|\(Databricks\)", empty=True)
         desktop.key("Escape", "Escape")
         session.record("copilot-app-rows-after-revert.json", after)
         assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
