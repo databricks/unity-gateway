@@ -283,10 +283,16 @@ class TestConfigureOptions:
             (["--user", "--group", "eng"], "require --global"),
         ],
     )
-    def test_invalid_combinations_exit_2(self, args, message):
+    def test_invalid_combinations_exit_2(self, args, message, monkeypatch, tmp_path):
+        machine_policy = tmp_path / "machine-managed-settings.json"
+        user_cache = tmp_path / "user-managed-config.json"
+        monkeypatch.setattr(mc_mod, "MANAGED_CONFIG_PATH", machine_policy)
+        monkeypatch.setattr(mc_mod, "USER_MANAGED_CONFIG_PATH", user_cache)
         result = runner.invoke(app, ["configure", *args])
         assert result.exit_code == 2
         assert message in result.output
+        assert not machine_policy.exists()
+        assert not user_cache.exists()
 
     def test_group_list_is_trimmed_and_deduplicated(self):
         assert cli_mod._validate_override_target(None, " eng, ml ,eng", None) == (
