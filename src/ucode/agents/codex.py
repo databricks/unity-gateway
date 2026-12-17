@@ -87,6 +87,7 @@ from ucode.managed_files import (
     codex_system_config_path,
     current_os,
     explicit_managed_writes,
+    is_semantically_equal,
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
@@ -106,6 +107,7 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
+    same_ug_user_agent,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -903,6 +905,28 @@ def _managed_provider_headers(doc: dict) -> dict | None:
 def _user_agent_key(headers: dict | None) -> str | None:
     """The ``User-Agent`` key in ``headers`` under any casing, else None."""
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
+
+
+def keep_locked_user_agent(provider: dict, locked: dict) -> None:
+    """Keep the User-Agent of ``locked``, the requirements file on disk, when it differs from
+    ``provider``'s only in versions and the rest of the provider entry is unchanged. Codex blocks
+    every open chat once that entry changes, and every ug or Codex upgrade changes those versions."""
+    providers = locked.get("model_providers")
+    old_provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    old_headers = old_provider.get("http_headers") if isinstance(old_provider, dict) else None
+    headers = provider.get("http_headers")
+    if not isinstance(old_headers, dict) or not isinstance(headers, dict):
+        return
+    old_key, key = _user_agent_key(old_headers), _user_agent_key(headers)
+    if old_key is None or key is None:
+        return
+    old, new = old_headers[old_key], headers[key]
+    if not (isinstance(old, str) and isinstance(new, str) and same_ug_user_agent(old, new)):
+        return
+    if is_semantically_equal(
+        {**provider, "http_headers": {**headers, key: str(old)}}, old_provider
+    ):
+        headers[key] = str(old)
 
 
 def managed_config_is_current(state: dict) -> bool:
@@ -1788,11 +1812,12 @@ def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
     """Shape ug's managed config for ``requirements.toml``, which ignores ``model``."""
 
     def compose_requirements(base: dict) -> dict:
+        locked = copy.deepcopy(base)
         doc = compose(base)
         doc.pop("model", None)
-        doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["env_http_headers"] = dict(
-            _LAUNCH_ROUTING_HEADER_ENV_VARS
-        )
+        provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
+        provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
+        keep_locked_user_agent(provider, locked)
         return doc
 
     return compose_requirements

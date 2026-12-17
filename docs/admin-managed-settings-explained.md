@@ -70,6 +70,9 @@ agent configuration has two Codex fields.
 Unity Gateway locks the gateway provider in `requirements.toml`. A locked provider entry replaces
 anything a launch passes with `-c`, so the per-launch routing headers travel in environment
 variables that the provider names in `env_http_headers`. The lock first appears in Codex 0.156.0.
+Codex 0.177 and later also block every open chat once the locked entry changes, so a ug or Codex
+upgrade alone leaves the entry as it is: its `User-Agent` keeps the versions it was written with
+until something else in the entry changes.
 
 `/etc/codex/managed_config.toml` would also work, but Codex calls it legacy, and its values outrank
 every user's own settings and per-launch `-c` flags. So the run never writes `managed_config.toml`

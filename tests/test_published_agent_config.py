@@ -806,6 +806,40 @@ class TestRun:
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
 
+    def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes):
+        # Codex blocks every open chat once the locked provider entry changes.
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        raw = _raw_config(codex_config={})
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        _run(raw, agents=["codex"])
+        before = req.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        _run(raw, agents=["codex"])
+        assert req.read_bytes() == before
+
+    def test_other_requirement_change_keeps_the_locked_codex_provider(self, monkeypatch, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        requirements = {"allowed_sandbox_modes": ["read-only"]}
+        _run(_raw_config(codex_config={"codex": {"requirements": requirements}}), agents=["codex"])
+        doc = tomllib.loads(req.read_text())
+        assert doc["allowed_sandbox_modes"] == ["read-only"]
+        assert doc["model_providers"]["Databricks"] == provider
+
+    def test_codex_provider_change_takes_the_new_user_agent(self, monkeypatch, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        _run(_raw_config(codex_config={"http_headers": {"X-Team": "eng"}}), agents=["codex"])
+        headers = tomllib.loads(req.read_text())["model_providers"]["Databricks"]["http_headers"]
+        assert headers["X-Team"] == "eng"
+        assert headers["User-Agent"].startswith("ucode/1.1 codex/0.166.0 ")
+
     @staticmethod
     def _expansions(
         monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
@@ -2289,6 +2323,27 @@ class TestOrdinaryCodexNativeConfig:
         assert "ratios = [2, 0.5]" in config_text
         assert "port = 8080" in requirements_text
         assert "8080.0" not in requirements_text
+
+    @pytest.mark.parametrize("scope", ["global", "user"], ids=["bare", "user"])
+    def test_upgrade_with_other_change_keeps_the_locked_provider(self, monkeypatch, scope):
+        # Codex blocks every open chat once the locked provider entry changes. `--user` never
+        # writes the lock.
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(managed_files_mod, "_config_scope", scope)
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]})
+        )
+        doc = tomllib.loads(req.read_text())
+        assert doc["model_providers"]["Databricks"] == provider
+        expected = ["workspace-write"] if scope == "global" else ["read-only"]
+        assert doc["allowed_sandbox_modes"] == expected
 
     def test_decimal_written_by_older_ug_is_repaired(self):
         # A file an older ug wrote holds max_bytes = 524288.0, which Codex rejects. Re-running

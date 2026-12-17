@@ -279,6 +279,15 @@ def _codex_identity(entry: dict) -> dict:
     return {"command": entry.get("command")}
 
 
+def _codex_requirements_on_disk() -> dict:
+    """This machine's Codex requirements file as it is now, or {} if it is missing or unreadable."""
+    try:
+        text = read_managed_file(agent_paths("codex")[0])
+        return codex_agent._parse_managed_config(text) if text is not None else {}
+    except (RuntimeError, ValueError):  # ValueError: a file that isn't UTF-8
+        return {}
+
+
 def codex_requirements_ug_values(
     manifest: dict,
     workspace: str,
@@ -312,6 +321,7 @@ def codex_requirements_ug_values(
             if name.casefold() not in {header.casefold() for header in routing}
         }
         provider_block["env_http_headers"] = dict(routing)
+        codex_agent.keep_locked_user_agent(provider_block, _codex_requirements_on_disk())
         values = {
             "model_provider": overlay["model_provider"],
             "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider_block},
