@@ -3631,7 +3631,7 @@ def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkey
     the alias-stripped spelling the API carries, and cache the price under the
     service's own name.
     """
-    root = "ai_devtools_prod.default.claude-opus-5-5"
+    root = "catalog.schema.claude-opus-5-5"
     destination = "system.ai.databricks-claude-opus-5-5"
     rates_service = "system.ai.claude-opus-5-5"
     path = tmp_path / "prices.json"
@@ -3700,7 +3700,7 @@ def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkey
     result = v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
 
     assert result == v2.RefreshResult.WROTE
-    assert queried == [[rates_service, destination]]
+    assert queried == [sorted([root, rates_service, destination])]
     prices = pricing.read_price_cache(path) or {}
     price = prices[pricing.model_key(root)]
     assert price == pricing.ModelPrice(
