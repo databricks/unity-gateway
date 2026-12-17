@@ -712,12 +712,15 @@ def _refresh_savings_prices(
             )
         }
         failed = unavailable | (set(aliases) if reason is not None else set())
-        invalidated = failed - retained
-        refreshed = set(model_services) - retained - failed
         if reason is not None:
-            # A rates outage cannot invalidate fresh hosted prices, but it must
-            # not preserve a custom price whose billing model changed or vanished.
-            refreshed -= hosted
+            # A rates outage keeps every fresh cached price, hosted or custom: only a
+            # definitive answer (the query omitting a name or giving it empty costs, or a
+            # 403/404 metadata lookup) may remove one. A metadata answer that changed the
+            # billing model is re-established by the next successful refresh.
+            retained |= {name for name in model_services if pricing.model_key(name) in cached}
+        invalidated = failed - retained
+        # Nothing becomes unpriced on an outage either; the next launch retries it.
+        refreshed = set(model_services) - retained - failed if reason is None else set()
         if not (prices or refreshed or invalidated):
             return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
         # Only a previously verified, unexpired custom price can survive a failed

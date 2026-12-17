@@ -614,6 +614,26 @@ class TestEndpointRatesTransport:
         assert db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, names) == ([], None)
         assert calls == [names[:200], names[200:]]
 
+    def test_query_chunks_share_one_deadline(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: clock[0])
+        timeouts = []
+
+        def post(_url, _token, _payload, *, timeout, **_kwargs):
+            timeouts.append(timeout)
+            clock[0] += 25
+            return {"endpoint_rates": []}, None
+
+        monkeypatch.setattr(db_mod, "_http_post_json", post)
+        names = sorted(f"system.ai.model-{index}" for index in range(401))
+        assert db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, names, timeout=30) == (
+            [],
+            "endpoint rates lookup timed out",
+        )
+        # Chunk 1 gets the whole budget, chunk 2 only what it left, and chunk 3 is
+        # never sent once the budget is used up.
+        assert timeouts == [30.0, 5.0]
+
     def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
         seen = []
 

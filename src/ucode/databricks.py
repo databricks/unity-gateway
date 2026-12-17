@@ -3415,8 +3415,12 @@ def fetch_endpoint_rates(
     deadline = time.monotonic() + timeout
     rates: list[dict] = []
     for start in range(0, len(names), _ENDPOINT_RATES_QUERY_MAX_SOURCES):
+        # Every chunk draws from the one budget; a slow earlier chunk leaves less for the next.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return [], "endpoint rates lookup timed out"
         sources = names[start : start + _ENDPOINT_RATES_QUERY_MAX_SOURCES]
-        payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=timeout)
+        payload, reason = _http_post_json(url, token, {"model_sources": sources}, timeout=remaining)
         if reason is not None:
             # The query endpoint answers 404/NOT_FOUND until its server-side flag ramps.
             if not _is_not_found_reason(reason):

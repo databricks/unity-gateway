@@ -392,6 +392,38 @@ def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch, mps):
     assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
 
 
+@pytest.mark.parametrize(
+    ("model", "metadata"),
+    [("catalog.models.provider.gpt-9", None), ("team.models.external", "HTTP 503")],
+)
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_transient_failures_keep_cached_own_prices(events, monkeypatch, model, metadata):
+    def get_json(_url, _token, **_kwargs):
+        return None, metadata or "not readable"
+
+    def post_json(_url, _token, payload, **_kwargs):
+        assert payload == {"model_sources": [model]}
+        return {
+            "endpoint_rates": [{"model_source": model, "costs": [_usd_costs(2, 4, "0.2")]}]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    events.spawn(model=model)
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
+    # A later refresh where both the rates query and the metadata lookup fail
+    # transiently must not trade the cached price for an unpriced marker.
+    monkeypatch.setattr(databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 503"))
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    cached = pricing.read_price_cache_with_expiry(events.prices) or {}
+    assert cached[pricing.model_key(model)][0] == pricing.ModelPrice(
+        input=Decimal(2), output=Decimal(4), cache_read=Decimal("0.2")
+    )
+    assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
+
+
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, query_rates_flag_off):
     custom = "team.models.worker"
@@ -531,9 +563,7 @@ def test_invalid_native_cache_writes_are_not_priced(writes):
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
 @pytest.mark.parametrize("backing", [None, "system.ai.gpt-6-astra", "system.ai.gpt-6-luna"])
-def test_rates_failure_preserves_custom_prices_only_for_verified_billing(
-    events, monkeypatch, backing
-):
+def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, backing):
     custom = "team.models.worker"
     write_price_cache(
         events.prices,
@@ -567,15 +597,16 @@ def test_rates_failure_preserves_custom_prices_only_for_verified_billing(
         WORKSPACE, "existing-token", [custom, f"system.ai.{MAIN}"], events.prices
     )
 
-    unchanged = backing == "system.ai.gpt-6-luna"
-    assert (events.display()["savings"] is not None) == unchanged
-    assert pricing.read_price_cache_with_expiry(events.prices) == {
-        key: value for key, value in cached.items() if unchanged or key != custom
-    }
+    # A transient rates failure keeps every unexpired cached price, whatever the metadata
+    # said: only a definitive answer (the query omitting the name or giving it empty costs,
+    # or a 403/404 lookup) may remove one. A changed billing model is re-established by the
+    # next successful refresh.
+    assert events.display()["savings"] is not None
+    assert pricing.read_price_cache_with_expiry(events.prices) == cached
 
 
-def test_prompt_route_refresh_invalidates_persistent_custom_prices(tmp_path, monkeypatch):
-    """A changed billing model stays unpriced on later launches during a rates outage."""
+def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path, monkeypatch):
+    """A rates outage keeps the persistent custom price; the next success reprices it."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     custom = "team.models.worker"
@@ -614,13 +645,16 @@ def test_prompt_route_refresh_invalidates_persistent_custom_prices(tmp_path, mon
     )
 
     assert v2._refresh_failed_recently(persistent)
-    assert pricing.read_price_cache_with_expiry(persistent) == {MAIN: previous_hosted}
-    assert custom not in pricing.read_price_cache_keys(persistent)
+    # The outage keeps the unexpired custom price alongside the hosted one; a changed
+    # billing model is re-established by the next successful refresh.
+    with_expiry = pricing.read_price_cache_with_expiry(persistent)
+    assert set(with_expiry) == {custom, MAIN}
+    assert with_expiry[custom][0] == old_price
+    assert with_expiry[MAIN] == previous_hosted
     next_cache = tmp_path / "next-launch" / "prices.json"
     next_plan = v2._prepare_launch_price_refresh("codex", WORKSPACE, services, next_cache)
     assert next_plan.join_timeout is None
-    assert read_price_cache(next_cache) == {MAIN: hosted_price}
-    assert custom not in pricing.read_price_cache_keys(next_cache)
+    assert read_price_cache(next_cache) == {custom: old_price, MAIN: hosted_price}
 
 
 @pytest.mark.parametrize(
