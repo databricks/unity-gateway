@@ -95,12 +95,30 @@ answered for each one, then replaces that `description` with
 header and the task list show the routed label. When the router also returned a brief, the
 same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
 the original and the rewritten call, so the local review still covers the exact prompt the
-child receives. If either check returns `allow` or `deny`, or fails, the brief is omitted and the
-original prompt is kept. The rewrite voids the server-side verdict,
-so the local fallback check re-approves the rewritten call; that is one extra local
-auto-mode check per routed launch. When the fallback check is off — any of those variables
-set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
-`DO_NOT_TRACK` — or `CLAUDE_CODE_AUTO_MODE_SERVER=1` keeps the server's verdict, the stream
+child receives.
+
+The prompt hook promises that attach only on a turn whose Claude permission mode is `auto` or
+`plan`, with the main TUI on and no Auto models. Any other turn gets the full-brief instruction,
+the root writes the request itself, and no spawn of that turn is composed.
+
+If either check returns `allow` or `deny`, or fails, the spawn is refused with a message to
+re-spawn with the full request written into the prompt. Every brief-less spawn with a held brief
+in that step is refused.
+
+A re-spawn counts as carrying the request only when the request is written as its own
+consecutive lines, after normalizing line endings, inner spacing and blank lines. Codex keeps its
+exact-prefix check.
+
+From the step after a refusal, every later owner spawn of the same turn sends `_brief_retry`.
+The hook then composes nothing, the router routes the exact text the child receives, and the mod
+forwards it as written, so none of them is refused again. The state ends with the turn, and the
+next turn starts fresh.
+
+The rewrite voids the server-side verdict, so the local fallback check re-approves the
+rewritten call; that is one extra local auto-mode check per routed launch. When the fallback
+check is off (Claude's own read: any non-empty `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or
+`DISABLE_TELEMETRY`, `DO_NOT_TRACK` set to 1/true/yes/on, or `CLAUDE_CODE_AUTO_MODE_SERVER=1`
+keeps the server's verdict), the stream
 passes through untouched and routing happens at `tool.call` instead, never changing an input
 auto mode has reviewed. The selected model is applied at `agent.spawn` on both paths, and
 parallel calls route as the host dispatches them. The spawn sets the task's description to

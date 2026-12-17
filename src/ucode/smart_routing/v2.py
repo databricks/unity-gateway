@@ -65,6 +65,8 @@ from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
+    custom_model_parts,
+    custom_model_services,
     fetch_endpoint_rates,
     get_model_service,
     list_anthropic_model_catalog,
@@ -528,14 +530,16 @@ def _savings_model_service(model: str) -> str | None:
         return "system.ai." + name.removeprefix("databricks-")
     if name.startswith("system.ai."):
         return name
-    return name if len(name.split(".")) == 3 else None
+    return name if custom_model_parts(name) else None
 
 
 def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
-    """The ``system.ai`` model services a session's responses can be priced against.
+    """The model sources a session's responses can be priced against.
 
     Covers the routable models plus the main model, which the baseline prices every token at and
-    which can come from a pinned ``--model`` or Claude's default-model env rather than the catalog.
+    which can come from a pinned ``--model`` or Claude's default-model env rather than the
+    catalog: hosted ``system.ai`` services, custom UC model services, and MPS sources, like the
+    Codex launch path.
     """
     env = settings.get("env")
     env = env if isinstance(env, dict) else {}
@@ -544,8 +548,7 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        name = _savings_model_service(model)
-        if name and name.startswith("system.ai."):
+        if name := _savings_model_service(model):
             services.add(name)
     return sorted(services)
 
@@ -560,7 +563,8 @@ def _savings_billing_models(
     unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
-    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    # MPS sources have no model-service metadata; the rates query prices them directly.
+    custom = dict.fromkeys(custom_model_services(model_services))
     unavailable = set(custom)
     deadline = time.monotonic() + timeout
     for name in custom:
@@ -667,13 +671,14 @@ def _refresh_savings_prices(
         rates_timeout = (
             deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
-        rates, reason = [], None
-        if hosted:
-            rates, reason = (
-                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
-                if rates_timeout > 0
-                else ([], "endpoint rates lookup timed out")
-            )
+        # Every requested name travels in one query call: the endpoint prices custom
+        # services and MPS sources from their own rates, not only hosted services.
+        sources = sorted(hosted | set(model_services))
+        rates, reason = (
+            fetch_endpoint_rates(workspace, token, sources, timeout=rates_timeout)
+            if rates_timeout > 0
+            else ([], "endpoint rates lookup timed out")
+        )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -681,11 +686,16 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # A service the query endpoint priced from its own rate answered the price
+        # question even when no single hosted billing model could be resolved.
+        unavailable -= {name for name in unavailable if pricing.model_key(name) in by_model}
         fetched = reason is None and not unavailable
         if fetched and on_answered is not None:
             on_answered()
-        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
-        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        # The hosted alias rate carries the billing model that native cache-write
+        # accounting needs, so a resolvable service keeps it over an own query rate.
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)
@@ -702,12 +712,15 @@ def _refresh_savings_prices(
             )
         }
         failed = unavailable | (set(aliases) if reason is not None else set())
-        invalidated = failed - retained
-        refreshed = set(model_services) - retained - failed
         if reason is not None:
-            # A rates outage cannot invalidate fresh hosted prices, but it must
-            # not preserve a custom price whose billing model changed or vanished.
-            refreshed -= hosted
+            # A rates outage keeps every fresh cached price, hosted or custom: only a
+            # definitive answer (the query omitting a name or giving it empty costs, or a
+            # 403/404 metadata lookup) may remove one. A metadata answer that changed the
+            # billing model is re-established by the next successful refresh.
+            retained |= {name for name in model_services if pricing.model_key(name) in cached}
+        invalidated = failed - retained
+        # Nothing becomes unpriced on an outage either; the next launch retries it.
+        refreshed = set(model_services) - retained - failed if reason is None else set()
         if not (prices or refreshed or invalidated):
             return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
         # Only a previously verified, unexpired custom price can survive a failed

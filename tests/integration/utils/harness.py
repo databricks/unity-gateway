@@ -228,6 +228,8 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
         "DATABRICKS_CLIENT_SECRET",
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
         "UG_BENCH_CLIENT_SECRET",
         "SLACK_WEBHOOK",
         "UG_COWORK_PAT",

@@ -224,6 +224,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
@@ -331,6 +332,18 @@ def _isolate_override_resolve(monkeypatch):
     monkeypatch.setattr(managed_config_mod, "_requested_target", None)
     monkeypatch.setattr(managed_config_mod, "_requested_force_agent_config", False)
     monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
+
+
+@pytest.fixture()
+def query_rates_flag_off(monkeypatch):
+    """Model the endpoint-rates query with its server-side flag off: it answers 404."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(
+        databricks_mod,
+        "_http_post_json",
+        lambda *_args, **_kwargs: (None, "HTTP 404 Not Found"),
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -247,6 +247,11 @@ def record_session_start(payload: dict[str, Any]) -> None:
 
 def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
     """Append the model Claude Code actually selected for a routed subagent."""
+    from ucode.smart_routing import orchestrator
+
+    # The child's <agent-message> hand-back names this agent_id; recording it here lets
+    # the prompt hooks treat that hand-back as the current turn, not a new request.
+    orchestrator.note_subagent_start(payload, agent=orchestrator.AGENT_CLAUDE)
     return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
 
 

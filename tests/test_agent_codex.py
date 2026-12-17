@@ -3687,6 +3687,41 @@ class TestCodexManagedConfig:
         assert profile["model"] == "gpt-5"
         assert "env_http_headers" not in profile["model_providers"]["Databricks"]
 
+    def test_windows_requirements_change_keeps_the_locked_provider(self, tmp_path, monkeypatch):
+        # Codex blocks every open chat once the provider entry in requirements.toml changes.
+        from ucode.managed_config import normalize_managed_config
+
+        self._patch(tmp_path, monkeypatch)
+        managed_path = tmp_path / "ProgramData" / "requirements.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed_path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+
+        def state(modes: list[str]) -> dict:
+            native = {"codex": {"requirements": {"allowed_sandbox_modes": modes}}}
+            agent = {"agent": "CODING_AGENT_CODEX", "config": {"agent_native_config": native}}
+            manifest = normalize_managed_config({"spec_version": 1, "enabled_agents": [agent]})
+            return {
+                "workspace": WS,
+                "codex_models": ["gpt-5"],
+                "codex_native_config_manifest": manifest,
+            }
+
+        codex.write_tool_config(state(["read-only"]))
+        headers = read_toml_safe(managed_path)["model_providers"]["Databricks"]["http_headers"]
+        assert headers["User-Agent"] == f"ucode/managed codex/managed {client_platform()}"
+        # A file an earlier ug wrote carries versions; it keeps them.
+        managed_path.write_text(
+            managed_path.read_text().replace("ucode/managed codex/managed", "ucode/1.0 codex/0.1")
+        )
+        provider = read_toml_safe(managed_path)["model_providers"]["Databricks"]
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda binary: "0.135.0")
+        codex.write_tool_config(state(["workspace-write"]))
+
+        doc = read_toml_safe(managed_path)
+        assert doc["allowed_sandbox_modes"] == ["workspace-write"]
+        assert doc["model_providers"]["Databricks"] == provider
+
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])
     def test_skip_env_bypasses_managed_config(self, tmp_path, monkeypatch, opt_out):
         config_path, managed_path = self._patch(tmp_path, monkeypatch)

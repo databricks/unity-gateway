@@ -23,6 +23,10 @@ def test_cuj_session_does_not_inherit_agent_credentials_or_configuration(tmp_pat
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_ID",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_ID",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_ID",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
     ):
         monkeypatch.setenv(name, "developer-value")
     session = UserSession(tmp_path, Path("/installed/ug"), tmp_path / "artifacts", "test-token")
@@ -36,6 +40,10 @@ def test_cuj_session_does_not_inherit_agent_credentials_or_configuration(tmp_pat
     assert "UG_CUJ_SP_CLIENT_SECRET" not in session.env
     assert "UG_BUDGET_CUJ_SP_CLIENT_ID" not in session.env
     assert "UG_BUDGET_CUJ_SP_CLIENT_SECRET" not in session.env
+    assert "MDM_E2E_PROVISION_CLIENT_ID" not in session.env
+    assert "MDM_E2E_PROVISION_CLIENT_SECRET" not in session.env
+    assert "MDM_E2E_CALLER_CLIENT_ID" not in session.env
+    assert "MDM_E2E_CALLER_CLIENT_SECRET" not in session.env
     assert session.env["CODEX_HOME"] == str(session.home / ".codex")
     assert not list(session.home.iterdir()), "Fixtures must not manufacture ug/agent state"
 

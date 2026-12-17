@@ -1350,9 +1350,9 @@ class TestLaunchCodex:
         for directory in (blocked, removable):
             directory.mkdir()
             (directory / ".codex-app-server.pid").write_text("424242")
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
         remove = session_env.shutil.rmtree
 
         def remove_session(path):
@@ -1374,20 +1374,20 @@ class TestLaunchCodex:
 
     def test_process_alive_maps_kill_signals_to_liveness(self, monkeypatch):
         monkeypatch.setattr(session_env.os, "kill", lambda *_args: None)
-        assert session_env._process_alive(424242) is True
+        assert session_env.process_alive(424242) is True
 
         def exited(_pid, _signal):
             raise ProcessLookupError
 
         monkeypatch.setattr(session_env.os, "kill", exited)
-        assert session_env._process_alive(424242) is False
+        assert session_env.process_alive(424242) is False
 
         def unsignalable(_pid, _signal):
             # A live process owned by another user; os.kill's PermissionError is not death.
             raise PermissionError
 
         monkeypatch.setattr(session_env.os, "kill", unsignalable)
-        assert session_env._process_alive(424242) is True
+        assert session_env.process_alive(424242) is True
 
     def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
         root = tmp_path / "sessions"
@@ -1396,9 +1396,9 @@ class TestLaunchCodex:
         session.mkdir()
         (session / ".codex-app-server.pid").write_text("424242")
         (session / "orchestrator-task-example").write_text("private prompt")
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: True)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: True)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1421,9 +1421,9 @@ class TestLaunchCodex:
         planted = root / "planted-pid"
         planted.write_text("424242")
         (aliased / ".codex-app-server.pid").symlink_to(planted)
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1549,7 +1549,7 @@ class TestLaunchCodex:
             # launch's own live session, counts as alive.
             return pid != 424242
 
-        monkeypatch.setattr(session_env, "_process_alive", check_process)
+        monkeypatch.setattr(session_env, "process_alive", check_process)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
         result = self._run_app_server_launch_case(
             tmp_path,

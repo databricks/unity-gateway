@@ -609,9 +609,21 @@ class TestEndpointRatesTransport:
                 workspace,
                 selected,
             ) == [rates, None]
-        assert transport.targets == [
-            f"{urlsplit(workspace).hostname}:{urlsplit(workspace).port or 443}"
-        ]
+        # Both the query POST and the fallback GET open their own tunnel to the workspace host.
+        assert (
+            transport.targets
+            == [f"{urlsplit(workspace).hostname}:{urlsplit(workspace).port or 443}"] * 2
+        )
+        # The query POST answers 404 by default (its flag is off), so both endpoints are used.
+        assert len(transport.post_requests) == 1
+        post = transport.post_requests[0]
+        assert post["path"] == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+        assert post["body"] == {"model_sources": sorted({*names, "custom.model"})}
+        assert post["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
+        assert {name: post["headers"].get(name.lower()) for name in SELECTOR} == {
+            name: selectors.get(name) for name in SELECTOR
+        }
+        # The fallback GET drops the custom name and keeps only the hosted ones.
         assert len(transport.requests) == 1
         request = transport.requests[0]
         url = urlsplit(request["path"])
@@ -624,6 +636,70 @@ class TestEndpointRatesTransport:
             name: selectors.get(name) for name in SELECTOR
         }
 
+    def test_query_endpoint_prices_and_normalizes_all_sources(self, tmp_path):
+        names = [
+            "system.ai.claude-haiku-4-5",
+            "custom.catalog.schemas.svc",
+            "catalog.schemas.mps.model",
+        ]
+        entries = [
+            {
+                "model_source": name,
+                "costs": [
+                    {
+                        "unit": "USD",
+                        "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 4.0}],
+                    }
+                ],
+            }
+            for name in names
+        ]
+        with EndpointRatesTransport(
+            tmp_path / "tls", {}, post_payload={"endpoint_rates": entries}, post_status=200
+        ) as transport:
+            assert self.fetch(
+                transport, tmp_path / "home", [names[2], names[0], names[1], names[0]]
+            ) == [
+                [{**entry, "model_service": entry["model_source"]} for entry in entries],
+                None,
+            ]
+        assert transport.requests == []
+        assert len(transport.post_requests) == 1
+        assert transport.post_requests[0]["body"] == {"model_sources": sorted(set(names))}
+
+    def test_query_endpoint_chunks_more_than_200_sources(self, monkeypatch):
+        calls = []
+
+        def post(url, token, payload, **_kwargs):
+            assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+            calls.append(payload["model_sources"])
+            return {"endpoint_rates": []}, None
+
+        monkeypatch.setattr(db_mod, "_http_post_json", post)
+        names = sorted(f"system.ai.model-{index}" for index in range(201))
+        assert db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, names) == ([], None)
+        assert calls == [names[:200], names[200:]]
+
+    def test_query_chunks_share_one_deadline(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr(db_mod.time, "monotonic", lambda: clock[0])
+        timeouts = []
+
+        def post(_url, _token, _payload, *, timeout, **_kwargs):
+            timeouts.append(timeout)
+            clock[0] += 25
+            return {"endpoint_rates": []}, None
+
+        monkeypatch.setattr(db_mod, "_http_post_json", post)
+        names = sorted(f"system.ai.model-{index}" for index in range(401))
+        assert db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, names, timeout=30) == (
+            [],
+            "endpoint rates lookup timed out",
+        )
+        # Chunk 1 gets the whole budget, chunk 2 only what it left, and chunk 3 is
+        # never sent once the budget is used up.
+        assert timeouts == [30.0, 5.0]
+
     def test_endpoint_rates_preserve_http_origin(self, monkeypatch):
         seen = []
 
@@ -631,20 +707,36 @@ class TestEndpointRatesTransport:
             seen.append(url)
             return {"model_service_rates": []}, None
 
+        def post(url, token, payload, **_kwargs):
+            seen.append(url)
+            # The query endpoint answers 404 while its flag is off.
+            return None, "HTTP 404 Not Found: ENDPOINT_NOT_FOUND"
+
         monkeypatch.setattr(db_mod, "_http_get_json", get)
+        monkeypatch.setattr(db_mod, "_http_post_json", post)
         assert db_mod.fetch_endpoint_rates(
             "http://rates.test:8080?w=111", SYNTHETIC_BEARER, ["system.ai.claude-haiku-4-5"]
         ) == ([], None)
-        assert seen[0].startswith(
+        assert (
+            seen[0] == "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+        )
+        assert seen[1].startswith(
             "http://rates.test:8080/api/ai-gateway/v2/endpoint-rates:batchGet?"
         )
 
-    def test_ineligible_models_make_no_request(self, tmp_path):
+    def test_custom_names_make_no_get_request_while_the_flag_is_off(self, tmp_path):
+        # Names outside system.ai reach only the query endpoint; batchGet cannot price
+        # them, so its fallback is an empty answer rather than a failure.
         with EndpointRatesTransport(tmp_path / "tls", {}) as transport:
             assert self.fetch(
                 transport, tmp_path / "home", ["custom.model", "claude-sonnet-4-6"]
-            ) == [[], "no system.ai model services to price"]
-        assert transport.targets == transport.requests == []
+            ) == [[], None]
+            assert self.fetch(transport, tmp_path / "home", []) == [
+                [],
+                "no model services to price",
+            ]
+        assert transport.requests == []
+        assert len(transport.post_requests) == 1
 
     @pytest.mark.parametrize(
         "payload,expected",
@@ -690,9 +782,39 @@ class TestEndpointRatesTransport:
             ],
         ],
     )
-    def test_response_shapes(self, monkeypatch, payload, expected):
+    def test_response_shapes(self, monkeypatch, query_rates_flag_off, payload, expected):
         # The TLS cases above cover transport; this matrix exercises the real response parser.
+        # The query endpoint answers 404 so the batchGet parser is under test.
         monkeypatch.setattr(db_mod, "_http_get_json", lambda *_args, **_kwargs: (payload, None))
+        assert (
+            list(db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, ["system.ai.example"]))
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        "payload,expected",
+        [
+            ([], [[], "endpoint-rates returned an unexpected response shape"]),
+            ({}, [[], None]),
+            ({"endpoint_rates": []}, [[], None]),
+            ({"endpoint_rates": {}}, [[], "endpoint-rates returned an unexpected response shape"]),
+            (
+                {"endpoint_rates": None},
+                [[], "endpoint-rates returned an unexpected response shape"],
+            ),
+            (
+                {"endpoint_rates": "invalid"},
+                [[], "endpoint-rates returned an unexpected response shape"],
+            ),
+            # The GET matrix covers the per-entry shapes; both paths share one validator.
+            (
+                {"endpoint_rates": [{"model_source": "custom.example"}]},
+                [[{"model_source": "custom.example", "model_service": "custom.example"}], None],
+            ),
+        ],
+    )
+    def test_query_response_shapes(self, monkeypatch, payload, expected):
+        monkeypatch.setattr(db_mod, "_http_post_json", lambda *_args, **_kwargs: (payload, None))
         assert (
             list(db_mod.fetch_endpoint_rates(WORKSPACE, SYNTHETIC_BEARER, ["system.ai.example"]))
             == expected

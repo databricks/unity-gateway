@@ -213,6 +213,28 @@ try {
         Set-Content -LiteralPath $vmLog -Value ('[VM:start] Startup complete' + ('x' * 200)) -Encoding utf8
         if (-not (Test-CoworkVmReady -LogPath $vmLog -Offset $offset -PrefixHash $prefixHash)) { throw 'A longer replacement must still show readiness' }
     } finally { Remove-Item -LiteralPath $vmLog -Force }
+    $failedLog = [IO.Path]::GetTempFileName()
+    try {
+        Set-Content -LiteralPath $failedLog -Value '[VM:start] Startup failed: Error: request timed out after 30s' -Encoding utf8
+        $checkpoint = Get-CoworkLogCheckpoint -LogPath $failedLog
+        if (Test-CoworkVmStartupFailed -LogPath $failedLog -Offset $checkpoint.offset -PrefixHash $checkpoint.prefixHash) {
+            throw 'An earlier launch startup failure is not current'
+        }
+        Add-Content -LiteralPath $failedLog -Value '[VM:steps] sdk_install started' -Encoding utf8
+        if (Test-CoworkVmStartupFailed -LogPath $failedLog -Offset $checkpoint.offset -PrefixHash $checkpoint.prefixHash) {
+            throw 'An unfinished VM startup has not failed'
+        }
+        Add-Content -LiteralPath $failedLog -Value '[VM:start] Startup failed: Error: request timed out after 30s' -Encoding utf8
+        if (-not (Test-CoworkVmStartupFailed -LogPath $failedLog -Offset $checkpoint.offset -PrefixHash $checkpoint.prefixHash)) {
+            throw 'A current-launch startup failure must be recognized'
+        }
+        if (Test-CoworkVmReady -LogPath $failedLog -Offset $checkpoint.offset -PrefixHash $checkpoint.prefixHash) {
+            throw 'A failed VM startup is not ready'
+        }
+        if (Test-CoworkVmStartupFailed -LogPath (Join-Path $failedLog 'missing') -Offset 0 -PrefixHash '') {
+            throw 'A missing VM log has no startup failure'
+        }
+    } finally { Remove-Item -LiteralPath $failedLog -Force }
     $sourceLog = [IO.Path]::GetTempFileName()
     $savedLog = [IO.Path]::GetTempFileName()
     try {

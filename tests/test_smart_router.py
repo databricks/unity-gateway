@@ -50,6 +50,58 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     assert task.read_text() == untracked
 
 
+def test_subagent_hand_back_continues_the_turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "original request"}
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
+    hand_back = (
+        '<agent-message from="a16b921d8775a3651">\n[Subagent hand-back] The text below is the '
+        "final report of a subagent.\n  Implemented the glue.\n</agent-message>"
+    )
+    # Only a started subagent's agent_id makes its hand-back a continuation.
+    assert not orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "a16b921d8775a3651"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._remember_user_task({**payload, "prompt": hand_back}, agent=AGENT_CLAUDE)
+
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text() == "original request"
+    assert orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+    # An unclosed envelope or one naming another agent is the user's own text.
+    for typed in (hand_back.removesuffix("</agent-message>"), hand_back.replace("a16b9", "ffff9")):
+        assert not orchestrator.synthetic_prompt({**payload, "prompt": typed})
+        orchestrator._remember_user_task({**payload, "prompt": typed}, agent=AGENT_CLAUDE)
+        assert task.read_text() == typed
+
+
+def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):
+    from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
+
+    monkeypatch.delenv(FIRST_PROMPT_SOCKET_ENV, raising=False)
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+
+    def no_route(**_kwargs):
+        raise AssertionError("a subagent hand-back must not start a prompt route")
+
+    monkeypatch.setattr(orchestrator, "effective_environment", no_route)
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "agent-1"}, agent=AGENT_CLAUDE
+    )
+    hand_back = '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>'
+
+    assert (
+        orchestrator.routed_prompt_output(
+            {"session_id": "s1", "prompt": hand_back}, agent=AGENT_CLAUDE, launch={"host": "h"}
+        )
+        is None
+    )
+
+
 def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
@@ -1039,6 +1091,7 @@ def test_caller_agent_takeover_disables_delegation_gates(monkeypatch, tmp_path):
         "tool_input": {"subagent_type": "explorer", "prompt": "inspect"},
     }
     orchestrator._delegation_marker(worker).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(worker)
     orchestrator._session_file(worker, "pick").write_text(json.dumps({"model": "pinned"}))
     orchestrator._session_file(worker, "task").write_text("private request")
 
@@ -1105,6 +1158,7 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     payload = {"session_id": "s1", "transcript_path": _user_transcript(tmp_path, task)}
     orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     spawn = {**payload, "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
     assert (
         orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
@@ -1161,6 +1215,7 @@ def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatc
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship the change"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["sonnet"]
@@ -1315,6 +1370,7 @@ def core_owner_case(monkeypatch, tmp_path):
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     return payload, kwargs
 
@@ -1616,6 +1672,7 @@ def test_core_stale_exact_cap_request_is_not_composed(monkeypatch, core_owner_ca
     orchestrator._remember_user_task({**payload, "prompt": old}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     with transcript.open("a") as output:
         output.write(
             json.dumps({"type": "user", "message": {"content": "new instruction " + old}}) + "\n"
@@ -1691,6 +1748,7 @@ def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
     prompt = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "original request"),
@@ -1774,6 +1832,7 @@ def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
         {"session_id": "s1", "prompt": "ship the release"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     orchestrator._session_file(payload, "pick").write_text(
         json.dumps(
             {
@@ -1821,6 +1880,7 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
         "tool_use_id": "toolu-r1",
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         orchestrator,
         "_orchestrator_context",
@@ -1843,19 +1903,128 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize(
-    ("field", "role"), [("subagent_type", "ug-smart-router:reviewer"), ("agent_type", "reviewer")]
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "general-purpose", "prompt": "Do the task."}),
+        (AGENT_CODEX, {"agent_type": "worker", "message": "implement"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+        (AGENT_CODEX, {"agent_type": "default", "message": "implement"}),
+        (AGENT_CODEX, {"fork_context": True, "message": "Act as the sole owner (worker)."}),
+        (AGENT_CODEX, 'spawn_agent({fork_context: true, message: "Act as the owner"})'),
+        (AGENT_CODEX, 'spawn_agent({agent_type: "reviewer", message: "review"})'),
+    ],
+    ids=[
+        "claude-worker",
+        "claude-reviewer",
+        "claude-no-role",
+        "claude-general-purpose",
+        "codex-worker",
+        "codex-reviewer",
+        "codex-default",
+        "codex-no-role",
+        # Unit-only: resolve_spawn_route passes only dict tool_input to pinned_pick.
+        "unit-codex-script-no-role",
+        "unit-codex-script-reviewer",
+    ],
 )
-def test_reviewer_is_not_pinned_to_owner_model(monkeypatch, tmp_path, field, role):
+def test_every_owner_spawn_reuses_the_prompt_pick(monkeypatch, tmp_path, agent, tool_input):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    payload = {"session_id": "s1", "tool_input": {field: role}}
+    payload = {"session_id": "s1", "tool_input": tool_input}
     orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
 
-    assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
-    worker = {**payload, "tool_input": {field: "worker"}}
-    pick = orchestrator.pinned_pick(worker, agent=AGENT_CLAUDE)
+    pick = orchestrator.pinned_pick(payload, agent=agent)
     assert pick is not None and pick.model == "owner-model"
+
+
+@pytest.mark.parametrize(
+    ("agent", "payload", "delegating"),
+    [
+        (AGENT_CODEX, {"tool_input": {"agent_type": "explorer", "message": "map"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:explorer"}}, True),
+        (AGENT_CODEX, {"tool_input": 'spawn_agent({agent_type: "explorer"})'}, True),
+        (AGENT_CODEX, {"agent_id": "child", "tool_input": {"message": "implement"}}, True),
+        (
+            AGENT_CLAUDE,
+            {"agent_id": "child", "tool_input": {"subagent_type": "ug-smart-router:worker"}},
+            True,
+        ),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Explore"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Plan"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "statusline-setup"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "claude-code-guide"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:tester"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:researcher"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "someplugin:worker"}}, True),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "someplugin:reviewer"}}, True),
+        (
+            AGENT_CODEX,
+            {
+                "tool_input": 'spawn_agent({agent_type: "worker"}); spawn_agent({agent_type: "explorer"})'
+            },
+            True,
+        ),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "worker", "message": "implement"}}, False),
+        (AGENT_CODEX, {"tool_input": {"message": "implement"}}, False),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:reviewer"}}, False),
+    ],
+    ids=[
+        "codex-explorer",
+        "claude-explorer",
+        "codex-script-explorer",
+        "codex-child",
+        "claude-child",
+        "claude-native-explore",
+        "claude-plan",
+        "claude-statusline-setup",
+        "claude-code-guide",
+        "claude-tester",
+        "claude-researcher",
+        "claude-foreign-namespace-worker",
+        "codex-foreign-namespace-reviewer",
+        "unit-codex-script-worker-and-explorer",
+        "codex-worker-native-turn",
+        "codex-no-role-native-turn",
+        "claude-reviewer-native-turn",
+    ],
+)
+def test_non_owner_spawns_are_not_pinned(monkeypatch, tmp_path, agent, payload, delegating):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: delegating)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", **payload}
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
+
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
+
+
+@pytest.mark.parametrize(
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "review"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+    ],
+    ids=["claude", "codex"],
+)
+def test_reviewer_pins_only_to_a_prompt_time_pick(monkeypatch, tmp_path, agent, tool_input):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": tool_input}
+    orchestrator._session_file(payload, "task").write_text("review it")
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "prompt-pick"}))
+    assert orchestrator.pinned_pick(payload, agent=agent).model == "prompt-pick"
+
+    # A pick a worker recorded at spawn time carries the task digest; a reviewer of that
+    # worker's result routes afresh instead of inheriting it.
+    digest = orchestrator.owner_task_digest(payload)
+    pick.write_text(json.dumps({"model": "worker-pick", "task_sha256": digest}))
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
 
 
 @pytest.mark.parametrize(
@@ -2069,6 +2238,7 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
         {"session_id": "s1", "prompt": "PRIVATE-MARKER-735"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -2116,6 +2286,7 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -2148,6 +2319,7 @@ def test_ug_owner_spawn_publishes_delegation_and_pinned_model(monkeypatch, tmp_p
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({"session_id": "s1", "prompt": "build it"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
 
     first = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -2221,6 +2393,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
     orchestrator._remember_user_task({**payload, "prompt": old_request}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     write_turn(new_request)
     monkeypatch.setattr(
         orchestrator, "_write_private_text", lambda *_args: (_ for _ in ()).throw(PermissionError())
@@ -2489,6 +2662,7 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -2785,6 +2959,7 @@ def test_claude_brief_does_not_compose_into_unforwarded_fields(monkeypatch, tmp_
     prompt = {"session_id": "s1", "prompt": "private request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "private request"),

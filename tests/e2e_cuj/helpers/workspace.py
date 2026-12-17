@@ -3,9 +3,15 @@
 import re
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import DatabricksError
 
 from .constants import CLAUDE, CODEX
 from .evidence import canonical_model
+
+
+def scrubbed_api_error(error: DatabricksError) -> RuntimeError:
+    # Server messages may echo credentials; retain only the SDK error type.
+    return RuntimeError(f"Workspace API failed: {type(error).__name__}")
 
 
 class Workspace:

@@ -960,6 +960,7 @@ versions disable routing for Codex:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
 | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On |
 | `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
 | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
 | `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
@@ -967,6 +968,7 @@ versions disable routing for Codex:
 | `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
 | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
 | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | On |
 | `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
 | `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
 | `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
@@ -997,7 +999,8 @@ flags with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, so the main agent starts on the
 from the first prompt with the orchestrator workflow. A routed `ug codex app-server` gets its
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
-routing flags off for Codex. Every other version routes subagents only;
+routing flags off for Codex. The first-prompt policy and routed-effort revisions
+also route the first prompt; other versions route subagents only.
 `subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
 
 `subagent_orch_v2` is an alias of `subagent_orch_v1`: it keeps those routing flags for
@@ -1052,7 +1055,10 @@ without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With n
 version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
 `--enable-smart-routing` or managed routing selects the default preset. With the revision
 selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
-Every preset other than the two `routed_effort` revisions turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+`first_prompt_and_subagent_orch_v0_routed_effort_v0` and
+`subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
+otherwise preserving their respective base versions. Every preset without
+`routed_effort` in its name turns effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
 The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
 `..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
@@ -1123,7 +1129,8 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
-`subagent_orch_v0_router_policies_v1`,
+`first_prompt_and_subagent_orch_v0` and its routed-effort revision,
+`subagent_orch_v0_router_policies_v1` and its routed-effort revision,
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`,
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
@@ -1140,7 +1147,7 @@ Spawns that name a model are no longer routed: a subagent spawn that names a mod
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
 
-The `subagent_orch_v0_router_policies_v1`,
+The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
 `first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
 server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
