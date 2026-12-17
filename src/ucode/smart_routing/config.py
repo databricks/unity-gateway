@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -153,6 +153,23 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
 )
 
 
+def _revision_feature_enabled(
+    revision: str,
+    env: Mapping[str, str],
+    flag: str,
+    capable_revisions: frozenset[str],
+    legacy_enabled: Callable[[str], bool],
+) -> bool:
+    exported = env.get(flag, "").strip().lower()
+    if exported and exported not in TRUE_ENV_VALUES:
+        return False
+    if revision in capable_revisions:
+        return True
+    if revision in _VERSIONS:
+        return False
+    return legacy_enabled(exported)
+
+
 def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
     """Whether a routing select accepts an effort level.
 
@@ -162,16 +179,15 @@ def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
     selector is a no-op — keeps the legacy answer: the effort flag, and only
     while the launch's routing is already on.
     """
-    exported = env.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
-    if exported and exported not in TRUE_ENV_VALUES:
-        return False
-    if revision in _ROUTED_EFFORT_REVISIONS:
-        return True
-    if revision in _VERSIONS:
-        return False
-    return (
-        "1" in (env.get(ENABLE_SMART_ROUTING_ENV_VAR), env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR))
-        and exported in TRUE_ENV_VALUES
+    return _revision_feature_enabled(
+        revision,
+        env,
+        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
+        _ROUTED_EFFORT_REVISIONS,
+        lambda exported: (
+            "1" in (env.get(ENABLE_SMART_ROUTING_ENV_VAR), env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR))
+            and exported in TRUE_ENV_VALUES
+        ),
     )
 
 
@@ -560,14 +576,13 @@ def prompt_route_selected(agent: str, revision: str, env: Mapping[str, str]) -> 
     none — an unknown selector is a no-op — keeps the legacy answer: the
     prompt-route flag, exactly "1", as the launch gate reads it.
     """
-    exported = env.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "").strip().lower()
-    if exported and exported not in TRUE_ENV_VALUES:
-        return False
-    if revision in _PROMPT_ROUTE_REVISIONS.get(agent, frozenset()):
-        return True
-    if revision in _VERSIONS:
-        return False
-    return env.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    return _revision_feature_enabled(
+        revision,
+        env,
+        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
+        _PROMPT_ROUTE_REVISIONS.get(agent, frozenset()),
+        lambda _exported: env.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1",
+    )
 
 
 _selected_version: ContextVar[str] = ContextVar("smart_router_config_version", default="")

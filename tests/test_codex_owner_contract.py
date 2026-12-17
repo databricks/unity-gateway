@@ -2109,11 +2109,14 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
         assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
         assert orchestrator.INLINE_TASK_GUIDANCE in additional
+        assert "Smart Router Orchestrator is on for this session" in additional
     else:
         # And the Claude root keeps its standing delivery context, with none of
         # the Codex forced-delegation text leaking across agents.
         assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
         assert orchestrator.CONTEXT_ID_PREFIX in additional
+        assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in additional
+        assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
 
 
 def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
