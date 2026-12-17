@@ -1064,7 +1064,8 @@ opt-in flags (`ENABLE_SMART_ROUTING_EFFORT`, `ENABLE_SMART_ROUTER_PROMPT_ROUTE`,
 with two exceptions: the attachment flag's `=0` (any off spelling) keeps the
 resolver off for that process, and on a launch with no selector, an exported
 `=1` on either of the other two maps the launch to the default revision, which
-carries both behaviors.
+carries both behaviors. The migration preserves explicit routing controls, including
+an orchestrator opt-out. The policy version still comes from the preset.
 
 Upgrading to this version changes managed smart routing and `--enable-smart-routing`:
 the default revision (`subagent_orch_savings_v2_blind_subagent_model`) turns on the

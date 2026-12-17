@@ -789,6 +789,19 @@ def test_legacy_behavior_flags_map_only_a_no_selector_launch(
         assert source == exported
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_effort_migration_preserves_explicit_routing_controls(agent):
+    controls = {
+        ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
+        ENABLE_SMART_ROUTING_ENV_VAR: "1",
+        ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+        ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
+    }
+    env = {**controls, STALE_EFFORT_FLAG: "1"}
+    config.apply_config(env, agent=agent)
+    assert controls.items() <= env.items()
+
+
 @pytest.mark.parametrize("flag", sorted(config.RETIRED_BEHAVIOR_FLAGS))
 def test_retired_flags_leave_tools_without_a_routing_preset_unchanged(flag, capsys):
     env = {flag: "1"}

@@ -38,10 +38,10 @@ RESOLVER_ENV_VAR = "ATTACHMENT_CONTEXT_DIR"
 RESOLVER_MODULE = "attachment_context_resolver"
 _RESOLVER_THREAD = "attachment-context-resolver"
 
-# The last load attempt, keyed by the resolver file's path and mtime: a failed
+# The last load attempt, keyed by the opened file's identity and modification time: a failed
 # import is not retried until the file changes, and a resolver installed or
 # edited while this process runs is picked up by the next routing call.
-_loaded: tuple[tuple[str, int], Any] | None = None
+_loaded: tuple[tuple[str, int, int, int], Any] | None = None
 _load_lock = threading.Lock()
 # The resolver thread of the latest call. While it is still running (an import
 # or ``routing_context`` that never returns), later calls skip the resolver
@@ -96,17 +96,21 @@ def _load_resolver(path: Path) -> Any:
     """The resolver module at ``path``, or ``None`` when it cannot be used."""
     global _loaded
     try:
-        key = (str(path), path.stat().st_mtime_ns)
+        with path.open("rb") as source:
+            info = os.fstat(source.fileno())
+            if not _trusted_resolver(path, opened=info):
+                return None
+            key = (str(path), info.st_dev, info.st_ino, info.st_mtime_ns)
+            with _load_lock:
+                if _loaded is not None and _loaded[0] == key:
+                    return _loaded[1]
+            contents = source.read()
     except OSError:
         return None
-    with _load_lock:
-        if _loaded is not None and _loaded[0] == key:
-            return _loaded[1]
     module: Any = None
     try:
-        # Compiled from source, never from a cached .pyc, so an edit is always the
-        # code that runs under its new mtime key.
-        code = compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+        # Read and execute the checked file without reopening the path.
+        code = compile(contents, str(path), "exec", dont_inherit=True)
         module = types.ModuleType(RESOLVER_MODULE)
         module.__file__ = str(path)
         # dataclasses, typing.get_type_hints and pickle look the module up by name.
@@ -157,7 +161,7 @@ def _current_uid() -> int:
     return os.getuid()
 
 
-def _trusted_resolver(path: Path) -> bool:
+def _trusted_resolver(path: Path, *, opened: os.stat_result | None = None) -> bool:
     """Whether the resolver may run on this platform and file.
 
     The resolver receives the prompt, so it gets ssh's trust rule: the file,
@@ -176,7 +180,10 @@ def _trusted_resolver(path: Path) -> bool:
         # group-writable one lets another user repoint a link at a different
         # file, the link's as much as the target's.
         resolved = path.resolve()
-        stats = [resolved.stat(), resolved.parent.stat(), path.parent.stat()]
+        current = resolved.stat()
+        if opened is not None and not os.path.samestat(opened, current):
+            return False
+        stats = [current, resolved.parent.stat(), path.parent.stat()]
     except OSError:
         return False
     for stat_result in stats:

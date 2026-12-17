@@ -790,16 +790,14 @@ def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | N
         # machine config, which the launch shape here does not carry, so any
         # `-p/--profile` counts as pinned.
         profile_pinned = _codex_model_pinned_by_args(tool_args)
-    if headless or launch_model or profile_pinned or has_explicit_model_arg(tool_args):
-        # A pin keeps only the launch hold's first-prompt routing: evaluating
-        # with no revision leaves exactly that disjunct.
-        return orchestrator.prompt_route_active(agent, revision="")
-    # This launch's own selection, never the inherited session record: a
-    # nested ug launch still carries its parent's controls file until its own
-    # session replaces it, so the record here would decide the child with the
-    # parent's revision. selected_version() is exactly this process's selector
-    # or scoped choice.
-    return orchestrator.prompt_route_active(agent, revision=selected_version())
+    pinned = headless or launch_model or profile_pinned or has_explicit_model_arg(tool_args)
+    # Before start_session, the controls file still belongs to the parent.
+    # A pin keeps the launch hold but disables per-prompt routing.
+    return orchestrator.prompt_route_active(
+        agent,
+        environment=resolve_environment(agent=agent),
+        revision="" if pinned else selected_version(),
+    )
 
 
 def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:

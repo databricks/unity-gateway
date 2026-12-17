@@ -382,6 +382,18 @@ class TestPayloadDegradation:
         assert "attachment_context" not in smart_router_config(body)
         assert recorded_calls(tmp_path) == []
 
+    @WINDOWS_SKIP
+    def test_replaced_resolver_is_reloaded_even_with_preserved_mtime(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, "def routing_context(*args): return {'v': 1}")
+        path = tmp_path / "resolver-dir" / "resolver.py"
+        assert attachment_context.routing_payload("first") == {"v": 1}
+        replacement = path.with_suffix(".new")
+        replacement.write_text("def routing_context(*args): return {'v': 2}", encoding="utf-8")
+        replacement.chmod(0o600)
+        os.utime(replacement, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))
+        replacement.replace(path)
+        assert attachment_context.routing_payload("second") == {"v": 2}
+
     def test_a_foreign_owned_resolver_is_not_loaded(self, monkeypatch, tmp_path):
         """A resolver owned by another user is refused, ssh-style.
 

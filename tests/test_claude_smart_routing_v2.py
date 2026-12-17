@@ -1765,7 +1765,11 @@ class TestV2Launch:
         # hold either way.
         assert v2._prompt_route_launch("claude", [], None) is True
 
-    def test_nested_launch_selection_beats_the_inherited_record(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    @pytest.mark.parametrize("parent_off", [False, True])
+    def test_nested_launch_selection_beats_the_inherited_record(
+        self, tmp_path, monkeypatch, agent, parent_off
+    ):
         """A ug launch inside another ug session uses its own revision choice.
 
         The child inherits the parent's controls file until its own session
@@ -1774,7 +1778,8 @@ class TestV2Launch:
         """
         parent = tmp_path / "parent-session"
         parent.mkdir()
-        (parent / "env.json").write_text("{}", encoding="utf-8")
+        controls = dict.fromkeys(config.SMART_ROUTING_ENV_KEYS, "0") if parent_off else {}
+        (parent / "env.json").write_text(json.dumps(controls), encoding="utf-8")
         # The parent selected a revision without the per-prompt route.
         (parent / "selected-revision").write_text("subagent_orch_v0", encoding="utf-8")
         monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(parent / "env.json"))
@@ -1783,11 +1788,11 @@ class TestV2Launch:
         monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
 
         # The hook's view still reads the record: the parent session's revision.
-        assert orchestrator.prompt_route_active("claude") is False
+        assert orchestrator.prompt_route_active(agent) is False
         # The nested launch's own scoped selection decides the launch; the child
         # picks a full-capability revision so both gates turn on.
         with config.selected_version_scope(config.SUBAGENT_ORCH_V3):
-            assert v2._prompt_route_launch("claude", [], None) is True
+            assert v2._prompt_route_launch(agent, [], None) is True
             # The pre-launch route gates decide the same way: they run before
             # any record exists, so the parent's would otherwise speak.
             from ucode.smart_routing.attachment_context import _resolver_enabled
@@ -1796,7 +1801,7 @@ class TestV2Launch:
         # And a launch with no selection of its own does not adopt the parent's
         # (the subagent-only environment keeps the prompt route off entirely
         # here; the default would still route, with no attachment payload).
-        assert v2._prompt_route_launch("claude", [], None) is False
+        assert v2._prompt_route_launch(agent, [], None) is False
         assert _resolver_enabled() is False
 
     @requires_pty

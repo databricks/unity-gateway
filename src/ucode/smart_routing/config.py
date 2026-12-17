@@ -698,7 +698,9 @@ def apply_config(
             # the mapping promises would stay empty.
             if default_preset is not None and legacy_behavior_requested(target):
                 previous = {key: target.get(key) for key in _RESTORE_KEYS}
-                target.update(default_preset)
+                for key, value in default_preset.items():
+                    if key == ROUTER_POLICIES_VERSION_ENV_VAR or key not in target:
+                        target[key] = value
                 target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
                 if target is os.environ:
                     _selected_version.set(DEFAULT_ENABLED_VERSION)
