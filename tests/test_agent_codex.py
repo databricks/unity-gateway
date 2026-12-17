@@ -3775,6 +3775,35 @@ class TestCodexManagedConfig:
         assert read_toml_safe(managed_path) == tomlkit.parse(baseline)
 
     @pytest.mark.parametrize(
+        ("header_name", "user_agent"),
+        [("User-Agent", "company/1"), ("uSeR-aGeNt", "ucode/10.0 telemetry/1.0")],
+    )
+    def test_windows_relay_keeps_existing_non_ug_user_agent(
+        self, tmp_path, monkeypatch, services, header_name, user_agent
+    ):
+        self._patch(tmp_path, monkeypatch)
+        path = tmp_path / "ProgramData" / "requirements.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        provider = {
+            "name": "Databricks Unity Gateway",
+            "base_url": f"{WS}/ai-gateway/codex/v1",
+            "wire_api": "responses",
+            "auth": {"command": "/opt/ug", "args": ["auth-token"]},
+            "http_headers": {header_name: user_agent, "X-Team": "eng"},
+            "env_http_headers": dict(codex._LAUNCH_ROUTING_HEADER_ENV_VARS),
+        }
+        path.parent.mkdir(parents=True)
+        path.write_text(tomlkit.dumps({"model_providers": {"Databricks": provider}}))
+        before = path.read_bytes()
+
+        codex.write_tool_config({"workspace": WS}, provider="cat.s.mps", relayed=True)
+
+        assert read_toml_safe(path)["model_providers"]["Databricks"] == provider
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize(
         "blocker",
         [
             "original",
@@ -3967,6 +3996,16 @@ class TestCodexManagedConfig:
             **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
             "User-Agent": "UG_CODEX_USER_AGENT",
         }
+
+    def test_requirements_keep_mixed_case_user_agents_when_one_is_non_ug(self):
+        headers = {
+            "User-Agent": "ucode/1.0 codex/0.180.0",
+            "user-agent": "company/1",
+        }
+        provider = {"http_headers": dict(headers)}
+        codex.set_requirements_headers(provider, {})
+        assert provider["http_headers"] == headers
+        assert provider["env_http_headers"] == codex._LAUNCH_ROUTING_HEADER_ENV_VARS
 
     @pytest.mark.parametrize(
         "user_agent",

@@ -936,14 +936,23 @@ def set_requirements_headers(
     """Move ug's User-Agent to the environment, preserving an equivalent older lock."""
     admin_user_agent = _user_agent_key(managed_http_headers) is not None
     headers = provider.get("http_headers")
+    user_agents = (
+        {name: value for name, value in headers.items() if name.casefold() == "user-agent"}
+        if isinstance(headers, dict)
+        else {}
+    )
+    ug_user_agent = not admin_user_agent and all(
+        isinstance(value, str) and ug_agent_token(value, "codex") is not None
+        for value in user_agents.values()
+    )
     if isinstance(headers, dict):
-        for header in list(headers):
-            if header.casefold() == "user-agent" and not admin_user_agent:
-                del headers[header]
+        if ug_user_agent:
+            for name in user_agents:
+                del headers[name]
         if not headers:
             provider.pop("http_headers")
     provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
-    if not admin_user_agent:
+    if ug_user_agent:
         provider["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
 
     providers = locked.get("model_providers")

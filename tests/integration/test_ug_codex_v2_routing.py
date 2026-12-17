@@ -255,7 +255,6 @@ def test_ug_codex_native_v2_plain_assignment_routing(
                 tokens = request.headers.get("user-agent", "").split()
                 assert len(tokens) >= 2, request.sequence
                 assert tokens[0] == f"ucode/{ug_version}", request.sequence
-                assert re.match(r"^codex/[0-9]", tokens[1]), request.sequence
                 assert tokens[1] == f"codex/{codex_version.group()}", request.sequence
                 response = recorder.response_for(request, timeout=240)
                 assert response.status_code == 200, (request.sequence, response.status_code)
