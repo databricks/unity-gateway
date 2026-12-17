@@ -1090,6 +1090,12 @@ Managed routing still selects savings v1 by default. Launch the shipped opt-in w
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
+An explicit root model, a Codex model/profile override, or a headless Claude print/Codex
+exec launch disables the revision's per-prompt route and its prompt-price wait. The hook
+still supplies the standing workflow. A preset's existing first-prompt launch hold remains
+unchanged, including on pinned and headless launches. The same launch eligibility decision
+controls hook route options and the price-refresh plan.
+
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 

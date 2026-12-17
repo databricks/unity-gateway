@@ -1755,6 +1755,7 @@ class TestLaunchCodex:
         configured = v2._v2_hooks(
             {"workspace": WS, "profile": "myprof"},
             ["system.ai.gpt-5-6-sol"],
+            prompt_route_launch=False,
         )["PreToolUse"]
 
         assert len(configured) == 1
@@ -1779,6 +1780,7 @@ class TestLaunchCodex:
         configured = v2._v2_hooks(
             {"workspace": WS, "profile": "myprof"},
             ["system.ai.gpt-5-6-sol"],
+            prompt_route_launch=False,
         )["PreToolUse"]
 
         routing_commands = [
@@ -3188,7 +3190,6 @@ def test_codex_session_routing_under_default_and_auto_versions(
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    monkeypatch.setenv(config.ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     if version:
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
     monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
@@ -3340,3 +3341,23 @@ def test_skip_env_var_gates_the_routing_catalog_fallback(
     assert bool(calls) is (custom or builds)
     if calls:
         assert calls[0][0][1] == (custom_catalog if custom else None)
+
+
+def test_pinned_codex_launch_registers_the_prompt_hook_without_route_options(monkeypatch):
+    """A launch without the prompt route keeps the prompt hook's route options off.
+
+    The hook still runs and delivers the standing context, but without the
+    launch's routing options it can make no routes:select — the same gate a
+    pinned Claude launch applies.
+    """
+    state = {"workspace": "https://example.databricks.com", "workspace_id": "111"}
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+
+    def hook_command(prompt_route_launch: bool) -> str:
+        hooks = v2._v2_hooks(
+            state, ["system.ai.gpt-6-luna"], prompt_route_launch=prompt_route_launch
+        )
+        return hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+
+    assert "--host" not in hook_command(False)
+    assert "--host" in hook_command(True)
