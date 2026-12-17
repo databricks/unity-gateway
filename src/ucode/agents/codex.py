@@ -642,9 +642,19 @@ def write_tool_config(
             if static_models and not provider
             else None
         )
-    except RuntimeError:
-        _detach_app_catalog_after_failure()
-        raise
+    except RuntimeError as exc:
+        if not agents.skip_agent_installs():
+            _detach_app_catalog_after_failure()
+            raise
+        # --skip-installs provisions before Codex exists: degrade like the published run and
+        # write the settings without the catalog, instead of failing the whole agent.
+        print_warning(
+            f"Codex's static model list isn't enforced: the model catalog could not be "
+            f"built locally ({exc}). The settings files are still written; run `ug "
+            "configure` again after Codex is installed to enforce the list."
+        )
+        catalog = None
+        catalog_path = None
 
     relay_compatible = relayed
     if _explicit_configure and not relayed and not provider and not parent_schema:

@@ -2694,6 +2694,40 @@ class TestCodexManagedConfig:
         assert "model_catalog_json" not in read_toml_safe(managed_path)
         assert read_toml_safe(system_path)["model_catalog_json"] == str(catalog_path)
 
+    def test_skip_installs_writes_config_when_the_catalog_cannot_be_built(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """--skip-installs provisions before Codex exists, so a catalog build failure degrades
+        like the published run: the settings files land without the list, with a warning."""
+        import ucode.agents as agents_mod
+
+        config_path, managed_path = self._patch(tmp_path, monkeypatch)
+        self._patch_catalog(tmp_path, monkeypatch, managed_path)
+        catalog_path = self._managed_catalog(managed_path)
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                RuntimeError("Codex is not installed (`codex` was not found).")
+            ),
+        )
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # The provider settings land; no file names the catalog that could not be built.
+        assert read_toml_safe(config_path)["model_provider"] == "Databricks"
+        assert "model_catalog_json" not in read_toml_safe(config_path)
+        assert not catalog_path.exists()
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Codex's static model list isn't enforced" in out
+        assert "Codex is not installed (`codex` was not found)" in out
+
+        # Without the flag the same failure still fails the configure instead of degrading.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
+        with pytest.raises(RuntimeError, match="Codex is not installed"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
         return self._system_config_path(managed_path).with_name(codex.MANAGED_MODEL_CATALOG_NAME)
