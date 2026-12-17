@@ -1062,18 +1062,16 @@ Where a level applies:
   selected model; a routed `max` arrives as `high` on the Claude route.
 - Cowork never applies the routed effort.
 
-A preset owns the flag at launch, so opting back out means launching the preset
-without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
-launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
-`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
-or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
-`first_prompt_and_subagent_orch_v0_routed_effort_v0` and
-`subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
-otherwise preserving their respective base versions. Routed effort follows the
-table's Routed effort column; a preset with the column Off turns effort off,
-overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+Routed effort follows the selected revision's Routed effort capability. Earlier revisions
+retain their shipped behavior; an exported retired effort flag does not override an
+explicit selector. The effort, per-prompt-route, and attachment opt-in flags are no longer
+preset keys, session controls, or native mod options.
+
+During retirement, an already-routed launch with no selector and either
+`ENABLE_SMART_ROUTING_EFFORT=1` or `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` selects the capable
+savings v2 revision. These flags alone never turn routing on, and an explicit selector
+always wins. Every exported retired flag draws one stderr retirement notice. The attachment
+flag's off value remains the process privacy opt-out described below.
 
 The orchestrator uses the selected revision's Per-prompt route. A prompt-time
 verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
@@ -1083,10 +1081,10 @@ first-prompt routing keeps its launch hold; routing and orchestration switches s
 all prompt-time decisions.
 
 The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
-other per-prompt-route revisions carry the route with their selection. Existing no-selector
-orchestrated sessions retain `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's
-retirement. Select a revision without the per-prompt route to keep the standing workflow.
-Managed routing still selects savings v1 by default. Launch the shipped opt-in with
+other per-prompt-route revisions carry the route with their selection. The legacy
+no-selector mapping above keeps its prompt opt-in through the selected revision. Select a
+revision without the per-prompt route to keep the standing workflow. Managed routing
+still selects savings v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 

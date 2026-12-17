@@ -12,11 +12,8 @@ from contextvars import ContextVar
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
@@ -24,10 +21,9 @@ from ucode.constants import (
     FALSE_ENV_VALUES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-    SMART_ROUTING_CONFIG_KEYS,
+    SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
 )
-from ucode.constants import SMART_ROUTING_ENV_KEYS as SMART_ROUTING_ENV_KEYS
 
 # Customer preset: route the first prompt and subagents, without orchestration.
 FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0 = "first_prompt_and_subagent_no_orch_v0"
@@ -124,7 +120,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_
 # Selected by --enable-smart-routing and managed smart routing when no known version is set.
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
 
-_RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
+_RESTORE_KEYS = (*SMART_ROUTING_ENV_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
 # Both match subagent_orch_savings_v0_blind_subagent_model.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0"
@@ -136,9 +132,7 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
 # level — the explicit routed-effort opt-ins and their full-capability
 # successors. A reader consults the session's selected revision name (the
 # launch's session record, the not-yet-consumed selector, or the launch's
-# scoped context). A launch that selected no revision — an unknown selector is
-# a no-op — keeps the legacy effort fallback: the effort flag applies only
-# while the launch's routing is on.
+# scoped context); a launch that selected no revision accepts none.
 _ROUTED_EFFORT_REVISIONS = frozenset(
     {
         SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
@@ -155,26 +149,9 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
 )
 
 
-def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
-    """Whether a routing select accepts an effort level.
-
-    A session's explicit off beats a capable revision: overrides apply after
-    the version resolution. A revision that accepts routed effort decides over
-    every other known revision; a launch that selected none — an unknown
-    selector is a no-op — keeps the legacy answer: the effort flag, and only
-    while the launch's routing is already on.
-    """
-    exported = env.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
-    if exported and exported not in TRUE_ENV_VALUES:
-        return False
-    if revision in _ROUTED_EFFORT_REVISIONS:
-        return True
-    if revision in _VERSIONS:
-        return False
-    return (
-        "1" in (env.get(ENABLE_SMART_ROUTING_ENV_VAR), env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR))
-        and exported in TRUE_ENV_VALUES
-    )
+def routed_effort_accepted(revision: str) -> bool:
+    """Whether the session revision accepts a routed effort level."""
+    return revision in _ROUTED_EFFORT_REVISIONS
 
 
 # The revisions whose routing selects may carry the attachment-context
@@ -210,8 +187,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
@@ -221,8 +196,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V0: {
@@ -232,8 +205,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V1: {
@@ -243,8 +214,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V0: {
@@ -254,8 +223,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V1: {
@@ -265,8 +232,6 @@ _BASE_VERSIONS = {
         ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
 }
@@ -288,11 +253,9 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] = {
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL_ROUTER_POLICIES_V1] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
@@ -311,8 +274,6 @@ _ROUTING_OFF = {
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "0",
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
     ROUTER_POLICIES_VERSION_ENV_VAR: "",
 }
 
@@ -320,7 +281,6 @@ _ROUTING_OFF = {
 # presets keep their behavior, and the revision is the supported opt-in.
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
 }
 
 # The routed-effort revision with the orchestrator's per-prompt route on: every
@@ -328,7 +288,6 @@ _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] =
 # and running it natively, where every earlier preset leaves the prompt unrouted.
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0],
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 
 
@@ -340,33 +299,21 @@ _AUTO_V0 = {
 
 _BASE_VERSIONS[SUBAGENT_ORCH_V3] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V1],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ONLY_V2] = {
     **_BASE_VERSIONS[SUBAGENT_ONLY_V1],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 
 # Agents share the base preset unless explicitly changed; comment any intentional difference.
@@ -507,7 +454,7 @@ _VERSIONS = {
 def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) -> None:
     """Require both agents and a complete, explicit flag set for each."""
     expected_agents = {AGENT_CLAUDE, AGENT_CODEX}
-    expected = set(SMART_ROUTING_CONFIG_KEYS)
+    expected = set(SMART_ROUTING_ENV_KEYS)
     for version, agents in versions.items():
         if agents.keys() != expected_agents:
             raise ValueError(
@@ -580,7 +527,7 @@ def subagent_model_visible(env: Mapping[str, str]) -> bool:
     return env.get(ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR) != "0"
 
 
-ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR = ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
+ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
 
 
 def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
@@ -589,32 +536,111 @@ def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
     return source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower() in FALSE_ENV_VALUES
 
 
-def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
-    """Explain the retired attachment flag once per notice, without writing hook stdout."""
+LEGACY_BEHAVIOR_VERSION = SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL
+
+RETIRED_BEHAVIOR_FLAGS = (
+    "ENABLE_SMART_ROUTING_EFFORT",
+    "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
+)
+
+
+def legacy_behavior_requested(env: Mapping[str, str] | None = None) -> bool:
+    """Whether an already-routed launch requests a retired behavior flag's "=1".
+
+    The deprecation window maps a no-selector routed launch onto the capable savings
+    revision's capabilities. Retired flags alone must never enable routing;
+    an explicit selector always wins.
+    """
+    source = os.environ if env is None else env
+    return "1" in (
+        source.get(ENABLE_SMART_ROUTING_ENV_VAR),
+        source.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+    ) and any(
+        source.get(name, "").strip().lower() in TRUE_ENV_VALUES for name in RETIRED_BEHAVIOR_FLAGS
+    )
+
+
+RETIRED_ROUTING_FLAGS = (
+    "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
+    "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
+    "ENABLE_SMART_ROUTING_EFFORT",
+)
+
+
+_retired_flag_warning_shown = False
+
+
+_RETIREMENT_MARKER = "retired-routing-flags"
+
+
+_ATTACHMENT_OPT_OUT_MARKER = "attachment-context-opt-out"
+
+
+def warn_retired_routing_flags(env: MutableMapping[str, str] | None = None) -> None:
+    """Note once per install that the retired opt-in flags no longer control routing.
+
+    The notices go to stderr: hooks answer on stdout, and stdout is never safe
+    for a launch or hook process to write. Each notice keeps its own state-dir
+    marker — hooks are fresh processes, so a marker, not a flag, is the
+    shown-once record — so the attachment opt-out message and the retirement
+    message never mask each other. Every set value draws the retirement
+    notice except the attachment flag's off value, whose tombstone notice
+    says it still opts the process out.
+    """
+    global _retired_flag_warning_shown
     from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
 
     source = os.environ if env is None else env
-    exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip()
-    if not exported:
-        return
+    retired = [
+        name
+        for name in RETIRED_ROUTING_FLAGS
+        if source.get(name, "").strip() != ""
+        and not (
+            name == ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR and attachment_context_opted_out(source)
+        )
+    ]
     opted_out = attachment_context_opted_out(source)
-    marker = "attachment-context-opt-out" if opted_out else "retired-attachment-context"
-    if warn_once_marker_shown(marker):
+    retirement_pending = bool(retired) and not (
+        _retired_flag_warning_shown or warn_once_marker_shown(_RETIREMENT_MARKER)
+    )
+    opt_out_pending = opted_out and not warn_once_marker_shown(_ATTACHMENT_OPT_OUT_MARKER)
+    if not retirement_pending and not opt_out_pending:
         return
-    record_warn_once_marker(marker)
-    if opted_out:
-        notice = (
-            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
-            "of the attachment-context resolver, but the flag is retired: remove the resolver "
-            "file or select a revision without attachment context for a durable opt-out."
+    if opt_out_pending:
+        record_warn_once_marker(_ATTACHMENT_OPT_OUT_MARKER)
+        # The notice names the value the user actually exported: every off
+        # spelling opts out, so a hardcoded "=0" would misquote an "off".
+        exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip()
+        print(
+            f"Unity Gateway: {ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still"
+            " opts this process out of the attachment-context resolver, but the"
+            " flag is retired: to make the opt-out durable, remove the resolver"
+            " file (or the ATTACHMENT_CONTEXT_DIR directory) or pin a revision"
+            " without attachment context (such as"
+            f" {SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL}).",
+            file=sys.stderr,
         )
-    else:
-        notice = (
-            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} no longer controls the attachment resolver: "
-            "attachment context follows the selected revision. Turn routing off with "
-            "/smart-router off or --disable-smart-routing."
+    if retirement_pending:
+        # Only the retirement notice sets the process flag: an opt-out-only
+        # call must leave a later retired flag its turn in this same process.
+        _retired_flag_warning_shown = True
+        record_warn_once_marker(_RETIREMENT_MARKER)
+        names = ", ".join(sorted(retired))
+        verb = "no longer controls" if len(retired) == 1 else "no longer control"
+        suffix = (
+            " This no-selector routed launch uses revision"
+            f" ({LEGACY_BEHAVIOR_VERSION}), which carries the behavior."
+            if legacy_behavior_requested(source)
+            and not source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+            else ""
         )
-    print(f"Unity Gateway: {notice}", file=sys.stderr)
+        print(
+            f"Unity Gateway: {names} {verb} Smart Router: the per-prompt route, the"
+            " attachment resolver and routed effort follow the selected revision. Turn"
+            " routing off in the session with /smart-router off, or launch with"
+            f" --disable-smart-routing.{suffix}",
+            file=sys.stderr,
+        )
 
 
 def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> dict[str, str]:
@@ -641,8 +667,9 @@ def apply_config(
 ) -> dict[str, str | None]:
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
-    if agent in (AGENT_CLAUDE, AGENT_CODEX):
-        warn_retired_attachment_flag(target)
+    migration_preset = _VERSIONS[LEGACY_BEHAVIOR_VERSION].get(agent)
+    if migration_preset is not None:
+        warn_retired_routing_flags(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
@@ -654,6 +681,24 @@ def apply_config(
         # a caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
         if not version and not launch_consumed_preset:
+            # The deprecation window: a no-selector launch that exports a
+            # retired behavior flag's "=1" maps onto the capable savings revision,
+            # which carries both behaviors. An explicit selector — known or
+            # not — always wins. Applied here at the CLI boundary, the
+            # mapping materializes the capable revision's flags like any selector and,
+            # like apply_enabled_version, records the mapped version in the
+            # scoped selection: without it the launch would expand the
+            # capable revision's flags but record no revision, and the capabilities
+            # the mapping promises would stay empty.
+            if migration_preset is not None and legacy_behavior_requested(target):
+                previous = {key: target.get(key) for key in _RESTORE_KEYS}
+                for key, value in migration_preset.items():
+                    if key == ROUTER_POLICIES_VERSION_ENV_VAR or key not in target:
+                        target[key] = value
+                target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
+                if target is os.environ:
+                    _selected_version.set(LEGACY_BEHAVIOR_VERSION)
+                return previous
             value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
             if value not in ("", "0"):
                 target.pop(ROUTER_POLICIES_VERSION_ENV_VAR, None)

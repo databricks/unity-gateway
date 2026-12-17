@@ -331,9 +331,9 @@ a launch never installs or rewrites machine-wide configuration.
    controls. Session overrides must apply after version resolution.
    Update the native Claude mod's literal setters and registry coverage test in the same change.
 
-`SMART_ROUTING_CONFIG_KEYS` extends the key set with revision-scoped flags that version
-tables, session overrides, restoration, and the native mod's setters must carry, while the
-routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
+`SMART_ROUTING_ENV_KEYS` is the complete key set for presets, controls, restoration, and
+native mod setters. Routed effort, per-prompt routing, and attachment context are revision
+capabilities, not environment keys. Do not register their retired flags again.
 
 The retired attachment-context flag is not a preset or session-control key. An inherited
 off value remains a process privacy opt-out; do not overwrite it when expanding a preset.

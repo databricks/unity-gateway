@@ -5359,23 +5359,19 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
 
-def test_override_smart_routing_clears_the_revision_flag(monkeypatch):
-    """The Python override clears the config-key set like the mod's off write.
-
-    A routing-off launch leaves no revision flag behind in the environment,
-    so a session that later turns routing back on starts from a clean flag.
-    """
-    # The v1 revision turns the flag on, so without the clear it would stay "1".
+def test_routing_off_preserves_retired_flag_exports(monkeypatch):
+    """Routing controls turn routing off without taking ownership of retired exports."""
     source = {
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: (
-            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1
-        ),
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR: config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "1",
     }
+    original = dict(source)
     previous = v2.override_smart_routing(False, source, agent=config.AGENT_CLAUDE)
-    assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "0"
-    v2.restore_smart_routing_env(previous, source)
     assert source["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] == "1"
+    assert v2.smart_routing_enabled(source, default=True, agent=config.AGENT_CLAUDE) is False
+    assert orchestrator.enabled(source, agent=config.AGENT_CLAUDE) is False
+    v2.restore_smart_routing_env(previous, source)
+    assert source == original
 
 
 def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):

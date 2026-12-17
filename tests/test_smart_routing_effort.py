@@ -83,8 +83,8 @@ def test_routed_effort_acceptance_follows_the_revision_record(
     """A server-returned effort reaches the decision only for a capable revision.
 
     The launch records the selected revision beside the session controls; a
-    _v0 name, an unknown selector — a no-op, so the legacy flag answer still
-    applies — or no record at all keeps its existing behavior.
+    _v0 name, an unknown selector — a no-op — or no record at all keeps its
+    existing behavior, so the effort the router returns is dropped.
     """
     controls = tmp_path / "env.json"
     controls.write_text("{}")
@@ -92,8 +92,6 @@ def test_routed_effort_acceptance_follows_the_revision_record(
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1" if legacy_routing else "0")
-    if revision in ("unknown_v99", "") and legacy_routing:
-        expected_effort = "high"
     if revision:
         session_env.record_session_revision(
             revision, env={session_env.SESSION_ENV_VAR: str(controls)}
@@ -130,11 +128,12 @@ def test_routed_effort_acceptance_follows_the_revision_record(
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_a_session_effort_off_beats_a_capable_revision(monkeypatch, tmp_path, agent):
-    """A session override applies after the version: an explicit 0 turns effort off.
+def test_a_stale_effort_export_does_not_beat_a_capable_revision(monkeypatch, tmp_path, agent):
+    """A retired effort export has no vote once a revision is on the record.
 
-    The restored regression for the capable-revision gate: the capability
-    check must still read the effective flag, not decide on the revision alone.
+    The flag no longer reaches the acceptance gate from either side: an
+    explicit off in an older ug's session controls drops on the read, and the
+    recorded revision decides.
     """
     controls = tmp_path / "env.json"
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": "0"}))
@@ -170,7 +169,7 @@ def test_a_session_effort_off_beats_a_capable_revision(monkeypatch, tmp_path, ag
         )
     assert error is None
     assert decision is not None
-    assert decision.reasoning_effort is None
+    assert decision.reasoning_effort == "high"
 
 
 class TestSelectRouteEffortParsing:

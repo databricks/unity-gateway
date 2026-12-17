@@ -971,7 +971,6 @@ class TestLaunchCodex:
             "ENABLE_SMART_ROUTING_SAVINGS": "0",
             "ENABLE_SMART_ROUTER_AUTO_MODE": "0",
             "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1",
-            "ENABLE_SMART_ROUTING_EFFORT": "0",
             "SMART_ROUTER_NAME": "router-m8",
             "UCODE_SESSION_ENV_FILE": launched_env[0]["UCODE_SESSION_ENV_FILE"],
             "UG_HEADERS": "X-Request-Tags: automation",

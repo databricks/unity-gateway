@@ -47,7 +47,6 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -57,7 +56,6 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
-    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
@@ -125,7 +123,6 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     codex_app_server_session_directory,
-    effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
     record_session_revision,
@@ -326,12 +323,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
     previous.update(apply_config(target, agent=agent))
     # The launch environment clears the config-key set, matching the mod's own
     # off write: the revision flag goes to "0" here too, while the session
     # controls' wholesale clear stays the eight session-visible keys.
-    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
+    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     return previous
 
 
@@ -352,7 +349,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -464,9 +461,9 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
@@ -800,9 +797,6 @@ def _launch_prompt_route(
     # Before start_session, the controls file still belongs to the parent.
     # A pin keeps the launch hold but disables per-prompt routing.
     environment = resolve_environment(agent=agent)
-    if pinned:
-        # The legacy opt-in must not bypass a pinned or headless launch.
-        environment[ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR] = "0"
     route_options = orchestrator.prompt_route_active(
         agent,
         environment=environment,
@@ -812,9 +806,7 @@ def _launch_prompt_route(
     # carrying a per-prompt-route revision (`first_prompt_and_subagent_orch_v1`)
     # still routes every prompt of a pinned launch, so it waits for rates; the
     # hold's own presets and a no-selector V2 session never did.
-    rate_wait = route_options and orchestrator._prompt_route_revision(
-        selected_version(), environment
-    )
+    rate_wait = route_options and orchestrator.prompt_route_revision(selected_version())
     return LaunchPromptRoute(route_options, rate_wait)
 
 
@@ -1189,7 +1181,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_CONFIG_KEYS
+                    for key in SMART_ROUTING_ENV_KEYS
                 },
                 "unset": {
                     "type": "string",
@@ -1300,11 +1292,9 @@ def request_claude_routing_decision(
         attribution_headers = routing.attribution_headers("claude")
     # Routed effort is revision-scoped: a spawn whose agent accepts an effort
     # level carries it on a revision that enables it (a routed session only).
-    # The launch writes the revision record before its first prompt routes,
-    # and a session's explicit effort off beats the revision either way.
-    accept_effort = accept_subagent_effort and routed_effort_accepted(
-        session_revision(), effective_environment(agent=AGENT_CLAUDE)
-    )
+    # The launch writes the revision record before its first prompt routes, so
+    # every caller reads the session's record.
+    accept_effort = accept_subagent_effort and routed_effort_accepted(session_revision())
     return routing.select_route(
         workspace,
         token,

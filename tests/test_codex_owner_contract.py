@@ -1757,6 +1757,14 @@ def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_
             "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         ):
             monkeypatch.setenv(name, "1")
+        with config.version_scope():
+            previous = config.apply_config(agent=agent)
+            try:
+                session_env.record_session_revision(config.selected_version())
+            finally:
+                from ucode.smart_routing import v2
+
+                v2.restore_smart_routing_env(previous)
     else:
         _prompt_route_revision_on(monkeypatch)
     _priced_root(monkeypatch, agent)

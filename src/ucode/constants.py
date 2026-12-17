@@ -32,10 +32,6 @@ ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR = "ENABLE_SMART_ROUTER_ORCHESTRATOR"
 CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
-ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
-# Legacy privacy opt-out: an off value keeps the attachment resolver disabled.
-ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
-ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Internal routing policy layer for routes:select, set only by the
 # SMART_ROUTER_CONFIG_VERSION preset resolver — never a user-facing knob.
 ROUTER_POLICIES_VERSION_ENV_VAR = "ROUTER_POLICIES_VERSION"
@@ -58,17 +54,7 @@ SMART_ROUTING_ENV_KEYS = (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ROUTER_POLICIES_VERSION_ENV_VAR,
-)
-# Every key a smart-routing version may set: the session-visible flags plus the
-# revision- and session-scoped per-prompt route flag, which version validation,
-# session overrides,
-# restoration, and the native mod's setters must all carry while the routing-off
-# toggle's wholesale clear keeps writing exactly the eight session-visible keys.
-SMART_ROUTING_CONFIG_KEYS = (
-    *SMART_ROUTING_ENV_KEYS,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
 )
 # The orchestrator's root model and price cache stay out of SMART_ROUTING_ENV_KEYS:
 # they are launch-scoped values the launcher derives per session (never presets, and

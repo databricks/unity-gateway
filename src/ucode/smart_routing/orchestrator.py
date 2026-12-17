@@ -32,7 +32,6 @@ from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
@@ -1471,7 +1470,8 @@ def _mark_session(payload: dict, flag: str) -> bool:
 # `..._routed_effort_v1` opt-in, its savings v2 successor, and the full
 # successors — as a revision set, like the routed-effort gate's. A reader
 # consults the session's selected revision name; a launch that selected no
-# revision keeps the legacy no-selector opt-in.
+# revision routes no prompt — the launch mapping records one for a retired
+# prompt-route opt-in.
 _PROMPT_ROUTE_REVISIONS = frozenset(
     {
         SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
@@ -1484,11 +1484,8 @@ _PROMPT_ROUTE_REVISIONS = frozenset(
 )
 
 
-def _prompt_route_revision(revision: str, environment: Mapping[str, str]) -> bool:
-    """Keep the no-selector opt-in until the prompt flag is retired."""
-    return revision in _PROMPT_ROUTE_REVISIONS or (
-        not revision and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
-    )
+def _prompt_route_revision(revision: str) -> bool:
+    return revision in _PROMPT_ROUTE_REVISIONS
 
 
 def prompt_route_active(
@@ -1521,7 +1518,7 @@ def prompt_route_active(
         return True
     if revision is None:
         revision = session_revision(environment)
-    return _prompt_route_revision(revision, environment)
+    return _prompt_route_revision(revision)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1818,7 +1815,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     # no-selector launch) keeps their existing no-spawning instruction,
     # and only a revision carrying the per-prompt route honors an explicit
     # spawn request. The same single record read the gate used feeds it.
-    prompt_route_revision = _prompt_route_revision(revision, environment)
+    prompt_route_revision = _prompt_route_revision(revision)
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
