@@ -2122,7 +2122,8 @@ It also checks restored-history and empty-session retries, the empty-session log
 notice, new text after a failed form with an explicit or selected category, new
 reports after submission, Cancel
 from either form, external pane closure, and session clearing or resuming, including
-a target lookup or environment read that finishes after session end. The
+a target lookup, environment read or form placement that finishes after session end.
+A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the

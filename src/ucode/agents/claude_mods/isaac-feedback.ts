@@ -242,18 +242,24 @@ async function openFeedbackForm(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<boolean> {
   if (!isaacExecutable || !isaacFeedbackDirectory) return false;
+  const sessionEpoch = state.sessionEpoch;
+  const id = state.paneId ?? FEEDBACK_PANE;
   if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable);
   $.ui.invalidate('ui.render');
   state.formPlaced = false;
   const pane = await $.ui.open({
-    id: state.paneId ?? FEEDBACK_PANE, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
+    id, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
     focus: true, closeOnEscape: true,
     // Leave room for the notice if another task starts while the form is open.
     rows: state.category === 'other' ? 6 : 9, columns: 56,
   });
+  if (state.sessionEpoch !== sessionEpoch) {
+    await $.ui.close({ id });
+    return false;
+  }
   state.formPlaced = pane.isPlaced;
   if (pane.isPlaced) return true;
-  await $.ui.close({ id: state.paneId ?? FEEDBACK_PANE });
+  await $.ui.close({ id });
   return false;
 }
 

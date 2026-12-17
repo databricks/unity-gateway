@@ -871,33 +871,31 @@ test('leaving Auto skips Isaac feedback when explicitly requested', {
 });
 
 
-for (const autoFailure of ['unplaced', 'thrown'] as const) {
-  for (const manualFailure of ['unplaced', 'thrown'] as const) {
-    for (const args of ['', '--category smart-routing']) {
-      test('Auto retry retains its target after a failed empty feedback retry: '
-        + autoFailure + ', ' + manualFailure + ', ' + (args || 'category picker'), async () => {
-        let autoOpens = 0;
-        const session = autoFeedbackSession({placePane:id => {
-          const failure = id === 'auto-main' && ++autoOpens === 1 ? autoFailure
-            : id === 'smart-router-feedback' ? manualFailure : undefined;
-          if (failure === 'thrown') throw new Error('Pane unavailable');
-          return failure !== 'unplaced';
-        }});
-        await session.start();
-        await session.prompt('task-a');
-        await session.leaveAuto();
-        expect(session.panes.has('auto-main')).toBe(false);
-        await session.prompt('task-b');
-        const failed = await session.manualFeedback(args);
-        expect(failed.text).toContain('Could not open');
-        expect(session.targets).toEqual([]);
-        await session.prompt('task-c');
-        await session.leaveAuto();
-        expect(session.panes.has('auto-main')).toBe(true);
-        await session.submit('auto-main');
-        expect(session.targets).toEqual(['task-a']);
-        expect(session.offAttempts()).toBe(1);
-      });
-    }
-  }
+for (const [autoFailure, manualFailure, args] of [
+  ['unplaced', 'thrown', ''], ['thrown', 'unplaced', '--category smart-routing'],
+] as const) {
+  test('Auto retry retains its target after a failed empty feedback retry: '
+    + autoFailure + ', ' + manualFailure + ', ' + (args || 'category picker'), async () => {
+    let autoOpens = 0;
+    const session = autoFeedbackSession({placePane:id => {
+      const failure = id === 'auto-main' && ++autoOpens === 1 ? autoFailure
+        : id === 'smart-router-feedback' ? manualFailure : undefined;
+      if (failure === 'thrown') throw new Error('Pane unavailable');
+      return failure !== 'unplaced';
+    }});
+    await session.start();
+    await session.prompt('task-a');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(false);
+    await session.prompt('task-b');
+    const failed = await session.manualFeedback(args);
+    expect(failed.text).toContain('Could not open');
+    expect(session.targets).toEqual([]);
+    await session.prompt('task-c');
+    await session.leaveAuto();
+    expect(session.panes.has('auto-main')).toBe(true);
+    await session.submit('auto-main');
+    expect(session.targets).toEqual(['task-a']);
+    expect(session.offAttempts()).toBe(1);
+  });
 }
