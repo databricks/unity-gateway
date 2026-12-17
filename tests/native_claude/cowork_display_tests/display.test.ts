@@ -67,6 +67,8 @@ test('logs use the local Cowork reader and native command output without inferen
 test('usage prices recorded parent and routed child usage through the local reader', async ($, on) => {
   const host = $;
   const runs: {argv: string[]; snapshot: any}[] = [];
+  const alias = 'anthropic-aigw-' + ['system', 'ai', 'claude-haiku-5-5']
+    .map(part => [...part].map(char => char.charCodeAt(0).toString().padStart(3, '0')).join('')).join('.');
   let response: any = {exitCode: 0, stderr: '', stdout: 'Smart Router usage\nEst. saved: <$0.01 (22%)\n'};
   let bare = false;
   on('session.id', () => ({value: 'session-one'}));
@@ -104,7 +106,7 @@ test('usage prices recorded parent and routed child usage through the local read
   const switched = host.turn.step({turnId: 'switch', index: 0, model: 'system.ai.claude-opus-5-5', messageCount: 1} as any);
   let switchedItem = await switched.next();
   while (!switchedItem.done) switchedItem = await switched.next();
-  const child = host.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any);
+  const child = host.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: alias, messageCount: 1} as any);
   let childItem = await child.next();
   while (!childItem.done) childItem = await child.next();
   const unrouted = host.turn.step({turnId: 'unrouted', index: 0, agentId: 'child-unrouted', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any);
@@ -130,7 +132,7 @@ test('usage prices recorded parent and routed child usage through the local read
       usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
     {agent: 'main', baseline: 'system.ai.claude-opus-5-5', served: 'system.ai.claude-opus-5-5',
       usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
-    {agent: 'child-one', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-haiku-5-5', routed: true,
+    {agent: 'child-one', baseline: 'system.ai.claude-sonnet-5-5', served: alias, routed: true,
       usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
     {agent: 'child-unrouted', baseline: 'system.ai.claude-haiku-5-5', served: 'system.ai.claude-haiku-5-5', routed: false,
       usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
