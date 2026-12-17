@@ -321,7 +321,7 @@ def codex_requirements_ug_values(
             if name.casefold() not in {header.casefold() for header in routing}
         }
         provider_block["env_http_headers"] = dict(routing)
-        codex_agent.keep_locked_user_agent(provider_block, _codex_requirements_on_disk())
+        codex_agent.set_requirements_user_agent(provider_block, _codex_requirements_on_disk())
         values = {
             "model_provider": overlay["model_provider"],
             "model_providers": {codex_agent.CODEX_MODEL_PROVIDER_NAME: provider_block},

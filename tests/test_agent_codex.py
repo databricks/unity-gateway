@@ -3706,8 +3706,13 @@ class TestCodexManagedConfig:
                 "codex_native_config_manifest": manifest,
             }
 
-        monkeypatch.setattr(codex, "ug_version", lambda: "1.0")
         codex.write_tool_config(state(["read-only"]))
+        headers = read_toml_safe(managed_path)["model_providers"]["Databricks"]["http_headers"]
+        assert headers["User-Agent"] == f"ucode/managed codex/managed {client_platform()}"
+        # A file an earlier ug wrote carries versions; it keeps them.
+        managed_path.write_text(
+            managed_path.read_text().replace("ucode/managed codex/managed", "ucode/1.0 codex/0.1")
+        )
         provider = read_toml_safe(managed_path)["model_providers"]["Databricks"]
         monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
         monkeypatch.setattr(codex, "agent_version", lambda binary: "0.135.0")

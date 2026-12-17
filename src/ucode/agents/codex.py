@@ -108,6 +108,7 @@ from ucode.managed_files import (
     record_settings_passthrough,
     revert_managed_file,
     same_ug_user_agent,
+    unversioned_ug_user_agent,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -907,21 +908,28 @@ def _user_agent_key(headers: dict | None) -> str | None:
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
 
 
-def keep_locked_user_agent(provider: dict, locked: dict) -> None:
-    """Keep the User-Agent of ``locked``, the requirements file on disk, when it differs from
-    ``provider``'s only in versions and the rest of the provider entry is unchanged. Codex blocks
-    every open chat once that entry changes, and every ug or Codex upgrade changes those versions."""
+def set_requirements_user_agent(provider: dict, locked: dict) -> None:
+    """Give ``provider``, the Databricks entry for requirements.toml, ug's User-Agent without
+    versions. Keep the one in ``locked``, the file on disk, when it differs only in versions and the
+    rest of the entry is unchanged, so a file an earlier ug wrote with versions stays as it is.
+
+    Codex blocks every open chat once that entry changes, and every ug or Codex upgrade changes
+    those versions."""
+    headers = provider.get("http_headers")
+    if not isinstance(headers, dict):
+        return
+    key = _user_agent_key(headers)
+    if key is None or not isinstance(headers[key], str):
+        return
+    headers[key] = unversioned_ug_user_agent(headers[key])
     providers = locked.get("model_providers")
     old_provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
     old_headers = old_provider.get("http_headers") if isinstance(old_provider, dict) else None
-    headers = provider.get("http_headers")
-    if not isinstance(old_headers, dict) or not isinstance(headers, dict):
+    if not isinstance(old_headers, dict):
         return
-    old_key, key = _user_agent_key(old_headers), _user_agent_key(headers)
-    if old_key is None or key is None:
-        return
-    old, new = old_headers[old_key], headers[key]
-    if not (isinstance(old, str) and isinstance(new, str) and same_ug_user_agent(old, new)):
+    old_key = _user_agent_key(old_headers)
+    old = old_headers[old_key] if old_key is not None else None
+    if not (isinstance(old, str) and same_ug_user_agent(old, headers[key])):
         return
     if is_semantically_equal(
         {**provider, "http_headers": {**headers, key: str(old)}}, old_provider
@@ -1817,7 +1825,7 @@ def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
         doc.pop("model", None)
         provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
         provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
-        keep_locked_user_agent(provider, locked)
+        set_requirements_user_agent(provider, locked)
         return doc
 
     return compose_requirements
