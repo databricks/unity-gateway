@@ -2124,12 +2124,28 @@ def test_root_record_replaces_complete_model_atomically(monkeypatch, tmp_path):
     assert record.read_text() == "new-model"
 
 
+@pytest.fixture
+def isolated_codex_config(monkeypatch, tmp_path):
+    from ucode import codex_config
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+    monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_config, "codex_system_config_path", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    return home
+
+
 @pytest.mark.parametrize(
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )
 @pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
 @pytest.mark.parametrize("child_rate", [10, 11])
-def test_owned_role_at_or_above_root_price_is_declined(monkeypatch, agent, field, role, child_rate):
+def test_owned_role_at_or_above_root_price_is_declined(
+    monkeypatch, isolated_codex_config, agent, field, role, child_rate
+):
     def price(rate):
         value = Decimal(rate)
         return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
@@ -2150,7 +2166,9 @@ def test_owned_role_at_or_above_root_price_is_declined(monkeypatch, agent, field
 
 
 @pytest.mark.parametrize("child_rate", [10, 11])
-def test_codex_exec_reviewer_at_or_above_root_price_is_declined(monkeypatch, child_rate):
+def test_codex_exec_reviewer_at_or_above_root_price_is_declined(
+    monkeypatch, isolated_codex_config, child_rate
+):
     def price(rate):
         value = Decimal(rate)
         return pricing.ModelPrice(input=value, output=value, cache_read=value)
@@ -2201,7 +2219,7 @@ def test_selective_decline_preserves_caller_agents_and_explicit_models(
 
 
 def test_codex_explicit_reviewer_model_keeps_caller_choice_but_router_pick_is_priced(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, isolated_codex_config
 ):
     from ucode.smart_routing import codex_routing, routing
 
@@ -2252,7 +2270,9 @@ def test_codex_explicit_reviewer_model_keeps_caller_choice_but_router_pick_is_pr
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )
 @pytest.mark.parametrize("condition", ["cheap", "missing-child", "missing-root", "native", "skill"])
-def test_owned_role_decline_preserves_existing_gates(monkeypatch, agent, field, condition):
+def test_owned_role_decline_preserves_existing_gates(
+    monkeypatch, isolated_codex_config, agent, field, condition
+):
     def price(rate):
         value = Decimal(rate)
         return pricing.ModelPrice(input=value, output=value, cache_read=value)
@@ -2287,18 +2307,22 @@ def test_selective_decline_preserves_caller_defined_unprefixed_role(monkeypatch,
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
 
 
-@pytest.mark.parametrize("scope", ["user", "project"])
-@pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
-@pytest.mark.parametrize("script", [False, True])
-def test_selective_decline_preserves_codex_caller_role(monkeypatch, tmp_path, scope, role, script):
-    codex_home = tmp_path / "codex-home"
-    codex_home.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+@pytest.mark.parametrize(
+    "scope,role,script", [("user", "worker", False), ("project", "tester", True)]
+)
+def test_selective_decline_preserves_codex_caller_role(
+    monkeypatch, tmp_path, isolated_codex_config, scope, role, script
+):
     project = tmp_path / "project"
     project.mkdir()
-    config_dir = codex_home if scope == "user" else project / ".codex"
+    (project / ".git").mkdir()
+    config_dir = isolated_codex_config if scope == "user" else project / ".codex"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "config.toml").write_text(f'[agents.{role}]\ndescription = "Custom role"\n')
+    if scope == "project":
+        (isolated_codex_config / "config.toml").write_text(
+            f'[projects."{project}"]\ntrust_level = "trusted"\n'
+        )
     cwd = project / "nested"
     cwd.mkdir()
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
@@ -2319,10 +2343,85 @@ def test_selective_decline_preserves_codex_caller_role(monkeypatch, tmp_path, sc
 
 
 @pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("untrusted", True),
+        ("trusted", False),
+        ("outside-root", True),
+        ("nested-untrusted", True),
+        ("worktree-trusted", False),
+        ("custom-marker", False),
+        ("empty-markers", True),
+    ],
+)
+def test_codex_project_roles_follow_root_and_trust(
+    monkeypatch, tmp_path, isolated_codex_config, case, expected
+):
+    project = tmp_path / "project"
+    cwd = project / "nested"
+    cwd.mkdir(parents=True)
+    if case == "worktree-trusted":
+        main = tmp_path / "main"
+        main.mkdir()
+        (project / ".git").write_text(f"gitdir: {main}/.git/worktrees/project\n")
+    else:
+        (project / (".marker" if case == "custom-marker" else ".git")).mkdir()
+    role_dir = (
+        tmp_path if case == "outside-root" else cwd if case == "nested-untrusted" else project
+    )
+    (role_dir / ".codex").mkdir()
+    (role_dir / ".codex" / "config.toml").write_text('[agents.worker]\ndescription = "custom"\n')
+    config = ""
+    if case in ("trusted", "outside-root", "nested-untrusted", "custom-marker", "empty-markers"):
+        config += f'[projects."{project}"]\ntrust_level = "trusted"\n'
+    if case == "worktree-trusted":
+        config += f'[projects."{main}"]\ntrust_level = "trusted"\n'
+    if case == "nested-untrusted":
+        config += f'[projects."{cwd}"]\ntrust_level = "untrusted"\n'
+    if case in ("custom-marker", "empty-markers"):
+        markers = '[".marker"]' if case == "custom-marker" else "[]"
+        config = f"project_root_markers = {markers}\n" + config
+    (isolated_codex_config / "config.toml").write_text(config)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(cwd), "tool_input": {"agent_type": "worker"}}
+    assert (
+        orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is not None
+    ) == expected
+
+
+def test_claude_role_does_not_exempt_codex(monkeypatch, tmp_path, isolated_codex_config):
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "worker.md").write_text("caller-defined worker")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(tmp_path), "tool_input": {"agent_type": "worker"}}
+    assert (
+        orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX)
+        == orchestrator.SELECTIVE_DECLINE_REASON
+    )
+
+
+@pytest.mark.parametrize(
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )
 @pytest.mark.parametrize("role", ["worker", "explorer"])
-def test_spawn_route_declines_same_cost_owned_role(monkeypatch, tmp_path, agent, field, role):
+def test_spawn_route_declines_same_cost_owned_role(
+    monkeypatch, tmp_path, isolated_codex_config, agent, field, role
+):
     from ucode.smart_routing import codex_routing, routing
 
     price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
@@ -2410,7 +2509,21 @@ def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, ag
     "script,expected",
     [
         ('spawn_agent({agent_type: "worker", model: "gpt-x", message: "m"})', None),
+        (
+            'spawn_agent({agent_type: "worker", model: "gpt-x"}); '
+            'spawn_agent({agent_type: "tester"})',
+            orchestrator.SELECTIVE_DECLINE_REASON,
+        ),
+        (
+            'spawn_agent({agent_type: "worker", model: "gpt-x"}); '
+            'spawn_agent({agent_type: "tester", model: "gpt-y"})',
+            None,
+        ),
         ('spawn_agent({agent_type: "other-plugin:worker", message: "m"})', None),
+        (
+            'spawn_agent({agent_type: "other-plugin:worker"}); spawn_agent({agent_type: "tester"})',
+            orchestrator.SELECTIVE_DECLINE_REASON,
+        ),
         (
             'spawn_agent({agent_type: "worker", message: "m"})',
             orchestrator.SELECTIVE_DECLINE_REASON,
@@ -2425,7 +2538,9 @@ def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, ag
         ),
     ],
 )
-def test_codex_exec_script_honors_explicit_model_and_caller_agents(monkeypatch, script, expected):
+def test_codex_exec_script_honors_explicit_model_and_caller_agents(
+    monkeypatch, isolated_codex_config, script, expected
+):
     price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)

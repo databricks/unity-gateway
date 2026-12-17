@@ -1475,18 +1475,14 @@ def _route_claude_subagent(
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-            named_model = (
-                routing.explicit_spawn_model(brief_input.get("model"))
-                if isinstance(brief_input, dict)
-                else None
-            )
-            fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            # Explicit model choices bypass the price gate; router failures use the root fallback.
-            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
             if (
                 routing_attempted
-                and fallback_decline
                 and "reviewer" in orchestrator.spawn_roles(payload)
+                and orchestrator.selective_decline(
+                    payload,
+                    orchestrator._session_root_model(payload, AGENT_CLAUDE),
+                    agent=AGENT_CLAUDE,
+                )
             ):
                 # The router is down, so a reviewer falls back to the session's root; deny only
                 # when the price gates would decline that fallback anyway. Every other role keeps

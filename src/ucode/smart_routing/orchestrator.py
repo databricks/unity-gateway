@@ -664,17 +664,54 @@ def _codex_caller_agent(name: str, cwd: str) -> bool:
     from ucode.config_io import read_toml_safe
 
     try:
-        project = Path(cwd)
         paths = codex_config_precedence_paths(
             codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH
         )
-        paths += tuple(
-            directory / ".codex" / "config.toml" for directory in (project, *project.parents)
-        )
+        projects: dict[str, str] = {}
+        markers = None
         for path in paths:
-            agents = read_toml_safe(path).get("agents")
+            config = read_toml_safe(path)
+            agents = config.get("agents")
             if isinstance(agents, Mapping) and isinstance(agents.get(name), Mapping):
                 return True
+            if markers is None and "project_root_markers" in config:
+                markers = config["project_root_markers"]
+            entries = config.get("projects")
+            if isinstance(entries, Mapping):
+                for key, entry in entries.items():
+                    if isinstance(entry, Mapping) and isinstance(entry.get("trust_level"), str):
+                        projects.setdefault(os.path.normcase(str(key)), entry["trust_level"])
+        if markers is None:
+            markers = [".git"]
+        if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+            return False
+        start = Path(cwd).absolute()
+        ancestors = (start, *start.parents)
+        root = next((p for p in ancestors if any((p / m).exists() for m in markers)), start)
+        git_root = next((p for p in ancestors if (p / ".git").exists()), None)
+        if git_root is not None and (git_root / ".git").is_file():
+            pointer = (git_root / ".git").read_text(encoding="utf-8").strip()
+            git_dir = (git_root / pointer.removeprefix("gitdir:").strip()).resolve()
+            git_root = (
+                git_dir.parent.parent.parent
+                if pointer.startswith("gitdir:") and git_dir.parent.name == "worktrees"
+                else None
+            )
+
+        def trust(directory: Path) -> str | None:
+            for key in (str(directory.resolve()), str(directory)):
+                if (level := projects.get(os.path.normcase(key))) is not None:
+                    return level
+            return None
+
+        for directory in ancestors:
+            level = trust(directory) or trust(root) or (trust(git_root) if git_root else None)
+            if level == "trusted":
+                agents = read_toml_safe(directory / ".codex" / "config.toml").get("agents")
+                if isinstance(agents, Mapping) and isinstance(agents.get(name), Mapping):
+                    return True
+            if directory == root:
+                break
     except (OSError, RuntimeError, ValueError):
         return False
     return False
@@ -2364,8 +2401,8 @@ _SCRIPT_TOKENS = re.compile(
 )
 
 
-def _script_spawn_fields(text: str) -> list[tuple[str, str]]:
-    """The ``agent_type``/``subagent_type``/``model`` string fields of each ``spawn_agent({...})``."""
+def _script_spawn_fields(text: str) -> list[dict[str, str]]:
+    """The role and model string fields of each ``spawn_agent({...})``."""
     tokens = [
         (match.lastgroup, match.group())
         for match in _SCRIPT_TOKENS.finditer(text)
@@ -2378,6 +2415,8 @@ def _script_spawn_fields(text: str) -> list[tuple[str, str]]:
         ] != ["(", "{"]:
             continue
         stack = ["{"]
+        spawn: dict[str, str] = {}
+        fields.append(spawn)
         for position in range(index + 3, len(tokens)):
             kind, value = tokens[position]
             if value in ("{", "[", "("):
@@ -2399,20 +2438,17 @@ def _script_spawn_fields(text: str) -> list[tuple[str, str]]:
                 ):
                     separator, field_value = tokens[position + 1], tokens[position + 2]
                     if separator[1] == ":" and field_value[0] == "string":
-                        fields.append((value.strip("\"'"), field_value[1][1:-1]))
+                        spawn[value.strip("\"'")] = field_value[1][1:-1]
     return fields
 
 
 def _script_spawn_roles(text: str) -> list[str]:
     return [
         value.lower()
-        for key, value in _script_spawn_fields(text)
+        for spawn in _script_spawn_fields(text)
+        for key, value in spawn.items()
         if key != "model" and re.fullmatch(r"[\w:.-]+", value)
     ]
-
-
-def _script_spawn_models(text: str) -> list[str]:
-    return [value for key, value in _script_spawn_fields(text) if key == "model"]
 
 
 def _spawn_role_names(payload: dict) -> list[str]:
@@ -2595,31 +2631,29 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     from ucode.smart_routing import routing
 
     tool_input = payload.get("tool_input")
-    cwd = payload.get("cwd") or os.getcwd()
-    if isinstance(tool_input, dict):
-        explicit = routing.explicit_spawn_model(tool_input.get("model")) is not None
-        role_names = [
-            role.strip()
-            for field in ("subagent_type", "agent_type")
-            if isinstance(role := tool_input.get(field), str)
-        ]
-    else:
-        explicit = any(
-            routing.explicit_spawn_model(name) for name in _script_spawn_models(str(tool_input))
-        )
-        role_names = _script_spawn_roles(str(tool_input))
-    if explicit:
+    if not isinstance(tool_input, dict):
+        for spawn in _script_spawn_fields(str(tool_input)):
+            decline = selective_decline({**payload, "tool_input": spawn}, model, agent=agent)
+            if decline:
+                return decline
         return None
+    cwd = payload.get("cwd") or os.getcwd()
+    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
+        return None
+    role_names = [
+        role.strip()
+        for field in ("subagent_type", "agent_type")
+        if isinstance(role := tool_input.get(field), str)
+    ]
     if any(
-        not role.startswith(_OWN_PLUGIN_PREFIX) and (":" in role or _caller_agent(role, cwd))
+        not role.startswith(_OWN_PLUGIN_PREFIX)
+        and (":" in role or (agent == AGENT_CLAUDE and _caller_agent(role, cwd)))
         for role in role_names
     ):
         return None
     roles = spawn_roles(payload)
     owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
     if not roles or any(role not in owned for role in roles) or installed_skill_active(payload):
-        return None
-    if agent == AGENT_CODEX and any(_codex_caller_agent(role, cwd) for role in role_names):
         return None
     if not _delegating_turn(payload, agent):
         return None
@@ -2635,6 +2669,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     if child is None or root_cost is None:
         return None
     if child < root_cost:
+        return None
+    if agent == AGENT_CODEX and any(_codex_caller_agent(role, cwd) for role in role_names):
         return None
     return SELECTIVE_DECLINE_REASON
 
