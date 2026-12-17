@@ -3419,6 +3419,9 @@ cancellation and a terminal exiting during selection. The real terminal test als
 the detached session without a local record and transfers a connected client while another
 terminal stays attached. Bare resume falls back to the latest local shortcut only on an empty
 list, never on cancellation or a failed lookup.
+It checks that new interactive sessions request persistent homes by default, that
+`--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
+ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless

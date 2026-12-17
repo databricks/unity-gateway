@@ -60,8 +60,22 @@ Use `--directory /absolute/remote/path` to select a remote project, for the agen
 
 ## Lifecycle
 
-Interactive Sandboxes are retained. A plain launch always creates a new Sandbox and conversation.
-Startup shows brief progress and the Sandbox ID; routine remote ug setup messages are hidden.
+Each interactive launch starts a new conversation in a new Sandbox unless you use
+`--id` or `resume`. UG enables a persistent home for new interactive Sandboxes, including
+those created from custom images. Files under `/home/sandbox-agent`, including the default
+project and saved agent conversations, survive a stop and restart. A stop ends running
+processes, so check the last saved result before continuing an interrupted task.
+
+[Home storage is billed until you delete the Sandbox](https://docs.databricks.com/aws/en/compute/serverless/sandbox#usage-costs),
+even while it is stopped. Save anything you want to keep elsewhere before running
+`ug cloud delete ID`. Existing Sandboxes keep their original storage settings.
+
+To use temporary storage, run `ug cloud --ephemeral` or `ug cloud --ephemeral codex`.
+Set `UG_CLOUD_EPHEMERAL=1` to make this your default, including for custom images.
+These interactive Sandboxes stay available after you disconnect, but their files and
+conversations are lost when the Sandbox stops.
+
+Startup shows brief progress and the Sandbox ID. Routine remote ug setup messages are hidden.
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.
 
@@ -75,9 +89,9 @@ out is found by that name and deleted; if it has not appeared yet, the error nam
 `ug cloud list` and delete it by ID. A Sandbox selected with `--id` is never deleted. Every
 retained Sandbox prints its ID with the exact shell and delete commands.
 
-New headless Sandboxes, including their files, are deleted after success or failure. Save
-stdout/stderr locally, or reuse a Sandbox, when you need to keep files; automatic artifact or
-transcript export is not included.
+One-off tasks such as `ug cloud claude -p "task"` and `ug cloud codex exec "task"` use
+ephemeral storage. UG deletes a Sandbox it created for the task on success or failure.
+Redirect stdout to a local file or use `--id` to keep results in an existing Sandbox.
 
 ## Resume
 
@@ -194,9 +208,10 @@ ug only checks that the value looks like `a.b.c:tag`; the Sandbox API decides wh
 exists and is accessible to you, and its error is shown as `Could not create a Sandbox from image
 ...: <reason>`.
 
-`databricks sandbox create` has no image option, so with an image `ug cloud` makes the same
-`POST /api/2.0/sandboxes` call the CLI makes, with `spec.environment.image_uri` added. Without an
-image it still runs `databricks sandbox create`.
+UG uses the Databricks CLI to call `POST /api/2.0/sandboxes` for interactive launches and
+custom images. It sets `spec.storage.persistence_enabled` according to the launch mode and
+adds `spec.environment.image_uri` only when you choose an image. One-off tasks on the default
+image still use `databricks sandbox create`.
 
 What the image must provide, since ug cannot check these cheaply beforehand:
 

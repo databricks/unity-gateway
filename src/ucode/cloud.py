@@ -85,8 +85,7 @@ SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MIN_CLI_VERSION = (1, 29, 0)
 SANDBOX_NAME_PREFIX = "ug-cloud"
 IMAGE_URI_ENV_VAR = "UG_CLOUD_IMAGE_URI"
-# What `databricks sandbox create` sends for the idle auto-stop. The image path below calls the API
-# directly, so it repeats the value to keep both kinds of Sandbox stopping on the same schedule.
+# Match the idle timeout of the CLI when creating a Sandbox through the API.
 INACTIVITY_TIMEOUT = "600s"
 IMAGE_URI_EXAMPLE = "main.agents.agent-base:v1"
 # Light on purpose: the API judges the artifact. This only catches input that cannot be one, such
@@ -125,6 +124,7 @@ class Target:
     ug_version: cloud_version.UgVersionSpec = cloud_version.parse_spec(cloud_version.AUTO_SPEC)
     # Unity Catalog artifact a new Sandbox starts from; None means the service's default image.
     image_uri: str | None = None
+    ephemeral: bool = False
     # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
     selected: dict | None = None
 
@@ -176,6 +176,7 @@ def target(
     resume: bool = False,
     ug_version: str | None = None,
     image_uri: str | None = None,
+    ephemeral: bool = False,
 ) -> Target:
     if resume and sandbox:
         raise RuntimeError(
@@ -247,7 +248,7 @@ def target(
         )
     except cloud_version.VersionSpecError as exc:
         raise RuntimeError(str(exc)) from None
-    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri)
+    return Target(host, profile, sandbox, directory, resume, version_spec, image_uri, ephemeral)
 
 
 def apply_environment(t: Target) -> None:
@@ -386,23 +387,21 @@ def _create_failure(recent: deque[str], returncode: int) -> str:
     )
 
 
-def _create_argv(t: Target, name: str) -> list[str]:
-    """The CLI call that creates the Sandbox.
+def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
+    """Use the same create API for persistent homes and custom images.
 
-    `databricks sandbox create` has no image option (checked through CLI 1.31), so a chosen image
-    goes through the same REST call the CLI makes, with `environment.image_uri` added. The reply is
-    the same Sandbox object, and the unique `name` is both the display name and the ID, so the
-    reconcile-by-name and delete paths work unchanged. Without an image the CLI's own path is kept.
+    The CLI added --persistence-enabled in 1.31. UG also supports 1.29 and 1.30.
+    Keep the CLI's default ephemeral create for one-off tasks on the default image.
     """
-    if t.image_uri is None:
+    if not persistent and t.image_uri is None:
         return t.cli("create", "--name", name, "--json", "--debug")
-    body = {
-        "display_name": name,
-        "spec": {
-            "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
-            "environment": {"image_uri": t.image_uri},
-        },
+    spec: dict[str, Any] = {
+        "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
+        "storage": {"persistence_enabled": persistent},
     }
+    if t.image_uri is not None:
+        spec["environment"] = {"image_uri": t.image_uri}
+    body = {"display_name": name, "spec": spec}
     return [
         databricks_cli_path(),
         "api",
@@ -415,13 +414,13 @@ def _create_argv(t: Target, name: str) -> list[str]:
     ]
 
 
-def create_sandbox(t: Target, name: str) -> str:
+def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
     """Create a Sandbox named `name` and return the CLI's JSON."""
     events: queue.Queue[str | None] = queue.Queue()
     recent: deque[str] = deque(maxlen=200)
     with tempfile.TemporaryFile(mode="w+") as output:
         process = popen(
-            _create_argv(t, name),
+            _create_argv(t, name, persistent=persistent),
             env=t.env(),
             stdin=subprocess.DEVNULL,
             stdout=output,
@@ -536,6 +535,15 @@ def options(
             "git:<branch, tag or commit>."
         ),
     ),
+    ephemeral: bool = typer.Option(
+        False,
+        "--ephemeral",
+        envvar="UG_CLOUD_EPHEMERAL",
+        help=(
+            "Use temporary home storage for new interactive Sandboxes. Otherwise storage "
+            "persists across stops and is billed until deletion. One-off tasks are always temporary."
+        ),
+    ),
     image_uri: str | None = typer.Option(
         None,
         "--image-uri",
@@ -560,6 +568,14 @@ def options(
         except cloud_version.VersionSpecError as exc:
             raise typer.BadParameter(str(exc), param_hint="--ug-version") from None
     image_uri = _selected_image(ctx, image_uri, sandbox) if launches else None
+    if (
+        ephemeral
+        and (sandbox or ctx.invoked_subcommand == "resume")
+        and ctx.get_parameter_source("ephemeral") is _click.core.ParameterSource.COMMANDLINE
+    ):
+        raise typer.BadParameter(
+            "Existing Sandboxes keep their original storage settings.", param_hint="--ephemeral"
+        )
     # Resolve only when executing, so all help paths work offline. The resume command sets the
     # fifth slot itself.
     ctx.obj = (
@@ -570,6 +586,7 @@ def options(
         False,
         ug_version if launches else cloud_version.AUTO_SPEC,
         image_uri,
+        ephemeral,
     )
     if ctx.invoked_subcommand is None:
         _launch_default_agent(ctx)
@@ -1994,10 +2011,17 @@ def _run(
         destination = f"Sandbox {sid}" if sid else "a new Sandbox"
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
         if not sid:
+            persistent = not headless and not t.ephemeral
+            if persistent:
+                typer.echo(
+                    "Home storage persists across stops and is billed until you delete the Sandbox. "
+                    "Use ug cloud --ephemeral for temporary storage.",
+                    err=True,
+                )
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
                 with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
-                    data = json.loads(create_sandbox(t, created_name))
+                    data = json.loads(create_sandbox(t, created_name, persistent=persistent))
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
                 owned = _reconcile_created(t, created_name)
