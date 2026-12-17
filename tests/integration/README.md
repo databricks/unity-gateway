@@ -18,7 +18,8 @@ That index also covers noninteractive authentication during Codex attachment pri
 Attachment authorization, configuration scope and POSIX interrupt checks are component
 coverage in the same index; they do not establish native integration coverage.
 The component checks also cover attachment price-refresh wiring, recoverable startup-failure
-metrics and tracing-enabled resume. Native Windows attachment fallback remains unverified.
+metrics, tracing-enabled resume and local rejection of upstream credentials.
+Native Windows attachment fallback remains unverified.
 No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,

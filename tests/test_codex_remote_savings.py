@@ -403,10 +403,14 @@ def test_remote_attachment_keeps_server_auth_separate(remote_session, monkeypatc
     def terminal(argv, *, env):
         async def exchange():
             uri = argv[argv.index("--remote") + 1]
-            with pytest.raises(InvalidStatus) as error:
-                async with connect(uri):
-                    pytest.fail("The local attachment accepted a client without its token")
-            assert error.value.response.status_code == 401
+            rejected_headers = [{}]
+            if upstream_token:
+                rejected_headers.append({"Authorization": f"Bearer {upstream_token}"})
+            for headers in rejected_headers:
+                with pytest.raises(InvalidStatus) as error:
+                    async with connect(uri, additional_headers=headers):
+                        pytest.fail("The local attachment accepted a client without its own token")
+                assert error.value.response.status_code == 401
             headers = {"Authorization": f"Bearer {env[v2.CODEX_INTERPOSER_TOKEN_ENV_VAR]}"}
             async with asyncio.timeout(3), connect(uri, additional_headers=headers) as client:
                 await client.send(json.dumps({"id": 9, "method": "thread/list", "params": {}}))
@@ -524,10 +528,18 @@ def test_interposer_start_failure_preserves_native_launch(
     assert labels["continued_with_fallback"] is True
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("tracing", [False, True])
-def test_cli_remote_attachment_keeps_savings_opt_in(tmp_path, monkeypatch, enabled, tracing):
-    args = ["resume", "thread", "--remote=ws://127.0.0.1:1234"]
+@pytest.mark.parametrize(
+    "enabled,tracing,args",
+    [
+        (False, False, ["--remote", "ws://127.0.0.1:1234"]),
+        (False, True, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, False, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, True, ["--remote", "ws://127.0.0.1:1234"]),
+        (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
+        (True, True, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
+    ],
+)
+def test_cli_remote_attachment_keeps_savings_opt_in(tmp_path, monkeypatch, enabled, tracing, args):
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if enabled else "0")

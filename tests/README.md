@@ -3173,12 +3173,13 @@ publication. An authenticated WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then reconnects to the
 original server. The terminal handoff check passes discovered model names to background
 price refresh. The CLI boundary retains the remote savings opt-in while suppressing
-local routing, using resume across the savings on/off and tracing on/off cases.
+local routing across savings on/off and tracing on/off launches, including enabled resume.
 Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
 valid publication outside the owning root. A loopback server rejects unexpected
 credentials to check authenticated and unauthenticated upstream attachment while
-the local listener still requires its own token. `test_launcher.py` checks that a real child
+the local listener rejects both missing credentials and the upstream bearer and accepts
+only its own token. `test_launcher.py` checks that a real child
 receives inherited and explicit environments without UG's quiet-startup flag and
 receives only one interrupt when its POSIX foreground process group is interrupted.
 These are component checks;
