@@ -18,6 +18,139 @@ type RoutingState = {
   decisions: Map<string, Decision>; attempted: Set<string>;
   guards: Map<string, string>; origins: Map<string, {route_origin: string; display_guard: string}>;
 };
+
+// The savings snapshot the shared pricer accepts (ucode.smart_routing.savings).
+const TOKEN_KEYS = ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const;
+const CACHE_SPLIT_KEYS = ['ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'] as const;
+const USAGE_HISTORY_LIMIT = 200;
+type UsageTotals = Record<(typeof TOKEN_KEYS)[number], number> & {
+  cache_creation?: Partial<Record<(typeof CACHE_SPLIT_KEYS)[number], number>>;
+};
+type UsageEntry = {agent: string; baseline: string; served: string; routed?: boolean; usage: UsageTotals};
+type UsageState = {
+  sessionId: string | null;
+  entries: Map<string, UsageEntry>;
+  requests: {entry: UsageEntry; at?: number}[];
+  routedAgents: Set<string>;
+  mainModel: string | null;
+  incomplete: boolean;
+  historyComplete: boolean;
+  pending: number;
+};
+const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+function freshUsage(): UsageState {
+  return {
+    sessionId: null, entries: new Map(), requests: [], routedAgents: new Set(),
+    mainModel: null, incomplete: false, historyComplete: true, pending: 0,
+  };
+}
+
+function validTokenUsage(usage: any): boolean {
+  const optionalTokens = (value: unknown): boolean => value === undefined
+    || (typeof value === 'number' && Number.isInteger(value) && value >= 0);
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)
+    || !TOKEN_KEYS.every(key => optionalTokens(usage[key]))) return false;
+  const split = usage.cache_creation;
+  const hasCounts = TOKEN_KEYS.some(key => usage[key] !== undefined);
+  if (split === undefined) return hasCounts;
+  return split !== null && typeof split === 'object' && !Array.isArray(split)
+    && CACHE_SPLIT_KEYS.every(key => optionalTokens(split[key]))
+    && (hasCounts || CACHE_SPLIT_KEYS.some(key => split[key] !== undefined))
+    && (usage.cache_creation_input_tokens === undefined
+      || CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split[key]), 0) <= usage.cache_creation_input_tokens);
+}
+
+const validUsageEntry = (entry: any): entry is UsageEntry =>
+  typeof entry?.agent === 'string' && entry.agent
+  && typeof entry?.baseline === 'string' && entry.baseline
+  && typeof entry?.served === 'string' && entry.served
+  && (entry?.routed === undefined || typeof entry.routed === 'boolean')
+  && validTokenUsage(entry?.usage);
+
+function accumulateUsage(
+  state: UsageState, agent: string, baseline: string, served: string,
+  routed: boolean | undefined, raw: any, at: number | undefined,
+): void {
+  const counts = Object.fromEntries(TOKEN_KEYS.map(key => [key, num(raw[key])])) as UsageTotals;
+  const split = raw.cache_creation;
+  if (raw.cache_creation_input_tokens === undefined) {
+    counts.cache_creation_input_tokens = CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(split?.[key]), 0);
+  }
+  if (split && typeof split === 'object') {
+    counts.cache_creation = {};
+    for (const key of CACHE_SPLIT_KEYS) if (key in split) counts.cache_creation[key] = num(split[key]);
+  }
+  const key = JSON.stringify([agent, baseline, served, routed]);
+  let entry = state.entries.get(key);
+  if (!entry) {
+    entry = {agent, baseline, served, routed, usage: {
+      input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+    }};
+    state.entries.set(key, entry);
+  }
+  for (const token of TOKEN_KEYS) entry.usage[token] += counts[token];
+  if (counts.cache_creation) {
+    const sums = entry.usage.cache_creation ?? {};
+    for (const token of CACHE_SPLIT_KEYS) {
+      if (token in counts.cache_creation) sums[token] = num(sums[token]) + num(counts.cache_creation[token]);
+    }
+    entry.usage.cache_creation = sums;
+  }
+  state.requests.push({entry: {agent, baseline, served, routed, usage: counts}, at});
+  if (state.requests.length > USAGE_HISTORY_LIMIT) {
+    state.requests.splice(0, state.requests.length - USAGE_HISTORY_LIMIT);
+    state.historyComplete = false;
+  }
+}
+
+async function recordUsage(state: UsageState, $: any, event: Record<string, any>, result: any): Promise<boolean> {
+  const raw = result?.usage;
+  if (!validTokenUsage(raw)) return false;
+  const agentId = typeof event.agentId === 'string' && event.agentId ? event.agentId : null;
+  const served = (typeof event.model === 'string' && event.model)
+    || (typeof raw.model === 'string' && raw.model) || null;
+  // Only a routed child claims a saving against the main model; other work prices at its own rate.
+  const routed = agentId !== null && state.routedAgents.has(agentId);
+  const baseline = agentId === null || !routed ? served : state.mainModel;
+  if (!served || !baseline) return false;
+  let at: number | undefined;
+  try {
+    const now = await $.clock.now();
+    if (typeof now === 'number' && Number.isFinite(now)) at = now / 1000;
+  } catch {}
+  accumulateUsage(state, agentId ?? 'main', baseline, served, routed || undefined, raw, at);
+  return true;
+}
+
+function usageSnapshot(sessionId: string, state: UsageState): Record<string, unknown> {
+  return {
+    version: 2,
+    session_id: sessionId,
+    main_model: state.mainModel,
+    routed_agents: [...state.routedAgents],
+    entries: [...state.entries.values()],
+    requests: state.requests,
+    request_history_complete: state.historyComplete,
+    incomplete_usage: state.incomplete,
+    pending_steps: state.pending,
+  };
+}
+
+function restoreUsage(saved: any, state: UsageState): void {
+  if (!saved || saved.version !== 2 || !Array.isArray(saved.entries)) return;
+  state.entries = new Map(
+    saved.entries.filter(validUsageEntry)
+      .map((entry: UsageEntry) => [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), entry]),
+  );
+  state.requests = Array.isArray(saved.requests)
+    ? saved.requests.filter((request: any) => validUsageEntry(request?.entry)) : [];
+  state.routedAgents = new Set(Array.isArray(saved.routed_agents)
+    ? saved.routed_agents.filter((agent: unknown): agent is string => typeof agent === 'string' && !!agent) : []);
+  state.mainModel = typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
+  state.incomplete = saved.incomplete_usage === true;
+  state.historyComplete = saved.request_history_complete !== false;
+}
 async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
   return $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
@@ -31,6 +164,34 @@ async function logs($: any, decision?: string) {
   const text = result.stdout.trimEnd();
   if (result.isStdoutTruncated || (result.exitCode !== 0 && !text)) throw new Error('Logs unavailable');
   return {text};
+}
+
+async function runUsageCommand($: any, flags: string[], stdin?: string) {
+  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+  const session = await $.session.id();
+  return $.process.run([...config.usageCommand, '--config', `${$.plugin.root}/cowork-routing.json`,
+    '--session', session, ...flags], {stdin, timeoutMs: 45000});
+}
+
+async function startUsage($: any, state: UsageState): Promise<void> {
+  try { state.sessionId = await $.session.id(); } catch {}
+  try {
+    const result = await runUsageCommand($, ['--load']);
+    if (result.exitCode === 0 && result.stdout.trim()) restoreUsage(JSON.parse(result.stdout), state);
+  } catch { /* A task without saved usage starts from empty. */ }
+}
+
+async function usageReport($: any, state: UsageState) {
+  const session = state.sessionId ?? await $.session.id();
+  const result = await runUsageCommand($, [], JSON.stringify(usageSnapshot(session, state)));
+  const text = result.stdout.trimEnd();
+  if (result.isStdoutTruncated || result.exitCode !== 0 || !text) throw new Error('Usage unavailable');
+  return {text};
+}
+
+function flushUsage($: any, state: UsageState): void {
+  if (!state.sessionId) return;
+  void runUsageCommand($, ['--save'], JSON.stringify(usageSnapshot(state.sessionId, state))).catch(() => {});
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
   const result = await hook($, {hook_event_name: 'NativeControl', action});
@@ -76,88 +237,117 @@ export function register(on: On): void {
   const headers = new Map<string, string>();
   const launches = new Map<string, {model?: string; agentId?: string; deny?: string}>();
   const state = {decisions, attempted, guards, origins};
+  let usage = freshUsage();
 
   on('session.start', async ($, event, next) => {
     try {
       await $.command.register({name: 'smart-router', description: 'Control Smart Router or inspect this task’s routing log', immediate: true});
     } catch {}
     try { await controls($, state, applied); } catch {}
+    usage = freshUsage();
+    await startUsage($, usage);
     return next(event);
   });
 
   on('command.run', {command: ['smart-router', 'ug:smart-router']}, async ($, event) => {
     const action = event.args.trim();
+    if (action === 'usage') {
+      try { return await usageReport($, usage); }
+      catch { return {text: 'Could not read this task’s usage estimate. Retry the command.'}; }
+    }
     const query = action.match(/^logs(?:\s+--id\s+([0-9a-f]{4,32}))?$/);
     if (query) {
       try { return await logs($, query[1]); }
       catch { return {text: 'Could not read this task’s routing log. Retry the command.'}; }
     }
-    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off|logs [--id <ID>]'};
+    if (action !== 'on' && action !== 'off') return {text: 'Usage: /smart-router on|off|usage|logs [--id <ID>]'};
     try { return {text: (await controls($, state, applied, action)).text}; }
     catch { return {text: 'Could not update Smart Router. Retry the command.'}; }
   });
 
   on('turn.step', async function* ($, event, next) {
-    if (!event.agentId) {
-      try { await controls($, state, applied); } catch {}
-    }
-    // A changed call needs native local permission review, as in the CLI stream integration.
-    let guard = 'guard-read-failed';
-    try {
-      const serverReview = await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1';
-      const fallbackOff = Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
-        || Boolean(await $.env.get('DISABLE_TELEMETRY'))
-        || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim());
-      guard = serverReview ? 'server-review' : fallbackOff ? 'local-fallback-disabled' : 'rewrite-allowed';
-    } catch {}
-    guards.set(event.agentId ?? '', guard);
-    // Desktop draws only the call's own description, so under server review that field alone changes;
-    // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
-    if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
-    const header = guard === 'server-review';
-    const source = next(event);
-    const held: any[] = [];
-    const calls = new Map<number, {tool: string; id: string; json: string}>();
-    const release = async function* () {
-      const inputs = new Map<number, Record<string, any>>();
-      await Promise.all([...calls].map(async ([index, call]) => {
-        try {
-          const input = JSON.parse(call.json);
-          if (!input || typeof input !== 'object' || Array.isArray(input)) return;
-          inputs.set(index, input);
-          await route($, state, call.tool, call.id, input, event.agentId, 'stream');
-        } catch { /* Invalid arguments remain native validation's responsibility. */ }
-      }));
-      const written = new Set<number>();
-      for (const chunk of held) {
-        const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined;
-        const decision = call && decisions.get(call.id);
-        const input = inputs.get(chunk.index);
-        if (!call || !decision || !input) { yield chunk; continue; }
-        if (written.has(chunk.index)) continue;
-        written.add(chunk.index);
-        rewritten.add(call.id);
-        const description = header ? headerLabel(input.description, decision) : label(decision);
-        if (header) headers.set(call.id, description);
-        yield {...chunk, json: JSON.stringify({...input, description})};
+    if (!event.agentId && typeof event.model === 'string' && event.model) usage.mainModel = event.model;
+    // A step whose response reached the provider but reported no usable usage hides the estimate.
+    const track = {forwarded: false, recorded: false};
+    const step = async function* () {
+      if (!event.agentId) {
+        try { await controls($, state, applied); } catch {}
       }
-      held.length = 0;
-      calls.clear();
-    };
-    try {
-      while (true) {
-        const item = await source.next();
-        if (item.done) { yield* release(); return item.value; }
-        const chunk = item.value;
-        if (chunk.kind === 'tool' && (chunk.name === 'Agent' || chunk.name === 'Task')) {
-          calls.set(chunk.index, {tool: chunk.name, id: chunk.id, json: ''});
+      // A changed call needs native local permission review, as in the CLI stream integration.
+      let guard = 'guard-read-failed';
+      try {
+        const serverReview = await $.env.get('CLAUDE_CODE_AUTO_MODE_SERVER') === '1';
+        const fallbackOff = Boolean(await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'))
+          || Boolean(await $.env.get('DISABLE_TELEMETRY'))
+          || ['1', 'true', 'yes', 'on'].includes(`${await $.env.get('DO_NOT_TRACK') ?? ''}`.toLowerCase().trim());
+        guard = serverReview ? 'server-review' : fallbackOff ? 'local-fallback-disabled' : 'rewrite-allowed';
+      } catch {}
+      guards.set(event.agentId ?? '', guard);
+      // Desktop draws only the call's own description, so under server review that field alone changes;
+      // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
+      if (guard !== 'rewrite-allowed' && guard !== 'server-review') {
+        track.forwarded = true;
+        const result = yield* next(event);
+        try { track.recorded = await recordUsage(usage, $, event, result) || track.recorded; } catch {}
+        return result;
+      }
+      const header = guard === 'server-review';
+      track.forwarded = true;
+      const source = next(event);
+      const held: any[] = [];
+      const calls = new Map<number, {tool: string; id: string; json: string}>();
+      const release = async function* () {
+        const inputs = new Map<number, Record<string, any>>();
+        await Promise.all([...calls].map(async ([index, call]) => {
+          try {
+            const input = JSON.parse(call.json);
+            if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+            inputs.set(index, input);
+            await route($, state, call.tool, call.id, input, event.agentId, 'stream');
+          } catch { /* Invalid arguments remain native validation's responsibility. */ }
+        }));
+        const written = new Set<number>();
+        for (const chunk of held) {
+          const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined;
+          const decision = call && decisions.get(call.id);
+          const input = inputs.get(chunk.index);
+          if (!call || !decision || !input) { yield chunk; continue; }
+          if (written.has(chunk.index)) continue;
+          written.add(chunk.index);
+          rewritten.add(call.id);
+          const description = header ? headerLabel(input.description, decision) : label(decision);
+          if (header) headers.set(call.id, description);
+          yield {...chunk, json: JSON.stringify({...input, description})};
         }
-        if (!calls.size) { yield chunk; continue; }
-        if (chunk.kind === 'input' && calls.has(chunk.index)) calls.get(chunk.index)!.json += chunk.json;
-        held.push(chunk);
-        if (chunk.kind === 'stop') yield* release();
-      }
-    } finally { await source.return?.(undefined); }
+        held.length = 0;
+        calls.clear();
+      };
+      try {
+        while (true) {
+          const item = await source.next();
+          if (item.done) {
+            yield* release();
+            try { track.recorded = await recordUsage(usage, $, event, item.value) || track.recorded; } catch {}
+            return item.value;
+          }
+          const chunk = item.value;
+          if (chunk.kind === 'tool' && (chunk.name === 'Agent' || chunk.name === 'Task')) {
+            calls.set(chunk.index, {tool: chunk.name, id: chunk.id, json: ''});
+          }
+          if (!calls.size) { yield chunk; continue; }
+          if (chunk.kind === 'input' && calls.has(chunk.index)) calls.get(chunk.index)!.json += chunk.json;
+          held.push(chunk);
+          if (chunk.kind === 'stop') yield* release();
+        }
+      } finally { await source.return?.(undefined); }
+    };
+    usage.pending += 1;
+    try {
+      return yield* step();
+    } finally {
+      usage.pending -= 1;
+      if (track.forwarded && !track.recorded) usage.incomplete = true;
+    }
   });
 
   on('tool.call', {tool: ['Agent', 'Task']}, async ($, event, next) => {
@@ -198,6 +388,10 @@ export function register(on: On): void {
     if (decision) {
       applied.add(event.tool_use_id);
       launches.set(event.tool_use_id, result);
+      // Their later responses price against the main model even after routing turns off.
+      if (typeof result?.agentId === 'string' && result.agentId && !result.deny) {
+        usage.routedAgents.add(result.agentId);
+      }
     }
     return result;
   });
@@ -206,6 +400,8 @@ export function register(on: On): void {
     if (event.isAborted) {
       for (const id of decisions.keys()) if (!applied.has(id)) decisions.delete(id);
     }
+    // Durable after each parent turn, so a restarted task restores its accounting.
+    if (!event.agentId) flushUsage($, usage);
     return next(event);
   });
 }
