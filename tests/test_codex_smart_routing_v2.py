@@ -3364,19 +3364,37 @@ def test_pinned_codex_launch_registers_the_prompt_hook_without_route_options(mon
 
 
 def test_app_server_default_model_launch_keeps_the_prompt_route(monkeypatch):
-    """An app-server's `-c model=...` default root is not a user pin.
+    """An app-server's default root, however named, is not a user pin.
 
-    The server's clients pick each thread's model, so the leading config
-    override only names the default root launch_codex records as config_model —
-    its threads keep the per-prompt route — where the same override pins a
-    TUI launch, whose route the pin replaces.
+    The server's clients pick each thread's model, so a leading `-c model=...`
+    or `--model` only names the default root launch_codex records — its threads
+    keep the per-prompt route — where the same picks pin a TUI launch, whose
+    route the pin replaces.
     """
     from ucode.smart_routing import config
 
     monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
-    server = ["-c", "model=gpt-6-luna", "app-server", "--listen", "ws://127.0.0.1:4310"]
-    assert v2._prompt_route_launch(v2.AGENT_CODEX, server, None) is True
-    assert v2._prompt_route_launch(v2.AGENT_CODEX, ["-c", "model=gpt-6-luna"], None) is False
+    listen = ["--listen", "ws://127.0.0.1:4310"]
+    assert (
+        v2._launch_prompt_route(
+            v2.AGENT_CODEX, ["-c", "model=gpt-6-luna", "app-server", *listen], None
+        ).route_options
+        is True
+    )
+    assert (
+        v2._launch_prompt_route(
+            v2.AGENT_CODEX, ["app-server", "--model", "gpt-6-luna", *listen], None
+        ).route_options
+        is True
+    )
+    assert (
+        v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "model=gpt-6-luna"], None).route_options
+        is False
+    )
+    assert (
+        v2._launch_prompt_route(v2.AGENT_CODEX, ["--model", "gpt-6-luna"], None).route_options
+        is False
+    )
 
 
 def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, monkeypatch):
@@ -3389,7 +3407,6 @@ def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, 
     """
     from ucode.smart_routing import codex_interposer, config, session_env
 
-    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv(
         config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
         config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
@@ -3444,8 +3461,9 @@ def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, 
                 render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
                 available_models=["gpt-start"],
             )
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            assert exc.code in (0, None)
+    assert "route_options" in recorded, "launch exited before registering hooks"
     # The hook is registered with no routing options, so it can make no
     # routes:select, and the savings launch waits for none of the rates.
     assert recorded["route_options"] is False

@@ -1771,6 +1771,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     model or price cache — emits no instruction: the standing delegation context
     answers the turn.
     """
+    if synthetic_prompt(payload):
+        return None
     if launch is None:
         # A pinned or headless launch supplies no route options: its prompts
         # never route here, but the session still orchestrates, so a Codex root
@@ -1787,8 +1789,6 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             # The launch's first-prompt hold owns prompt-time routing for this
             # session; the module hook stays off held sessions entirely.
             return None
-    if synthetic_prompt(payload):
-        return None
     try:
         # One strict read serves both the gate and the brief decision.
         environment = effective_environment(agent=agent, strict=True)

@@ -2138,7 +2138,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 "catalog.schema.custom",
             ],
             interactive=interactive,
-            prompt_route_launch=v2._prompt_rate_wait_launch(v2.AGENT_CODEX, [], None),
+            prompt_route_launch=v2._launch_prompt_route(v2.AGENT_CODEX, [], None).rate_wait,
             file_writes=writes,
         ),
     ):

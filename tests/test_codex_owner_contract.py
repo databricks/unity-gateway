@@ -1960,6 +1960,32 @@ def test_pinned_codex_prompt_keeps_the_unrouted_delegate_instruction(monkeypatch
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
 
 
+def test_pinned_codex_completion_notice_gets_no_delegate_instruction(monkeypatch):
+    """A pinned launch's spawn completion notice keeps the current turn.
+
+    The launch-None branch hands a Codex root the forced delegation
+    instruction for every user prompt; a routed spawn's completion notice is
+    not one, and the synthetic check runs first, as for every other launch
+    shape — so the notice keeps the standing delivery instead of re-injecting
+    the instruction.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    payload = _prompt_event()
+    orchestrator.note_spawn(
+        {"session_id": payload["session_id"], "tool_use_id": "tool-1"}, agent=AGENT_CODEX
+    )
+    payload["prompt"] = (
+        "<task-notification><task-id>task-1</task-id>"
+        "<tool-use-id>tool-1</tool-use-id>done</task-notification>"
+    )
+    calls = _stub_router(monkeypatch, AGENT_CODEX, "system.ai.gpt-6-luna")
+    output = orchestrator.hook_output(payload, agent=AGENT_CODEX, launch=None)
+    assert calls == []
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
+
+
 def test_pinned_or_headless_launches_never_route_and_never_pin(monkeypatch):
     """A Claude launch without route options routes no prompt and pins no pick.
 
@@ -1975,7 +2001,8 @@ def test_pinned_or_headless_launches_never_route_and_never_pin(monkeypatch):
     assert calls == []
     assert not orchestrator._prompt_route_claimed(payload)
     assert not orchestrator._session_file(payload, "pick").exists()
-    additional = output["hookSpecificOutput"]["additionalContext"] if output is not None else ""
+    assert output is not None
+    additional = output["hookSpecificOutput"]["additionalContext"]
     for instruction in (
         orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE],
         orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,

@@ -787,18 +787,20 @@ def _launch_prompt_route(
     if agent == AGENT_CLAUDE:
         headless = claude_print_mode(tool_args)
         profile_pinned = False
+        model_arg = has_explicit_model_arg(tool_args)
     else:
         app_server = is_codex_app_server_launch(tool_args)
         headless = not is_codex_interactive_launch(tool_args) and not app_server
         # An app-server serves many client threads, each choosing its own
-        # model, so a leading `-c model=...` names only the default root
-        # (launch_codex's config_model) and a `-p/--profile` only the machine's
-        # own config: neither pins, and the threads keep the per-prompt route.
-        # A TUI launch's config override or profile does pin: the prompt route
+        # model, so a leading `-c model=...`, a `--model` and a `-p/--profile`
+        # all name only its default root or the machine's own config: none of
+        # them pins, and the threads keep the per-prompt route. A TUI launch's
+        # model flag, config override or profile does pin: the prompt route
         # would replace a model the caller chose, and profile resolution needs
         # the full machine config, which the launch shape here does not carry.
         profile_pinned = not app_server and _codex_model_pinned_by_args(tool_args)
-    pinned = headless or launch_model or profile_pinned or has_explicit_model_arg(tool_args)
+        model_arg = not app_server and has_explicit_model_arg(tool_args)
+    pinned = headless or launch_model or profile_pinned or model_arg
     # Before start_session, the controls file still belongs to the parent.
     # A pin keeps the launch hold but disables per-prompt routing.
     environment = resolve_environment(agent=agent)
@@ -816,16 +818,6 @@ def _launch_prompt_route(
     # before this split either.
     rate_wait = route_options and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
     return LaunchPromptRoute(route_options, rate_wait)
-
-
-def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
-    """Whether this launch's prompt hook registers the prompt route's options."""
-    return _launch_prompt_route(agent, tool_args, launch_model).route_options
-
-
-def _prompt_rate_wait_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
-    """Whether this launch waits for the per-prompt route's rates at startup."""
-    return _launch_prompt_route(agent, tool_args, launch_model).rate_wait
 
 
 def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:

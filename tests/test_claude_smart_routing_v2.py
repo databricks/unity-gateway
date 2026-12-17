@@ -2438,8 +2438,9 @@ class TestV2Launch:
         # A print launch hands Claude to the answer-delivery runner instead of the PTY.
         monkeypatch.setattr(v2.claude_answer_delivery, "run", fake_run)
 
-        # And an unpinned subagent-only launch spawns Claude directly: stub the
-        # child so no claude binary is needed and the exit code is pinned.
+        # And the pinned subagent-only cases of this matrix skip the PTY router
+        # and spawn Claude directly: stub the child so no claude binary is
+        # needed and the exit code is pinned.
         def fake_popen(argv, **kwargs):
             generated = Path(argv[argv.index("--settings") + 1])
             settings = json.loads(generated.read_text())
@@ -2506,10 +2507,13 @@ class TestV2Launch:
             ([], "opus"),
             (["-p", "do it"], None),
         ):
-            assert v2._prompt_route_launch("claude", tool_args, launch_model) is pins_keep_route
+            assert (
+                v2._launch_prompt_route("claude", tool_args, launch_model).route_options
+                is pins_keep_route
+            )
         # Unpinned, the per-prompt-route default routes; the shipped names route via the
         # hold either way.
-        assert v2._prompt_route_launch("claude", [], None) is True
+        assert v2._launch_prompt_route("claude", [], None).route_options is True
 
 
 class TestSavingsModelServices:
@@ -5255,7 +5259,9 @@ def _launch_wait(agent, services, tool_args=(), launch_model=None):
             "workspace.example",
             services,
             Path(launch) / "prices.json",
-            prompt_route_launch=v2._prompt_rate_wait_launch(agent, list(tool_args), launch_model),
+            prompt_route_launch=v2._launch_prompt_route(
+                agent, list(tool_args), launch_model
+            ).rate_wait,
         )
     return plan.join_timeout
 
@@ -5796,7 +5802,7 @@ def test_prompt_launch_uses_its_own_revision_before_its_session_exists(
     with config.version_scope():
         previous = config.apply_config(agent="claude")
         try:
-            assert v2._prompt_route_launch("claude", [], None) is True
+            assert v2._launch_prompt_route("claude", [], None).route_options is True
         finally:
             v2.restore_smart_routing_env(previous)
 
