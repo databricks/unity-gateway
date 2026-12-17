@@ -1744,17 +1744,18 @@ test('every brief-less spawn with a held brief is denied, and a re-spawn carryin
   expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
 });
 
-test('a hidden main TUI holds no brief, so a bare spawn is never refused', {
+test('a hidden main TUI never forwards a composed brief bare', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
 }, async ($, on) => {
   mock.clock(on);
-  // The router answers with the routed model and no composed brief, as it does once the hook
-  // has withheld the request from the turn.
+  // The hook withholds the attach while the main TUI hides subagent models, but a composed brief
+  // that still reaches the router is refused at the spawn rather than run as a bare note.
   on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
   on('session.id', () => ({ value: 'session-1' }));
   on('env.get', () => ({ value: undefined }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
     model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
   }) } }));
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
@@ -1762,14 +1763,16 @@ test('a hidden main TUI holds no brief, so a bare spawn is never refused', {
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
   on('prompt.submit', (_$, e) => ({ text: e.text }));
   on('turn.step', async function* (_$, e) {
-    for (const chunk of spawnStep([['bare-a', originalInput], ['bare-b', originalInput]])) yield chunk;
+    for (const chunk of spawnStep([['hidden-a', originalInput], ['hidden-b', originalInput]])) yield chunk;
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
   });
   await $.prompt.submit({ text: 'fix the parser' });
+  const results = [];
   for (const [id, input] of releasedSpawns(await registeredStepChunks($, 'hidden-turn'))) {
-    expect((await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny).toBeUndefined();
+    results.push((await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny);
   }
-  expect(calls.map((call) => call.prompt)).toEqual([originalInput.prompt, originalInput.prompt]);
+  expect(results).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  expect(calls).toEqual([]);
 });
 
 test('a held brief with no review rewrite API is refused at the spawn, not run as a bare note', async () => {

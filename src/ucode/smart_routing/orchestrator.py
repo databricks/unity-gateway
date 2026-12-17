@@ -1512,20 +1512,23 @@ BRIEF_ATTACHMENT_FLAGS = (
 BRIEF_ATTACHMENT_PERMISSION_MODES = frozenset({"auto", "plan"})
 
 
-def brief_attachment_available(*, agent: str, permission_mode: object = None) -> bool:
+def brief_attachment_available(
+    *, agent: str, permission_mode: object = None, environment: Mapping[str, str] | None
+) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
     Claude uses its mod's review and telemetry gates, its permission mode, and the
-    resolved routing environment. The mod never rewrites a spawn while the main TUI hides
-    subagent models or while Auto models are active, so no brief attaches there either.
-    Codex keeps native permission review when routing is skipped, so the root writes
-    the full brief itself.
+    controls the caller read strictly. The mod never rewrites a spawn while the main TUI hides
+    subagent models or while Auto models are active, so no brief attaches there either. Missing
+    controls fail closed to the full brief. Codex keeps native permission review when routing
+    is skipped, so the root writes the full brief itself.
     """
     if agent != AGENT_CLAUDE or permission_mode not in BRIEF_ATTACHMENT_PERMISSION_MODES:
         return False
-    source = effective_environment(agent=agent)
-    auto_models = source.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
-    if auto_models or not subagent_model_visible(source):
+    if not environment:
+        return False
+    auto_models = environment.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+    if auto_models or not subagent_model_visible(environment):
         return False
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
     if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
@@ -1564,6 +1567,7 @@ def prompt_route_output(
     route_options=(),
     reasoning_effort: str | None = None,
     prompt_route_revision: bool = False,
+    brief_environment: Mapping[str, str] | None,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1649,7 +1653,7 @@ def prompt_route_output(
         reset_turn(payload)
         return _native_turn_output(honors_request=prompt_route_revision)
     attaches = agent == AGENT_CLAUDE and brief_attachment_available(
-        agent=agent, permission_mode=payload.get("permission_mode")
+        agent=agent, permission_mode=payload.get("permission_mode"), environment=brief_environment
     )
     promise = _session_file(payload, "attach")
     if attaches and promise is not None:
@@ -1728,6 +1732,11 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     except (OSError, RuntimeError, UnicodeError, ValueError):
         # An unreadable controls file closes the gate; the gate never re-reads it.
         environment = {}
+    try:
+        # The brief decision reads the controls strictly: unreadable controls attach nothing.
+        brief_environment = effective_environment(agent=agent, strict=True)
+    except (OSError, UnicodeError, ValueError):
+        brief_environment = None
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
@@ -1784,6 +1793,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 route_options=handoff["route_options"],
                 reasoning_effort=handoff.get("reasoning_effort"),
                 prompt_route_revision=prompt_route_revision,
+                brief_environment=brief_environment,
             )
         from ucode.smart_routing import prompt_route
 
@@ -1807,6 +1817,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             route_options=decision.route_options if decision else (),
             reasoning_effort=decision.reasoning_effort if decision else None,
             prompt_route_revision=prompt_route_revision,
+            brief_environment=brief_environment,
         )
     except Exception:
         # Whatever broke after the routing gate — the claim, a check, the router call,

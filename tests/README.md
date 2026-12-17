@@ -861,7 +861,8 @@ request running as written, the refusal ending with its turn, a hidden main TUI 
 brief, and a held brief with no review rewrite API being refused. Python tests cover the
 inspection provenance signal, the normalized check that leaves a re-spawn carrying the request
 as written (Claude and Codex), and the permission-mode attach promise: the root is told the
-request is attached only in auto and plan mode, with the main TUI on and no Auto models.
+request is attached only in auto and plan mode, with the main TUI on. Auto models, the server-review
+flag, the telemetry and nonessential-traffic opt-outs and unreadable controls all withhold it.
 These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID

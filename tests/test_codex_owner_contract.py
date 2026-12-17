@@ -1539,7 +1539,11 @@ def test_claude_attach_promise_follows_the_permission_mode(
     assert (delegate in additional) is attaches
     assert (full_brief in additional) is not attaches
     assert (
-        orchestrator.brief_attachment_available(agent=AGENT_CLAUDE, permission_mode=permission_mode)
+        orchestrator.brief_attachment_available(
+            agent=AGENT_CLAUDE,
+            permission_mode=permission_mode,
+            environment=session_env.effective_environment(agent=AGENT_CLAUDE, strict=True),
+        )
         is attaches
     )
     # The owner spawn composes the request only on a turn that promised the attach;
@@ -1633,6 +1637,85 @@ def test_note_quoting_part_of_the_request_is_still_composed(monkeypatch, tmp_pat
     payload = _composing_spawn(monkeypatch, tmp_path, agent=agent, task="fix it", note=note)
     composed = orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"]
     assert composed == f"fix it\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("ENABLE_SMART_ROUTER_AUTO_MODE", "1"),
+        ("CLAUDE_CODE_AUTO_MODE_SERVER", "1"),
+        ("DISABLE_TELEMETRY", "1"),
+        ("DO_NOT_TRACK", "yes"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ],
+)
+def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
+    monkeypatch, setting, value
+):
+    """Auto models and the review opt-outs never attach, even in a permission mode that would.
+
+    The mod never rewrites such a spawn, so the root writes the full brief itself. The
+    main TUI is on here, so the withholding comes from the setting under test alone.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    if setting == "ENABLE_SMART_ROUTER_AUTO_MODE":
+        session_env.set_session_environment(
+            {setting: value, "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"}
+        )
+    else:
+        session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+        monkeypatch.setenv(setting, value)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    payload["permission_mode"] = "auto"
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE] in additional
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."},
+    }
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == (
+        "Do the task."
+    )
+
+
+def test_unreadable_controls_give_the_full_brief_not_an_exception(monkeypatch):
+    """A controls file that stops parsing mid-session attaches nothing and raises nothing.
+
+    The main TUI is turned on through the controls first, so the attach is real until the
+    file breaks.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    payload["permission_mode"] = "auto"
+    controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+    intact = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    assert (
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+        in intact["hookSpecificOutput"]["additionalContext"]
+    )
+    controls.write_text("{not json", encoding="utf-8")
+    broken_payload = {**_prompt_event(), "permission_mode": "auto", "turn_id": "turn2"}
+    output = orchestrator.hook_output(
+        broken_payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    # The orchestrator gate closes on unreadable controls, so no delegate instruction, and no
+    # promise, reaches this turn: the root writes its own request and nothing is composed.
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
