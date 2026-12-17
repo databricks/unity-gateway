@@ -982,7 +982,9 @@ must select the current task. Retrying a failed Auto form through `/model` or
 routing unchanged. Also retry Auto after an empty feedback retry fails; it must
 retain the original Auto target even after later tasks.
 Reselecting Auto abandons a displayed form; the next form-based report must select
-the latest task. Native component cases cover target selection and Cancel with pane placement
+the latest task. Keep a feedback form open while completing another task, then narrow
+the terminal and verify the earlier-task notice, prompt preview, input and Cancel
+button remain visible. Native component cases cover target selection and Cancel with pane placement
 and Isaac process boundaries replaced. Live target attribution still requires
 the receiving-side check.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved

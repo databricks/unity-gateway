@@ -413,9 +413,9 @@ Isaac's existing target inspection before opening the form. The target stays pin
 through failed opens and empty-form retries. A form for an earlier task shows that
 choice and a single-line prompt preview when available. Cancel and reopen to select
 the latest task. The form reserves room for this notice before another task starts.
-A target lookup that finishes after a session ends is discarded; retry in the current session.
+A session change during target lookup or upload preparation stops the report; retry in the current session.
 
-- Leaving Auto after manual feedback starts a new report.
+- Picking a non-Auto model in `/model` after manual feedback opens a new Smart Router turn-off report.
 - Retrying an unavailable Auto form keeps its original target. An empty
   `/isaac-feedback` retry also keeps that target and leaves routing unchanged.
 - New feedback text starts a report about the latest task.

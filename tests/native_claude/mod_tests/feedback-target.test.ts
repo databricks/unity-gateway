@@ -16,14 +16,15 @@ const PANE = {
   props: { title: 'Isaac feedback', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 6 }, view: {} },
 } as const;
 
-function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null | (() => Promise<string | null>) = null) {
+function feedbackSession(on: On, failure?: 'unplaced' | 'thrown', historyTarget: string | null | (() => Promise<string | null>) = null,
+  sessionId: () => Promise<string> = async () => 'feedback-session') {
   // The native engine runs the real mod; UI placement and Isaac's process are external boundaries.
   const uploads: (readonly string[])[] = [];
   const env: Record<string, string | undefined> = {
     ISAAC_SMART_ROUTER_FEEDBACK: '1', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1',
   };
   let opens = 0;
-  on('session.id', () => ({ value: 'feedback-session' }));
+  on('session.id', async () => ({ value: await sessionId() }));
   on('env.get', ($, e) => ({ value: env[e.name] }));
   on('env.set', ($, e) => { env[e.name] = e.value; return { value: undefined }; });
   on('fs.exists', () => ({ value: false }));
@@ -204,7 +205,7 @@ test('cancelling the category picker discards a retried form target', { options 
 
 test('a retained feedback form identifies its earlier task', { options }, async ($, on) => {
   const targets = feedbackSession(on, 'unplaced');
-  await prompt($, ORIGINAL, 'Summarize the parser error');
+  await prompt($, ORIGINAL, 'Summarize\u200bthe parser error');
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER, 'Explain the new cache entry');
   await $.command.run({ command: 'isaac-feedback', args: '' });
@@ -248,6 +249,34 @@ test('a target lookup finishing after session end cannot restore the old report'
   await prompt($, LATER);
   finishLookup();
   await opening;
+  await submit($);
+  expect(targets()).toEqual([LATER]);
+});
+
+
+test('a session change while preparing the environment cannot upload the old task', { options }, async ($, on) => {
+  let beginRead = () => {};
+  let finishRead = () => {};
+  const started = new Promise<void>(resolve => { beginRead = resolve; });
+  const reading = new Promise<void>(resolve => { finishRead = resolve; });
+  let sessionId = 'feedback-session';
+  let defer = false;
+  const targets = feedbackSession(on, undefined, null, async () => {
+    if (defer) { beginRead(); await reading; }
+    return sessionId;
+  });
+  on('session.end', () => ({ sessionId }));
+  await prompt($, ORIGINAL);
+  defer = true;
+  const sending = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The earlier task failed' });
+  await started;
+  await $.session.end({ reason: 'resume' });
+  sessionId = 'resumed-feedback-session';
+  await prompt($, LATER);
+  defer = false;
+  finishRead();
+  await sending;
+  expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
 });

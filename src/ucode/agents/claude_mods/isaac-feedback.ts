@@ -93,6 +93,10 @@ export function createIsaacFeedbackState(): FeedbackState {
   return { submitted: false, reason: '', sessionEpoch: 0 };
 }
 
+function promptPreview(text: string): string {
+  return Array.from(text.replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
+}
+
 function validControl(key: string, value: unknown): boolean {
   return ROUTING_CONTROL_KEYS.includes(key) && typeof value === 'string'
     && (key === ROUTER_POLICIES_VERSION_KEY || value === '0' || value === '1');
@@ -190,7 +194,7 @@ async function submitFeedback(
   if (!state.category || !isaacExecutable || !isaacFeedbackDirectory) return 'Isaac feedback is unavailable.';
   state.submitted = true;
   const feedbackId = state.category === 'smart-routing' ? crypto.randomUUID() : '';
-  const { turnOff, disableRouting } = state;
+  const { turnOff, disableRouting, sessionEpoch } = state;
   let env: Record<string, string> | undefined;
   let promptId: string | null | undefined;
   let args = ['--category', 'other'];
@@ -198,6 +202,7 @@ async function submitFeedback(
     if (feedbackId) {
       promptId = (await prepareFeedbackTarget($, state, isaacExecutable)).promptId;
       env = await feedbackEnvironment($);
+      if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
         // An unmatched selector keeps an empty session from picking up the user's next task.
@@ -374,7 +379,7 @@ export function registerIsaacFeedback(
       const content = e.message.content;
       const text = typeof content === 'string' ? content
         : (content ?? []).filter(block => block.type === 'text').map(block => block.text).join(' ');
-      state.lastPromptPreview = Array.from(text.replace(/\s+/g, ' ').replace(/\p{C}/gu, '').trim()).slice(0, 120).join('');
+      state.lastPromptPreview = promptPreview(text);
     }
     return next(e);
   });
