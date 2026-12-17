@@ -6920,7 +6920,7 @@ def configure(
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
                     # The sync below registers servers and skills for every enabled agent, so
                     # their managed files refuse here as any other `--user` run.
-                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed))
+                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
                     note_user_scope_over_managed_config(
                         state.get("workspace"), managed, tools=[AGENT_GENIE]
                     )
