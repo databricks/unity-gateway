@@ -237,6 +237,9 @@ class Accounting:
         self.roots: dict[str, dict] = {}
         self.threads: dict[str, dict] = {}
         self.turns: dict[tuple[str, str], _Turn] = {}
+        # Threads between a compaction item's start and completion; their responses
+        # in that window are compaction work and stay out of the totals.
+        self.compacting: set[str] = set()
         self.deferred: dict[str, list[_DeferredEvent]] = {}
         self.requests: dict[str | int, str] = {}
         self.selected: str | None = None
@@ -421,10 +424,13 @@ class Accounting:
             self._model(thread, _text(_object(params.get("threadSettings")).get("model")))
         elif method in ("item/started", "item/completed"):
             if _object(params.get("item")).get("type") == "contextCompaction":
-                # Compaction may use a different model; native events do not
-                # identify its request model, so these totals cannot be priced.
-                if enabled is not False:
-                    document["incomplete_usage"] = True
+                # Compaction runs a request whose model the native events do not
+                # identify, so its responses are skipped instead of poisoning the
+                # whole session's totals.
+                if method == "item/started":
+                    self.compacting.add(thread)
+                else:
+                    self.compacting.discard(thread)
             else:
                 self._spawn(params, document)
         elif method == "model/rerouted" and enabled is not False:
@@ -444,12 +450,18 @@ class Accounting:
                     ),
                 )
         elif method == "rawResponse/completed":
+            if thread in self.compacting:
+                # Compaction's request model is not identified; its tokens stay out
+                # of the totals rather than being priced at a guessed model.
+                return
             self._response(params, enabled, document, time.time() if at is None else at)
         elif method == "turn/completed":
             turn = _object(params.get("turn"))
             turn_id = _text(turn.get("id"))
             if turn_id is None:
                 return
+            # An interrupted compaction never completes its item; the turn's end bounds it.
+            self.compacting.discard(thread)
             key = (thread, turn_id)
             pending = self.turns.get(key)
             if pending:

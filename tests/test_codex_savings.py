@@ -1409,7 +1409,7 @@ def test_spawn_without_child_events_hides_partial_totals(events, routed):
     assert events.display()["savings"]
 
 
-@pytest.mark.parametrize("method", ["model/rerouted", "item/started"])
+@pytest.mark.parametrize("method", ["model/rerouted"])
 def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
     events.spawn()
     events.child_turn()
@@ -1420,6 +1420,31 @@ def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
     )
     events.account.engine(message, True)
     assert events.display()["savings"] is None
+
+
+def test_compaction_excludes_only_its_own_tokens(events):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    # Auto-compaction runs between its item events; its response arrives in that window
+    # with usage but no identified model.
+    for method in ("item/started", "item/completed"):
+        events.emit(
+            method,
+            {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}},
+        )
+        if method == "item/started":
+            events.response(response="compaction", usage=USAGE)
+    events.start(turn="after")
+    events.response(turn="after", response="after")
+    events.complete(turn="after")
+    # The compaction's tokens stay out of both totals; the turn after it still counts.
+    # Its USAGE priced at the main model would add $11 to each total (45% -> 30% saved).
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    assert "Actual estimated cost:   $12.1000" in report
+    assert "Baseline estimated cost: $22.0000" in report
 
 
 def test_first_prompt_baseline_ends_on_manual_switch_and_old_work_stays_fixed(tmp_path):

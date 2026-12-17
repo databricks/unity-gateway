@@ -70,9 +70,11 @@ pay-per-token model. External, mixed or unreadable service configurations remain
 The report retains the custom service name. Native usage received before these
 background lookups finish can be priced once the rates arrive.
 Prices expire after 24 hours. Missing prices, incomplete responses, unknown child routing,
-conflicting models, in-flight turns, and ambiguous compaction usage hide the estimate.
-Interrupted turns, native errors and automatic compaction leave that conversation's
-accounting incomplete. Its estimate stays hidden; start a new conversation for a fresh one.
+conflicting models and in-flight turns hide the estimate.
+Interrupted turns and native errors leave that conversation's accounting incomplete. Its
+estimate stays hidden; start a new conversation for a fresh one. Automatic compaction instead
+leaves only its own tokens out of the totals — its request model is not identified — and the
+estimate keeps covering every other request.
 Known hosted GPT Responses models use the shared base cache-write rate, with writes
 subtracted from ordinary input, including verified custom services backed by those models.
 Other models' positive cache-write counts hide the estimate because Codex does not retain
