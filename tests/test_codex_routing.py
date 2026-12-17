@@ -801,3 +801,83 @@ def test_owner_spawn_on_a_delegating_turn_reuses_the_prompt_pick(monkeypatch, tm
 
     model = output["hookSpecificOutput"]["updatedInput"]["model"]
     assert model == codex_routing.codex_model_id("system.ai.gpt-5-6-luna")
+
+
+def _throttled(code=503):
+    return urllib.error.HTTPError(
+        WS,
+        code,
+        "unavailable",
+        {},
+        __import__("io").BytesIO(b'{"error_code":"TASK_PROFILING_UNAVAILABLE"}'),
+    )
+
+
+def _router(monkeypatch, answers):
+    calls, sleeps = [], []
+
+    def fake_urlopen(request, timeout):
+        calls.append(timeout)
+        answer = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return _Response(answer)
+
+    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(codex_routing.routing.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+_PICK = {"route_selection": [{"route_option": {"model": "system.ai.gpt-5-6-sol"}}]}
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_a_throttled_router_is_retried_and_routes_the_task(monkeypatch, code):
+    calls, sleeps = _router(monkeypatch, [_throttled(code), _PICK])
+
+    decision, error = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert error is None and decision.model == "system.ai.gpt-5-6-sol"
+    assert len(calls) == 2 and len(sleeps) == 1
+
+
+def test_a_router_that_stays_throttled_fails_open_after_the_retries(monkeypatch):
+    calls, sleeps = _router(monkeypatch, [_throttled()])
+
+    decision, error = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert decision is None and error.startswith("router returned HTTP 503")
+    assert len(calls) == codex_routing.routing.ROUTE_MAX_RETRIES + 1
+    assert len(sleeps) == codex_routing.routing.ROUTE_MAX_RETRIES
+
+
+@pytest.mark.parametrize("answer", [_throttled(400), _throttled(500)])
+def test_definitive_router_errors_are_not_retried(monkeypatch, answer):
+    calls, sleeps = _router(monkeypatch, [answer, _PICK])
+
+    decision, _ = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert decision is None and len(calls) == 1 and sleeps == []
+
+
+def test_retries_stay_inside_the_callers_timeout(monkeypatch):
+    calls, sleeps = _router(monkeypatch, [_throttled(), _PICK])
+
+    decision, error = codex_routing.routing.select_route(
+        WS,
+        "token",
+        "task",
+        [("system.ai.gpt-5-6-sol", "codex")],
+        router_name="r",
+        timeout=codex_routing.routing.ROUTE_RETRY_MIN_ATTEMPT_S,
+    )
+
+    assert decision is None and error.startswith("router returned HTTP 503")
+    assert len(calls) == 1 and sleeps == []
+    assert calls[0] <= codex_routing.routing.ROUTE_RETRY_MIN_ATTEMPT_S
