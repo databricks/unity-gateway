@@ -741,6 +741,10 @@ pointer and an unchanged repeat configure with no restart notice; a second case 
 catalog pointer through configure and revert. Revert of ug's pointer is covered by
 `test_ug_codex_managed_model_discovery.py`. It does not cover desktop tracing (its systemd/launchd
 service needs a user session), the GUI, or inference.
+For static model lists, `test_ug_configure_managed_mcp.py` exercises MDM setup with
+`ug configure --global`; a fresh home reads the machine's list before any personal configure.
+`test_ug_configure_managed_lifecycle.py` changes the model list with ordinary `ug configure`.
+Both check the visible `model/list` from Desktop's bare app-server first, then from `ug codex`.
 `test_ug_codex_desktop_macos.py` covers the GUI and inference on macOS only: after the same managed
 configure it opens the pinned ChatGPT desktop app, answers onboarding and sends a prompt through
 Accessibility clicks and real keystrokes, and requires the exact answer on screen and in the

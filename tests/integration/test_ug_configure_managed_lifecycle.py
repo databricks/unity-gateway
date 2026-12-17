@@ -18,7 +18,7 @@ transitions, which the TUI cannot show.
 import json
 
 import pytest
-from utils.managed import use_managed_config_fixture
+from utils.managed import assert_codex_picker_models, use_managed_config_fixture
 
 # Claude model ids are written to the picker verbatim, so any real system.ai ids work.
 CLAUDE_A = [
@@ -105,11 +105,10 @@ def test_managed_fixture_codex_model_lifecycle(live_session, workspace):
     """Scenario: configure Codex across no config -> static A -> static B -> MPS -> no config,
     injecting each config (and an explicit null for the no-config states) via the stub.
 
-    Expected: the generated catalog reconciles to each static config (A's extra models are pruned when
-    B omits them); switching to a Model Provider Service clears the catalog (the header routes,
-    models discovered at launch); and a workspace with no managed config also clears it. (The
-    launch-time default pin is out of scope here; configure writes the catalog, not the config
-    `model`.)
+    Expected: the CLI and Desktop app-server list exactly the models in each static config,
+    including removal of A's extra models in B. Switching to a Model Provider Service clears
+    the static catalog, as does a workspace with no managed config. This checks model lists,
+    not which model a session selects by default.
     """
     session = live_session
 
@@ -117,13 +116,11 @@ def test_managed_fixture_codex_model_lifecycle(live_session, workspace):
     _configure_unmanaged(session, workspace, "codex")
     assert _codex_listed(session) == []
 
-    use_managed_config_fixture(session, "codex_lifecycle_a")
-    _configure_managed(session, workspace)
-    assert _codex_listed(session) == CODEX_A, _codex_listed(session)
-
-    use_managed_config_fixture(session, "codex_lifecycle_b")
-    _configure_managed(session, workspace)
-    assert _codex_listed(session) == CODEX_B, _codex_listed(session)
+    for name, models in (("codex_lifecycle_a", CODEX_A), ("codex_lifecycle_b", CODEX_B)):
+        use_managed_config_fixture(session, name)
+        _configure_managed(session, workspace)
+        assert _codex_listed(session) == models
+        assert_codex_picker_models(session, models, name)
 
     # Model discovery via MPS: the header routes, so the static catalog is cleared.
     use_managed_config_fixture(session, "codex_mps")
