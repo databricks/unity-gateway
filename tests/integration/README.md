@@ -986,11 +986,13 @@ even after later tasks.
 Reselecting Auto abandons a displayed form; the next form-based report must select
 the latest task. Keep a feedback form open while completing another task, then narrow
 the terminal and verify the earlier-task notice, prompt preview, input and Cancel
-button remain visible. Clear the session with a feedback form open and verify that
+button remain visible while entering and editing long feedback. Verify the full
+text in the received report. Clear the session with a feedback form open and verify that
 the old pane closes before a new report begins. See the
 [component coverage](../README.md#routing-off-feedback) for controlled failure and
 retry cases, including empty retries after a direct-text environment preparation
-failure and both preview limits. Delayed placement and close rejection have component coverage only;
+failure and preview bounds across text blocks. Overlapping placement, delayed
+placement and close rejection have component coverage only;
 live session lifecycle and target attribution require native and receiving-side checks.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.

@@ -2121,13 +2121,15 @@ form-opening exceptions retain the original task across a retry and a later prom
 Both failures retain their retry checks; the next-report check runs once after
 successful submission. A direct-text environment preparation failure also retains
 the original task for an empty retry after a later prompt.
-It also checks restored-history and empty-session retries, the empty-session log
-notice, new text after a failed form with an explicit or selected category, new
+It also checks restored-history and empty-session retries, the empty-session
+notice before submission and in the log, new text after a failed form with an explicit or selected category, new
 reports after submission, Cancel
 from either form, external pane closure, and session clearing or resuming, including
 closing an already-open form and rejecting a target lookup, environment read or form
 placement that finishes after session end. A rejected pane close must still forward
-the session-end event and let a later report select the new task.
+the session-end event and let a later report select the new task. A controlled
+opening overlap verifies that an old form cannot close its replacement or clear
+the replacement report's target.
 Missing lookup, environment-read or pane-open events fail a bounded start wait.
 A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
@@ -2139,6 +2141,8 @@ at 120 Unicode code points, including large prompts containing newline, NUL and
 zero-width space, with an astral character at the cutoff to detect a split surrogate.
 A separate preview case excludes text after the first 2,000 UTF-16 code units,
 even when whitespace normalization leaves room below the output limit.
+Multi-block collection stops at that prefix without visiting the remaining blocks,
+while preserving text-block separators and Unicode normalization.
 A form kept open
 across a new prompt updates this preview before any further input. Submitting
 text-only Other feedback releases that pending report before a later smart-routing report.

@@ -170,12 +170,22 @@ test('retrying feedback from an empty session cannot select a later task', { opt
   const targets = feedbackSession(on, { failure: 'unplaced', logs });
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   await prompt($, LATER);
-  await submit($);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  const form = await $.ui.mount(PANE);
+  const rendered = JSON.stringify(await form.drawn());
+  expect(rendered).toContain('no prior task');
+  expect(rendered).toContain('Cancel and reopen');
+  await form.input({ key: 'reason', text: 'The original task was too slow' });
+  await form.unmount();
   expect(targets()).toEqual(['no-prior-task']);
   expect(JSON.stringify(logs)).toContain('No earlier task was found');
   logs.length = 0;
 
-  await submit($);
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  const nextForm = await $.ui.mount(PANE);
+  expect(JSON.stringify(await nextForm.drawn())).not.toContain('no prior task');
+  await nextForm.input({ key: 'reason', text: 'The later task was too slow' });
+  await nextForm.unmount();
   expect(targets()).toEqual(['no-prior-task', LATER]);
   expect(JSON.stringify(logs)).not.toContain('No earlier task was found');
 });
@@ -439,4 +449,68 @@ test('a failed target lookup can retry and select restored history', { options }
   expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([ORIGINAL]);
+});
+
+
+test('feedback preview collection stops after its multi-block prefix', async () => {
+  const handlers = registeredHandlers();
+  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+  const engine: any = {
+    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+    ui: { open: async () => ({ isPlaced: true }), invalidate: () => {}, resolve: formComponents },
+  };
+  const emit = (event: string, input: any) => handlers.emit(engine, event, input);
+  let tailReads = 0;
+  // Getters expose work beyond the prefix without allocating a large joined prompt.
+  const tail = Array.from({ length: 5000 }, () => ({
+    get type() { tailReads++; return 'text'; },
+    get text() { tailReads++; return 'Outside the examined prefix'; },
+  }));
+  await emit('session.append', { door: 'prompt', uuid: ORIGINAL, message: { content: [
+    { type: 'text', text: '' },
+    { type: 'text', text: 'Summarize\u200bthe' },
+    { type: 'image' },
+    { type: 'text', text: 'parser\nerror \u{1f680}' + '\n'.repeat(2000) },
+    ...tail,
+  ] } });
+  expect(tailReads).toBe(0);
+  await emit('command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  await emit('session.append', { door: 'prompt', uuid: LATER, message: { content: 'A later task' } });
+  const rendered = JSON.stringify(await emit('ui.render', PANE));
+  expect(rendered).toContain('Summarize the parser error \u{1f680}');
+  expect(rendered).not.toContain('Outside the examined prefix');
+});
+
+test('a stale opening form cannot close its replacement report', { options }, async ($, on) => {
+  let beginOpen = () => {};
+  let finishOpen = () => {};
+  const started = new Promise<void>(resolve => { beginOpen = resolve; });
+  const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
+  const panes = new Set<string>();
+  let defer = true;
+  const targets = feedbackSession(on, {
+    open: async id => {
+      if (defer) { beginOpen(); await openingPane; }
+      panes.add(id);
+    },
+    close: id => { panes.delete(id); },
+  });
+  on('session.end', () => ({ sessionId: 'feedback-session' }));
+  await prompt($, ORIGINAL);
+  const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  await waitForStart(started, 'feedback pane open');
+  await $.session.end({ reason: 'resume' });
+  await prompt($, LATER);
+  defer = false;
+  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  expect(Array.from(panes)).toEqual([PANE.requestId]);
+  finishOpen();
+  const result = await opening;
+  expect(result.text).toContain('Could not open');
+  expect(Array.from(panes)).toEqual([PANE.requestId]);
+  expect(targets()).toEqual([]);
+  const form = await $.ui.mount(PANE);
+  await form.input({ key: 'reason', text: 'The replacement task was too slow' });
+  await form.unmount();
+  expect(targets()).toEqual([LATER]);
 });

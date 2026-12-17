@@ -4,6 +4,7 @@ import {
 } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
+const PROMPT_PREVIEW_INPUT_LIMIT = 2000;
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
@@ -78,6 +79,7 @@ type FeedbackState = {
   lastPromptPreview?: string;
   pendingTarget?: FeedbackTarget;
   formPlaced?: boolean;
+  formRequest?: object;
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
@@ -94,7 +96,7 @@ export function createIsaacFeedbackState(): FeedbackState {
 }
 
 function promptPreview(text: string): string {
-  return Array.from(text.slice(0, 2000).replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
+  return Array.from(text.slice(0, PROMPT_PREVIEW_INPUT_LIMIT).replace(/[\s\p{C}]+/gu, ' ').trim()).slice(0, 120).join('');
 }
 
 function validControl(key: string, value: unknown): boolean {
@@ -246,6 +248,9 @@ async function openFeedbackForm(
   const sessionEpoch = state.sessionEpoch;
   const id = state.paneId ?? FEEDBACK_PANE;
   if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
+  if (state.sessionEpoch !== sessionEpoch) return false;
+  const request = {};
+  state.formRequest = request;
   $.ui.invalidate('ui.render');
   state.formPlaced = false;
   const pane = await $.ui.open({
@@ -254,6 +259,8 @@ async function openFeedbackForm(
     // Leave room for the notice if another task starts while the form is open.
     rows: state.category === 'other' ? 6 : 9, columns: 56,
   });
+  // A replacement report owns the pane even if this older open finishes last.
+  if (state.formRequest !== request) return false;
   if (state.sessionEpoch !== sessionEpoch) {
     await $.ui.close({ id });
     return false;
@@ -385,8 +392,18 @@ export function registerIsaacFeedback(
     if (!e.agentId && !e.message.isMeta) {
       state.lastPromptId = e.uuid;
       const content = e.message.content;
-      const text = typeof content === 'string' ? content
-        : (content ?? []).filter(block => block.type === 'text').map(block => block.text).join(' ');
+      let text = typeof content === 'string' ? content : '';
+      if (typeof content !== 'string') {
+        let separator = '';
+        for (const block of content ?? []) {
+          if (block.type !== 'text') continue;
+          text += separator;
+          if (text.length >= PROMPT_PREVIEW_INPUT_LIMIT) break;
+          text += block.text.slice(0, PROMPT_PREVIEW_INPUT_LIMIT - text.length);
+          if (text.length >= PROMPT_PREVIEW_INPUT_LIMIT) break;
+          separator = ' ';
+        }
+      }
       state.lastPromptPreview = promptPreview(text);
       if (state.pendingTarget) $.ui.invalidate('ui.render');
     }
@@ -511,6 +528,7 @@ export function registerIsaacFeedback(
             : 'Your feedback is sent to the Isaac team without session evidence.'] }),
         Input({
           key: 'reason',
+          rows: 2,
           label: state.turnOff ? 'Reason' : 'Feedback',
           value: state.reason,
           autoFocus: true,
