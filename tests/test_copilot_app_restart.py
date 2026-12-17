@@ -13,6 +13,7 @@ from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_restart as restart
 
 TARGET = restart.Target("linux", 4242, "/usr/bin/github", Path("/home/u"))
+WINDOWS_TARGET = restart.Target("win32", 4242, "C:\\GitHub\\github.exe", Path("/h"))
 
 
 class Clock:
@@ -50,13 +51,17 @@ class FakeEvents:
 
 
 class FakeSystem:
-    def __init__(self, clock: Clock, *, exits=True, launches=(True,), osascript=True) -> None:
+    def __init__(
+        self, clock: Clock, *, exits=True, launches=(True,), osascript=True, tray=False, force=True
+    ) -> None:
         self.clock = clock
         self.calls: list = []
         self.exits = exits
         self.stopped = False
         self.launches = list(launches)
         self.osascript = osascript
+        self.tray = tray
+        self.force = force
 
     def deps(self) -> dict:
         return {
@@ -74,9 +79,15 @@ class FakeSystem:
         self.stopped = True
 
     def run(self, argv):
-        self.calls.append(("run", argv))
+        self.calls.append(("run", argv, self.clock.t))
         if argv[0] == "/usr/bin/osascript" and not self.osascript:
             return False
+        if argv[0] == "taskkill":
+            forced = "/F" in argv
+            if forced and not self.force:
+                return False
+            if not forced and self.tray:
+                return True
         self.stopped = True
         return True
 
@@ -209,7 +220,7 @@ class TestRestartApp:
 
         assert restart.restart_app(target, **system.deps()) == "relaunched"
 
-        assert system.calls[0] == (
+        assert system.calls[0][:2] == (
             "run",
             ["/usr/bin/osascript", "-e", 'quit app id "com.github.githubapp"'],
         )
@@ -223,13 +234,36 @@ class TestRestartApp:
 
         assert system.calls[1][0] == "terminate"
 
-    def test_windows_closes_the_window_without_f_and_leaves_a_tray_app_running(self):
-        target = restart.Target("win32", 4242, "C:\\GitHub\\github.exe", Path("/h"))
-        system = FakeSystem(Clock(), exits=False)
+    def test_windows_an_app_that_exits_on_close_is_not_forced(self):
+        system = FakeSystem(Clock())
 
-        assert restart.restart_app(target, **system.deps()) == "still_running"
+        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "relaunched"
 
-        assert system.calls == [("run", ["taskkill", "/PID", "4242"])]
+        runs = [call[1] for call in system.calls if call[0] == "run"]
+        assert runs == [["taskkill", "/PID", "4242"]]
+        assert system.calls[-1][1] == ["C:\\GitHub\\github.exe"]
+
+    def test_windows_an_app_that_closes_to_its_tray_is_forced_closed_then_relaunched(self):
+        system = FakeSystem(Clock(), tray=True)
+
+        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "relaunched"
+
+        runs = [call for call in system.calls if call[0] == "run"]
+        assert [call[1] for call in runs] == [
+            ["taskkill", "/PID", "4242"],
+            ["taskkill", "/F", "/PID", "4242"],
+        ]
+        assert runs[1][2] >= restart.CLOSE_GRACE_S
+        assert system.calls[-1][1] == ["C:\\GitHub\\github.exe"]
+
+    def test_windows_an_app_that_survives_the_forced_close_is_left_running(self):
+        clock = Clock()
+        system = FakeSystem(clock, tray=True, force=False)
+
+        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "still_running"
+
+        assert [call[0] for call in system.calls] == ["run", "run"]
+        assert clock.t <= restart.CLOSE_GRACE_S + restart.EXIT_TIMEOUT_S + 1
 
 
 def test_session_env_keeps_the_users_session_and_drops_the_runtimes():
