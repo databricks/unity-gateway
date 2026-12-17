@@ -9171,14 +9171,14 @@ class TestConfigureScopeFlags:
             )
         output = " ".join(_strip_ansi(result.output).split())
         assert result.exit_code == 0, output
-        assert "applying the managed config published by https://first.databricks.com" in output
-        assert "user's settings only" in output
-        # The skipped list names only the agent being configured: Gemini's run never mentions
-        # Claude's native settings even though the config carries them.
         if agent_args == ["--agent", "claude"]:
+            assert "applying the managed config published by https://first.databricks.com" in output
+            assert "user's settings only" in output
             assert "Skipped its admin native settings for Claude Code" in output
         else:
-            assert "admin native settings" not in output
+            # A non-fresh agent's own configure run applies nothing from the config — no
+            # model overlay, MCP servers or skills — so the note never prints.
+            assert "applying the managed config" not in output
         mock_single.assert_called_once()
         assert cli_mod.load_full_state()["config_scope"] == "user"
 

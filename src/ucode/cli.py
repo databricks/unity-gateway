@@ -1402,11 +1402,10 @@ def _setup_single_agent(
         parent_schema = model_location
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
-    if apply_managed:
-        if tool in _FRESH_POLICY_AGENTS:
-            # The managed MCP and skills syncs after this configure run for every enabled agent,
-            # not just this one, so an enabled agent's managed file refuses `--user` here too.
-            refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+    if apply_managed and tool in _FRESH_POLICY_AGENTS:
+        # The managed MCP and skills syncs after this configure run for every enabled agent,
+        # not just this one, so an enabled agent's managed file refuses `--user` here too.
+        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
         # After every check above that can still refuse the run: the note says it is applying.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
