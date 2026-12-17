@@ -28,6 +28,7 @@ from ucode.agents.copilot import (
     catalog_model_limits,
     copilot_catalog_model_id,
     model_labels,
+    reasoning_efforts,
 )
 from ucode.agents.desktop.copilot_app_plugin import (
     AppProviderRows,
@@ -196,6 +197,9 @@ def _model_rows(
             row["wireApiOverride"] = "responses"
         if limits := catalog_model_limits(model):
             row["maxPromptTokens"], row["maxOutputTokens"] = limits
+        # The app's picker offers a row's efforts from here, not from the plugin's provider.
+        if efforts := reasoning_efforts(model):
+            row["supportedReasoningEfforts"] = list(efforts)
         rows[model_id] = row
     return list(rows.values())
 
@@ -214,6 +218,7 @@ def _plugin_model(row: dict[str, Any], wire: Wire) -> PluginModel:
         # reject it for GPT before 5, GLM 5.3 rejects `none`, and GLM and Kimi think less at `high`
         # than without it.
         reasoning_effort=False if wire == WIRE_COMPLETIONS else None,
+        reasoning_efforts=tuple(row.get("supportedReasoningEfforts", ())),
     )
 
 

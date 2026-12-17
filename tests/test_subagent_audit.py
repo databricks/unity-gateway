@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import multiprocessing
 import os
 import shlex
 import subprocess
@@ -13,17 +14,17 @@ import pytest
 from ucode.smart_routing import routing
 
 
-def _decision(path, call_id):
+def _decision(path, call_id, model="routed-model"):
     routing.write_decision_record(
         path,
         {"session_id": "parent", "tool_use_id": call_id},
         "inspect a file",
-        routing.RoutingDecision(model="routed-model"),
-        "routed-model",
+        routing.RoutingDecision(model=model),
+        model,
     )
 
 
-@pytest.mark.parametrize("model", [None, "routed-model"])
+@pytest.mark.parametrize("model", [None, "routed-model", "wrong-model"])
 def test_model_alone_does_not_identify_a_child(tmp_path, model):
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
     _decision(decisions, "pending")
@@ -35,6 +36,14 @@ def test_model_alone_does_not_identify_a_child(tmp_path, model):
     assert "decision_id" not in record
     assert record.get("matches_router_decision") is None
     assert json.loads(audit.read_text())["agent_id"] == "unrelated"
+
+    identified = routing.record_subagent_start(
+        decisions,
+        audit,
+        {"session_id": "parent", "tool_use_id": "pending", "model": "routed-model"},
+    )
+    assert identified["decision_id"] == json.loads(decisions.read_text())["decision_id"]
+    assert identified["matches_router_decision"] is True
 
 
 def test_audit_lock_timeout_is_debug_only(tmp_path, monkeypatch, caplog):
@@ -119,6 +128,58 @@ def test_spawn_result_identifies_child_independently_of_model(
     assert "private text" not in audit.read_text()
 
 
+def _record_parallel_event(decisions, audit, record, payload, barrier):
+    barrier.wait(timeout=10)
+    record(decisions, audit, payload)
+
+
+def test_overlapping_start_and_result_processes_preserve_correlation(tmp_path):
+    decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
+    _decision(decisions, "call")
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(3)
+    events = [
+        (
+            routing.record_subagent_start,
+            {"session_id": "child", "agent_id": "child", "model": "routed-model"},
+        ),
+        (
+            routing.record_subagent_result,
+            {
+                "session_id": "parent",
+                "tool_use_id": "call",
+                "hook_event_name": "PostToolUse",
+                "tool_response": {"agent_id": "child"},
+            },
+        ),
+    ]
+    processes = [
+        context.Process(
+            target=_record_parallel_event, args=(decisions, audit, record, payload, barrier)
+        )
+        for record, payload in events
+    ]
+    try:
+        for process in processes:
+            process.start()
+        barrier.wait(timeout=10)
+    finally:
+        for process in processes:
+            if process.pid is not None:
+                process.join(10)
+                if process.is_alive():
+                    process.kill()
+                    process.join(5)
+    assert all(process.exitcode == 0 for process in processes)
+    rows = list(map(json.loads, audit.read_text().splitlines()))
+    assert {row["event"] for row in rows} == {"subagent_start", "subagent_result"}
+    assert len(rows) == 2
+    verified = [row for row in rows if row.get("matches_router_decision") is True]
+    assert verified
+    decision_id = json.loads(decisions.read_text())["decision_id"]
+    assert all(row["decision_id"] == decision_id and row["agent_id"] == "child" for row in verified)
+
+
 def test_failed_spawn_is_recorded_without_poisoning_later_results(tmp_path):
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
     _decision(decisions, "failed")
@@ -156,7 +217,7 @@ def test_failed_spawn_is_recorded_without_poisoning_later_results(tmp_path):
 def test_result_does_not_guess_an_unknown_or_duplicate_call(tmp_path, identity):
     decisions, audit = tmp_path / "decisions.jsonl", tmp_path / "audit.jsonl"
     _decision(decisions, "duplicate")
-    _decision(decisions, "duplicate")
+    _decision(decisions, "duplicate", "other-model")
     record = routing.record_subagent_result(
         decisions,
         audit,
@@ -251,24 +312,36 @@ def test_generated_result_hook_records_native_identity(tmp_path, monkeypatch, ag
 
 
 @pytest.mark.parametrize(
-    "controls,model,matched,notice,tool_name",
+    "controls,model,matched,notice,tool_name,call_id,event",
     [
-        ({}, "routed-model", True, True, "Agent"),
-        ({}, "wrong-model", False, False, "Agent"),
-        ({}, None, None, False, "Agent"),
-        ({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"}, "routed-model", True, False, "Agent"),
+        ({}, "routed-model", True, True, "Agent", "call", "PostToolUse"),
+        ({}, "wrong-model", False, False, "Agent", "call", "PostToolUse"),
+        ({}, None, None, False, "Agent", "call", "PostToolUse"),
+        (
+            {"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "0"},
+            "routed-model",
+            True,
+            False,
+            "Agent",
+            "call",
+            "PostToolUse",
+        ),
         (
             {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
             "routed-model",
             None,
             False,
             "Agent",
+            "call",
+            "PostToolUse",
         ),
-        ({}, "routed-model", None, False, "Read"),
+        ({}, "routed-model", None, False, "Read", "call", "PostToolUse"),
+        ({}, "routed-model", None, False, "Agent", "unknown", "PostToolUse"),
+        ({}, None, None, False, "Agent", "call", "PostToolUseFailure"),
     ],
 )
 def test_installed_claude_result_hook_honors_controls(
-    tmp_path, controls, model, matched, notice, tool_name
+    tmp_path, controls, model, matched, notice, tool_name, call_id, event
 ):
     from ucode.constants import SMART_ROUTING_ENV_KEYS
     from ucode.smart_routing import claude_hooks
@@ -287,7 +360,7 @@ def test_installed_claude_result_hook_honors_controls(
     claude_hooks.sync_smart_routing_hooks(doc, {}, enabled=True)
     command = next(
         hook["command"]
-        for group in doc["hooks"]["PostToolUse"]
+        for group in doc["hooks"][event]
         for hook in group["hooks"]
         if "record-subagent-result" in hook["command"]
     )
@@ -307,10 +380,13 @@ def test_installed_claude_result_hook_honors_controls(
         input=json.dumps(
             {
                 "session_id": "parent",
-                "tool_use_id": "call",
+                "tool_use_id": call_id,
                 "tool_name": tool_name,
-                "hook_event_name": "PostToolUse",
-                "tool_response": {"agentId": "child", "resolvedModel": model},
+                "hook_event_name": event,
+                "tool_response": {"agentId": "child", "resolvedModel": model}
+                if event == "PostToolUse"
+                else None,
+                "error": "private failure details",
             }
         ),
         cwd=tmp_path,
@@ -325,8 +401,13 @@ def test_installed_claude_result_hook_honors_controls(
         assert not audit.exists()
     else:
         record = json.loads(audit.read_text().splitlines()[-1])
-        assert record["matches_router_decision"] is matched
-        assert record["agent_id"] == "child"
+        assert record.get("matches_router_decision") is matched
+        assert ("decision_id" in record) is (call_id == "call")
+        assert record["agent_id"] == (None if event == "PostToolUseFailure" else "child")
+        assert record["event"] == (
+            "subagent_failure" if event == "PostToolUseFailure" else "subagent_result"
+        )
+        assert "private failure details" not in audit.read_text()
     if notice:
         assert "routed-model" in json.loads(result.stdout)["systemMessage"]
     else:

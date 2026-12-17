@@ -28,7 +28,7 @@ class Terminal(AgentTerminal):
         description,
         *,
         timeout=240,
-        rejected=("Do you want to proceed?",),
+        rejected=("Do you want to proceed?", "Would you like to run the following command?"),
         on_screen=None,
     ):
         """Wait for `done()`, failing on API errors or any `rejected` permission prompt.

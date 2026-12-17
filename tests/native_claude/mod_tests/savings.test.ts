@@ -235,14 +235,18 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     }) } };
   }
   on('process.run', async (_, e) => {
-    if (e.argv.includes('--record-route-validation')) return { value: { exitCode: 0, stdout: '', stderr: '' } };
+    if (e.argv.includes('--record-root-model') || e.argv.includes('--record-route-validation')) {
+      return { value: { exitCode: 0, stdout: '', stderr: '' } };
+    }
     if (!e.init?.stdin && e.argv.includes('--usage')) {
       return priceResult(JSON.parse(files.get(e.argv[e.argv.indexOf('--usage') + 1])!));
     }
     // Session controls are an external CLI boundary; the mod must survive its failure.
     if (!e.init?.stdin) {
       if (!state.failControls) state.controls.ENABLE_SMART_ROUTING_SAVINGS = String(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
-      return { value: { exitCode: state.failControls ? 1 : 0, stdout: '', stderr: '' } };
+      const stdout = e.argv.includes('ucode.smart_routing.session_env')
+        ? JSON.stringify({ changed: !state.failControls }) : '';
+      return { value: { exitCode: state.failControls ? 1 : 0, stdout, stderr: '' } };
     }
     const input = JSON.parse(e.init.stdin);
     if ('tool_input' in input) {

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -324,7 +325,7 @@ class TestSudoReplace:
             return process
 
         monkeypatch.setattr(managed_files.subprocess, "Popen", popen)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         with managed_files.managed_write_session():
             managed_files._print_managed_write_permission("Claude Code")
@@ -346,7 +347,7 @@ class TestSudoReplace:
 
         monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
         monkeypatch.setattr(managed_files.subprocess, "Popen", popen)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
         first = tmp_path / "one.json"
         second = tmp_path / "two.json"
         monkeypatch.setitem(
@@ -370,7 +371,7 @@ class TestSudoReplace:
     def test_reused_worker_still_reports_batch_success(self, monkeypatch):
         successes: list[str] = []
         monkeypatch.setattr(managed_files.subprocess, "Popen", _FakeSudoWorkerProcess)
-        monkeypatch.setattr(managed_files, "print_note", lambda _message: None)
+        monkeypatch.setattr(managed_files, "print_important", lambda _message: None)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
 
         with managed_files.managed_write_session():
@@ -1795,7 +1796,7 @@ class TestManagedFileLifecycle:
         notes: list[str] = []
         successes: list[str] = []
 
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
         monkeypatch.setattr(
             managed_files,
@@ -1994,6 +1995,76 @@ class TestManagedFileLifecycle:
         }
         assert managed_files.managed_file_conflicts(plain, mdm, [["User-Agent"]]) == ["User-Agent"]
         assert managed_files.managed_file_conflicts(mdm, plain, [["User-Agent"]]) == ["User-Agent"]
+
+    @pytest.mark.parametrize(
+        ("second", "same"),
+        [
+            ("ucode/1.1 codex/0.178.0 (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/1.0 codex/unknown (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/managed codex/managed (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/1.0 codex/0.177.1 (linux ubuntu-26.04; x86_64)", False),
+            ("ucode/1.0 codex/0.177.1 (linux ubuntu-24.04; x86_64; mdm)", False),
+            ("ucode/1.0 codex/0.177.1", False),
+            ("ucode/1.0 claude/0.177.1 (linux ubuntu-24.04; x86_64)", False),
+            ("admin-agent/1.0", False),
+        ],
+    )
+    def test_same_ug_user_agent_allows_only_version_changes(self, second, same):
+        first = "ucode/1.0 codex/0.177.1 (linux ubuntu-24.04; x86_64)"
+        assert managed_files.same_ug_user_agent(first, second) is same
+
+    @pytest.mark.parametrize(
+        ("user_agent", "unversioned"),
+        [
+            (
+                "ucode/0.1.0+be8e3dde codex/0.177.1 (linux ubuntu-24.04; x86_64)",
+                "ucode/managed codex/managed (linux ubuntu-24.04; x86_64)",
+            ),
+            (
+                "ucode/1.0 codex/unknown (macos 15.1; arm64; mdm)",
+                "ucode/managed codex/managed (macos 15.1; arm64; mdm)",
+            ),
+            ("ucode/1.0 codex/0.177.1", "ucode/managed codex/managed"),
+            ("admin-agent/1.0", "admin-agent/1.0"),
+        ],
+    )
+    def test_unversioned_ug_user_agent_keeps_agent_and_platform(self, user_agent, unversioned):
+        assert managed_files.unversioned_ug_user_agent(user_agent) == unversioned
+
+    @pytest.mark.parametrize(
+        ("mode", "owner", "trusted"),
+        [
+            (0o100644, 0, True),
+            (0o100664, 0, False),
+            (0o100644, 501, False),
+            (0o120777, 0, False),
+        ],
+    )
+    def test_machine_managed_file_requires_root_owned_regular_file(
+        self, monkeypatch, tmp_path, mode, owner, trusted
+    ):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.LINUX)
+        monkeypatch.setattr(
+            Path,
+            "lstat",
+            lambda _path: SimpleNamespace(st_mode=mode, st_uid=owner),
+        )
+
+        assert managed_files.machine_managed_file_is_trusted(path) is trusted
+
+    def test_machine_managed_file_uses_windows_admin_acl_check(self, monkeypatch, tmp_path):
+        from ucode.os_compatibility import windows_machine_paths
+
+        path = tmp_path / "managed-settings.json"
+        checked = []
+        monkeypatch.setattr(managed_files, "current_os", lambda: managed_files.OS.WINDOWS)
+        monkeypatch.setattr(
+            windows_machine_paths, "is_admin_owned", lambda target: checked.append(target) or True
+        )
+
+        assert managed_files.machine_managed_file_is_trusted(path)
+        assert checked == [path]
 
     def test_ug_upgrade_adding_platform_suffix_is_not_a_conflict(self):
         # A file written by an older ug (no suffix) must not force a sudo rewrite on upgrade.
@@ -2276,7 +2347,7 @@ class TestPasswordNote:
     def test_passwordless_sudo_suppresses_the_note_and_is_checked_once(self, monkeypatch):
         notes: list[str] = []
         commands = self._fake_sudo(monkeypatch, 0)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         managed_files._print_managed_write_permission("Claude Code")
         managed_files._print_managed_write_permission("Codex")
@@ -2287,7 +2358,7 @@ class TestPasswordNote:
     def test_sudo_needing_a_password_still_prints_the_note(self, monkeypatch):
         notes: list[str] = []
         self._fake_sudo(monkeypatch, 1)
-        monkeypatch.setattr(managed_files, "print_note", notes.append)
+        monkeypatch.setattr(managed_files, "print_important", notes.append)
 
         managed_files._print_managed_write_permission("Codex")
 
@@ -2296,7 +2367,7 @@ class TestPasswordNote:
     def test_passwordless_batch_still_reports_success(self, monkeypatch):
         successes: list[str] = []
         self._fake_sudo(monkeypatch, 0)
-        monkeypatch.setattr(managed_files, "print_note", lambda _message: None)
+        monkeypatch.setattr(managed_files, "print_important", lambda _message: None)
         monkeypatch.setattr(managed_files, "print_success", successes.append)
 
         with managed_files.managed_write_batch(["Codex"]):

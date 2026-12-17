@@ -15,6 +15,7 @@ from tests.integration.utils.terminal import AgentTerminal, PosixPty
 from tests.native_claude.messages_api import messages_api
 from ucode.agents.claude_auto import auto_variant
 from ucode.constants import SMART_ROUTING_ENV_KEYS
+from ucode.skills import SMART_ROUTER_SKILL, install_skill
 from ucode.smart_routing import session_env
 from ucode.smart_routing.v2 import (
     _claude_mod_launch_args,
@@ -208,10 +209,11 @@ def _interactive(binary, root, api, *, model=ALIAS, startup=None, static=False):
         ]
     home = root / "home"
     home.mkdir()
+    install_skill(SMART_ROUTER_SKILL, "claude", home)
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
-        "CLAUDE_CONFIG_DIR": str(home / "config"),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
         "TERM": "xterm-256color",
         "LANG": "C.UTF-8",
         "ANTHROPIC_BASE_URL": api,
@@ -398,6 +400,20 @@ def check_auto_validation_case(native_binary, tmp_path, case):
                 terminal.wait_for(lambda text: FORM in text, "feedback form after Auto restoration")
                 _wait_model(terminal, root, ALIAS)
                 assert _state(terminal, root)["model"] == ALIAS
+                if case == "feedback-unsupported-submit":
+                    (probe / "request-off").touch()
+                    result_path = probe / "off-result.json"
+                    terminal.wait_for(
+                        lambda _: result_path.exists() and result_path.stat().st_size > 0,
+                        "explicit off while the model-picker feedback form is open",
+                    )
+                    reply = json.loads(result_path.read_text())
+                    assert "error" not in reply, reply
+                    state = _state(terminal, root)
+                    assert state["model"] == ALIAS and "auto-main" in state["panes"]
+                    assert session_env.session_routing_enabled(controls)
+                    assert FORM in terminal.visible
+                    assert not (root / "feedback-calls.jsonl").exists()
                 if case == "auto-during-feedback-submit":
                     (probe / "pause-off").touch()
                 else:

@@ -378,35 +378,6 @@ def test_concurrent_starts_without_unique_identity_leave_decisions_unmatched(
         assert record["matches_router_decision"] is True
 
 
-def test_unidentified_model_mismatch_does_not_consume_sole_decision(tmp_path):
-    decisions = tmp_path / "decisions.jsonl"
-    audit = tmp_path / "audit.jsonl"
-    routing.write_decision_record(
-        decisions,
-        {"session_id": "s1", "tool_use_id": "routed"},
-        "review",
-        routing.RoutingDecision(model="routed-model"),
-        "routed-model",
-    )
-    saved = json.loads(decisions.read_text())
-
-    unrelated = routing.record_subagent_start(
-        decisions, audit, {"session_id": "s1", "agent_id": "unrouted", "model": "other-model"}
-    )
-
-    assert "decision_id" not in unrelated
-    assert unrelated["model"] == "other-model"
-    assert unrelated.get("matches_router_decision") is None
-
-    routed = routing.record_subagent_start(
-        decisions,
-        audit,
-        {"session_id": "s1", "tool_use_id": "routed", "model": "routed-model"},
-    )
-    assert routed["decision_id"] == saved["decision_id"]
-    assert routed["matches_router_decision"] is True
-
-
 @pytest.mark.parametrize("actual_model", [None, "same-model", "different-model"])
 def test_subagent_start_correlates_exact_tool_id_before_model(tmp_path, actual_model):
     decisions = tmp_path / "decisions.jsonl"

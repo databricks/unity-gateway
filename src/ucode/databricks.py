@@ -763,7 +763,7 @@ def _http_send_json(
     token: str,
     payload: dict | None,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     allow_empty_body: bool = False,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
@@ -836,7 +836,7 @@ def _http_send_json(
             (time.perf_counter() - request_started) * 1000,
             api_operation=metrics.api_operation(url),
             http_method=method,
-            attempt=1,
+            attempt=metrics.attempt_number(1),
             http_status_code=status,
         )
         metrics.annotate(http_status_code=status)
@@ -847,7 +847,7 @@ def _http_post_json(
     token: str,
     payload: dict,
     *,
-    timeout: int = 10,
+    timeout: float = 10,
     headers: dict[str, str] | None = None,
 ) -> tuple[dict | list | None, str | None]:
     """POST a JSON body to an endpoint. Returns (payload, None) on success,
@@ -4066,8 +4066,10 @@ def _model_service_fallback_destinations(service: dict) -> list | None:
     return destinations
 
 
-def model_service_destination_models(service: dict) -> list[str] | None:
-    """Backing model IDs for every usable primary and fallback, or None when unresolved."""
+def model_service_destination_models(
+    service: dict, *, pay_per_token_only: bool = False
+) -> list[str] | None:
+    """Backing IDs for every primary and fallback, optionally requiring hosted billing."""
     destinations = _model_service_primary_destinations(service)
     fallbacks = _model_service_fallback_destinations(service)
     if destinations is None or fallbacks is None:
@@ -4088,6 +4090,8 @@ def model_service_destination_models(service: dict) -> list[str] | None:
             if key in destination
         ]
         if len(configs) != 1 or not isinstance(configs[0], dict):
+            return None
+        if pay_per_token_only and "pay_per_token_config" not in destination:
             return None
         target = configs[0]
         if "external_model_config" in destination:

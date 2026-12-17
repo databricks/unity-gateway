@@ -8,12 +8,15 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
 
+from ucode import metrics
 from ucode.databricks import (
     build_shared_base_urls,
     discover_model_services,
@@ -22,7 +25,13 @@ from ucode.databricks import (
 from ucode.ui import normalize_workspace_url
 
 # Live suites have their own configuration and must be selected explicitly.
-collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
+collect_ignore = [
+    "integration",
+    "e2e_cuj",
+    "native_claude",
+    "connector_behavior",
+    "cloud_integration",
+]
 
 
 def pytest_collection_modifyitems(config, items):
@@ -129,8 +138,10 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+        "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         "ENABLE_SMART_ROUTING_EFFORT",
         "ENABLE_SMART_ROUTING_SAVINGS",
         "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
@@ -150,6 +161,8 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_AGENT_LABELS_DIR",
         "UCODE_CLAUDE_ORCHESTRATOR_EPOCH",
         "UCODE_CLAUDE_PTY_DEBUG",
+        "UCODE_ORCHESTRATOR_PRICE_CACHE",
+        "UCODE_ORCHESTRATOR_ROOT_MODEL",
         "UCODE_CLAUDE_V2_SOCKET",
         "UCODE_CLAUDE_WEB_SEARCH_PROVIDER",
         "UCODE_DEBUG",
@@ -163,6 +176,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UCODE_WEB_SEARCH_MODEL",
         "UG_AUTO_UPGRADE_AGENT",
         "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS",
+        "UG_CLAUDE_DEFAULT_MODEL",
         "UG_CLAUDE_GPT_CACHE_BOUNDARY_BASE_URL",
         "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH",
         "UG_CODEX_CALLER_OWNS_APP_SERVER",
@@ -188,7 +202,11 @@ def _isolate_product_selectors(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_route_validation(monkeypatch):
+def _isolate_route_validation(request, monkeypatch):
+    """Stub the validation transport; tests marked real_validation_transport opt out and hit
+    their own loopback server with the real transport."""
+    if request.node.get_closest_marker("real_validation_transport"):
+        return
     from ucode.smart_routing import route_validation
 
     monkeypatch.setattr(
@@ -196,6 +214,23 @@ def _isolate_route_validation(monkeypatch):
         "_http_post_json",
         lambda *args, **kwargs: ({"is_supported": True}, None),
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_attachment_resolver(monkeypatch, tmp_path):
+    """Keep a machine's attachment resolver out of every routing request body."""
+    from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
+    from ucode.smart_routing import attachment_context
+
+    # The resolver wraps the standard streams; restore them so no test inherits the wrapper.
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+
+    monkeypatch.setattr(attachment_context, "_loaded", None)
+    monkeypatch.setattr(attachment_context, "_active", None)
+    monkeypatch.delitem(sys.modules, attachment_context.RESOLVER_MODULE, raising=False)
+    monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, raising=False)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path / "resolver-absent"))
 
 
 @pytest.fixture(autouse=True)
@@ -222,6 +257,93 @@ def _reset_selected_workspace(monkeypatch):
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+
+
+_MEASURED_PRICES = {
+    "claude-haiku-5-5": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "claude-opus-5-5": {
+        "cache_read": "0.2",
+        "cache_write_5m": "5.0",
+        "input": "4.0",
+        "output": "20.0",
+    },
+    "claude-sonnet-5-5": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "glm-5-3": {"cache_read": "0.26", "cache_write_5m": "1.4", "input": "1.4", "output": "4.4"},
+    "glm-5-3-flash": {
+        "cache_read": "0.03",
+        "cache_write_5m": "0.15",
+        "input": "0.15",
+        "output": "0.5",
+    },
+    "gpt-6-1-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-1-terra": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+    "gpt-6-2-astra": {
+        "cache_read": "0.4",
+        "cache_write_5m": "10.0",
+        "input": "8.0",
+        "output": "40.0",
+    },
+    "gpt-6-2-sol": {
+        "cache_read": "0.1",
+        "cache_write_5m": "2.5",
+        "input": "2.0",
+        "output": "10.0",
+    },
+    "gpt-6-astra": {
+        "cache_read": "1.0",
+        "cache_write_5m": "12.5",
+        "input": "10.0",
+        "output": "50.0",
+    },
+    "gpt-6-luna": {
+        "cache_read": "0.01",
+        "cache_write_5m": "0.125",
+        "input": "0.1",
+        "output": "0.5",
+    },
+    "kimi-k3-1-pro": {
+        "cache_read": "0.05",
+        "cache_write_5m": "1.25",
+        "input": "1.0",
+        "output": "5.0",
+    },
+}
+
+
+def _write_launch_price_cache(monkeypatch) -> Path:
+    """Write the measured rates as a live price cache and point the launch env at it."""
+    from ucode.constants import SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR
+    from ucode.smart_routing import pricing, session_env
+
+    prices = {
+        key: price
+        for key, raw in _MEASURED_PRICES.items()
+        if (price := pricing.load_price(raw)) is not None
+    }
+    cache = session_env.session_env_path().parent / "model-prices-launch-test.json"
+    pricing.write_price_cache(cache, prices)
+    monkeypatch.setenv(SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR, str(cache))
+    return cache
 
 
 def _clear_proxy_env(monkeypatch):
@@ -297,6 +419,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     privileged writer for an OS-managed agent config.
     """
     import ucode.agents as agents_mod
+    import ucode.background_service as background_service_mod
     import ucode.codex_config as codex_config_mod
     import ucode.config_io as config_io_mod
     import ucode.databricks as databricks_mod
@@ -310,11 +433,13 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import genie as genie_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
+    from ucode.agents.desktop import copilot_inference_url as copilot_inference_url_mod
     from ucode.agents.desktop import cowork as cowork_mod
     from ucode.agents.desktop import mdm as mdm_mod
     from ucode.agents.desktop import setup as desktop_setup_mod
@@ -322,6 +447,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
 
     state_dir = tmp_path / ".ucode"
     state_dir.mkdir()
+    monkeypatch.setattr(genie_mod, "SETUP_STATE_PATH", state_dir / "genie-setup.json")
     monkeypatch.setattr(state_mod, "STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_applied", None)
@@ -332,8 +458,24 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(config_io_mod, "_dry_run", False)
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
-    monkeypatch.setattr(codex_mod, "_otel_service_path", lambda: state_dir / "otel.service")
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
+    # Nor install a background service, write GitHub Copilot's managed settings or probe a real relay.
+    monkeypatch.setattr(
+        background_service_mod,
+        "service_path",
+        lambda service: state_dir / f"{service.label}.service",
+    )
+    monkeypatch.setattr(
+        background_service_mod,
+        "_run",
+        lambda argv, **_kwargs: pytest.fail(f"test ran a service manager: {argv}"),
+    )
+    monkeypatch.setattr(
+        copilot_inference_url_mod,
+        "copilot_managed_settings_path",
+        lambda: tmp_path / "etc" / "github-copilot" / "managed-settings.json",
+    )
+    monkeypatch.setattr(background_service_mod, "probe", lambda **_kwargs: ("down", frozenset()))
     # Bound from APP_DIR at import; creating a log also prunes old ones in that directory.
     monkeypatch.setattr(session_log_mod, "LOG_DIR", state_dir / "smart-router" / "sessions")
     monkeypatch.setattr(cowork_mod, "_code_config_root", lambda: tmp_path / ".claude")
@@ -793,3 +935,120 @@ def assert_poll_hold_hook(group: dict) -> None:
     assert f"-P -m {claude_poll_hold.__name__} " in handler["command"]
     assert handler["timeout"] == claude_poll_hold.HOOK_TIMEOUT_SECONDS
     assert claude_poll_hold.MAX_HOLD_SECONDS < handler["timeout"]
+
+
+RELEASE_VALIDATION = "release-validation"
+AFTER_FIRST_VALIDATION = "after-first-validation"
+_SELECT_MODEL = "system.ai.claude-sonnet-4-6"
+
+
+@pytest.fixture
+def stallable_router(metrics_recorder):
+    """A loopback Smart Router whose validation responses can stall past the deadline.
+
+    ``stalls["validations"]`` lists per-request stall modes for the next ``routes:validate``
+    responses: a number is a body-trickle pace (seconds per byte, socket fed, so only the
+    client's shrunk deadline ends the wait, like ``test_route_validation``'s deadline case);
+    ``RELEASE_VALIDATION`` trickles until ``stalls["release"]`` is set, then finishes at
+    once; ``AFTER_FIRST_VALIDATION`` waits for the first validate response to complete, then
+    answers at once. A stalled response still completes later, so its attempt and any late
+    status annotation are observable. ``stalls["validate_status"]`` lists per-validate-request
+    response statuses (200 once the list is exhausted). ``routes:select`` always answers with
+    a selection. Teardown hurries every in-flight response and waits for it, so a stalled
+    probe cannot record into a later test.
+    """
+    stalls = {"validations": [], "release": Event(), "hurry": Event(), "validate_status": []}
+    requests = []
+    completions = []
+    validate_completions = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append(self.path)
+            validate = self.path.endswith("routes:validate")
+            done = Event()
+            completions.append(done)
+            if validate:
+                validate_completions.append(done)
+            try:
+                stalled = validate and bool(stalls["validations"])
+                pace = stalls["validations"].pop(0) if stalled else 0
+                body = json.dumps(
+                    {
+                        "route_selection": [
+                            {"route_option": {"model": _SELECT_MODEL, "harness": "claude"}}
+                        ]
+                    }
+                    if self.path.endswith("routes:select")
+                    else {"is_supported": True}
+                ).encode()
+                statuses = stalls["validate_status"]
+                self.send_response((statuses.pop(0) if validate and statuses else None) or 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if stalled and pace == RELEASE_VALIDATION:
+                    for index, byte in enumerate(body):
+                        self.wfile.write(bytes([byte]))
+                        if stalls["release"].wait(0.05):
+                            self.wfile.write(body[index + 1 :])
+                            return
+                elif stalled and pace == AFTER_FIRST_VALIDATION:
+                    validate_completions[0].wait(5)
+                    self.wfile.write(body)
+                elif stalled:
+                    for index, byte in enumerate(body):
+                        self.wfile.write(bytes([byte]))
+                        if stalls["hurry"].wait(pace):
+                            self.wfile.write(body[index + 1 :])
+                            return
+                else:
+                    self.wfile.write(body)
+            finally:
+                done.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield requests, f"http://127.0.0.1:{server.server_port}", stalls
+    stalls["hurry"].set()
+    stalls["release"].set()
+    server.shutdown()
+    for done in completions:
+        done.wait(5)
+    # Each validation request's probe records one transport sample; wait until every
+    # hurried response has one, so it lands in this test's recorder, not a later test's.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        validations = len([path for path in requests if path.endswith("routes:validate")])
+        samples = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+            if labels.get("api_operation") == "routes_validate"
+        ]
+        if len(samples) >= validations:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("stalled routes:validate probes did not record before teardown")
+    server.server_close()
+    thread.join()
+
+
+def release_first_response_when_retry_starts(requests, stalls):
+    """Finish the stalled attempt-1 response once the retry's request is in flight."""
+
+    def release_first_response():
+        deadline = time.monotonic() + 10
+        while len([path for path in requests if path.endswith("routes:validate")]) < 2:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.01)
+        stalls["release"].set()
+
+    Thread(target=release_first_response, daemon=True).start()

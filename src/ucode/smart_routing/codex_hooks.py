@@ -8,7 +8,6 @@ import subprocess
 
 from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import hooks
-from ucode.workspace import workspace_id_args
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
 SPAWN_TOOL_MATCHER = "Agent|.*spawn_agent$"
@@ -111,21 +110,10 @@ def _routing_hook_argv(
 
 
 def route_args(state: dict, models: list[str]) -> list[str]:
-    """The workspace, auth and model options of a command that routes a Codex prompt."""
-    workspace = str(state.get("workspace") or "")
-    args = ["--host", workspace, *workspace_id_args(workspace)]
-    profile = state.get("profile")
-    if isinstance(profile, str) and profile:
-        args += ["--profile", profile]
-    if state.get("use_pat"):
-        args.append("--use-pat")
-    provider = state.get("_codex_launch_provider")
-    if isinstance(provider, str) and provider:
-        args += ["--provider", provider]
-    for model in models:
-        if isinstance(model, str) and model:
-            args += ["--model", model]
-    return args
+    """The shared options builder, with this agent's launch provider spelling."""
+    return hooks.route_args(
+        {**state, "launch_provider": state.get("_codex_launch_provider")}, models
+    )
 
 
 def _routing_command_hook(argv: list[str], *, status: str | None = None) -> dict:

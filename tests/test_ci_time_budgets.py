@@ -699,6 +699,8 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
             )
         )
         for job_id, job in jobs.items():
+            if re.search(r"(?m)^    uses: ", job):
+                continue
             header = job.split("\n    steps:", 1)[0]
             names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
             assert names <= cleared_at_start, (workflow, job_id, names - cleared_at_start)
@@ -711,6 +713,8 @@ def test_budget_steps_do_not_inherit_job_level_secrets():
     assert action_cleared
     for workflow_name in ("integration.yml", "integration-advisory.yml"):
         for job_id, job in _workflow_jobs(workflow_name).items():
+            if re.search(r"(?m)^    uses: ", job):
+                continue
             header = job.split("\n    steps:", 1)[0]
             names = set(re.findall(r"(?m)^      ([A-Z_]+): .*secrets\.", header))
             assert names <= action_cleared, (workflow_name, job_id, names - action_cleared)

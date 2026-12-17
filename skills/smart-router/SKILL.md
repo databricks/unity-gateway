@@ -3,16 +3,16 @@ name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
 allowed-tools: ug_smart_router, Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.14.0"
+  version: "1.15.0"
 ---
 
 # Smart Router
 
 Keep toggle and feedback replies in ordinary product language. Do not announce
 skill usage, cite instructions, or show skill names, file paths, or internal tool
-names unless the user asks about the implementation. Asking for a feedback reason
-is ordinary user input within the requested toggle, not a permission or approval
-request. Ask the user directly without explaining which instruction requires it.
+names unless the user asks about the implementation. Native off commands require
+no feedback text. Relay their result without asking a follow-up question. The CLI
+fallback retains its feedback rules below.
 
 In Claude, `/smart-router usage` opens the native Smart Routing usage pane when
 routing and savings are enabled. It shows cached cost totals, savings and the latest
@@ -73,33 +73,20 @@ to restart through an updated Unity Gateway with smart routing enabled.
 If the command reports that Smart Router is already on or already off, return that
 result and stop. Do not retry, restart a turn, or request feedback for unchanged settings.
 
-`SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` skips feedback when turning routing off.
-The default is `0`; unset or any value other than exactly `1` keeps the existing
-feedback flow. Let the native tool or CLI apply this setting. Do not change it yourself.
+Native off collects permitted automatic feedback in the background without a
+reason, feedback form or upload wait. `ISAAC_FEEDBACK_SAMPLING_DISABLED=1` opts out
+of automatic capture; `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` exempts only
+the manual feedback prompt. Let the native tool or CLI apply collection settings,
+permissions, audience and limits; do not change them yourself.
+The `--feedback-collected` marker suppresses duplicate native Claude capture only
+in Omni mode (`ISAAC_LAUNCH_MODE=omni`) after Omni has saved feedback. Do not add
+that marker yourself.
+Do not run separate feedback commands or invent text for native off.
+Users can separately run `isaac feedback` to add a manual comment, or invoke
+`/isaac-feedback` in Claude.
+
 If off succeeds without requesting feedback, relay the result and stop.
 
-Omnigent launches (`ISAAC_LAUNCH_MODE=omni`) are exempt from this feedback flow.
-Relay the toggle result and stop if no feedback is requested.
-In Codex, the off call opens a native selection prompt when feedback is required:
-"Provide a reason" opens text entry, and "Cancel" keeps routing on and sends nothing.
-The launcher requires at least 16 characters, discloses that the reason and session
-details go to the Isaac team, and handles cancellation. Wait for the tool result;
-do not ask a duplicate chat question, call a separate question tool, or switch to
-Plan mode. Always collect the reason through this disclosed prompt, including when
-the user mentioned a reason earlier. Never supply a reason yourself, invent one,
-or pad their input.
-If the result reports a validation error, relay it and stop. A short reason ends
-this attempt with routing still on and nothing sent. Do not reopen the prompt,
-ask another question, or retry automatically; wait for the user's next request.
-The launcher identifies the preceding task, freezes its routing context, starts
-Isaac's background feedback submission, and turns routing off, as Claude does.
-Delivery failures leave routing off.
-Reason submission needs no additional shell approval. Do not submit the same
-report through `/isaac-feedback` or another command.
-Relay the native result briefly, including any notices. If delivery is pending,
-say the user can keep working; do not poll or block the conversation. The launcher
-reports completion. Keep routing off throughout delivery; never claim delivery
-succeeded merely because routing is off.
 In Claude's skill fallback, if the off result requires feedback, routing is still
 on. Ask why the user is turning Smart Router off and explain that their reason and
 session details will be sent to the Isaac team. Require at least 16 characters
@@ -109,9 +96,7 @@ stop without disabling routing or submitting feedback.
 Repeat off with `--smart-router-feedback '<reason>'`
 appended, quoting the exact text as one shell argument, then submit it through
 `/isaac-feedback --category smart-routing <reason>` as before. Report a submission
-failure without re-enabling routing. This requirement applies outside Omnigent
-when Isaac sets `ISAAC_SMART_ROUTER_FEEDBACK` to `1`, `true`, `yes`, or `on`
-(case-insensitive); do not change that flag to bypass it.
+failure without re-enabling routing.
 
 With no argument, explain that `on`, `off`, `logs`, and `usage` are accepted; Codex also supports `logs --id <ID>`. Do not edit the state file.
 This affects subsequent subagent model selection in the current session, not the root model
@@ -126,7 +111,14 @@ For Claude launches with `ENABLE_SMART_ROUTING_SAVINGS=1`, off/on also disables/
 savings tracking and its usage pane. The savings presets are
 `subagent_orch_savings_v0_blind_subagent_model` for blinded subagent routing with orchestration,
 `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` for the same with the routed
-reasoning effort applied on Codex (Claude only records it; Cowork never applies it),
+reasoning effort applied on Codex (Claude's legacy hook only records it; the native
+mod applies the routed level whenever the call sets no effort of its own and the
+spawn runs the selected model, replacing an inherited effort on any target, GPT
+included. The router proposes only `high` or `max`; each level is checked against
+the selected model's levels first, and on the Claude route it clamps to `low`,
+`medium` or `high`, so `max` arrives as `high`. A custom endpoint gets none. An
+effort in the spawned agent's definition still wins, because Claude Code applies
+it; Cowork never applies it),
 `subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.

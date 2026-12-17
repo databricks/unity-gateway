@@ -230,7 +230,7 @@ class TestHarnessCallers:
     def test_claude_first_prompt_routing_has_no_session_header(self, monkeypatch):
         captured = _capture_select(monkeypatch)
 
-        v2._request_claude_routing_decision(WS, "tok", "prompt", CLAUDE_MODELS)
+        v2.request_claude_routing_decision(WS, "tok", "prompt", CLAUDE_MODELS)
 
         sent = _sent(captured)
         assert "x-claude-code-session-id" not in sent

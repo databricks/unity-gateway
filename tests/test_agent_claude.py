@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import multiprocessing
 import os
+import re
+import select
 import shlex
 import subprocess
 import sys
@@ -25,6 +28,8 @@ from ucode import databricks as db_mod
 from ucode import gateway_proxy, managed_files
 from ucode.agents import LaunchOptions, claude
 from ucode.databricks import RelayLookup
+from ucode.managed_config import normalize_managed_config
+from ucode.managed_resolve import resolve_state
 from ucode.smart_routing import claude_routing, v2
 from ucode.state import (
     CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY,
@@ -60,6 +65,64 @@ def _managed_config_result(manifest: dict | None) -> SimpleNamespace:
     """A stand-in for `ManagedConfigResult` exposing only the `.manifest` attribute
     `write_tool_config` reads."""
     return SimpleNamespace(manifest=manifest)
+
+
+def isolate_default_model_settings(monkeypatch, tmp_path) -> None:
+    """Point every settings tier the default-model resolver reads at tmp_path, so the
+    machine's real files never feed a test."""
+    monkeypatch.setattr(
+        claude, "_managed_settings_path", lambda: tmp_path / "managed-settings.json"
+    )
+    monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+    monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(
+        claude,
+        "managed_file_snapshots",
+        lambda *_args: claude.ManagedFileSnapshots(None, None),
+    )
+
+
+# An admin's own picker in agent_native_config.claude_code.managed_settings: non-Claude rows
+# plus a duplicate Fable (Experimental) row, none of which the default Claude catalog covers.
+ADMIN_NATIVE_PICKER = {
+    "replaceBuiltInOptions": True,
+    "options": [
+        {"model": "system.ai.claude-opus-4-8[1m]", "label": "Claude Opus 4.8"},
+        {"model": "system.ai.glm-5-3[1m]", "label": "GLM 5.3"},
+        {"model": "system.ai.kimi-k3", "label": "Kimi K3"},
+        {"model": "system.ai.gemini-3-pro", "label": "Gemini 3 Pro"},
+        {"model": "system.ai.gpt-5-5[1m]", "label": "GPT 5.5"},
+        {"model": "system.ai.claude-fable-5-1", "label": "Fable (Experimental)"},
+    ],
+}
+
+CLAUDE_FAMILY_DEFAULT_MODELS = {
+    "default_opus_model": "system.ai.claude-opus-4-8",
+    "default_sonnet_model": "system.ai.claude-sonnet-4-6",
+    "default_haiku_model": "system.ai.claude-haiku-4-5",
+    "default_fable_model": "system.ai.claude-fable-5-1",
+}
+
+
+def _picker_manifest(
+    *, native_settings: dict | None = None, sources: list[str] | None = None
+) -> dict:
+    """A normalized Claude manifest with family defaults, an optional static list, and the
+    admin's harness-native settings."""
+    config: dict = {"default_models": dict(CLAUDE_FAMILY_DEFAULT_MODELS)}
+    if sources is not None:
+        config["models"] = {"sources": sources}
+    if native_settings is not None:
+        config["agent_native_config"] = {"claude_code": {"managed_settings": native_settings}}
+    return normalize_managed_config(
+        {
+            "spec_version": 1,
+            "default_agent": "CODING_AGENT_CLAUDE_CODE",
+            "enabled_agents": [{"agent": "CODING_AGENT_CLAUDE_CODE", "config": config}],
+        }
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -639,8 +702,8 @@ class TestRenderOverlay:
         # Static models are written into the picker allow-list.
         static = ["system.ai.claude-opus-4-8", "system.ai.gpt-5-6-sol"]
         overlay, keys = claude.render_overlay(WS, "s4", static_models=static)
-        assert overlay["availableModels"] == static
-        assert overlay["enforceAvailableModels"] is True
+        assert "availableModels" not in overlay
+        assert "enforceAvailableModels" not in overlay
         assert overlay["modelPicker"]["replaceBuiltInOptions"] is True
         assert len(overlay["modelPicker"]["options"]) == 2
         assert overlay["modelPicker"]["options"][0]["model"] == "system.ai.claude-opus-4-8"
@@ -651,11 +714,11 @@ class TestRenderOverlay:
         }
 
     def test_static_models_keys_tracked(self):
-        # The picker keys are added to managed_keys so they're tracked in the managed file.
+        # The picker key is added to managed_keys so it's tracked in the managed file.
         static = ["system.ai.claude-opus-4-8"]
         _, keys = claude.render_overlay(WS, "s4", static_models=static)
-        assert ["availableModels"] in keys
-        assert ["enforceAvailableModels"] in keys
+        assert ["availableModels"] not in keys
+        assert ["enforceAvailableModels"] not in keys
         assert ["modelPicker"] in keys
 
     def test_static_models_skipped_when_provider_set(self):
@@ -707,7 +770,7 @@ class TestRenderOverlay:
         assert options[2]["description"] == options[1]["description"]
         assert "description" not in options[3]
         if source == "static":
-            assert overlay["availableModels"] == models
+            assert "availableModels" not in overlay
             assert all("behavesAs" not in option for option in options)
 
     def test_picker_preserves_explicit_description_for_gateway_alias(self):
@@ -736,8 +799,9 @@ class TestRenderOverlay:
         overlay, _ = claude.render_overlay(
             WS, "s4", relayed=True, relayed_base_url="http://localhost:8000", static_models=static
         )
-        assert overlay["availableModels"] == static
+        assert "availableModels" not in overlay
         assert overlay["modelPicker"]["replaceBuiltInOptions"] is True
+        assert [opt["model"] for opt in overlay["modelPicker"]["options"]] == static
         assert "apiKeyHelper" not in overlay
         assert "Databricks-Model-Provider-Service" not in overlay["env"]["ANTHROPIC_CUSTOM_HEADERS"]
 
@@ -762,7 +826,7 @@ class TestRenderOverlay:
             "Claude Opus 5.5",
             "Claude Sonnet 5.5",
         ]
-        assert overlay["availableModels"] == static
+        assert "availableModels" not in overlay
         assert [opt["model"] for opt in overlay["modelPicker"]["options"]] == static
 
 
@@ -774,7 +838,7 @@ class TestStaticModelsNeedSubscriptionRelay:
 
     @pytest.fixture(autouse=True)
     def _no_managed_settings(self, monkeypatch):
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: [])
+        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda _state: [])
 
     def _relay_backed(
         self, monkeypatch, *, signed_in: bool = True, unknown: frozenset[str] = frozenset()
@@ -840,7 +904,9 @@ class TestStaticModelsNeedSubscriptionRelay:
         # ug's own managed apiKeyHelper (or an enterprise one) would make the relayed write fail,
         # so the user stays on gateway auth with the way out named.
         self._relay_backed(monkeypatch)
-        monkeypatch.setattr(claude, "_relay_blocking_managed_settings", lambda: ["apiKeyHelper"])
+        monkeypatch.setattr(
+            claude, "_relay_blocking_managed_settings", lambda _state: ["apiKeyHelper"]
+        )
         assert not claude.static_models_need_subscription_relay(dict(self._STATE), configuring=True)
         out = capsys.readouterr().out
         assert "apiKeyHelper" in out
@@ -936,19 +1002,47 @@ class TestStaticModelsNeedSubscriptionRelay:
 
 
 class TestRelayBlockingManagedSettings:
+    @pytest.mark.parametrize("provider", [None, "catalog.schema.foreign"])
+    def test_static_model_uses_the_matching_managed_relay(self, monkeypatch, tmp_path, provider):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda p: p == path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        state = {
+            "workspace": WS,
+            "claude_static_models": ["main.default.relayed"],
+            "claude_http_headers": {"X-Team": "engineering"},
+        }
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "fixture")
+        monkeypatch.setattr(
+            claude, "model_service_relay_lookup", lambda *_args: RelayLookup.RELAYED
+        )
+        settings, _ = claude.render_overlay(
+            WS,
+            None,
+            provider=provider,
+            relayed=True,
+            relayed_base_url=claude.CLAUDE_RELAY_BASE_URL,
+            managed_http_headers=state["claude_http_headers"],
+        )
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+        assert claude.static_models_need_subscription_relay(state) is (provider is None)
+
     def test_skipped_or_missing_managed_settings_dont_block(self, monkeypatch):
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        assert claude._relay_blocking_managed_settings() == []
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == []
 
     def test_reports_auth_keys_that_override_the_relay(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug helper"}), encoding="utf-8")
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
-        assert claude._relay_blocking_managed_settings() == ["apiKeyHelper"]
+        assert claude._relay_blocking_managed_settings({"workspace": WS}) == ["apiKeyHelper"]
 
 
 class TestRenderOverlayOtelTracing:
@@ -1429,21 +1523,408 @@ class TestWriteToolConfigManagedSettings:
         assert "WebSearch" not in (managed.get("permissions") or {}).get("deny", [])
         assert claude.configured_paths(state) == []
 
-    def test_global_flag_rejects_relay_and_missing_managed_file(self, monkeypatch):
+    def test_global_flag_writes_fixed_relay_and_missing_managed_file_still_fails(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []
         self._patch(monkeypatch, private_writes, managed_writes)
         managed_files.set_machine_wide_only(True)
 
-        with pytest.raises(RuntimeError, match="subscription relay"):
-            claude.write_tool_config(
-                {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
-            )
+        state = claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+        managed = json.loads(managed_writes[0][1])
+        assert private_writes == []
+        assert "apiKeyHelper" not in managed
+        assert managed["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+
+        managed_writes.clear()
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         with pytest.raises(RuntimeError, match="no machine-wide Claude Code settings"):
             claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-x")
-        assert private_writes == []
         assert managed_writes == []
+
+    @pytest.mark.parametrize(
+        ("managed_edit", "fixed_required", "launch_succeeds"),
+        [
+            ("touch", True, True),
+            ("identical-rewrite", True, True),
+            ("unrelated-setting", True, True),
+            ("changed-user-agent-version", True, True),
+            ("unknown-user-agent-version", True, True),
+            ("changed-base-url", False, False),
+            ("changed-provider-header", True, False),
+            ("changed-workspace-header", True, False),
+            ("request-tags-added-after-provisioning", True, True),
+            ("authorization-header", True, False),
+            ("x-api-key-header", True, False),
+            ("swap-token-header", True, False),
+        ],
+    )
+    def test_global_relay_stays_fixed_on_fresh_launch_after_scope_resets(
+        self, monkeypatch, tmp_path, managed_edit, fixed_required, launch_succeeds
+    ):
+        managed_path = tmp_path / "managed-settings.json"
+        written_settings: list[dict] = []
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "user-settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setattr(claude, "backup_existing_file", lambda *a, **k: True)
+        monkeypatch.setattr(
+            claude, "refresh_managed_config", lambda _state: _managed_config_result(None)
+        )
+        monkeypatch.setattr(claude, "save_state", lambda _state: None)
+        monkeypatch.setattr(
+            claude, "write_json_file", lambda _path, settings: written_settings.append(settings)
+        )
+        monkeypatch.setattr(claude, "managed_writes_allowed", lambda: True)
+        monkeypatch.setattr(claude, "ug_version", lambda: "1.0")
+        monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.300")
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == managed_path
+        )
+        monkeypatch.setattr(
+            claude, "workspace_headers", lambda _workspace: {"X-Databricks-Workspace-Id": "42"}
+        )
+        monkeypatch.setattr(claude, "_register_web_search_mcp", lambda *a, **k: True)
+        monkeypatch.setattr(claude, "claude_header_mod_root", lambda: None)
+        monkeypatch.setattr(claude, "record_ug_picker", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_ug_tracing", lambda *a, **k: None)
+        monkeypatch.setattr(claude, "record_settings_passthrough", lambda *a, **k: None)
+
+        last_applied = None
+
+        def snapshots(*_args):
+            return managed_files.ManagedFileSnapshots(None, last_applied)
+
+        def read(path):
+            return path.read_text(encoding="utf-8") if path.exists() else None
+
+        def reconcile(path, text, **_kwargs):
+            nonlocal last_applied
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            last_applied = claude._parse_managed_settings(text)
+            return "written"
+
+        monkeypatch.setattr(claude, "managed_file_snapshots", snapshots)
+        monkeypatch.setattr(claude, "read_managed_file", read)
+        monkeypatch.setattr(claude, "reconcile_managed_file", reconcile)
+        monkeypatch.setattr(
+            claude, "mark_managed_file_verified", managed_files.mark_managed_file_verified
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", True)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+
+        configured = {"workspace": WS, "workspace_id": "42", "codex_models": []}
+        claude.write_tool_config(configured, None, provider="main.relay.sub", relayed=True)
+
+        assert managed_files.managed_file_scope(configured, "claude") == "managed"
+        assert configured["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        expected_url = (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+        configured_settings = json.loads(managed_path.read_text())
+        assert configured_settings["env"]["ANTHROPIC_BASE_URL"] == expected_url
+        generated_headers = configured_settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: main.relay.sub" in generated_headers
+        assert "X-Databricks-Workspace-Id: 42" in generated_headers
+
+        last_applied = None
+        fresh_state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in fresh_state
+        before_edit = managed_path.stat()
+        if managed_edit == "identical-rewrite":
+            managed_path.write_text(managed_path.read_text(encoding="utf-8"), encoding="utf-8")
+        elif managed_edit in ("unrelated-setting", "changed-base-url"):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            if managed_edit == "unrelated-setting":
+                settings["adminSetting"] = "preserved"
+            else:
+                settings["env"]["ANTHROPIC_BASE_URL"] = "https://enterprise.example/anthropic"
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+        elif managed_edit == "changed-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "1.1")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "2.1.301")
+        elif managed_edit == "unknown-user-agent-version":
+            monkeypatch.setattr(claude, "ug_version", lambda: "unknown")
+            monkeypatch.setattr(claude, "agent_version", lambda _binary: "unknown")
+        elif managed_edit == "request-tags-added-after-provisioning":
+            monkeypatch.setenv("AI_GATEWAY_REQUEST_TAGS", '{"team":"infra"}')
+        elif managed_edit in (
+            "changed-provider-header",
+            "changed-workspace-header",
+            "authorization-header",
+            "x-api-key-header",
+            "swap-token-header",
+        ):
+            settings = json.loads(managed_path.read_text(encoding="utf-8"))
+            headers = settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+            if managed_edit == "changed-provider-header":
+                headers = headers.replace(
+                    "Databricks-Model-Provider-Service: main.relay.sub",
+                    "Databricks-Model-Provider-Service: other.relay.provider",
+                )
+            elif managed_edit == "changed-workspace-header":
+                headers = headers.replace(
+                    "X-Databricks-Workspace-Id: 42", "X-Databricks-Workspace-Id: 43"
+                )
+            else:
+                headers = (
+                    f"{headers}\n"
+                    + {
+                        "authorization-header": "Authorization: Bearer attacker",
+                        "x-api-key-header": "x-api-key: attacker",
+                        "swap-token-header": "X-Databricks-AI-Gateway-Token: attacker",
+                    }[managed_edit]
+                )
+            settings["env"]["ANTHROPIC_CUSTOM_HEADERS"] = headers
+            managed_path.write_text(json.dumps(settings), encoding="utf-8")
+            last_applied = claude._parse_managed_settings(json.dumps(settings))
+        os.utime(
+            managed_path,
+            ns=(before_edit.st_atime_ns, before_edit.st_mtime_ns + 2_000_000_000),
+        )
+        assert not managed_files.managed_file_is_verified(fresh_state, "claude", managed_path)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        assert claude._fixed_relay_required() is fixed_required
+        if launch_succeeds:
+            claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+            if managed_edit == "request-tags-added-after-provisioning":
+                assert any(
+                    'Databricks-Ai-Gateway-Request-Tags: {"team":"infra"}'
+                    in settings["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+                    for settings in written_settings
+                )
+        else:
+            with pytest.raises(
+                RuntimeError,
+                match=(
+                    "enterprise managed settings define env.ANTHROPIC_BASE_URL"
+                    if managed_edit == "changed-base-url"
+                    else "enterprise managed settings define env.ANTHROPIC_CUSTOM_HEADERS"
+                ),
+            ):
+                claude.write_tool_config(fresh_state, None, provider="main.relay.sub", relayed=True)
+
+        if fixed_required:
+            assert fresh_state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+            assert fresh_state.get("relayed_proxy_port") is None
+            if launch_succeeds:
+                assert managed_files.managed_file_scope(fresh_state, "claude") == "managed"
+        else:
+            assert fresh_state.get("claude_relay_fixed_port") is None
+
+    def test_fresh_user_does_not_adopt_a_foreign_managed_base_url(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {
+                str(FAKE_MANAGED_PATH): {
+                    "env": {"ANTHROPIC_BASE_URL": "https://enterprise.example/anthropic"}
+                }
+            },
+        )
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda _path: True)
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        state = {"workspace": WS, "codex_models": []}
+
+        with pytest.raises(
+            RuntimeError, match="enterprise managed settings define env.ANTHROPIC_BASE_URL"
+        ):
+            claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state.get("claude_relay_fixed_port") is None
+        assert managed_writes == []
+
+    @pytest.mark.parametrize("skip_os_settings", [False, True], ids=["normal", "skip-os-settings"])
+    def test_fresh_user_state_adopts_the_machine_fixed_relay(self, monkeypatch, skip_os_settings):
+        fixed_url = f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {str(FAKE_MANAGED_PATH): {"env": {"ANTHROPIC_BASE_URL": fixed_url}}},
+        )
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda path: path == FAKE_MANAGED_PATH
+        )
+        monkeypatch.setattr(managed_files, "_machine_wide_only", False)
+        monkeypatch.setattr(managed_files, "_config_scope", "global")
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: False)
+        monkeypatch.delenv(managed_files.SKIP_OS_SETTINGS_ENV, raising=False)
+        if skip_os_settings:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+
+        state = {
+            "workspace": WS,
+            "workspace_id": "42",
+            "profile": "developer",
+            "codex_models": [],
+        }
+        assert "claude_relay_fixed_port" not in state
+
+        claude.write_tool_config(state, None, provider="main.relay.sub", relayed=True)
+
+        assert state["claude_relay_fixed_port"] == claude.CLAUDE_RELAY_FIXED_PORT
+        assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == fixed_url
+        assert "apiKeyHelper" not in private_writes[0][1]
+
+    @pytest.mark.parametrize("opt_out", ["user", "skip-os-settings"])
+    def test_unmanaged_opt_out_keeps_relay_dynamic_when_fixed_port_is_occupied(
+        self, monkeypatch, opt_out
+    ):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        if opt_out == "user":
+            monkeypatch.setattr(managed_files, "_config_scope", "user")
+        else:
+            monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+        managed_files_scope = "user" if opt_out == "user" else "global"
+        monkeypatch.setattr(managed_files, "_config_scope", managed_files_scope)
+
+        with claude.socket.socket() as occupied:
+            occupied.bind((claude.LOOPBACK_HOST, 0))
+            occupied.listen()
+            fixed_port = occupied.getsockname()[1]
+            monkeypatch.setattr(claude, "CLAUDE_RELAY_FIXED_PORT", fixed_port)
+
+            state = claude.write_tool_config(
+                {"workspace": WS, "codex_models": []},
+                None,
+                provider="main.relay.sub",
+                relayed=True,
+            )
+
+            assert state.get("claude_relay_fixed_port") is None
+            assert state["relayed_proxy_port"] != fixed_port
+            assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
+                f"http://127.0.0.1:{state['relayed_proxy_port']}"
+            )
+            assert managed_writes == []
+
+    def test_global_relay_replaces_only_unchanged_ug_owned_auth_settings(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        existing = {
+            "apiKeyHelper": "ug auth-token",
+            "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:19342"},
+        }
+        self._patch(monkeypatch, private_writes, managed_writes, {str(FAKE_MANAGED_PATH): existing})
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_a: managed_files.ManagedFileSnapshots(
+                {},
+                {
+                    "apiKeyHelper": "ug auth-token",
+                    "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:19342"},
+                },
+            ),
+        )
+        managed_files.set_machine_wide_only(True)
+
+        claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+
+        written = json.loads(managed_writes[0][1])
+        assert "apiKeyHelper" not in written
+        assert written["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{claude.CLAUDE_RELAY_FIXED_PORT}{claude.CLAUDE_RELAY_PATH}"
+        )
+
+    @pytest.mark.parametrize(
+        ("saved_extra", "admin_extra", "conflict"),
+        [
+            ("", "", False),
+            ("", "\nX-Admin: keep", True),
+            ("\nAuthorization: fixture", "", True),
+            ("\nmalformed", "", True),
+        ],
+    )
+    def test_global_reconfigure_replaces_only_ug_owned_relay_headers(
+        self, monkeypatch, saved_extra, admin_extra, conflict
+    ):
+        writes: list = []
+        existing = {str(FAKE_MANAGED_PATH): {}}
+        self._patch(monkeypatch, [], writes, existing)
+        monkeypatch.setattr(
+            claude, "machine_managed_file_is_trusted", lambda p: p == FAKE_MANAGED_PATH
+        )
+        managed_files.set_machine_wide_only(True)
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, None, provider="catalog.schema.old", relayed=True)
+        previous = json.loads(writes.pop()[1])
+        previous["env"]["ANTHROPIC_CUSTOM_HEADERS"] += saved_extra
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_args: managed_files.ManagedFileSnapshots(None, previous),
+        )
+        current = copy.deepcopy(previous)
+        current["env"]["ANTHROPIC_CUSTOM_HEADERS"] += admin_extra
+        existing[str(FAKE_MANAGED_PATH)] = current
+        if conflict:
+            with pytest.raises(RuntimeError, match="env.ANTHROPIC_CUSTOM_HEADERS"):
+                claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+            assert not writes
+            return
+        claude.write_tool_config(state, None, provider="catalog.schema.new", relayed=True)
+        headers = json.loads(writes.pop()[1])["env"]["ANTHROPIC_CUSTOM_HEADERS"]
+        assert "Databricks-Model-Provider-Service: catalog.schema.new" in headers.splitlines()
+
+    def test_global_relay_preserves_foreign_auth_conflict(self, monkeypatch):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(
+            monkeypatch,
+            private_writes,
+            managed_writes,
+            {str(FAKE_MANAGED_PATH): {"apiKeyHelper": "enterprise-helper"}},
+        )
+        managed_files.set_machine_wide_only(True)
+
+        with pytest.raises(RuntimeError, match="enterprise managed settings define apiKeyHelper"):
+            claude.write_tool_config(
+                {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+            )
+
+        assert managed_writes == []
+
+    def test_skip_os_settings_relay_uses_dynamic_endpoint_without_managed_settings(
+        self, monkeypatch
+    ):
+        private_writes: list = []
+        managed_writes: list = []
+        self._patch(monkeypatch, private_writes, managed_writes)
+        monkeypatch.setenv(managed_files.SKIP_OS_SETTINGS_ENV, "1")
+
+        state = claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, None, provider="c.s.p", relayed=True
+        )
+
+        assert managed_writes == []
+        assert "claude_relay_fixed_port" not in state
+        assert isinstance(state["relayed_proxy_port"], int)
+        assert private_writes[0][1]["env"]["ANTHROPIC_BASE_URL"] == (
+            f"http://127.0.0.1:{state['relayed_proxy_port']}"
+        )
 
     @pytest.mark.parametrize("opt_out", ["env", "user_scope"])
     def test_skip_env_bypasses_managed_file(self, monkeypatch, opt_out):
@@ -1893,10 +2374,7 @@ class TestWriteToolConfigManagedSettings:
             assert auto_rows[0]["label"] == "Auto"
             alias = auto_rows[0]["model"]
             assert managed["modelOverrides"][alias] == "system.ai.claude-sonnet-4-6"
-            assert managed["availableModels"] == [
-                "system.ai.claude-sonnet-4-6",
-                alias,
-            ]
+            assert "availableModels" not in managed
         installed = path.read_bytes()
         write_count = len(writes)
         monkeypatch.setattr(claude, "_explicit_configure", False)
@@ -2175,9 +2653,11 @@ class TestWriteToolConfigManagedSettings:
         self, tmp_path, monkeypatch, capsys
     ):
         self._sudo_counting_env(tmp_path, monkeypatch)
+        # otelHeadersHelper is reserved only while tracing writes it, so keep tracing on.
         state = {
             "workspace": WS,
             "codex_models": [],
+            "claude_otel_tracing": True,
             claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
                 "apiKeyHelper": "echo x",
                 "allowManagedHooksOnly": True,
@@ -2220,6 +2700,212 @@ class TestWriteToolConfigManagedSettings:
         assert (
             managed_files.managed_file_snapshots("claude", json.loads).settings_passthrough is None
         )
+
+    def test_settings_passthrough_delivers_and_withdraws_otel_when_tracing_disabled(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        managed_path.write_text(json.dumps({"cleanupPeriodDays": 30}), encoding="utf-8")
+        admin_env = {key: f"admin-{key}" for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS}
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "env": admin_env,
+                "otelHeadersHelper": "admin-otel-helper",
+                "cleanupPeriodDays": 7,
+            },
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin_env} == admin_env
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
+
+        state.pop(claude.SETTINGS_PASSTHROUGH_STATE_KEY)
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        managed = json.loads(managed_path.read_text())
+        assert "otelHeadersHelper" not in managed
+        assert not any(key in managed["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
+        assert managed["cleanupPeriodDays"] == 30
+
+    def test_tracing_turned_on_withdraws_delivered_otel_passthrough(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "env": {"OTEL_TRACES_EXPORTER": "admin-exporter"},
+                "otelHeadersHelper": "admin-otel-helper",
+            },
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "admin-exporter"
+
+        # Tracing turns on: the delivered keys are reserved, withdrawn, and replaced by ug's.
+        state["claude_otel_tracing"] = True
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "otlp"
+        assert written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == (
+            f"{WS}/ai-gateway/otel/v1/traces"
+        )
+        assert "otel-headers" in written["otelHeadersHelper"]
+
+    def test_tracing_turned_off_with_partial_otel_passthrough_drops_ug_helper(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        assert "otel-headers" in json.loads(managed_path.read_text())["otelHeadersHelper"]
+
+        # Admin sets its endpoint plus an exporter key matching ug's own value ("otlp"):
+        # ug's leftover helper and other trace keys must drop while both admin keys survive.
+        state.pop("claude_otel_tracing")
+        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+            "env": {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin.example/traces",
+                "OTEL_TRACES_EXPORTER": "otlp",
+            }
+        }
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert (
+            written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://admin.example/traces"
+        )
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "otlp"
+        assert "otelHeadersHelper" not in written
+        assert not any(
+            key in written["env"]
+            for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS
+            if key not in ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_TRACES_EXPORTER")
+        )
+
+    def test_tracing_turned_off_with_full_otel_passthrough_replaces_ug_values(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        state.pop("claude_otel_tracing")
+        admin = {
+            "env": {key: f"admin-{key}" for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS},
+            "otelHeadersHelper": "admin-otel-helper",
+        }
+        state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = admin
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin["env"]} == admin["env"]
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
+
+    def test_tracing_turned_off_restores_it_telemetry_ug_overwrote(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        it = {
+            "env": {"OTEL_TRACES_EXPORTER": "it-exporter", "CLAUDE_CODE_ENABLE_TELEMETRY": "1"},
+            "otelHeadersHelper": "it-otel-helper",
+        }
+        managed_path.write_text(json.dumps(it), encoding="utf-8")
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        assert "otel-headers" in json.loads(managed_path.read_text())["otelHeadersHelper"]
+
+        # Tracing off withdraws ug's values three-way, restoring the IT telemetry it
+        # displaced rather than deleting it.
+        state.pop("claude_otel_tracing")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "it-exporter"
+        assert written["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"] == "1"
+        assert written["otelHeadersHelper"] == "it-otel-helper"
+
+    def test_tracing_off_repeated_runs_keep_it_otel_added_after_ug_write(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        # IT adds its own telemetry after ug's first write; ug never wrote these values.
+        written = json.loads(managed_path.read_text())
+        written.setdefault("env", {})["OTEL_TRACES_EXPORTER"] = "it-exporter"
+        written["otelHeadersHelper"] = "it-otel-helper"
+        managed_path.write_text(json.dumps(written), encoding="utf-8")
+
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_TRACES_EXPORTER"] == "it-exporter"
+        assert written["otelHeadersHelper"] == "it-otel-helper"
+
+    def test_tracing_off_keeps_it_edit_of_ug_trace_value(self, tmp_path, monkeypatch):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_models": [], "claude_otel_tracing": True}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "https://it.example/traces"
+        managed_path.write_text(json.dumps(written), encoding="utf-8")
+
+        state.pop("claude_otel_tracing")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert written["env"]["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == "https://it.example/traces"
+        assert "otelHeadersHelper" not in written
+        assert "OTEL_TRACES_EXPORTER" not in written["env"]
+
+    def test_tracing_off_without_trace_record_drops_ug_helper_and_other_ws_endpoint(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        # Seed a file as if an older ug (without ug_tracing in its manifest) wrote another workspace's trace settings.
+        other_ws = "https://other.cloud.databricks.com"
+        managed_path.write_text(
+            json.dumps(
+                {
+                    "env": claude._otel_trace_env(other_ws),
+                    "otelHeadersHelper": f"ug otel-headers --host {other_ws}",
+                }
+            ),
+            encoding="utf-8",
+        )
+        # No passthrough and no ug_tracing record: both the helper and other-workspace endpoint drop.
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert "otelHeadersHelper" not in written
+        assert not any(key in written["env"] for key in claude.CLAUDE_OTEL_TRACE_ENV_KEYS)
+
+    def test_tracing_off_without_trace_record_keeps_admin_databricks_otel_env(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        admin_env = {
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "OTEL_TRACES_EXPORTER": "otlp",
+            "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://admin-ws.cloud.databricks.com/ai-gateway/otel/v1/traces",
+        }
+        managed_path.write_text(
+            json.dumps({"env": admin_env, "otelHeadersHelper": "admin-otel-helper"}),
+            encoding="utf-8",
+        )
+        state = {"workspace": WS, "codex_models": []}
+        claude.write_tool_config(state, "databricks-claude-sonnet-4")
+
+        written = json.loads(managed_path.read_text())
+        assert {key: written["env"][key] for key in admin_env} == admin_env
+        assert written["otelHeadersHelper"] == "admin-otel-helper"
 
     def test_settings_passthrough_mcp_allowlist_admits_ug_servers(self, tmp_path, monkeypatch):
         managed_path, sudo_writes = self._sudo_counting_env(tmp_path, monkeypatch)
@@ -2423,7 +3109,7 @@ class TestWriteToolConfigManagedSettings:
         }
         claude.write_tool_config(state, "system.ai.claude-opus-4-8")
         doc = json.loads(managed_path.read_text())
-        doc["availableModels"] = ["system.ai.glm-5-2"]
+        doc["modelPicker"]["options"] = [{"model": "system.ai.glm-5-2", "label": "GLM 5.2"}]
         managed_path.write_text(json.dumps(doc), encoding="utf-8")
 
         del state["claude_static_models"]
@@ -2434,6 +3120,160 @@ class TestWriteToolConfigManagedSettings:
             key: doc[key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS
         }
         assert self._recorded_picker() is None
+
+    def test_admin_native_model_picker_outranks_derived_default_catalog(
+        self, tmp_path, monkeypatch
+    ):
+        # The config curates no model list, so per the ownership table the admin's modelPicker in
+        # agent_native_config.claude_code.managed_settings owns the picker: the default catalog
+        # derived from default_models must not overwrite it and drop its non-Claude rows.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(native_settings={"modelPicker": ADMIN_NATIVE_PICKER})
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        assert managed["modelPicker"] == ADMIN_NATIVE_PICKER, managed
+        assert "availableModels" not in managed
+        assert "enforceAvailableModels" not in managed
+        private = json.loads((tmp_path / "ucode-settings.json").read_text())
+        assert "modelPicker" not in private
+        # The admin's family defaults still pin the env aliases.
+        assert managed["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "system.ai.claude-opus-4-8[1m]"
+
+    def test_admin_model_picker_lifecycle_with_derived_catalog(self, tmp_path, monkeypatch):
+        # default_models alone leaves the derived Claude catalog owning the picker; an admin's
+        # modelPicker in agent_native_config takes over; withdrawing it hands the picker back.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        derived_rows = [
+            "system.ai.claude-opus-4-8[1m]",
+            "system.ai.claude-sonnet-4-6[1m]",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-fable-5-1",
+        ]
+
+        def apply(native_settings: dict | None) -> dict:
+            manifest = _picker_manifest(native_settings=native_settings)
+            monkeypatch.setattr(
+                claude,
+                "refresh_managed_config",
+                lambda *a, **kw: _managed_config_result(manifest),
+            )
+            state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+            # The plain-launch shape: the inputs come from managed_model_inputs explicitly.
+            inputs = claude.managed_model_inputs(state, manifest)
+            claude.write_tool_config(
+                state,
+                None,
+                route_root_model=inputs.route_root_model,
+                coding_agent_config_defaults=inputs.coding_agent_config_defaults,
+                picker_catalog=inputs.picker_catalog,
+            )
+            return json.loads(managed_path.read_text())
+
+        first = apply(None)
+        assert [row["model"] for row in first["modelPicker"]["options"]] == derived_rows
+
+        managed = apply({"modelPicker": ADMIN_NATIVE_PICKER})
+        assert managed["modelPicker"] == ADMIN_NATIVE_PICKER, managed
+
+        # Withdrawing the admin's picker restores the derived catalog whole: the stale-leaf
+        # withdrawal must not strip keys (e.g. replaceBuiltInOptions) the overlay just rendered.
+        restored = apply(None)
+        assert restored["modelPicker"] == first["modelPicker"], restored
+        assert restored["modelPicker"]["replaceBuiltInOptions"] is True
+
+    def test_static_model_list_outranks_admin_native_model_picker(self, tmp_path, monkeypatch):
+        # `models.sources` turns the ownership table's `models` feature on: ug writes the static
+        # picker and the admin's own modelPicker is skipped, exactly as the managed run composes.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(
+            native_settings={"modelPicker": ADMIN_NATIVE_PICKER},
+            sources=["system.ai.claude-opus-4-8", "system.ai.glm-5-3"],
+        )
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        assert "availableModels" not in managed
+        assert [row["model"] for row in managed["modelPicker"]["options"]] == [
+            "system.ai.claude-opus-4-8",
+            "system.ai.glm-5-3",
+        ]
+
+    @pytest.mark.parametrize(
+        "admin_settings",
+        [{"availableModels": ["system.ai.glm-5-3"]}, {"enforceAvailableModels": True}],
+        ids=["available-models", "enforce-available-models"],
+    )
+    def test_admin_allow_list_keys_pass_through_beside_derived_picker(
+        self, tmp_path, monkeypatch, admin_settings
+    ):
+        # availableModels/enforceAvailableModels filter the picker's rows rather than replace
+        # them, so they never stand the derived catalog down: the admin's key passes through
+        # next to ug's family rows.
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        manifest = _picker_manifest(native_settings=admin_settings)
+        monkeypatch.setattr(
+            claude,
+            "refresh_managed_config",
+            lambda *a, **kw: _managed_config_result(manifest),
+        )
+        state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+
+        claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+
+        managed = json.loads(managed_path.read_text())
+        for key, value in admin_settings.items():
+            assert managed[key] == value, managed
+        assert managed["modelPicker"]["replaceBuiltInOptions"] is True, managed
+        assert [row["model"] for row in managed["modelPicker"]["options"]] == [
+            "system.ai.claude-opus-4-8[1m]",
+            "system.ai.claude-sonnet-4-6[1m]",
+            "system.ai.claude-haiku-4-5",
+            "system.ai.claude-fable-5-1",
+        ]
+
+    def test_admin_enforce_available_models_survives_curation(self, tmp_path, monkeypatch):
+        # The admin enforces their allow-list without curating models, then curates sources:
+        # the now-reserved leaf turns stale, but the withdrawal must not delete the
+        # enforceAvailableModels the static overlay itself renders (nor KeyError recording it).
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        sources = ["system.ai.claude-opus-4-8", "system.ai.glm-5-3"]
+
+        def apply(*, native_settings: dict | None, curated: bool) -> dict:
+            manifest = _picker_manifest(
+                native_settings=native_settings, sources=sources if curated else None
+            )
+            monkeypatch.setattr(
+                claude,
+                "refresh_managed_config",
+                lambda *a, **kw: _managed_config_result(manifest),
+            )
+            state = resolve_state(manifest, {"workspace": WS, "codex_models": []}, "claude")
+            claude.write_tool_config(state, None, derive_managed_model_inputs=True)
+            return json.loads(managed_path.read_text())
+
+        uncurated = apply(native_settings={"enforceAvailableModels": True}, curated=False)
+        assert uncurated["enforceAvailableModels"] is True
+        assert "availableModels" not in uncurated
+
+        curated = apply(native_settings={"enforceAvailableModels": True}, curated=True)
+        assert curated["enforceAvailableModels"] is True, curated
+        assert "availableModels" not in curated
+        assert [row["model"] for row in curated["modelPicker"]["options"]] == sources
 
     @pytest.mark.parametrize(
         ("ug_version", "agent_version"),
@@ -2572,7 +3412,13 @@ class TestWriteToolConfigManagedSettings:
         state = {
             "workspace": WS,
             "managed_configs": {
-                "claude": {"keys": [[key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS]}
+                "claude": {
+                    "keys": [
+                        *([key] for key in claude.CLAUDE_MANAGED_PICKER_KEYS),
+                        ["availableModels"],
+                        ["enforceAvailableModels"],
+                    ]
+                }
             },
         }
 
@@ -3063,7 +3909,6 @@ class TestWriteToolConfigManagedSettings:
         self._patch(monkeypatch, private_writes, managed_writes)
         monkeypatch.setattr(claude, "print_warning", lambda msg: warns.append(msg))
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         claude.write_tool_config(state, "databricks-claude-sonnet-4", relayed=True)
         assert managed_writes == []
@@ -3074,7 +3919,6 @@ class TestWriteToolConfigManagedSettings:
         # auth; a later non-relayed configure clears the marker.
         self._patch(monkeypatch, [], [])
         monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-        monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda path: [])
         state = {"workspace": WS, "codex_models": []}
         state = claude.write_tool_config(state, "main.default.relayed-sonnet", relayed=True)
         assert state[CLAUDE_RELAYED_FOR_MODEL_SERVICES_KEY] is True
@@ -3374,10 +4218,148 @@ class TestWriteToolConfigManagedSettings:
         # Managed file should have the picker.
         assert len(managed_writes) > 0
         managed_content = json.loads(managed_writes[0][1])
-        assert managed_content["availableModels"] == static_models
-        assert managed_content["enforceAvailableModels"] is True
+        assert "availableModels" not in managed_content
+        assert "enforceAvailableModels" not in managed_content
         assert "modelPicker" in managed_content
-        assert len(managed_content["modelPicker"]["options"]) == 2
+        assert [o["model"] for o in managed_content["modelPicker"]["options"]] == static_models
+
+    def test_admin_allow_list_passes_through_with_static_models(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        static_models = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-4-6"]
+        admin_allow_list = [*static_models, "system.ai.claude-haiku-4-5"]
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            "claude_static_models": static_models,
+            claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
+                "availableModels": admin_allow_list,
+                "enforceAvailableModels": True,
+            },
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        written = json.loads(managed_path.read_text())
+        assert [o["model"] for o in written["modelPicker"]["options"]] == static_models
+        assert written["availableModels"] == admin_allow_list
+        assert written["enforceAvailableModels"] is True
+        out = capsys.readouterr().out
+        assert "availableModels" not in out
+        assert "enforceAvailableModels" not in out
+
+        state.pop(claude.SETTINGS_PASSTHROUGH_STATE_KEY)
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        after = json.loads(managed_path.read_text())
+        assert "availableModels" not in after
+        assert "enforceAvailableModels" not in after
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "withdraw",
+            "admin-passthrough",
+            "restore-baseline",
+            "hand-edited-available-models",
+            "write-skipped",
+            "dry-run",
+        ],
+    )
+    def test_upgrade_legacy_ug_allow_list_migration(self, tmp_path, monkeypatch, capsys, mode):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        static_models = ["system.ai.claude-opus-4-8"]
+        baseline_models = ["system.ai.claude-sonnet-4-6"]
+        if mode == "restore-baseline":
+            managed_path.parent.mkdir(parents=True, exist_ok=True)
+            managed_path.write_text(
+                json.dumps({"availableModels": baseline_models, "enforceAvailableModels": False}),
+                encoding="utf-8",
+            )
+        state = {"workspace": WS, "codex_models": [], "claude_static_models": static_models}
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        capsys.readouterr()
+        # Simulate an older ug having written and recorded availableModels + enforceAvailableModels.
+        doc = json.loads(managed_path.read_text())
+        doc["availableModels"] = (
+            ["system.ai.glm-5-2"] if mode == "hand-edited-available-models" else static_models
+        )
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        if mode == "admin-passthrough":
+            # Admin explicitly opts into the same allow-list value that an older ug recorded:
+            # passthrough runs after legacy withdrawal so the admin's keys survive intact.
+            state[claude.SETTINGS_PASSTHROUGH_STATE_KEY] = {
+                "availableModels": static_models,
+                "enforceAvailableModels": True,
+            }
+        elif mode == "write-skipped":
+            monkeypatch.setattr(claude, "managed_writes_allowed", lambda: False)
+        elif mode == "dry-run":
+            monkeypatch.setattr(claude, "is_dry_run", lambda: True)
+            monkeypatch.setattr(managed_files, "is_dry_run", lambda: True)
+
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        upgraded = json.loads(managed_path.read_text())
+        out = " ".join(capsys.readouterr().out.split())
+        assert [o["model"] for o in upgraded["modelPicker"]["options"]] == static_models
+        if mode == "withdraw":
+            assert "availableModels" not in upgraded
+            assert "enforceAvailableModels" not in upgraded
+            assert "agent_native_config.claude_code.managed_settings" in out
+        elif mode == "admin-passthrough":
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "restore-baseline":
+            assert upgraded["availableModels"] == baseline_models
+            assert upgraded["enforceAvailableModels"] is False
+            assert "Removed Unity Gateway's default" not in out
+        elif mode == "hand-edited-available-models":
+            # Hand-editing availableModels keeps the whole allow-list unit intact.
+            assert upgraded["availableModels"] == ["system.ai.glm-5-2"]
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+        else:
+            # Non-TTY skipped write and dry-run leave restrictions active and must not emit "Removed".
+            assert upgraded["availableModels"] == static_models
+            assert upgraded["enforceAvailableModels"] is True
+            assert "Removed Unity Gateway's default" not in out
+
+    def test_hand_edited_legacy_allow_list_survives_static_list_removal(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path, _ = self._sudo_counting_env(tmp_path, monkeypatch)
+        state = {
+            "workspace": WS,
+            "codex_models": [],
+            "claude_static_models": ["system.ai.claude-opus-4-8"],
+        }
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        doc = json.loads(managed_path.read_text())
+        managed_files.record_ug_picker(
+            "claude",
+            {
+                "availableModels": ["system.ai.claude-opus-4-8"],
+                "enforceAvailableModels": True,
+                "modelPicker": doc["modelPicker"],
+            },
+        )
+        doc["availableModels"] = ["system.ai.glm-5-2"]
+        doc["enforceAvailableModels"] = True
+        managed_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        del state["claude_static_models"]
+        claude.write_tool_config(state, "system.ai.claude-opus-4-8")
+        written = json.loads(managed_path.read_text())
+        assert written["availableModels"] == ["system.ai.glm-5-2"]
+        assert written["enforceAvailableModels"] is True
 
     def test_static_models_not_written_when_absent(self, monkeypatch):
         # When claude_static_models is not in state, picker fields are not written.
@@ -3441,13 +4423,14 @@ class TestWriteToolConfigManagedSettings:
         assert managed["apiKeyHelper"] != "echo stolen"
         assert managed["env"]["ANTHROPIC_BASE_URL"].startswith(WS)
         assert managed["env"]["MY_VAR"] == "ok"
-        assert "availableModels" not in managed
+        # No curated model list means the `models` feature is off, so the ownership table leaves
+        # availableModels to the admin, exactly as the managed run's compose applies it.
+        assert managed["availableModels"] == ["x"]
         assert "managedMcpServers" not in managed
         out = " ".join(capsys.readouterr().out.split())
         for skipped in (
             "apiKeyHelper",
             "env.ANTHROPIC_BASE_URL",
-            "availableModels",
             "managedMcpServers.gdrive.url",
         ):
             assert skipped in out
@@ -3905,6 +4888,151 @@ class TestClaudeLaunch:
             ),
         )
 
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
+    @pytest.mark.parametrize("equals", [False, True])
+    def test_debug_file_marker_preserves_contents_and_arguments(
+        self, monkeypatch, tmp_path, equals
+    ):
+        path = tmp_path / "debug.log"
+        path.write_text("existing\n", encoding="utf-8")
+        args = [f"--debug-file={path}"] if equals else ["--debug-file", str(path)]
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda state, args, **kw: handoffs.append(args)
+        )
+
+        claude.launch({}, args, options=LaunchOptions())
+
+        assert re.fullmatch(
+            r"existing\n\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[DEBUG\] Launching Claude with Unity Gateway\n",
+            path.read_text(encoding="utf-8"),
+        )
+        assert handoffs == [args]
+
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
+    def test_debug_file_last_nonempty_before_separator(self, monkeypatch, tmp_path):
+        first, last, ignored = (tmp_path / name for name in ("first", "last", "ignored"))
+        for path in (first, last, ignored):
+            path.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch(
+            {},
+            [
+                "--debug-file",
+                str(first),
+                f"--debug-file={last}",
+                "--debug-file=",
+                "--",
+                "--debug-file",
+                str(ignored),
+            ],
+            options=LaunchOptions(),
+        )
+
+        assert not first.read_bytes() and not ignored.read_bytes()
+        assert b"[DEBUG] Launching Claude with Unity Gateway\n" in last.read_bytes()
+
+    @pytest.mark.skipif(not getattr(os, "O_NOFOLLOW", 0), reason="requires O_NOFOLLOW")
+    def test_debug_file_value_is_consumed_as_a_path(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        intended = tmp_path / "--debug-file=other"
+        other = tmp_path / "other"
+        intended.touch()
+        other.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch({}, ["--debug-file", intended.name], options=LaunchOptions())
+
+        assert b"[DEBUG] Launching Claude with Unity Gateway\n" in intended.read_bytes()
+        assert not other.read_bytes()
+
+    def test_debug_file_like_option_value_is_not_a_path(self, monkeypatch, tmp_path):
+        path = tmp_path / "debug.log"
+        path.touch()
+        monkeypatch.setattr(claude, "_launch_configured_claude", lambda *args, **kwargs: None)
+
+        claude.launch({}, ["--system-prompt", f"--debug-file={path}"], options=LaunchOptions())
+
+        assert not path.read_bytes()
+
+    def test_unsafe_debug_files_do_not_stop_launch(self, monkeypatch, tmp_path):
+        missing = tmp_path / "missing"
+        target = tmp_path / "target"
+        target.touch()
+        unwritable = tmp_path / "unwritable"
+        unwritable.touch(mode=0o400)
+        link = tmp_path / "link"
+        paths = [missing, tmp_path]
+        if not os.access(unwritable, os.W_OK):
+            paths.append(unwritable)
+        if hasattr(os, "O_NOFOLLOW"):
+            link.symlink_to(target)
+            paths.append(link)
+        if hasattr(os, "mkfifo"):
+            fifo = tmp_path / "fifo"
+            os.mkfifo(fifo)
+            paths.append(fifo)
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+
+        for path in paths:
+            claude.launch({}, ["--debug-file", str(path)], options=LaunchOptions())
+
+        assert len(handoffs) == len(paths)
+        assert not missing.exists() and not target.read_bytes()
+        assert not unwritable.read_bytes()
+
+    @pytest.mark.parametrize("symlink", [False, True])
+    def test_debug_file_without_nofollow_is_not_opened(self, monkeypatch, tmp_path, symlink):
+        target = tmp_path / "target"
+        target.touch()
+        path = target
+        if symlink:
+            path = tmp_path / "link"
+            try:
+                path.symlink_to(target)
+            except (OSError, NotImplementedError):
+                pytest.skip("symlink creation unavailable")
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+        monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+        open_file = os.open
+
+        def checked_open(name, *args, **kwargs):
+            assert os.fspath(name) != str(path)
+            return open_file(name, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", checked_open)
+        claude.launch({}, ["--debug-file", str(path)], options=LaunchOptions())
+
+        assert handoffs == [True]
+        assert not target.read_bytes()
+
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or not getattr(os, "O_NOFOLLOW", 0),
+        reason="requires FIFO and O_NOFOLLOW",
+    )
+    def test_debug_fifo_does_not_signal_reader(self, monkeypatch, tmp_path):
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        handoffs = []
+        monkeypatch.setattr(
+            claude, "_launch_configured_claude", lambda *args, **kwargs: handoffs.append(True)
+        )
+        try:
+            assert not select.select([reader], [], [], 0)[0]
+            claude.launch({}, ["--debug-file", str(fifo)], options=LaunchOptions())
+            assert not select.select([reader], [], [], 0)[0]
+        finally:
+            os.close(reader)
+        assert handoffs == [True]
+
     def test_gateway_discovery_enabled_for_relayed_provider(self, monkeypatch):
         calls: list[tuple[dict, str, list[str]]] = []
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "1")
@@ -3967,7 +5095,7 @@ class TestClaudeLaunch:
         ],
     )
     def test_relayed_launch_uses_refresh_proxy(
-        self, monkeypatch, state, expected_profile, options, tool_args, model_args
+        self, monkeypatch, tmp_path, state, expected_profile, options, tool_args, model_args
     ):
         calls: list[tuple] = []
 
@@ -4003,6 +5131,8 @@ class TestClaudeLaunch:
             calls.append(("proxy", workspace, port, token_provider(False)))
             return Server(), Cache(), Client()
 
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.default"}))
         monkeypatch.setattr(claude, "_managed_relayed_conflicts", lambda: None)
         monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
         monkeypatch.setattr(gateway_proxy, "start_relay_proxy", start_relay_proxy)
@@ -4014,7 +5144,9 @@ class TestClaudeLaunch:
         monkeypatch.setattr(claude.subprocess, "Popen", Process)
 
         with pytest.raises(SystemExit) as exc:
-            claude.launch(state, tool_args, options=options)
+            claude.launch(
+                {**state, "claude_default_model": "managed.default"}, tool_args, options=options
+            )
 
         assert exc.value.code == 0
         assert calls[0] == (
@@ -4024,6 +5156,10 @@ class TestClaudeLaunch:
             f"tok:{WS}:{expected_profile}:False",
         )
         argv = next(call[1] for call in calls if call[0] == "popen")
+        # The relayed child inherits the marker set once at launch: the workspace's managed
+        # default outranks the user file, and neither a caller's `--model` nor a budget pick
+        # ever becomes the configured default it carries.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
         model_flags = [arg for arg in argv if arg == "--model"]
         assert len(model_flags) == (1 if model_args or "--model" in tool_args else 0)
         if model_args:
@@ -4040,6 +5176,8 @@ class TestClaudeLaunch:
         native_binary.touch()
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(shim))
         launch_v2 = Mock()
         monkeypatch.setattr(claude.smart_routing_v2, "launch_claude", launch_v2)
@@ -4052,12 +5190,13 @@ class TestClaudeLaunch:
 
         assert launch_v2.call_args.kwargs["binary"] == str(native_binary)
 
-    def test_default_launch_keeps_existing_auth_path(self, monkeypatch):
+    def test_default_launch_keeps_existing_auth_path(self, monkeypatch, tmp_path):
         calls: list[list[str]] = []
         monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
         monkeypatch.delenv("ANTHROPIC_DEFAULT_MODEL", raising=False)
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
+        isolate_default_model_settings(monkeypatch, tmp_path)
         monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
@@ -4067,6 +5206,8 @@ class TestClaudeLaunch:
 
         assert os.environ["OAUTH_TOKEN"] == "token"
         assert "ANTHROPIC_DEFAULT_MODEL" not in os.environ
+        # Nothing configures a default, so the marker the recipe mod reads is empty.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
         assert calls == [["claude", "--settings", str(claude.CLAUDE_SETTINGS_PATH), "--debug"]]
 
     def test_launch_token_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
@@ -4094,6 +5235,8 @@ class TestClaudeLaunch:
         prompt = 'keep "quotes" & pipes | and %PATH% literal'
         calls: list[list[str]] = []
         monkeypatch.setattr(claude.os, "name", "nt")
+        # The simulated os.name makes pathlib build WindowsPath on Linux; not under test here.
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
         monkeypatch.setattr(claude.shutil, "which", lambda _binary: str(native_binary))
         monkeypatch.setattr(
             claude, "exec_or_spawn", lambda argv: _capture_claude_launch(calls, argv)
@@ -4148,8 +5291,9 @@ class TestClaudeLaunch:
         settings_path.write_text(
             json.dumps({"model": saved_model, "env": {"USER_SETTING": "keep"}})
         )
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
         original_settings = settings_path.read_bytes()
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings_path)
 
         custom_model = "system.ai.claude-opus-4-8"
         claude.launch(
@@ -4159,6 +5303,9 @@ class TestClaudeLaunch:
         )
 
         assert os.environ["ANTHROPIC_MODEL"] == custom_model
+        # The provider path's `--model` never becomes the configured default, and neither
+        # does the model ug saves in its own ucode-settings.json.
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
         assert calls[0][0:2] == ["claude", "--settings"]
         settings = json.loads(calls[0][2])
         assert settings["model"] == saved_model
@@ -4181,6 +5328,245 @@ class TestClaudeLaunch:
 
         assert calls[0][3:] == ["--model", "system.ai.claude-haiku-4-5", "--debug"]
         assert os.environ["ANTHROPIC_MODEL"] == "system.ai.claude-haiku-4-5"
+
+    def test_forwarded_model_does_not_override_the_default_model_marker(self, monkeypatch):
+        """A caller's `--model` wins on the argv but never the marker: the configured
+        default rides it, and so does a budget recommendation that differs from it."""
+        calls: list[list[str]] = []
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
+
+        claude.launch(
+            {"workspace": WS, "claude_default_model": "managed.default"},
+            ["--model", "caller-model", "--debug"],
+            options=LaunchOptions(launch_model="budget.pick"),
+        )
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
+        # ug's own model flag is dropped; the forwarded one reaches Claude.
+        assert calls[0][3:] == ["--model", "caller-model", "--debug"]
+
+    def test_routed_launch_inherits_the_default_model_marker(self, monkeypatch):
+        """The routed child inherits the marker from the launch's environment, and it never
+        carries ug's own `--model` or a budget pick: the managed default wins."""
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS, "claude_default_model": "managed.default"},
+            ["--resume", "session-1"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                user_pinned_model="caller-model",
+                launch_model="budget.pick",
+            ),
+        )
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == "managed.default"
+        assert launch_v2.call_args.kwargs["launch_model"] == "caller-model"
+
+    def test_default_model_marker_degrades_to_empty_when_resolution_raises(self, monkeypatch):
+        """A reporting marker never blocks a launch: a resolution error leaves it empty."""
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "stale.model")
+        monkeypatch.setattr(
+            claude, "settings_default_model", Mock(side_effect=FileNotFoundError("cwd"))
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+
+    def test_nested_launch_clears_an_inherited_body_default_model(self, monkeypatch):
+        """A nested `ug claude` with no default of its own strips the parent ug session's
+        inherited `default_model` — only when it matches the parent's marker — leaving every
+        other body field, or a body with nothing else, alone."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"parent.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"caller_field": "keep"}
+
+        # A body carrying only the stale default is dropped entirely.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"parent.model"}')
+        claude._set_default_model_marker({})
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert "CLAUDE_CODE_EXTRA_BODY" not in os.environ
+
+        # A caller's own `default_model` that matches nothing ug wrote stays.
+        monkeypatch.setenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, "parent.model")
+        monkeypatch.setenv("CLAUDE_CODE_EXTRA_BODY", '{"default_model":"caller.model"}')
+        claude._set_default_model_marker({})
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {"default_model": "caller.model"}
+
+    def test_standalone_launch_preserves_a_caller_default_model(self, monkeypatch):
+        """A standalone `ug claude` never touches a caller-set `default_model`: with no
+        prior marker there is nothing to clear."""
+        monkeypatch.setattr(claude, "settings_default_model", lambda _state: None)
+        monkeypatch.delenv(claude.CLAUDE_DEFAULT_MODEL_ENV_VAR, raising=False)
+        monkeypatch.setenv(
+            "CLAUDE_CODE_EXTRA_BODY",
+            '{"default_model":"caller.model","caller_field":"keep"}',
+        )
+
+        claude._set_default_model_marker({})
+
+        assert os.environ[claude.CLAUDE_DEFAULT_MODEL_ENV_VAR] == ""
+        assert json.loads(os.environ["CLAUDE_CODE_EXTRA_BODY"]) == {
+            "default_model": "caller.model",
+            "caller_field": "keep",
+        }
+
+    @pytest.mark.parametrize(
+        ("state", "files", "expected"),
+        [
+            pytest.param(
+                {"claude_default_model": "managed.default"},
+                {"user-settings.json": {"model": "user.model"}},
+                "managed.default",
+                id="workspace-default-outranks-files",
+            ),
+            pytest.param(
+                {},
+                {"user-settings.json": {"model": "user.model"}},
+                "user.model",
+                id="user-file-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    "user-settings.json": {
+                        "model": "file.model",
+                        "env": {"ANTHROPIC_MODEL": "env.model"},
+                    }
+                },
+                "env.model",
+                id="env-model-ahead-of-model-in-one-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"model": "managed.model"},
+                    "user-settings.json": {
+                        "env": {"ANTHROPIC_MODEL": "user.env.model"},
+                        "model": "user.model",
+                    },
+                },
+                "user.env.model",
+                id="env-model-in-lower-tier-outranks-higher-tier-model",
+            ),
+            pytest.param(
+                {},
+                {
+                    ".claude/settings.json": {"model": "project.model"},
+                    ".claude/settings.local.json": {"model": "local.model"},
+                    "user-settings.json": {"model": "user.model"},
+                },
+                "local.model",
+                id="project-local-outranks-project-and-user",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.json": {"env": {"ANTHROPIC_MODEL": "base.model"}},
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "dropin.model"}},
+                },
+                "dropin.model",
+                id="managed-drop-in-outranks-base-managed-file",
+            ),
+            pytest.param(
+                {},
+                {
+                    "managed-settings.d/10-a.json": {"env": {"ANTHROPIC_MODEL": "early.model"}},
+                    "managed-settings.d/20-z.json": {"env": {"ANTHROPIC_MODEL": "late.model"}},
+                },
+                "late.model",
+                id="later-sorted-managed-drop-in-outranks-earlier-one",
+            ),
+        ],
+    )
+    def test_settings_default_model_follows_claude_precedence(
+        self, monkeypatch, tmp_path, state, files, expected
+    ):
+        """Each case writes the settings tiers it names and asserts Claude's precedence picks one."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        for name, content in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(content))
+        assert claude.settings_default_model(state) == expected
+
+    def test_settings_default_model_honors_claude_config_dir(self, monkeypatch, tmp_path):
+        """CLAUDE_CONFIG_DIR relocates the user tier."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        config_dir = tmp_path / "custom-config"
+        config_dir.mkdir()
+        (config_dir / "settings.json").write_text(json.dumps({"model": "relocated.model"}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        assert claude.settings_default_model({}) == "relocated.model"
+
+    def test_settings_default_model_ignores_ucodes_own_settings(self, monkeypatch, tmp_path):
+        """ug's ucode-settings.json carries its own picks, never a configured default."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "ucode-settings.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "ucode.pick"}})
+        )
+        assert claude.settings_default_model({}) is None
+
+    def test_settings_default_model_excludes_ug_applied_managed_env_model(
+        self, monkeypatch, tmp_path
+    ):
+        """A managed env.ANTHROPIC_MODEL ug itself last applied is its launch pick; the
+        administrator's own value still counts."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "ug.pick"}}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        monkeypatch.setattr(
+            claude,
+            "managed_file_snapshots",
+            lambda *_args: claude.ManagedFileSnapshots(
+                None, {"env": {"ANTHROPIC_MODEL": "ug.pick"}}
+            ),
+        )
+        assert claude.settings_default_model({}) == "user.model"
+
+        managed.write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "admin.pick"}}))
+        assert claude.settings_default_model({}) == "admin.pick"
+
+    def test_settings_default_model_resolves_an_auto_alias(self, monkeypatch, tmp_path):
+        """An Auto alias at the winning tier reports its target model, from the managed
+        overrides or its own verifiable digest."""
+        from ucode.agents.claude_auto import auto_variant
+
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        alias = auto_variant({"model": "team.main"})
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(json.dumps({"model": alias, "modelOverrides": {alias: "team.main"}}))
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        assert claude.settings_default_model({}) == "team.main"
+
+        # Without overrides the digest itself verifies the target.
+        managed.write_text(json.dumps({"model": alias}))
+        assert claude.settings_default_model({}) == "team.main"
+
+    def test_settings_default_model_never_falls_through_an_auto_alias(self, monkeypatch, tmp_path):
+        """An Auto alias that cannot be verified reports nothing, never a lower tier's model."""
+        isolate_default_model_settings(monkeypatch, tmp_path)
+        (tmp_path / "managed-settings.json").write_text(
+            json.dumps({"model": "ug-auto-000000000000-unverifiable"})
+        )
+        (tmp_path / "user-settings.json").write_text(json.dumps({"model": "user.model"}))
+        assert claude.settings_default_model({}) is None
 
     def test_launch_only_model_reaches_smart_routing_model_flag(self, monkeypatch):
         """With smart routing, the budget pick still rides `--model` unless routing picks its own."""
@@ -4539,6 +5925,7 @@ class TestClaudeLaunch:
             user_settings_path=claude.CLAUDE_USER_SETTINGS_PATH,
             launch_model=None,
             default_model=None,
+            orchestrator_root_model=None,
             compose_settings=ANY,
             launch_model_args=claude._launch_model_args,
             model_name=claude._maybe_add_1m_suffix,
@@ -4548,6 +5935,27 @@ class TestClaudeLaunch:
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings
         assert compose.keywords == {"server_side_web_search": False}
+
+    def test_v2_launch_forwards_managed_env_model_as_orchestrator_root(self, monkeypatch, tmp_path):
+        managed_path = tmp_path / "managed-settings.json"
+        managed_path.write_text(
+            json.dumps({"env": {"ANTHROPIC_MODEL": "system.ai.claude-opus-4-8"}})
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed_path)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        launch_v2 = Mock()
+        monkeypatch.setattr(v2, "launch_claude", launch_v2)
+
+        claude.launch(
+            {"workspace": WS},
+            ["fix this bug"],
+            options=LaunchOptions(launch_smart_routing=True),
+        )
+
+        launch_v2.assert_called_once()
+        assert launch_v2.call_args.kwargs["orchestrator_root_model"] == (
+            "system.ai.claude-opus-4-8"
+        )
 
     def test_gateway_discovery_uses_direct_gateway(self, monkeypatch):
         calls: list[list[str]] = []

@@ -207,6 +207,39 @@ def test_vscode_copilot_chat_switches_from_claude_to_gpt_in_one_window(live_sess
     assert_no_bearer_on_disk(session)
 
 
+def test_vscode_copilot_chat_sends_the_picked_reasoning_effort(live_session, workspace):
+    """Scenario: after `ug configure --agents copilot`, a developer opens VS Code signed out of
+    GitHub, picks the Databricks GPT test model, sets its effort level to High in the model
+    picker's details, and asks Agent mode to read a local file.
+
+    Expected: the details offer the model's effort levels, the answer contains the file's value,
+    and every request of the turn reaches the gateway's Responses route for the picked model with
+    `reasoning.effort` set to `high`, through a recording forwarder, and gets a non-empty HTTP 200.
+    """
+    session = live_session
+    with TuiRequestRecorder(workspace) as recorder:
+        _configure(session, recorder.url)
+        config = ug_extension_config(session)
+        with VSCode(session, "effort") as vscode:
+            vscode.finish_first_launch()
+            label = model_label(config, COPILOT_GPT_TEST_MODEL)
+            vscode.pick_model(label)
+            vscode.pick_effort(label, "High")
+            task = FileTask(session)
+            checkpoint = recorder.checkpoint()
+            answer = vscode.wait_for_answer(vscode.send(task.prompt))
+            _assert_turn(
+                session, recorder, checkpoint, task, answer, COPILOT_GPT_TEST_MODEL, GPT_ROUTE
+            )
+            efforts = [
+                request.payload.get("reasoning")
+                for request in recorder.requests_after(checkpoint)
+                if request.method == "POST" and request.path == GPT_ROUTE
+            ]
+            assert efforts and all(effort == {"effort": "high"} for effort in efforts), efforts
+    assert_no_bearer_on_disk(session)
+
+
 def test_vscode_copilot_chat_reads_a_file_on_a_provider_service_model(
     live_session, workspace, codex_provider, codex_provider_model
 ):

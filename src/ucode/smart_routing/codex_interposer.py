@@ -16,8 +16,9 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
 from ucode.smart_routing.codex_feedback import (
     CodexFeedbackInput,
@@ -25,7 +26,6 @@ from ucode.smart_routing.codex_feedback import (
     ValidateModelList,
 )
 from ucode.smart_routing.codex_metadata import RoutingMetadata
-from ucode.smart_routing.feedback import FeedbackUpload
 
 SETTINGS_UPDATED = "thread/settings/updated"
 SETTINGS_UPDATE = "thread/settings/update"
@@ -36,7 +36,8 @@ TURN_STEER = "turn/steer"
 TURN_STARTED = "turn/started"
 TURN_COMPLETED = "turn/completed"
 
-RouteDecisionFn = Callable[[str], tuple[routing.RoutingDecision | None, str | None]]
+# Called with the first turn's prompt and its thread id.
+RouteDecisionFn = Callable[[str, str | None], tuple[routing.RoutingDecision | None, str | None]]
 SwitchMessageFn = Callable[[str, str, str | None], str]
 TokenProvider = Callable[[], str]
 
@@ -139,6 +140,21 @@ class _Session:
     def effort_restore(self) -> str | None:
         return self.effort_plan.restore if self.effort_plan is not None else None
 
+    def _record_root_model(self, thread_id: str | None, model: str | None) -> None:
+        # The Auto picker rewrites settings frames to its synthetic id for the TUI
+        # chip before the interposer sees them, so that id never displaces the
+        # recorded launch model.
+        if (
+            not model
+            or not thread_id
+            or model == session_env.AUTO_MODEL
+            or model.startswith("ug-auto-")
+        ):
+            return
+        from ucode.smart_routing import orchestrator
+
+        orchestrator.record_session_root_model({"session_id": thread_id}, model, agent="codex")
+
     def on_tui_frame(self, raw: str) -> TuiFrameResult:
         try:
             msg = json.loads(raw)
@@ -162,6 +178,12 @@ class _Session:
         # calls are awaited one frame at a time.
         route: tuple[routing.RoutingDecision | None, str | None] | None = None
         no_prompt = False
+        if method == TURN_START and isinstance(params, dict) and not self.first_turn_seen:
+            from ucode.smart_routing import orchestrator
+
+            orchestrator.clear_session_root_model(
+                {"session_id": params.get("threadId")}, agent="codex"
+            )
         if (
             method == TURN_START
             and isinstance(params, dict)
@@ -172,7 +194,15 @@ class _Session:
             if prompt is None:
                 no_prompt = True
             else:
-                route = self.route_decision(prompt)
+                thread_id = params.get("threadId")
+                route = self.route_decision(
+                    prompt, thread_id if isinstance(thread_id, str) else None
+                )
+                from ucode.smart_routing import orchestrator
+
+                orchestrator.record_codex_first_prompt_decision(
+                    params.get("threadId"), prompt, route[0]
+                )
         with self._lock:
             return self._on_tui_frame_locked(msg, params, method, route, no_prompt, raw)
 
@@ -226,6 +256,7 @@ class _Session:
                 decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
+                self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
                     self.notice_args = (decision.model, decision.rationale)
@@ -291,7 +322,7 @@ class _Session:
         if not routed_effort or explicit:
             return
         supported = self._supported_efforts(self.target) or ()
-        routed_effort = _nearest_effort(routed_effort, supported)
+        routed_effort = routing.nearest_effort(routed_effort, supported)
         if routed_effort is None:
             self.log(f"[ROUTE] routed effort not applied: {self.target!r} reports no level")
             return
@@ -389,6 +420,10 @@ class _Session:
                     # Track the routed thread's settings apart from the session-wide
                     # snapshot, which any thread's frame can overwrite.
                     plan.settings = ts
+                if msg.get("method") == SETTINGS_UPDATED and isinstance(tid, str):
+                    model = ts.get("model")
+                    if isinstance(model, str):
+                        self._record_root_model(tid, model)
         self._capture_model_default_efforts(result)
         if self.retry_update_id is not None and msg.get("id") == self.retry_update_id:
             self.retry_update_id = None
@@ -522,7 +557,7 @@ class _Session:
         listed = self.model_efforts.get(model)
         if listed is not None:
             return listed
-        return CODEX_HOSTED_MODEL_EFFORTS.get(routing.codex_model_key(model))
+        return match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
 
     def turn_frame_after_apply(self, frame: str) -> str:
         """The turn frame to forward once its apply has settled. A rejected apply left
@@ -618,22 +653,6 @@ class _Session:
         ]
 
 
-_EFFORT_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
-
-
-def _nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
-    """The reported level closest to the router's: the highest at or below it, else
-    the lowest above it. None when the model reports no level this mapping knows."""
-    if effort in supported:
-        return effort
-    rank = _EFFORT_RANK.get(effort)
-    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
-    if rank is None or not ranked:
-        return None
-    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
-    return at_or_below[-1] if at_or_below else ranked[0][1]
-
-
 def _reported_efforts(entry: dict) -> tuple[str, ...] | None:
     """Reasoning levels from one model/list entry, or None when it reports none at all."""
     listed = entry.get("supportedReasoningEfforts")
@@ -675,19 +694,26 @@ def _first_turn_route_decision(
 ) -> RouteDecisionFn:
     """Route the first human turn, attaching the policy layer when a preset enabled it."""
 
-    def route_decision(prompt: str):
+    def route_decision(prompt: str, session_id: str | None = None):
         try:
             token = token_provider()
         except RuntimeError as exc:
             return None, f"could not refresh workspace auth: {exc}"
+        # The first turn's own thread resolves its attachments; there is no
+        # parent session to inherit items from.
+        attachments, timeout = routing_payload_within(
+            codex_routing.REQUEST_TIMEOUT_S, prompt, session_id, agent=AGENT_CODEX
+        )
         return codex_routing.request_routing_decision(
             workspace,
             token,
             prompt,
             available_models,
+            timeout=timeout,
             log=log,
             policy_version=routing.configured_policy_version(),
             latest_user_instruction=prompt,
+            attachment_context=attachments,
             **({"provider": provider} if provider else {}),
         )
 
@@ -756,7 +782,6 @@ async def _handle_tui(
             else None
         )
         tool_tasks: set[asyncio.Task] = set()
-        tool_turns: dict[tuple[str, str], asyncio.Event] = {}
         queued_frames: asyncio.Queue = asyncio.Queue()
 
         def parse(frame) -> dict | None:
@@ -888,59 +913,10 @@ async def _handle_tui(
                 else:
                     await upstream.send(frame)
 
-        async def run_router_tool(message: dict, turn_done: asyncio.Event):
+        async def run_router_tool(message: dict):
             assert smart_router is not None
-            params = message["params"]
-
-            async def ask(question: dict):
-                return await feedback_input.ask(params["threadId"], params["turnId"], question)
-
-            response = await smart_router.call(params, ask)
-            result = json.loads(response["contentItems"][0]["text"]) if response["success"] else {}
-            report_id = result.get("feedback_id", "")
-            process = (
-                smart_router.uploads.pop(report_id) if result.get("delivery") == "pending" else None
-            )
+            response = await smart_router.call(message["params"])
             await upstream.send(json.dumps({"id": message["id"], "result": response}))
-            if process is not None:
-                await monitor_delivery(message, report_id, process, turn_done)
-
-        async def monitor_delivery(
-            message: dict, report_id: str, process: FeedbackUpload, turn_done: asyncio.Event
-        ):
-            assert smart_router is not None
-            try:
-                status = await smart_router.delivery(report_id, process)
-            except (OSError, ValueError):
-                status = {
-                    "message": f"Feedback delivery is unconfirmed. Feedback ID: {report_id}.",
-                }
-            await delivery_notice(message, status["message"], turn_done)
-
-        async def delivery_notice(message: dict, text: str, turn_done: asyncio.Event):
-            await turn_done.wait()
-            item = {
-                "type": "agentMessage",
-                "id": f"ug-feedback-{uuid.uuid4().hex}",
-                "text": text,
-                "phase": None,
-                "memoryCitation": None,
-            }
-            for method in (ITEM_STARTED, ITEM_COMPLETED):
-                timestamp_key = "startedAtMs" if method == ITEM_STARTED else "completedAtMs"
-                await tui.send(
-                    json.dumps(
-                        {
-                            "method": method,
-                            "params": {
-                                "item": item,
-                                "threadId": message["params"]["threadId"],
-                                "turnId": message["params"]["turnId"],
-                                timestamp_key: int(time.time() * 1000),
-                            },
-                        }
-                    )
-                )
 
         def tool_done(task: asyncio.Task):
             tool_tasks.discard(task)
@@ -980,9 +956,7 @@ async def _handle_tui(
                 if smart_router is not None and message is not None:
                     smart_router.observe(message)
                     if smart_router.handles(message):
-                        key = (message["params"]["threadId"], message["params"]["turnId"])
-                        turn_done = tool_turns.setdefault(key, asyncio.Event())
-                        task = asyncio.create_task(run_router_tool(message, turn_done))
+                        task = asyncio.create_task(run_router_tool(message))
                         tool_tasks.add(task)
                         task.add_done_callback(tool_done)
                         continue
@@ -1020,10 +994,6 @@ async def _handle_tui(
                         and isinstance(turn.get("id"), str)
                     ):
                         key = (params["threadId"], turn["id"])
-                        turn_done = tool_turns.pop(key, None)
-                        if turn_done is not None:
-                            feedback_input.cancel(*key)
-                            turn_done.set()
                         feedback_input.canceled_turns.discard(key)
                 for inj in engine_injections:
                     await tui.send(json.dumps(inj))

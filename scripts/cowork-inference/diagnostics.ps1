@@ -99,28 +99,38 @@ function Get-CoworkLogCheckpoint {
     finally { $stream.Dispose() }
 }
 
-function Test-CoworkVmReady {
+function Get-CoworkVmLogSince {
     param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
-    if (-not (Test-Path -LiteralPath $LogPath)) { return $false }
+    if (-not (Test-Path -LiteralPath $LogPath)) { return $null }
     try {
         $stream = [IO.File]::Open($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
     } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
-        return $false
+        return $null
     } catch [IO.IOException] {
         # EAGAIN and Windows sharing/lock violations mean another process temporarily owns the file.
-        if ($_.Exception.HResult -in @(11, -2147024864, -2147024863)) { return $false }
+        if ($_.Exception.HResult -in @(11, -2147024864, -2147024863)) { return $null }
         throw
     }
     try {
         if ($stream.Length -lt $Offset -or ($Offset -gt 0 -and (Get-CoworkLogPrefixHash $stream $Offset) -ne $PrefixHash)) { $Offset = 0 }
         [void]$stream.Seek($Offset, [IO.SeekOrigin]::Begin)
         $reader = [IO.StreamReader]::new($stream)
-        try {
-            $text = $reader.ReadToEnd()
-            return $text.Contains('[VM:start] Startup complete') -or $text.Contains('[startVM] VM already connected')
-        }
+        try { return $reader.ReadToEnd() }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+
+function Test-CoworkVmReady {
+    param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
+    $text = Get-CoworkVmLogSince -LogPath $LogPath -Offset $Offset -PrefixHash $PrefixHash
+    return $null -ne $text -and ($text.Contains('[VM:start] Startup complete') -or $text.Contains('[startVM] VM already connected'))
+}
+
+# Desktop's native startup recovery deletes part of the VM bundle and quits after this marker.
+function Test-CoworkVmStartupFailed {
+    param([string]$LogPath, [long]$Offset, [string]$PrefixHash)
+    $text = Get-CoworkVmLogSince -LogPath $LogPath -Offset $Offset -PrefixHash $PrefixHash
+    return $null -ne $text -and $text.Contains('[VM:start] Startup failed')
 }
 
 function Wait-CoworkVmReady {

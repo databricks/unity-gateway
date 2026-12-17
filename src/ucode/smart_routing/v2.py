@@ -13,10 +13,12 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.request
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn, TextIO
@@ -30,11 +32,12 @@ from ucode.codex_config import (
     custom_catalog_models,
     custom_catalog_path,
     is_codex_app_server_launch,
+    managed_catalog_path,
+    report_default_model,
 )
 from ucode.config_io import (
     APP_DIR,
     read_json_safe,
-    read_toml_safe,
     write_json_file,
     write_text_file,
 )
@@ -43,6 +46,7 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -50,18 +54,24 @@ from ucode.constants import (
     LOOPBACK_HOST,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
+    SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
     TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
-from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token
+from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
 from ucode.databricks import (
     AnthropicModelCatalog,
     build_auth_token_argv,
     fetch_endpoint_rates,
+    get_model_service,
     list_anthropic_model_catalog,
     list_anthropic_models,
+    looks_like_definitive_auth_failure,
     maybe_add_gpt_1m_suffix,
+    model_service_destination_models,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import published_agent_config_used
@@ -88,6 +98,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -115,14 +126,23 @@ from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
+    codex_app_server_session_directory,
     effective_environment,
+    mark_codex_app_server_session,
+    prune_stale_codex_app_server_sessions,
     session_env_path,
     start_session,
     validation_result_path,
 )
 from ucode.ug_headers import ug_headers
-from ucode.ui import print_note, print_warning
-from ucode.workspace import state_workspace_key
+from ucode.ui import print_note, print_warning, spinner
+from ucode.workspace import (
+    SELECTOR_HEADER_NAMES,
+    split_workspace_key,
+    state_workspace_key,
+    workspace_headers,
+    workspace_key,
+)
 
 LEGACY_STATE_KEY = "smart_routing_enabled"
 
@@ -140,6 +160,8 @@ CLAUDE_TARGET_MODEL = "system.ai.claude-sonnet-4-6[1m]"  # TODO(lilly): replace 
 CLAUDE_PTY_LOG = APP_DIR / "claude-v2-pty.log"
 
 APP_SERVER_READY_TIMEOUT_SECONDS = 30
+# Bound the rate fetch required before the app-server's first orchestrator hook.
+APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS = 8
 PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5
 OAUTH_TOKEN_ENV_VAR = "OAUTH_TOKEN"
 # The TUI reads the interposer's session token from this variable, keeping it off argv.
@@ -289,9 +311,12 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
     previous.update(apply_config(target, agent=agent))
-    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
+    # The launch environment clears the config-key set, matching the mod's own
+    # off write: the revision flag goes to "0" here too, while the session
+    # controls' wholesale clear stays the eight session-visible keys.
+    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
     return previous
 
 
@@ -312,7 +337,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -343,12 +368,6 @@ def _wait_for_app_server(port: int, timeout: float) -> bool:
         except Exception:  # noqa: BLE001
             time.sleep(HEALTH_POLL_INTERVAL_SECONDS)
     return False
-
-
-def _claude_effort(effort: str | None) -> str | None:
-    """Claude's `max` needs the routed model's own level list, which the launch never
-    carries, so it falls back to the model's default; other levels pass through."""
-    return None if effort == "max" else effort
 
 
 def _switch_message(model: str, reason: str, effort: str | None = None) -> str:
@@ -429,14 +448,22 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
             orchestrator.CLAUDE_AGENT_DESCRIPTION
             if orchestrator.enabled(source, agent=AGENT_CLAUDE)
+            or (
+                # Auto begins with routing off until the native picker resolves.
+                source.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+                and source.get(SESSION_ENV_VAR, "").strip()
+                and Path(source[SESSION_ENV_VAR]).is_file()
+                and orchestrator.feature_enabled(source, agent=AGENT_CLAUDE)
+                and smart_routing_enabled(source, default=False, agent=AGENT_CLAUDE)
+            )
             else ""
         ),
         # The native mod cannot read the transcript, so it reads this record the hooks keep.
@@ -514,21 +541,130 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+def _savings_billing_models(
+    workspace: str, token: str, model_services: list[str], *, timeout: float = 10
+) -> tuple[dict[str, str], set[str]]:
+    """Resolve custom services only when all destinations share one hosted billing model.
+
+    Called inside the price-refresh worker. Names alone cannot establish a custom
+    service's prices. Return retryable failures separately from answered but
+    unpriceable services, including services that are missing or access-denied.
+    """
+    resolved = {}
+    custom = dict.fromkeys(name for name in model_services if not name.startswith("system.ai."))
+    unavailable = set(custom)
+    deadline = time.monotonic() + timeout
+    for name in custom:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                "model service lookup timed out",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            break
+        service, reason = get_model_service(name, workspace, token, timeout=remaining)
+        if reason is not None or service is None:
+            metrics.failure(
+                metrics.SAVINGS_PRICE_REFRESH_OPERATION,
+                reason or "model service lookup failed",
+                continued_with_fallback=True,
+                workspace=workspace,
+            )
+            if (
+                reason is not None
+                and re.match(r"HTTP (403|404)\b", reason)
+                and not looks_like_definitive_auth_failure(reason)
+            ):
+                unavailable.remove(name)
+            continue
+        unavailable.remove(name)
+        targets = model_service_destination_models(service, pay_per_token_only=True)
+        if not targets or any(not target.startswith("system.ai.") for target in targets):
+            continue
+        models = {pricing.model_key(target) for target in targets}
+        if len(models) == 1:
+            resolved[name] = targets[0]
+    return resolved, unavailable
+
+
+def _keeps_verified_custom_price(
+    name: str,
+    price: pricing.ModelPrice | None,
+    aliases: dict[str, str],
+    unavailable: set[str],
+    *,
+    rates_failed: bool,
+) -> bool:
+    if price is None or price.billing_model is None:
+        return False
+    if not price.billing_model.startswith("system.ai."):
+        return False
+    if name in unavailable:
+        return True
+    return rates_failed and pricing.model_key(aliases.get(name, "")) == pricing.model_key(
+        price.billing_model
+    )
+
+
+class RefreshResult(Enum):
+    """What a savings price refresh did."""
+
+    WROTE = "wrote"
+    API_FAILED = "api_failed"
+    SKIPPED = "skipped"
+
+
 def _refresh_savings_prices(
     workspace: str,
     token: str,
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
-) -> None:
+    *,
+    request_timeout: float | None = None,
+    metadata_timeout: float | None = None,
+    on_answered: Callable[[], None] | None = None,
+) -> RefreshResult:
     """Fetch this launch's per-token rates and cache them for the savings pricer.
 
     On failure unexpired cached rates remain usable; without them the estimate stays hidden.
+    Returns API_FAILED when a metadata or rates API failed; SKIPPED covers no services,
+    an exited launch, and a failed local write. ``on_answered`` runs as soon as
+    required APIs answer, before the local write that may wait on a lock.
     """
     if not model_services:
-        return
+        return RefreshResult.SKIPPED
+    fetched = False
     try:
-        rates, reason = fetch_endpoint_rates(workspace, token, model_services)
+        deadline = time.monotonic() + request_timeout if request_timeout is not None else None
+        metadata_timeout = 10 if metadata_timeout is None else metadata_timeout
+        if request_timeout is not None:
+            # App-server launches have one allowance for both request phases.
+            metadata_timeout = min(metadata_timeout, request_timeout / 2)
+        # Spend the bounded metadata allowance on missing prices first. Stable
+        # ordering keeps the selected main first among equally cold services and
+        # lets subsequent launches progress before revalidating warm entries.
+        cached_keys = pricing.read_price_cache_keys(price_cache)
+        aliases, unavailable = _savings_billing_models(
+            workspace,
+            token,
+            sorted(model_services, key=lambda name: pricing.model_key(name) in cached_keys),
+            timeout=metadata_timeout,
+        )
+        hosted = {name for name in model_services if name.startswith("system.ai.")}
+        hosted.update(aliases.values())
+        rates_timeout = (
+            deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
+        )
+        rates, reason = [], None
+        if hosted:
+            rates, reason = (
+                fetch_endpoint_rates(workspace, token, sorted(hosted), timeout=rates_timeout)
+                if rates_timeout > 0
+                else ([], "endpoint rates lookup timed out")
+            )
         if reason is not None:
             metrics.failure(
                 metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -536,14 +672,49 @@ def _refresh_savings_prices(
                 continued_with_fallback=True,
                 workspace=workspace,
             )
-            return
-        prices = pricing.prices_from_endpoint_rates(rates)
+        fetched = reason is None and not unavailable
+        if fetched and on_answered is not None:
+            on_answered()
+        prices = pricing.prices_from_endpoint_rates(rates) if reason is None else {}
+        by_model = {pricing.model_key(name): price for name, price in prices.items()}
+        for name, model in aliases.items():
+            if (price := by_model.get(pricing.model_key(model))) is not None:
+                prices[name] = replace(price, billing_model=model)
+        cached = pricing.read_price_cache(price_cache) or {}
+        retained = {
+            name
+            for name in model_services
+            if _keeps_verified_custom_price(
+                name,
+                cached.get(pricing.model_key(name)),
+                aliases,
+                unavailable,
+                rates_failed=reason is not None,
+            )
+        }
+        failed = unavailable | (set(aliases) if reason is not None else set())
+        invalidated = failed - retained
+        refreshed = set(model_services) - retained - failed
+        if reason is not None:
+            # A rates outage cannot invalidate fresh hosted prices, but it must
+            # not preserve a custom price whose billing model changed or vanished.
+            refreshed -= hosted
+        if not (prices or refreshed or invalidated):
+            return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+        # Only a previously verified, unexpired custom price can survive a failed
+        # lookup. Leaving it out of the update preserves its original expiry.
         # A late background response must not recreate an exited launch's directory.
         with (file_writes or SessionFileWrites()).publish() as active:
             if active:
                 pricing.write_price_cache(
-                    price_cache, prices, refreshed_models=model_services, create_parent=False
+                    price_cache,
+                    prices,
+                    refreshed_models=refreshed,
+                    invalidated_models=invalidated,
+                    create_parent=False,
                 )
+                return RefreshResult.WROTE if fetched else RefreshResult.API_FAILED
+            return RefreshResult.SKIPPED
     except Exception as error:  # noqa: BLE001 - background failures must not surface in the TUI
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -551,6 +722,86 @@ def _refresh_savings_prices(
             continued_with_fallback=True,
             workspace=workspace,
         )
+        # Only an API failure should stop later launches from waiting.
+        return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+
+
+def _prompt_route_launch(agent: str) -> bool:
+    """Whether this session's launch routes its prompts through the revision."""
+    # The prompt hook's own environment, so the launch and the hook agree.
+    try:
+        environment = effective_environment(agent=agent)
+    except (OSError, RuntimeError, UnicodeError, ValueError):
+        return False
+    return (
+        orchestrator.prompt_route_active(agent, environment=environment)
+        and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    )
+
+
+@dataclass(frozen=True)
+class LaunchPricePlan:
+    """A launch's price-refresh wait and the workspace cache its refresh warms."""
+
+    join_timeout: float | None = None
+    persistent_cache: Path | None = None
+
+
+def _prepare_launch_price_refresh(
+    agent: str, workspace: str, services: Iterable[str], price_cache: Path
+) -> LaunchPricePlan:
+    """Seed a prompt-route launch's cache and plan its price refresh.
+
+    Outside the prompt-route revision a launch neither waits nor warms the
+    workspace cache. Inside it, the workspace's fresh rates are seeded into the
+    launch's cache (each entry keeping its own fetch time), and the launch
+    waits, bounded like the app-server launch, only when the seeded cache still
+    lacks a rate the session needs and the rates API has not failed recently.
+    """
+    if not _prompt_route_launch(agent):
+        return LaunchPricePlan()
+    persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
+    pricing.copy_fresh_price_entries(persistent, price_cache)
+    needed = {key for service in services if (key := pricing.model_key(service))}
+    # Priced and explicitly unpriced keys both satisfy the wait, as for the
+    # app-server launch, so a session with one unpriced model does not wait.
+    cached = pricing.read_price_cache_keys(price_cache)
+    if (needed and needed <= cached) or _refresh_failed_recently(persistent):
+        return LaunchPricePlan(persistent_cache=persistent)
+    return LaunchPricePlan(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS, persistent)
+
+
+_PRICE_REFRESH_FAILURE_SKIP_S = 10 * 60
+
+
+def _refresh_failed_recently(persistent: Path) -> bool:
+    """The rates API failed recently, so the bounded wait would just stall.
+
+    A stamp beside the cache records the last failure; a launch within ten
+    minutes of it skips the wait, so a failing rates API does not add its
+    bound to every launch.
+    """
+    try:
+        # A future stamp (clock skew) must not suppress the wait.
+        age = time.time() - _refresh_failed_stamp(persistent).stat().st_mtime
+        return 0 <= age < _PRICE_REFRESH_FAILURE_SKIP_S
+    except OSError:
+        return False
+
+
+def _refresh_failed_stamp(persistent: Path) -> Path:
+    return persistent.with_suffix(".refresh-failed")
+
+
+def _mark_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        persistent.parent.mkdir(parents=True, exist_ok=True)
+        _refresh_failed_stamp(persistent).touch()
+
+
+def _clear_refresh_failed(persistent: Path) -> None:
+    with suppress(OSError):
+        _refresh_failed_stamp(persistent).unlink(missing_ok=True)
 
 
 def _start_savings_price_refresh(
@@ -559,15 +810,77 @@ def _start_savings_price_refresh(
     model_services: list[str],
     price_cache: Path,
     file_writes: SessionFileWrites | None = None,
+    join_timeout: float | None = None,
+    persistent_cache: Path | None = None,
 ) -> None:
-    """Refresh prices off the launch path so a slow rates API never delays agent startup."""
+    """Refresh prices off the launch path so a slow rates API never delays agent startup.
+
+    A per-prompt-route launch passes ``join_timeout``: its first turn routes
+    against the workspace's rates, so that launch waits for them (bounded) the
+    way the app-server launch does. Passing ``persistent_cache`` makes the
+    refresh warm that cache too, so the next launch of the same workspace seeds
+    from it instead of waiting again. Custom metadata gets at most half the wait;
+    the background rates request keeps its own timeout and can finish after the join.
+    """
+    # Serializes the stamp writes of the refresh and of a deadline that expires
+    # mid-refresh, so a refresh whose API already answered is never stamped.
+    stamp_lock = threading.Lock()
+    answered = threading.Event()
     try:
-        threading.Thread(
-            target=_refresh_savings_prices,
-            args=(workspace, token, model_services, price_cache, file_writes),
+
+        def mark_answered():
+            # The rates API answered, so later launches may wait again.
+            with stamp_lock:
+                answered.set()
+                if persistent_cache is not None:
+                    _clear_refresh_failed(persistent_cache)
+
+        def refresh():
+            refreshed = _refresh_savings_prices(
+                workspace,
+                token,
+                model_services,
+                price_cache,
+                file_writes,
+                metadata_timeout=join_timeout / 2 if join_timeout is not None else None,
+                on_answered=mark_answered,
+            )
+            if persistent_cache is not None and refreshed is RefreshResult.API_FAILED:
+                # A recent failure means the next launch skips the wait.
+                _mark_refresh_failed(persistent_cache)
+            if persistent_cache is not None and refreshed is not RefreshResult.SKIPPED:
+                # Later launches of this workspace start warm: copy this
+                # session's fresh rates under the cache's own lock, keeping
+                # each entry's own fetch time and invalidations, including
+                # billing changes learned during a partial API failure.
+                with suppress(OSError, RuntimeError, ValueError):
+                    pricing.copy_fresh_price_entries(price_cache, persistent_cache)
+
+        refresh_thread = threading.Thread(
+            target=refresh,
             name="ug-savings-prices",
             daemon=True,
-        ).start()
+        )
+        refresh_thread.start()
+        if join_timeout is not None:
+            # A slow rates API may still be mid-response when this bound expires;
+            # that turn answers with the standing context until the next refresh.
+            waited = time.monotonic()
+            with spinner("Loading model prices for routing"):
+                refresh_thread.join(join_timeout)
+            if persistent_cache is not None and refresh_thread.is_alive():
+                # The launch may exec before the refresh finishes, so stamp now
+                # unless the API already answered; a refresh that still
+                # completes clears the stamp.
+                with stamp_lock:
+                    if not answered.is_set():
+                        _mark_refresh_failed(persistent_cache)
+            metrics.record(
+                metrics.SAVINGS_PRICE_REFRESH_DURATION_MS,
+                round((time.monotonic() - waited) * 1000, 1),
+                workspace=workspace,
+                deadline_reached=refresh_thread.is_alive(),
+            )
     except Exception as error:  # noqa: BLE001 - optional prices must not block agent launch
         metrics.failure(
             metrics.SAVINGS_PRICE_REFRESH_OPERATION,
@@ -600,29 +913,73 @@ def _codex_savings_launch(
     interactive: bool,
     file_writes: SessionFileWrites,
 ):
-    """Optional per-launch rates and accounting configuration for the native footer."""
-    if not interactive or not savings_enabled(agent=AGENT_CODEX):
+    """Prepare rates for orchestration and optional native savings accounting."""
+    show_savings = savings_enabled(agent=AGENT_CODEX)
+    orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
+    if not (show_savings or orchestration_enabled) or (
+        not interactive and not orchestration_enabled
+    ):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
-    price_cache = pricing.price_cache_path(controls.parent, workspace)
+    price_cache = pricing.price_cache_path(
+        controls.parent if interactive else APP_DIR / "price-cache", workspace
+    )
+    prepared: threading.Thread | None = None
     try:
-        (controls.parent / "savings-spawns").mkdir(exist_ok=True)
-        config_io.atomic_write_json(
-            codex_savings.config_path(controls),
-            {
-                "usage_directory": str(
-                    savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
-                ),
-                "price_cache": str(price_cache),
-                "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
-            },
-            create_parent=False,
+        if not interactive:
+            price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if interactive and show_savings:
+            (controls.parent / "savings-spawns").mkdir(exist_ok=True)
+            config_io.atomic_write_json(
+                codex_savings.config_path(controls),
+                {
+                    "usage_directory": str(
+                        savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
+                    ),
+                    "price_cache": str(price_cache),
+                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                },
+                create_parent=False,
+            )
+        services = list(
+            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
         )
-        services = {service for model in models if (service := _savings_model_service(model))}
-        _start_savings_price_refresh(
-            workspace, token, sorted(services), price_cache, file_writes=file_writes
-        )
+        if interactive:
+            # A prompt-route session prices its first turn, so it waits for missing rates.
+            codex_plan = _prepare_launch_price_refresh(
+                AGENT_CODEX, workspace, services, price_cache
+            )
+            _start_savings_price_refresh(
+                workspace,
+                token,
+                services,
+                price_cache,
+                file_writes=file_writes,
+                join_timeout=codex_plan.join_timeout,
+                persistent_cache=codex_plan.persistent_cache,
+            )
+        else:
+            # The first app-server hook needs prices cached before the client can submit a
+            # prompt, and a POSIX launch execs this process away, so the fetch cannot
+            # outlive startup: refresh only what the fresh cache lacks, bounded in time.
+            cached = pricing.read_price_cache_keys(price_cache)
+            missing = [service for service in services if pricing.model_key(service) not in cached]
+            if missing:
+                prepared = threading.Thread(
+                    target=_refresh_savings_prices,
+                    args=(workspace, token, missing, price_cache),
+                    kwargs={
+                        "file_writes": file_writes,
+                        "request_timeout": APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS,
+                    },
+                    name="ug-app-server-prices",
+                    daemon=True,
+                )
+                prepared.start()
+                # A slow rates API may still be mid-response when this bound expires; that
+                # session routes without those prices until the next launch refreshes them.
+                prepared.join(APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS)
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(
             metrics.SAVINGS_SETUP_OPERATION,
@@ -630,7 +987,7 @@ def _codex_savings_launch(
             continued_with_fallback=True,
             workspace=workspace,
         )
-    yield
+    yield prepared
 
 
 def _claude_mod_launch_args(options: Mapping[str, object]) -> list[str]:
@@ -707,7 +1064,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_ENV_KEYS
+                    for key in SMART_ROUTING_CONFIG_KEYS
                 },
                 "unset": {
                     "type": "string",
@@ -798,7 +1155,7 @@ def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
     )
 
 
-def _request_claude_routing_decision(
+def request_claude_routing_decision(
     workspace: str,
     token: str,
     prompt: str,
@@ -807,7 +1164,9 @@ def _request_claude_routing_decision(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
+    timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
     if not route_options:
@@ -829,10 +1188,11 @@ def _request_claude_routing_decision(
         **({"accept_reasoning_effort": True} if effort_enabled else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
-        timeout=CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        timeout=timeout,
         attribution_headers=attribution_headers,
         policy_version=policy_version,
         latest_user_instruction=latest_user_instruction,
+        attachment_context=attachment_context,
     )
 
 
@@ -841,6 +1201,8 @@ def _route_claude_prompt(
     token: str,
     prompt: str,
     model_ids: list[str] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -852,7 +1214,12 @@ def _route_claude_prompt(
             raise RuntimeError(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
-    decision, error = _request_claude_routing_decision(
+    # The PTY launch passes the held prompt's session id; a headless first prompt
+    # runs before a Claude session exists and passes None.
+    attachments, selection_timeout = routing_payload_within(
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+    )
+    decision, error = request_claude_routing_decision(
         workspace,
         token,
         prompt,
@@ -861,6 +1228,8 @@ def _route_claude_prompt(
         # The first prompt is the human's latest message; subagent spawns read the transcript.
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
+        attachment_context=attachments,
+        timeout=selection_timeout,
     )
     if decision is None:
         raise RuntimeError(error or "router returned no Claude model selection")
@@ -948,12 +1317,62 @@ def route_claude_subagent(
     audit_decision: bool = False,
     hook_output: bool = False,
 ) -> dict | None:
+    with orchestrator.spawn_state_cache():
+        return _route_claude_subagent(
+            payload,
+            workspace=workspace,
+            token=token,
+            available_models=available_models,
+            provider=provider,
+            audit_decision=audit_decision,
+            hook_output=hook_output,
+        )
+
+
+def _route_claude_subagent(
+    payload: dict,
+    *,
+    workspace: str,
+    token: str,
+    available_models: list[str],
+    provider: str | None = None,
+    audit_decision: bool = False,
+    hook_output: bool = False,
+) -> dict | None:
     """Return the spawn-ready model and UI details using the shared Python client.
 
     ``hook_output`` returns the legacy PreToolUse hook response instead, with its plain-text
     notice, for hooks that earlier UG versions persisted in settings files.
     """
     started = time.monotonic()
+    brief_input = payload.get("tool_input")
+    cache_host, cache_workspace_id = split_workspace_key(workspace)
+    cache_workspace_id = cache_workspace_id or workspace_headers(cache_host).get(
+        SELECTOR_HEADER_NAMES[1]
+    )
+    payload = {**payload, "_orchestrator_workspace": workspace_key(cache_host, cache_workspace_id)}
+    if hook_output and orchestrator.consume_mod_route(payload):
+        # A matching native mod attempt already handled this tool call.
+        return None
+    orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
+
+    def complete(output: dict | None) -> dict | None:
+        # Only an explicit False (the mod verified no legacy hook) skips the dedupe
+        # marker; a missing flag cannot vouch, so the marker is written. The marker
+        # must not depend on the orchestrator feature: routing stays on with the
+        # orchestrator off, and a legacy hook would then route the spawn twice.
+        if not hook_output and payload.get("_legacy_hook_registered") is not False:
+            orchestrator.note_mod_route(payload)
+        return output
+
+    request_cache: dict[str, str | None] = {}
+    payload = orchestrator.with_verbatim_brief(
+        payload, agent=AGENT_CLAUDE, request_cache=request_cache
+    )
+    owner_task_sha256 = orchestrator.owner_task_digest(payload)
+    available_models = orchestrator.explorer_route_models(
+        payload, available_models, agent=AGENT_CLAUDE
+    )
     attribution = routing.attribution_headers(
         "claude",
         session_id=payload.get("session_id"),
@@ -964,11 +1383,34 @@ def route_claude_subagent(
     # task text; any transcript failure just leaves the field out. The transcript is
     # only read when the policy layer is opted into.
     policy_version = routing.configured_policy_version()
-    user_instruction = claude_routing.latest_user_instruction(payload) if policy_version else None
-    route = routing.resolve_spawn_route(
-        payload,
-        is_spawn_agent=claude_routing.is_spawn_agent_tool,
-        decision_fn=lambda task: _request_claude_routing_decision(
+    latest_request = (
+        orchestrator._latest_full_claude_request(payload, request_cache) if policy_version else None
+    )
+    user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
+    routing_attempted = False
+    routing_failure: str | None = None
+    selected_decision: routing.RoutingDecision | None = None
+
+    def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
+        nonlocal routing_attempted, routing_failure, selected_decision
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
+        if pinned is None:
+            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
+        if pinned is not None:
+            selected_decision = pinned
+            return pinned, None
+        routing_attempted = True
+        # The spawn's own task text drives the attachment payload; the child's
+        # session id does not exist yet, so the parent's session supplies the
+        # inherited items. The resolver's time comes out of the selection timeout.
+        attachments, selection_timeout = routing_payload_within(
+            CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+            task,
+            None,
+            payload.get("session_id"),
+            agent=AGENT_CLAUDE,
+        )
+        decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
             task,
@@ -977,35 +1419,138 @@ def route_claude_subagent(
             attribution_headers=attribution,
             policy_version=policy_version,
             latest_user_instruction=user_instruction,
+            attachment_context=attachments,
             accept_subagent_effort=True,
-        ),
+            timeout=selection_timeout,
+        )
+        selected_decision = decision
+        return decision, routing_failure
+
+    route = routing.resolve_spawn_route(
+        payload,
+        is_spawn_agent=claude_routing.is_spawn_agent_tool,
+        decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
-        return None
-    route = replace(
-        route,
-        decision=replace(
-            route.decision, reasoning_effort=_claude_effort(route.decision.reasoning_effort)
-        ),
-    )
+        if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
+            named_model = (
+                routing.explicit_spawn_model(brief_input.get("model"))
+                if isinstance(brief_input, dict)
+                else None
+            )
+            fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
+            # selective_decline itself checks the reviewer role, an installed skill and a
+            # delegating turn, so its verdict on the fallback prices decides both branches.
+            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
+            if routing_attempted and fallback_decline:
+                # The router is down, so the pick falls back to the session's root; deny only
+                # when the price gates would decline that fallback anyway. Unknown prices keep
+                # the spawn, exactly as selective_decline treats them.
+                decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
+            else:
+                decline = fallback_decline if (named_model or routing_attempted) else None
+                if decline == orchestrator.SELECTIVE_DECLINE_REASON:
+                    decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
+            if decline:
+                return complete(
+                    orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+                )
+            tool_input = payload.get("tool_input")
+            if (
+                not hook_output
+                and isinstance(brief_input, dict)
+                and (selected := routing.explicit_spawn_model(brief_input.get("model")))
+                and isinstance(tool_input, dict)
+                and tool_input is not brief_input
+                and isinstance(tool_input.get("prompt"), str)
+            ):
+                return complete(
+                    {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
+                )
+        return complete(None)
+    decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    if not decline:
+        candidate = replace(
+            route.decision,
+            reasoning_effort=routing.routed_effort_level(
+                selected_decision.reasoning_effort
+                if selected_decision is not None
+                else route.decision.reasoning_effort,
+                route.routed_model,
+                read_catalog=False,
+                claude_route=True,
+            ),
+        )
+        pinned = orchestrator.record_owner_pick(
+            payload,
+            candidate,
+            agent=AGENT_CLAUDE,
+            task_sha256=owner_task_sha256,
+            request_cache=request_cache,
+        )
+        if pinned is not None:
+            explicit_effort = any(
+                isinstance(route.tool_input.get(field), str) and route.tool_input[field]
+                for field in ("effort", "reasoning_effort")
+            )
+            pinned = replace(
+                pinned,
+                reasoning_effort=None if explicit_effort else pinned.reasoning_effort,
+            )
+            route = replace(route, decision=pinned, routed_model=pinned.model)
+    if route.decision.reasoning_effort is not None:
+        # The record the mod reads, the decision record and the session log all carry
+        # the gated level, so every surface names the effort the child actually gets.
+        # The Claude route reads no Codex catalog: that catalog describes what Codex
+        # validates, and it lists claude models with none.
+        route = replace(
+            route,
+            decision=replace(
+                route.decision,
+                reasoning_effort=routing.routed_effort_level(
+                    route.decision.reasoning_effort,
+                    route.routed_model,
+                    read_catalog=False,
+                    claude_route=True,
+                ),
+            ),
+        )
     if audit_decision:
+        audit_task = (
+            routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
+        )
+        # A declined pick is still audited, marked, so the router call it cost is visible.
+        logged = (
+            replace(route.decision, rationale="(declined) " + route.decision.rationale)
+            if decline
+            else route.decision
+        )
+        if payload.get("tool_input") is not brief_input:
+            logged = replace(
+                logged,
+                rationale="(declined)" if decline else "",
+                raw_rationale=None,
+                explanation=None,
+            )
         routing.write_decision_record(
             claude_routing.DECISIONS_PATH,
             payload,
-            route.task,
-            route.decision,
+            audit_task or "",
+            logged,
             route.routed_model,
         )
         session_log.append_decision(
             AGENT_CLAUDE,
             payload,
-            route.task,
-            route.decision,
+            audit_task or "",
+            logged,
             route.routed_model,
             routing_ms=routing_ms,
         )
+    if decline:
+        return complete(orchestrator.deny_output(decline) if hook_output else {"deny": decline})
     if hook_output:
         updated_input = {
             **{key: value for key, value in route.tool_input.items() if key != "model"},
@@ -1020,15 +1565,17 @@ def route_claude_subagent(
             route.routed_model,
             {**updated_input, "subagent_type": agent_name},
         )
-        return {
-            "systemMessage": routing_message,
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": updated_input,
-                "permissionDecisionReason": routing_message,
-            },
-        }
+        return complete(
+            {
+                "systemMessage": routing_message,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "updatedInput": updated_input,
+                    "permissionDecisionReason": routing_message,
+                },
+            }
+        )
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
@@ -1038,7 +1585,12 @@ def route_claude_subagent(
     offered = [model for model, _ in route.decision.route_options]
     if routing.launches_as_bare_twin(route.routed_model, offered):
         output["requires_exact_launch"] = True
-    return output
+    if payload.get("tool_input") is not brief_input and isinstance(
+        route.tool_input.get("prompt"), str
+    ):
+        # The spawn carries the brief with the user's task attached.
+        output["prompt"] = route.tool_input["prompt"]
+    return complete(output)
 
 
 def _is_claude_target_model(value: object) -> bool:
@@ -1121,12 +1673,17 @@ def launch_claude(
     launch_model_args: Callable[[list[str], str | None], list[str]],
     model_name: Callable[[str], str],
     default_model: str | None = None,
+    orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
-    from ucode.agents.args import has_explicit_model_arg
-    from ucode.agents.claude import GATEWAY_MODEL_DISCOVERY_ENV_VAR, relayed_launch_args
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.claude import (
+        GATEWAY_MODEL_DISCOVERY_ENV_VAR,
+        relayed_launch_args,
+        resolve_picker_model_id,
+    )
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
 
     if os.name != "nt":
@@ -1171,9 +1728,9 @@ def launch_claude(
         static_auto_model,
     )
 
+    managed_path = _managed_settings_path()
+    managed_auto = read_json_safe(managed_path) if managed_path is not None else {}
     if auto_picker:
-        managed_path = _managed_settings_path()
-        managed_auto = read_json_safe(managed_path) if managed_path is not None else {}
         denied_models = [
             entry
             for source in (settings, managed_auto)
@@ -1296,6 +1853,14 @@ def launch_claude(
     # The mod's routing command inherits Claude's settings env, not ug's process
     # env, so the preset's policy version must ride along for the hook to see it.
     env[ROUTER_POLICIES_VERSION_ENV_VAR] = routing.configured_policy_version()
+    managed_model_env = managed_auto.get("env")
+    managed_model_env = managed_model_env if isinstance(managed_model_env, dict) else {}
+    effective_model_env = {
+        key: value
+        for source in (os.environ, env, managed_model_env)
+        for key in _MAIN_MODEL_ENV_KEYS
+        if isinstance(value := source.get(key), str) and value
+    }
     if route_first_prompt:
         env[ENABLE_SMART_ROUTING_ENV_VAR] = "1"
     else:
@@ -1311,11 +1876,23 @@ def launch_claude(
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
         sync_first_prompt_hook(settings, hook_executable)
-    orchestrator.sync_hooks(settings, agent="claude")
+    orchestrator.sync_hooks(
+        settings,
+        agent="claude",
+        launch={
+            "host": workspace,
+            # The CLI profile the saved state authenticates with, so the hook's
+            # token path resolves the machine's credentials, not the default profile.
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_claude_launch_provider"),
+            "models": model_ids,
+        },
+    )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids)
+    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
@@ -1401,22 +1978,6 @@ def launch_claude(
             settings.setdefault("pluginConfigs", {}).setdefault(CLAUDE_ROUTING_PLUGIN_NAME, {})[
                 "options"
             ] = mod_options
-            if savings_enabled():
-                mod_options["savings_statusline_receipt"] = str(
-                    claude_statusline.receipt_path(session_path)
-                )
-                _start_savings_price_refresh(
-                    state_workspace_key(state) or workspace,
-                    token,
-                    _savings_model_services([*model_ids, launch_model], settings),
-                    price_cache,
-                    file_writes=file_writes,
-                )
-            try:
-                write_json_file(settings_path, settings)
-                _write_routed_claude_plugin(plugin_dir)
-            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
-                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             start_model = routed_model or launch_model
             native_args = remaining[: remaining.index("--")] if "--" in remaining else remaining
             resuming = any(
@@ -1432,6 +1993,73 @@ def launch_claude(
                 start_model = auto_config["model"]
             if auto_picker and start_model == AUTO_MODEL:
                 start_model = auto_config["model"]
+            if orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                # The price rules use this launch's live rates and starting model.
+                # Unknown values stay unset rather than inheriting a parent session's state.
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = str(price_cache)
+                # A caller-pinned --model takes precedence over the launch default. Clear
+                # the value when no root is known rather than inherit a stale parent value.
+                root_model = (
+                    explicit_model_arg_value(remaining)
+                    or start_model
+                    or default_model
+                    or orchestrator_root_model
+                )
+                if auto_picker:
+                    root_model = next(
+                        (
+                            row["model"]
+                            for row in auto_config["models"]
+                            if row["autoModel"] == root_model
+                        ),
+                        root_model,
+                    )
+                env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = (
+                    # A family alias prices as the model its default-model env names.
+                    resolve_picker_model_id(root_model, effective_model_env)
+                    if root_model
+                    and root_model != AUTO_MODEL
+                    and not root_model.startswith("ug-auto-")
+                    else ""
+                )
+            else:
+                env[SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR] = ""
+                env[SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR] = ""
+            if savings_enabled() or orchestrator.feature_enabled(agent=AGENT_CLAUDE):
+                if savings_enabled():
+                    mod_options["savings_statusline_receipt"] = str(
+                        claude_statusline.receipt_path(session_path)
+                    )
+                model_services = _savings_model_services(
+                    [
+                        *model_ids,
+                        launch_model,
+                        start_model,
+                        explicit_model_arg_value(remaining),
+                        default_model,
+                        orchestrator_root_model,
+                    ],
+                    {**settings, "env": effective_model_env},
+                )
+                # A prompt-route launch prices its first turn, so it waits for missing rates.
+                claude_workspace = state_workspace_key(state) or workspace
+                claude_plan = _prepare_launch_price_refresh(
+                    AGENT_CLAUDE, claude_workspace, model_services, price_cache
+                )
+                _start_savings_price_refresh(
+                    claude_workspace,
+                    token,
+                    model_services,
+                    price_cache,
+                    file_writes=file_writes,
+                    join_timeout=claude_plan.join_timeout,
+                    persistent_cache=claude_plan.persistent_cache,
+                )
+            try:
+                write_json_file(settings_path, settings)
+                _write_routed_claude_plugin(plugin_dir)
+            except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
+                raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
@@ -1500,7 +2128,17 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
             **subagent_audit_hooks(state),
         }
     }
-    orchestrator.sync_hooks(doc, agent="codex")
+    orchestrator.sync_hooks(
+        doc,
+        agent="codex",
+        launch={
+            "host": str(state.get("workspace") or ""),
+            "profile": state_cli_profile(state),
+            "use_pat": bool(state.get("use_pat")),
+            "provider": state.get("_codex_launch_provider"),
+            "models": available_models,
+        },
+    )
     return doc["hooks"]
 
 
@@ -1515,15 +2153,9 @@ def _codex_routing_catalog(
 ) -> str:
     from ucode.agents.codex_catalog import prepare_codex_catalog
 
-    managed_path = codex_managed_config_path()
-    managed_catalog = None
-    if managed_path is not None:
-        reference = read_toml_safe(managed_path).get("model_catalog_json")
-        if isinstance(reference, str) and reference.strip():
-            managed_catalog = Path(reference).expanduser()
-            if not managed_catalog.is_absolute():
-                managed_catalog = managed_path.parent / managed_catalog
-            catalog_path = managed_catalog
+    managed_catalog = managed_catalog_path(codex_managed_config_path())
+    if managed_catalog is not None:
+        catalog_path = managed_catalog
     catalog = (
         read_json_safe(Path(catalog_path))
         if catalog_path
@@ -1561,6 +2193,34 @@ def _codex_routing_catalog(
     return str(output)
 
 
+def _codex_config_model(tool_args: list[str]) -> str | None:
+    """Read the last Codex model override, with its TOML-or-literal value semantics."""
+    model = None
+    args = iter(tool_args)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in {"-c", "--config"}:
+            value = next(args, "")
+        elif arg.startswith("--config="):
+            value = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            value = arg[2:].removeprefix("=")
+        else:
+            continue
+        key, separator, value = value.partition("=")
+        if not separator or key.strip() != "model":
+            continue
+        value = value.strip()
+        try:
+            parsed = tomllib.loads(f"value = {value}")["value"]
+        except tomllib.TOMLDecodeError:
+            parsed = value
+        if isinstance(parsed, str):
+            model = parsed
+    return model
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -1570,8 +2230,10 @@ def launch_codex(
     render_overlay: Callable[..., dict],
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_model: str | None = None,
+    configured_catalog_path: Path | None = None,
 ) -> NoReturn:
-    from ucode.agents.args import has_explicit_model_arg
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
     workspace = state.get("workspace")
     if not workspace:
@@ -1609,6 +2271,8 @@ def launch_codex(
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(state, available_models)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
+    # The settings default, resolved by the caller; never the start model or a caller pick.
+    report_default_model(overlay, configured_model)
     overlay["features.hooks"] = True
     overlay["features.multi_agent_v2.non_code_mode_only"] = False
     overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
@@ -1619,7 +2283,41 @@ def launch_codex(
         "You are a child agent completing the task assigned by your parent. "
         "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
     )
-    session_env_path = _prepare_smart_router_session("codex")
+    app_server_directory = None
+    if app_server_launch and os.name != "nt":
+        try:
+            app_server_directory = codex_app_server_session_directory()
+        except (OSError, RuntimeError) as exc:
+            # atomic_write_json reports marker-write failures as RuntimeError, so a broken
+            # private root must degrade to the default session directory, not crash the launch.
+            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+            print_warning(
+                "Could not use the app-server session directory; automatic cleanup is unavailable "
+                "for this launch."
+            )
+    if app_server_directory is None:
+        session_env_path = _prepare_smart_router_session("codex")
+    else:
+        session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    config_model = _codex_config_model(tool_args) if app_server_launch else None
+    # Codex applies --model as a ConfigOverride on top of -c values, so the
+    # flag model wins the exported root before the config and overlay defaults.
+    root_model = (
+        explicit_model_arg_value(tool_args) or config_model or overlay.get("model") or start_model
+    )
+    if orchestrator.feature_enabled(agent=AGENT_CODEX):
+        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
+            str(
+                pricing.price_cache_path(
+                    APP_DIR / "price-cache" if app_server_launch else session_env_path.parent,
+                    state_workspace_key(state) or workspace,
+                )
+            )
+        )
+        if isinstance(root_model, str) and root_model:
+            overlay[
+                f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
+            ] = root_model
     # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
     # and orchestration stay on as the version set them.
     auto_picker = (
@@ -1629,14 +2327,16 @@ def launch_codex(
         and tool_args[:1] != ["resume"]
     )
     try:
-        catalog_path = overlay.get("model_catalog_json") or custom_catalog_path()
+        catalog_path = (
+            configured_catalog_path or overlay.get("model_catalog_json") or custom_catalog_path()
+        )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
         overlay["model_catalog_json"] = _codex_routing_catalog(
             binary,
             catalog_path,
             list(dict.fromkeys([*available_models, start_model])),
-            session_env_path.with_suffix(".models.json"),
+            routing.session_catalog_path(session_env_path),
             workspace=workspace,
             get_token=lambda: token,
         )
@@ -1678,7 +2378,11 @@ def launch_codex(
             state,
             session_env_path,
             token,
-            [*available_models, start_model],
+            [
+                *([root_model] if isinstance(root_model, str) else []),
+                *available_models,
+                start_model,
+            ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,
         ),
@@ -1688,6 +2392,17 @@ def launch_codex(
             # The caller owns this app-server's address, model and clients, so run its
             # command as is.
             codex_first_prompt_util.write_routing_file(state, available_models)
+            if app_server_directory is not None:
+                try:
+                    prune_stale_codex_app_server_sessions()
+                except (OSError, RuntimeError) as exc:
+                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                    print_warning("App-server session cleanup could not remove stale sessions.")
+                try:
+                    mark_codex_app_server_session(session_env_path)
+                except (OSError, RuntimeError) as exc:
+                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                    print_warning("Could not record app-server cleanup ownership for this launch.")
             exec_or_spawn([binary, *config_args, *tool_args])
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()

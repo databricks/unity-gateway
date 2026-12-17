@@ -28,8 +28,12 @@ from typing import Any
 from ucode import metrics
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
+    PRE_REASONING_GPT_PREFIXES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
+    has_non_version_dot,
+    match_codex_hosted_model,
 )
 from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
@@ -50,19 +54,138 @@ REQUEST_TIMEOUT_S = 30.0
 # spawn or turn on its own effort.
 ROUTER_EFFORT_LEVELS = ("high", "max")
 ROUTER_EFFORT_NONE_VALUE = "provider_default"
+# Every effort level the gate ranks for clamping; the mod validates the forwarded
+# level against the same ladder.
+CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_RANK = {level: rank for rank, level in enumerate(CLAUDE_EFFORT_LEVELS)}
 
 
-def codex_effort_level(effort: str | None, model: str) -> str | None:
-    """Map a routed effort level onto the levels the selected Codex model accepts.
+def nearest_effort(effort: str, supported: tuple[str, ...]) -> str | None:
+    """The reported level closest to the router's: the highest at or below it, else
+    the lowest above it. None when the model reports no level this mapping knows."""
+    if effort in supported:
+        return effort
+    rank = _EFFORT_RANK.get(effort)
+    ranked = sorted((_EFFORT_RANK[level], level) for level in supported if level in _EFFORT_RANK)
+    if rank is None or not ranked:
+        return None
+    at_or_below = [level for level_rank, level in ranked if level_rank <= rank]
+    return at_or_below[-1] if at_or_below else ranked[0][1]
 
-    The spawn hook has no model list, so it can verify only the catalog's hosted
-    levels. A model the catalog does not list gets no effort and keeps its own
-    default.
+
+def routed_effort_level(
+    effort: str | None,
+    model: str,
+    *,
+    read_catalog: bool = True,
+    claude_route: bool = False,
+) -> str | None:
+    """The routed level the selected model takes, or None when it accepts none.
+
+    The model's levels come from its catalog entry (skipped for ``read_catalog``
+    false — the Claude route must not read Codex's catalog, which lists claude
+    models with none), else the hosted-model table, else family defaults: gateway
+    GPT models take ``low``, ``medium`` and ``high``, and a claude model on the
+    Claude route (``claude_route``) the same three, so a routed ``xhigh`` or
+    ``max`` clamps to ``high``. Any other model gets none: a custom UC service or
+    Foundry name establishes no model, even when it fronts Claude. A level the
+    model lacks clamps to the nearest one by rank.
     """
     if effort is None:
         return None
-    hosted = CODEX_HOSTED_MODEL_EFFORTS.get(codex_model_key(model), ())
-    return effort if effort in hosted else None
+    return nearest_effort(
+        effort, _model_effort_levels(model, read_catalog=read_catalog, claude_route=claude_route)
+    )
+
+
+def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) -> tuple[str, ...]:
+    """Levels the model accepts, from its catalog entry, the hosted table, or family."""
+    # Claude Code names routed models by their gateway alias with a context suffix.
+    model = unwrap_anthropic_gateway_model(model).removesuffix("[1m]")
+    if read_catalog:
+        levels = codex_catalog_efforts(model)
+        if levels is not None:
+            return levels
+    levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+    if levels is not None:
+        # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
+        return (
+            tuple(level for level in levels if level in GPT_FALLBACK_EFFORTS)
+            if claude_route
+            else levels
+        )
+    # A custom endpoint named like a family model is no family model: dots that
+    # are not version separators, as in `gpt.prod.chat`, name a service path.
+    stripped = model.removeprefix("system.ai.").removeprefix("databricks-")
+    if has_non_version_dot(stripped):
+        return ()
+    key = codex_model_key(model)
+    # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
+    if key.startswith("gpt-") and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+        return GPT_FALLBACK_EFFORTS
+    if key.startswith("claude-") and claude_route:
+        return GPT_FALLBACK_EFFORTS
+    return ()
+
+
+def session_catalog_path(session_env_file: str | Path) -> Path:
+    """The `.models.json` model catalog a launch leaves beside its session env file."""
+    return Path(session_env_file).with_suffix(".models.json")
+
+
+def codex_catalog_efforts(model: str) -> tuple[str, ...] | None:
+    """Reasoning levels the session-side then configured Codex catalog lists for
+    ``model``; None when neither lists it, ``()`` for a listed entry with no levels."""
+    # Imported here, not at module scope: session_env imports this module first.
+    from ucode.codex_config import custom_catalog_path
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    candidates: list[Path] = []
+    session = os.environ.get(SESSION_ENV_VAR, "").strip()
+    if session:
+        candidates.append(session_catalog_path(session))
+    configured = custom_catalog_path()
+    if configured is not None:
+        candidates.append(configured)
+    for path in candidates:
+        try:
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = catalog.get("models") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list):
+            continue
+        key = codex_model_key(model)
+        # An exact slug wins; the normalized key is the fallback for prefixed ids.
+        by_slug = {
+            candidate["slug"]: candidate
+            for candidate in entries
+            if isinstance(candidate, dict) and isinstance(candidate.get("slug"), str)
+        }
+        entry = by_slug.get(model) or next(
+            (
+                candidate
+                for slug, candidate in by_slug.items()
+                if slug != model and codex_model_key(slug) == key
+            ),
+            None,
+        )
+        if entry is None:
+            continue
+        levels = entry.get("supported_reasoning_levels")
+        if not isinstance(levels, list):
+            # A malformed entry resolves nothing here; a further catalog may list the model.
+            continue
+        efforts = tuple(
+            level["effort"]
+            for level in levels
+            if isinstance(level, dict)
+            and isinstance(level.get("effort"), str)
+            and level["effort"]
+            and level["effort"] != "none"
+        )
+        return efforts
+    return None
 
 
 def codex_model_key(model: str) -> str:
@@ -583,6 +706,7 @@ def route_selector(
     *,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the ``route_selector`` request field.
 
@@ -590,14 +714,21 @@ def route_selector(
     passing ``policy_version``; every other request keeps today's selector shape.
     ``latest_user_instruction`` is the human's most recent message — never subagent
     task text — and is user content, so callers must not log it unredacted.
+    ``attachment_context`` is the resolver hook's payload and rides on every
+    first-prompt and spawn call regardless of ``policy_version``; it is user
+    content too and must never be logged.
     """
     selector: dict[str, Any] = {"router_name": router_name}
-    if policy_version:
-        smart_router: dict[str, str] = {"policy_version": policy_version}
-        if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
-            smart_router["latest_user_instruction"] = capped_user_instruction(
-                latest_user_instruction
-            )
+    if policy_version or attachment_context is not None:
+        smart_router: dict[str, Any] = {}
+        if policy_version:
+            smart_router["policy_version"] = policy_version
+            if isinstance(latest_user_instruction, str) and latest_user_instruction.strip():
+                smart_router["latest_user_instruction"] = capped_user_instruction(
+                    latest_user_instruction
+                )
+        if attachment_context is not None:
+            smart_router["attachment_context"] = attachment_context
         selector["config"] = {"smart_router": smart_router}
     return selector
 
@@ -678,6 +809,7 @@ def select_route(
     attribution_headers: Mapping[str, str] | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict[str, Any] | None = None,
     accept_reasoning_effort: bool = False,
 ) -> tuple[RoutingDecision | None, str | None]:
     """POST one ``routes:select`` request and return the router's pick.
@@ -701,6 +833,7 @@ def select_route(
             router_name,
             policy_version=policy_version,
             latest_user_instruction=latest_user_instruction,
+            attachment_context=attachment_context,
         ),
     }
     request = urllib.request.Request(
@@ -909,7 +1042,7 @@ def route_spawn_tool(
             route,
             decision=replace(
                 route.decision,
-                reasoning_effort=codex_effort_level(
+                reasoning_effort=routed_effort_level(
                     route.decision.reasoning_effort, route.routed_model
                 ),
             ),

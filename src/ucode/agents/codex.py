@@ -6,33 +6,33 @@ import copy
 import hashlib
 import json
 import os
-import plistlib
 import re
 import shutil
 import signal
-import socket
-import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from subprocess import CalledProcessError, TimeoutExpired, list2cmdline
-from xml.sax.saxutils import escape
+from subprocess import CalledProcessError, TimeoutExpired
+from xml.sax.saxutils import unescape
 
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, config_io, databricks, metrics
+from ucode import agents, background_service, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
+    ModelVisibility,
     catalog_slugs,
     codex_config_args,
-    codex_config_precedence_paths,
     codex_managed_config_path,
     custom_catalog_models,
+    first_config_value,
     is_codex_app_server_launch,
+    report_default_model,
     strip_hook_trust_state,
 )
 from ucode.config_io import (
@@ -45,7 +45,6 @@ from ucode.config_io import (
     read_json_safe,
     read_toml_safe,
     write_json_file,
-    write_text_file,
     write_toml_file,
 )
 from ucode.constants import (
@@ -57,7 +56,6 @@ from ucode.constants import (
     SMART_ROUTER_RECIPE_HEADER,
 )
 from ucode.custom_oauth import (
-    CUSTOM_OAUTH_CLI_ENV_VAR,
     CUSTOM_OAUTH_TIMEOUT_MS,
     CustomOAuthConfig,
     build_custom_auth_token_argv,
@@ -76,18 +74,20 @@ from ucode.databricks import (
     build_tool_base_url,
     custom_model_services,
     get_model_provider_service,
-    ug_binary,
 )
 from ucode.launcher import exec_or_spawn
 from ucode.managed_files import (
+    CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
     OS,
     ManagedFileWriteUnavailable,
     SettingsPassthrough,
     apply_settings_passthrough,
+    codex_model_catalog_path,
     codex_system_config_path,
     current_os,
     explicit_managed_writes,
+    is_semantically_equal,
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
@@ -107,6 +107,8 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
+    same_ug_user_agent,
+    unversioned_ug_user_agent,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -114,6 +116,7 @@ from ucode.managed_files import (
     _reconcile_managed_file as reconcile_managed_file,
 )
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing import routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.codex_hooks import (
     remove_smart_routing_hooks,
@@ -122,13 +125,26 @@ from ucode.smart_routing.codex_hooks import (
 )
 from ucode.smart_routing.codex_routing import codex_model_id, prioritize_gpt_models
 from ucode.smart_routing.routing import configured_router_name
-from ucode.state import get_provider_service, is_tool_managed, mark_tool_managed, save_state
+from ucode.smart_routing.session_env import SESSION_DIRECTORY_PREFIX
+from ucode.state import (
+    get_provider_service,
+    is_tool_managed,
+    load_full_state,
+    mark_tool_managed,
+    save_state,
+)
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
 from ucode.ug_headers import published_agent_config_headers_warning, ug_headers
 from ucode.ui import print_note, print_success, print_warning, print_warning_err
-from ucode.workspace import mcp_entry_matches_workspace, workspace_headers, workspace_id_args
+from ucode.workspace import (
+    mcp_entry_matches_workspace,
+    pin,
+    workspace_headers,
+    workspace_id_args,
+)
+from ucode.workspace_key import workspace_key
 
-from .args import LaunchOptions
+from .args import CodexConfigCatalog, LaunchOptions
 from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
@@ -137,8 +153,9 @@ CODEX_PROFILE_NAME = "ucode"
 CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / f"{CODEX_PROFILE_NAME}.config.toml"
 CODEX_BACKUP_PATH = APP_DIR / "codex-ucode-config.backup.toml"
 CODEX_MODEL_CATALOG_PATH = APP_DIR / "codex-model-catalog.json"
-# The static catalog `ug configure` enforces for every user, beside managed_config.toml.
-MANAGED_MODEL_CATALOG_NAME = "ug-model-catalog.json"
+# The static catalog `ug configure` names in the machine-wide config.toml for every user; the
+# single constant managed_files derives every OS's catalog path from.
+MANAGED_MODEL_CATALOG_NAME = CODEX_MODEL_CATALOG_NAME
 LEGACY_CODEX_CONFIG_PATH = CODEX_CONFIG_DIR / "config.toml"
 LEGACY_CODEX_BACKUP_PATH = APP_DIR / "codex-config.backup.toml"
 LEGACY_CODEX_MODEL_PROVIDER_NAME = "ucode-databricks"
@@ -186,10 +203,6 @@ MANAGED_KEYS: list[list[str]] = [
     ["model_providers", CODEX_MODEL_PROVIDER_NAME],
     ["model_providers", CODEX_MODEL_PROVIDER_NAME, "http_headers"],
 ]
-CODEX_OTEL_SERVICE_NAME = "ug-codex-otel.service"
-_CODEX_OTEL_UNIT_MARKER = "# Managed by unity-gateway; do not edit."
-# The macOS LaunchAgent label and the Windows scheduled task name.
-CODEX_OTEL_SERVICE_LABEL = "com.databricks.ug-codex-otel"
 
 LEGACY_MANAGED_KEYS: list[list[str]] = [
     ["profile"],
@@ -496,15 +509,16 @@ def revert_legacy_shared_config() -> bool:
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
         if path != _desktop_relay_catalog_path():
             path.unlink(missing_ok=True)
-    desktop_changed = _sync_desktop_tracing(None) | _sync_desktop_relay(
+    # The relay first: it takes an earlier ug's Codex service out without starting ug's login
+    # service just to stop it again.
+    desktop_changed = _sync_desktop_relay(
         {},
         None,
         None,
         parent_schema=None,
         catalog=None,
-        tracing=False,
         model_service_relay=False,
-    )
+    ) | _sync_desktop_tracing(None)
     from ucode.published_agent_config import revert_codex_windows_user_config
 
     windows_user_changed = revert_codex_windows_user_config()
@@ -673,7 +687,8 @@ def write_tool_config(
                 desktop_model_service_relay = True
                 desktop_catalog = schema_catalog
         except RuntimeError as exc:
-            if _service_port("model-service-relay-port") is not None:
+            relay = background_service.listener(CODEX_RELAY_LISTENER)
+            if relay is not None and relay.args.get("model_service"):
                 raise RuntimeError(
                     f"Could not refresh the Codex Desktop model location: {exc}. "
                     "Existing settings were preserved; retry `ug configure`."
@@ -746,6 +761,12 @@ def write_tool_config(
         )
         write_toml_file(CODEX_CONFIG_PATH, doc)
 
+    system_config = codex_system_config_path()
+    # Defer removing a legacy lock reference until the system config.toml actually names a catalog
+    # (or we are dropping the static list). Updating system config.toml first keeps the legacy lock
+    # usable if publication fails or is skipped headless.
+    keep_legacy_catalog = False
+
     def compose_managed(base: dict) -> dict:
         if relayed:
             # Keep the ordinary gateway provider available to native Codex and other users.
@@ -761,9 +782,9 @@ def write_tool_config(
             )
         else:
             compose(base, include_catalog=False)
-        if managed_catalog_path is not None:
-            base["model_catalog_json"] = str(managed_catalog_path)
-        elif _named_managed_catalog(base):
+        if not keep_legacy_catalog and _named_managed_catalog(base):
+            # An earlier ug named its catalog in this lock file, which outranks every user's own
+            # settings; the overridable system config.toml names it now.
             base.pop("model_catalog_json")
         return base
 
@@ -782,18 +803,34 @@ def write_tool_config(
         requirements_passthrough = codex_windows_requirements_passthrough(state)
 
     with managed_write_session():
-        managed_wrote = _reconcile_managed_config(
-            state,
-            compose_managed,
-            relayed=relay_compatible or desktop_model_service_relay,
-            catalog=catalog if managed_catalog_path is not None else None,
-            requirements_passthrough=requirements_passthrough,
-        )
+        system_catalog = catalog if managed_catalog_path is not None else None
+        if system_catalog is not None:
+            # Publish the overridable system catalog before removing any legacy lock reference so a
+            # failed or skipped system write never strands an existing legacy deployment.
+            catalog_wrote = _reconcile_system_catalog(system_catalog)
+            keep_legacy_catalog = not _system_config_names_catalog(system_config)
+            managed_wrote = _reconcile_managed_config(
+                state,
+                compose_managed,
+                relayed=relay_compatible or desktop_model_service_relay,
+                legacy_catalog=system_catalog if keep_legacy_catalog else None,
+                requirements_passthrough=requirements_passthrough,
+            )
+        else:
+            managed_wrote = _reconcile_managed_config(
+                state,
+                compose_managed,
+                relayed=relay_compatible or desktop_model_service_relay,
+                requirements_passthrough=requirements_passthrough,
+            )
+            catalog_wrote = _reconcile_system_catalog(None)
         if _explicit_configure:
             from ucode.published_agent_config import reconcile_codex_native_config
 
             reconcile_codex_native_config(
-                state, announce=not managed_wrote, include_provider=include_provider
+                state,
+                announce=not (managed_wrote or catalog_wrote),
+                include_provider=include_provider,
             )
         elif not relayed and not managed_settings_skipped():
             _warn_stale_requirements_provider(overlay)
@@ -819,7 +856,6 @@ def write_tool_config(
             provider if relayed else None,
             parent_schema=parent_schema,
             catalog=desktop_catalog,
-            tracing=tracing,
             model_service_relay=desktop_model_service_relay,
         )
     _sync_desktop_tracing(workspace if tracing else None)
@@ -872,6 +908,35 @@ def _user_agent_key(headers: dict | None) -> str | None:
     return next((key for key in headers or {} if str(key).casefold() == "user-agent"), None)
 
 
+def set_requirements_user_agent(provider: dict, locked: dict) -> None:
+    """Give ``provider``, the Databricks entry for requirements.toml, ug's User-Agent without
+    versions. Keep the one in ``locked``, the file on disk, when it differs only in versions and the
+    rest of the entry is unchanged, so a file an earlier ug wrote with versions stays as it is.
+
+    Codex blocks every open chat once that entry changes, and every ug or Codex upgrade changes
+    those versions."""
+    headers = provider.get("http_headers")
+    if not isinstance(headers, dict):
+        return
+    key = _user_agent_key(headers)
+    if key is None or not isinstance(headers[key], str):
+        return
+    headers[key] = unversioned_ug_user_agent(headers[key])
+    providers = locked.get("model_providers")
+    old_provider = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
+    old_headers = old_provider.get("http_headers") if isinstance(old_provider, dict) else None
+    if not isinstance(old_headers, dict):
+        return
+    old_key = _user_agent_key(old_headers)
+    old = old_headers[old_key] if old_key is not None else None
+    if not (isinstance(old, str) and same_ug_user_agent(old, headers[key])):
+        return
+    if is_semantically_equal(
+        {**provider, "http_headers": {**headers, key: str(old)}}, old_provider
+    ):
+        headers[key] = str(old)
+
+
 def managed_config_is_current(state: dict) -> bool:
     path = codex_managed_config_path()
     if path is None:
@@ -889,288 +954,243 @@ def managed_config_status(state: dict) -> tuple[Path | None, str, str]:
     return path, status, backup
 
 
-def revert_managed_config() -> str:
-    result = revert_managed_file(
-        "codex",
-        display="Codex",
-        parser=_parse_managed_config,
-        dumper=tomlkit.dumps,
-        companion_reference=("model_catalog_json", path)
-        if (path := _managed_catalog_path())
-        else None,
-    )
-    if result == "unchanged":
-        _remove_managed_catalog()
-    from ucode.published_agent_config import CODEX_NATIVE_FILE_TOOLS
-
-    for tool in CODEX_NATIVE_FILE_TOOLS:
-        native_result = revert_managed_file(
-            tool, display="Codex", parser=_parse_managed_config, dumper=tomlkit.dumps
+def _managed_lock_will_reference_catalog() -> bool:
+    """Whether ``managed_config.toml`` will name ug's machine-wide catalog after ``ug revert``."""
+    snapshots = managed_file_snapshots("codex", _parse_managed_config)
+    if snapshots.last_applied_by_ug is not None:
+        return (
+            snapshots.original_before_ug is not None
+            and _named_managed_catalog(snapshots.original_before_ug) is not None
         )
-        if native_result == "unchanged":
+    return _file_names_managed_catalog(codex_managed_config_path())
+
+
+def revert_managed_config() -> str:
+    catalog_path = _managed_catalog_path()
+    catalog_reference = ("model_catalog_json", catalog_path) if catalog_path is not None else None
+    lock_will_reference = _managed_lock_will_reference_catalog()
+    revert_lock_first = not lock_will_reference and _file_names_managed_catalog(
+        codex_managed_config_path()
+    )
+    from ucode.published_agent_config import CODEX_NATIVE_CONFIG_TOOL, CODEX_NATIVE_FILE_TOOLS
+
+    # When the lock currently names the catalog and reverting drops that reference, revert the
+    # lock first so native-config revert never deletes a catalog the lock still points at.
+    # Otherwise revert native config first so a legacy lock restored below finds its original
+    # catalog bytes already in place.
+    tools = (
+        ("codex", *CODEX_NATIVE_FILE_TOOLS)
+        if revert_lock_first
+        else (*CODEX_NATIVE_FILE_TOOLS, "codex")
+    )
+    result = "unchanged"
+    for tool in tools:
+        is_native_config = tool == CODEX_NATIVE_CONFIG_TOOL
+        tool_result = revert_managed_file(
+            tool,
+            display="Codex",
+            parser=_parse_managed_config,
+            dumper=tomlkit.dumps,
+            companion_reference=catalog_reference
+            if tool in ("codex", CODEX_NATIVE_CONFIG_TOOL)
+            else None,
+            companion_referenced_elsewhere=lock_will_reference if is_native_config else False,
+        )
+        if tool_result == "unchanged":
             continue
         if result == "unchanged" or (
-            native_result == "ucode entries removed; external changes preserved"
+            tool_result == "ucode entries removed; external changes preserved"
         ):
-            result = native_result
+            result = tool_result
+    if result == "unchanged":
+        _remove_managed_catalog()
     return result
 
 
-def _otel_service_path() -> Path:
-    if current_os() == OS.MACOS:
-        return Path.home() / "Library" / "LaunchAgents" / f"{CODEX_OTEL_SERVICE_LABEL}.plist"
-    if current_os() == OS.WINDOWS:
-        # Task Scheduler keeps its own copy; this one records ownership, the port, and changes.
-        return APP_DIR / f"{CODEX_OTEL_SERVICE_LABEL}.xml"
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return config_home.expanduser() / "systemd" / "user" / CODEX_OTEL_SERVICE_NAME
+CODEX_OTEL_LISTENER = "codex-otel"
+CODEX_RELAY_LISTENER = "codex-relay"
+_OTEL_TRACES_PATH = "/codex-otel/v1/traces"
+_RELAY_BASE_PATH = "/codex-relay/v1"
 
 
-def _run_systemctl(args: list[str]) -> None:
-    try:
-        subprocess_cross_os.run(
-            ["systemctl", "--user", *args], check=True, capture_output=True, text=True
-        )
-    except (OSError, CalledProcessError) as exc:
-        detail = exc.stderr if isinstance(exc, CalledProcessError) else str(exc)
-        raise RuntimeError(f"systemctl --user {' '.join(args)} failed: {detail}") from exc
+def _selected_workspace_id(workspace: str) -> str | None:
+    args = workspace_id_args(workspace)
+    return args[1] if args else None
 
 
-def _run_service_command(argv: list[str], *, check: bool = True) -> bool:
-    """Run a service manager command; without ``check``, a failed exit returns False."""
-    try:
-        subprocess_cross_os.run(argv, check=True, capture_output=True, text=True)
-    except CalledProcessError as exc:
-        if not check:
-            return False
-        raise RuntimeError(f"{' '.join(argv)} failed: {exc.stderr}") from exc
-    except OSError as exc:
-        raise RuntimeError(f"{' '.join(argv)} failed: {exc}") from exc
-    return True
+def _otel_listener(host: str, workspace_id: str | None) -> background_service.Listener:
+    return background_service.Listener(
+        CODEX_OTEL_LISTENER,
+        "/codex-otel/",
+        "ucode.agents.codex:otel_route",
+        {"host": host, "workspace_id": workspace_id},
+        strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
+        display="Codex app tracing",
+    )
 
 
-def _otel_service_env() -> dict[str, str]:
-    """The configuring shell's settings that the proxy's token provider needs after login."""
-    env = {}
-    for name in (
-        "PATH",
-        "DATABRICKS_CONFIG_FILE",
-        "DATABRICKS_AUTH_STORAGE",
-        CUSTOM_OAUTH_CLI_ENV_VAR,
-    ):
-        value = os.environ.get(name)
-        if name == "DATABRICKS_CONFIG_FILE" and value:
-            value = str(Path(value).expanduser().absolute())
-        if value:
-            env[name] = value
-    return env
+def _relay_listener(
+    host: str, workspace_id: str | None, *, model_service: bool
+) -> background_service.Listener:
+    return background_service.Listener(
+        CODEX_RELAY_LISTENER,
+        "/codex-relay/",
+        "ucode.agents.codex:relay_route",
+        {"host": host, "workspace_id": workspace_id, "model_service": model_service},
+        strip_prefix=True,
+        host=host,
+        workspace_id=workspace_id,
+        display="Codex app relay",
+    )
 
 
-def _ensure_launch_agent(path: Path, argv: list[str]) -> None:
-    plist = plistlib.dumps(
-        {
-            "Label": CODEX_OTEL_SERVICE_LABEL,
-            "ProgramArguments": argv,
-            "EnvironmentVariables": _otel_service_env(),
-            "RunAtLoad": True,
-            # Restart only after a failure, like the systemd unit's Restart=on-failure.
-            "KeepAlive": {"SuccessfulExit": False},
-        }
-    ).decode("utf-8")
-    text = plist.replace("<plist", f"<!-- {_CODEX_OTEL_UNIT_MARKER} -->\n<plist", 1)
-    changed = not path.is_file() or path.read_text(encoding="utf-8") != text
-    if changed:
-        write_text_file(path, text)
-    domain = f"gui/{os.getuid()}"
-    target = f"{domain}/{CODEX_OTEL_SERVICE_LABEL}"
-    loaded = _run_service_command(["launchctl", "print", target], check=False)
-    if loaded and not changed:
-        return  # KeepAlive keeps a loaded agent running.
-    if loaded:
-        # A loaded agent keeps its old definition; only a reload reads the new plist.
-        _run_service_command(["launchctl", "bootout", target])
-    _run_service_command(["launchctl", "bootstrap", domain, str(path)])
+def _service_url(path: str) -> str | None:
+    return background_service.url(path) if background_service.port() is not None else None
 
 
-def _ensure_scheduled_task(path: Path, argv: list[str]) -> None:
-    # A non-admin may only register a logon trigger for their own account.
-    user = "\\".join(filter(None, (os.environ.get("USERDOMAIN"), os.environ.get("USERNAME"))))
-    text = f"""<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>{_CODEX_OTEL_UNIT_MARKER}</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><UserId>{escape(user)}</UserId></LogonTrigger></Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{escape(argv[0])}</Command>
-      <Arguments>{escape(list2cmdline(argv[1:]))}</Arguments>
-    </Exec>
-  </Actions>
-</Task>
-"""
-    changed = not path.is_file() or _read_otel_service(path) != text
-    if changed:
-        write_text_file(path, text, encoding="utf-16")
-    task = ["/TN", CODEX_OTEL_SERVICE_LABEL]
-    if changed or not _run_service_command(["schtasks", "/Query", *task], check=False):
-        # /Create /F leaves a running proxy on its old command line, so end it first.
-        _run_service_command(["schtasks", "/End", *task], check=False)
-        _run_service_command(["schtasks", "/Create", *task, "/XML", str(path), "/F"])
-    # IgnoreNew keeps this from starting a second proxy next to a running one.
-    # shortcut: RestartOnFailure ignores a nonzero exit, so a crashed proxy waits for the next
-    # login or launch; add a watchdog if that proves too slow.
-    _run_service_command(["schtasks", "/Run", *task])
+def _saved_service_state(host: str, workspace_id: str | None, *, export_pat: bool = True) -> dict:
+    """The saved state a background service helper for ``host`` authenticates with."""
+    state = load_full_state().get("workspaces", {}).get(workspace_key(host, workspace_id))
+    if workspace_id:
+        pin(host, workspace_id)
+    if not state:
+        raise RuntimeError(f"No saved configuration for {host}. Run `ug configure` first.")
+    if export_pat:
+        databricks.apply_pat_environment(state)
+    return state
 
 
-def _systemd_quote(value: str, *, exec_start: bool = False) -> str:
-    if any(char in value for char in "\r\n"):
-        raise ValueError("systemd unit values cannot contain newlines")
-    escaped = value.replace("%", "%%")
-    if exec_start:
-        escaped = escaped.replace("$", "$$")
-    escaped = escaped.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+def _model_service_relay_routes(host: str) -> Callable[[str, str], bool]:
+    return lambda model, token: (
+        databricks.codex_model_service_relay_lookup(host, token, model, use_cache=True)
+        is RelayLookup.RELAYED
+    )
 
 
-def _allocate_otel_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((LOOPBACK_HOST, 0))
-        return int(sock.getsockname()[1])
+def _route_args(args: dict) -> tuple[str, str | None]:
+    host, workspace_id = args.get("host"), args.get("workspace_id")
+    if not isinstance(host, str) or not host:
+        raise RuntimeError("the Codex app listener's settings are unreadable")
+    return host, workspace_id if isinstance(workspace_id, str) and workspace_id else None
 
 
-def _read_otel_service(path: Path) -> str:
-    # UTF-16 is the encoding Task Scheduler exports and the only one schtasks documents reading.
-    return path.read_text(encoding="utf-16" if current_os() == OS.WINDOWS else "utf-8")
+def otel_route(args: dict, port: int) -> object:
+    """The background service's entry point for the Codex app's trace exporter."""
+    from ucode import gateway_proxy
+
+    host, workspace_id = _route_args(args)
+    state = _saved_service_state(host, workspace_id, export_pat=False)
+    server, _cache, _client = gateway_proxy.start_otel_proxy(
+        host,
+        background_service.listener_token(state, _otel_token_provider(state, host)),
+        port=port,
+        bind=False,
+    )
+    return server
 
 
-def _owned_otel_service(path: Path) -> bool:
-    return path.is_file() and _CODEX_OTEL_UNIT_MARKER in _read_otel_service(path)
+def relay_route(args: dict, port: int) -> object:
+    """The background service's entry point for the Codex app's ChatGPT or model service relay."""
+    from ucode import gateway_proxy
+
+    host, workspace_id = _route_args(args)
+    state = _saved_service_state(host, workspace_id, export_pat=False)
+    server, _cache, _client = gateway_proxy.start_relay_proxy(
+        host,
+        background_service.listener_token(state, _otel_token_provider(state, host)),
+        port,
+        agent=AGENT_CODEX,
+        fallback_on_bind_error=False,
+        routes_to_subscription_relay=(
+            _model_service_relay_routes(host) if args.get("model_service") else None
+        ),
+        bind=False,
+    )
+    return server
 
 
-def _ensure_otel_service(workspace: str, port: int, relay: list[str]) -> None:
-    path = _otel_service_path()
-    if path.is_symlink():
-        raise RuntimeError(f"Refusing to replace a symlinked service file: {path}")
-    if path.exists() and not _owned_otel_service(path):
-        raise RuntimeError(f"Refusing to replace an unmanaged service file: {path}")
-    # Also serve the ChatGPT relay for the Codex app; before --port so its anchor still matches.
-    if current_os() == OS.WINDOWS:
-        # pythonw runs the proxy without a console window that closing would kill.
-        # shortcut: the task gets the logon environment, not this shell's DATABRICKS_* overrides;
-        # pass them through if a Windows user needs them.
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        python = str(pythonw if pythonw.is_file() else sys.executable)
-        argv = [
-            python,
-            "-m",
-            "ucode.cli",
-            "otel-proxy",
-            "--host",
-            workspace,
-            *relay,
-            "--port",
-            str(port),
-            *workspace_id_args(workspace),
-        ]
-        _ensure_scheduled_task(path, argv)
+def _legacy_service_flags(path: Path) -> dict[str, str]:
+    """The ``--flag value`` pairs of the per-feature service earlier ug versions ran the Codex
+    app's tracing and relay in."""
+    text = path.read_text(encoding="utf-16" if current_os() == OS.WINDOWS else "utf-8")
+    flags = {}
+    for flag in ("host", "workspace-id", "port", "relay-port", "model-service-relay-port"):
+        # The value is the next argument: a quoted unit word, the next <string>, or a bare word.
+        match = re.search(rf'--{flag}"?(?:</string>\s*<string>|\s+"?)([^"<\s]+)', text)
+        if not match:
+            continue
+        value = match[1]
+        if current_os() in (OS.MACOS, OS.WINDOWS):
+            value = unescape(value)
+        else:
+            value = value.replace("$$", "$").replace("%%", "%")
+        flags[flag] = value
+    return flags
+
+
+def _migrate_legacy_service(*, removing: bool = False) -> None:
+    """Move the Codex app's tracing and relay from the service earlier ug versions installed for
+    them onto ug's background service, once; with ``removing``, only take ug's exporter out."""
+    legacy = background_service.LEGACY_SERVICES[0]
+    if not background_service.installed(legacy):
         return
-    ug_path = ug_binary()
-    if not os.path.isabs(ug_path):
-        raise RuntimeError(
-            "Could not resolve an absolute ug executable for the Codex OTEL service."
-        )
-    if current_os() == OS.MACOS:
-        _ensure_launch_agent(
-            path,
-            [
-                ug_path,
-                "otel-proxy",
-                "--host",
-                workspace,
-                *relay,
-                "--port",
-                str(port),
-                *workspace_id_args(workspace),
-            ],
-        )
-        return
-    lines = [
-        _CODEX_OTEL_UNIT_MARKER,
-        "[Service]",
-        # systemd expands `$` in ExecStart arguments but never in the executable path.
-        f"ExecStart={_systemd_quote(ug_path)} otel-proxy --host "
-        f"{_systemd_quote(workspace, exec_start=True)} {' '.join([*relay, '--port', str(port)])}"
-        + "".join(f" {_systemd_quote(arg)}" for arg in workspace_id_args(workspace)),
-        "Restart=on-failure",
-        "RestartSec=1s",
-    ]
-    for name, value in _otel_service_env().items():
-        lines.append(f"Environment={_systemd_quote(f'{name}={value}')}")
-    lines.extend(["", "[Install]", "WantedBy=default.target", ""])
-    text = "\n".join(lines)
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
-        # Every launch: start a stopped proxy without restarting a running one mid-export.
-        # shortcut: a profile switch on one workspace waits for a service restart; restart if hit.
-        _run_systemctl(["enable", "--now", CODEX_OTEL_SERVICE_NAME])
-        return
-    write_text_file(path, text)
-    _run_systemctl(["daemon-reload"])
-    _run_systemctl(["enable", CODEX_OTEL_SERVICE_NAME])
-    _run_systemctl(["restart", CODEX_OTEL_SERVICE_NAME])
+    flags = _legacy_service_flags(background_service.service_path(legacy))
+    host, workspace_id = flags.get("host"), flags.get("workspace-id")
+    relay_port = flags.get("model-service-relay-port") or flags.get("relay-port")
+    doc = _read_app_config()
+    otel = doc.get("otel")
+    traced = bool(
+        host
+        and "port" in flags
+        and isinstance(otel, dict)
+        and otel.get("trace_exporter")
+        == _desktop_trace_exporter(f"http://{LOOPBACK_HOST}:{flags['port']}/v1/traces")
+    )
+    providers = doc.get("model_providers")
+    block = providers.get(CODEX_APP_RELAY_PROVIDER_NAME) if isinstance(providers, dict) else None
+    relayed = bool(
+        host
+        and relay_port
+        and isinstance(block, dict)
+        and block.get("base_url") == f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+    )
+    if host and not removing:
+        if relay_port:
+            background_service.enable(
+                _relay_listener(
+                    host, workspace_id, model_service="model-service-relay-port" in flags
+                )
+            )
+        if traced:
+            background_service.enable(_otel_listener(host, workspace_id))
+    if traced and isinstance(otel, dict):
+        if removing:
+            del otel["trace_exporter"]
+            if not otel:
+                del doc["otel"]
+        else:
+            otel["trace_exporter"] = _desktop_trace_exporter(
+                background_service.url(_OTEL_TRACES_PATH)
+            )
+    if relayed and not removing and isinstance(block, dict):
+        block["base_url"] = background_service.url(_RELAY_BASE_PATH)
+    if traced or (relayed and not removing):
+        write_toml_file(_legacy_config_path(), doc)
+        if not removing:
+            print_warning_err(
+                "Restart the Codex app once: ug moved its tracing and relay to ug's background service."
+            )
+    background_service.remove(legacy)
 
 
-def _remove_otel_service() -> None:
-    path = _otel_service_path()
-    if path.is_symlink():
-        raise RuntimeError(f"Refusing to remove a symlinked service file: {path}")
-    if not _owned_otel_service(path):
-        return
-    if current_os() == OS.MACOS:
-        # An already-unloaded agent is fine to remove.
-        _run_service_command(
-            ["launchctl", "bootout", f"gui/{os.getuid()}/{CODEX_OTEL_SERVICE_LABEL}"], check=False
-        )
-        path.unlink(missing_ok=True)
-        return
-    if current_os() == OS.WINDOWS:
-        # An already-stopped or deleted task is fine to remove.
-        task = ["/TN", CODEX_OTEL_SERVICE_LABEL]
-        _run_service_command(["schtasks", "/End", *task], check=False)
-        _run_service_command(["schtasks", "/Delete", *task, "/F"], check=False)
-        path.unlink(missing_ok=True)
-        return
-    _run_systemctl(["disable", "--now", CODEX_OTEL_SERVICE_NAME])
-    path.unlink(missing_ok=True)
-    _run_systemctl(["daemon-reload"])
-
-
-def _service_port(flag: str) -> int | None:
-    """The ``--{flag}`` port recorded in ug's own login service unit, if there is one."""
-    unit = _otel_service_path()
-    text = _read_otel_service(unit) if _owned_otel_service(unit) else ""
-    match = re.search(rf" --{flag} (\d+)(?= --|$)", text, re.MULTILINE)
-    # A plist puts the port in its own <string>; task XML ends it with </Arguments>.
-    match = match or re.search(rf"--{flag}\D+(\d+)", text)
-    return int(match[1]) if match else None
-
-
-def _desktop_trace_exporter(port: int) -> dict:
-    return _otel_proxy_overlay(f"http://{LOOPBACK_HOST}:{port}/v1/traces")["otel"]["trace_exporter"]
+def _desktop_trace_exporter(endpoint: str) -> dict:
+    return _otel_proxy_overlay(endpoint)["otel"]["trace_exporter"]
 
 
 def _sync_desktop_tracing(workspace: str | None) -> bool:
-    """Point Codex desktop's trace exporter at ug's login service; None removes both.
+    """Point Codex desktop's trace exporter at ug's background service; None removes both.
 
     It goes in the Codex App settings, which a ``ug codex`` session's own ``-c`` exporter outranks.
     Returns whether that file changed; setup problems only warn.
@@ -1178,38 +1198,42 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
     if current_os() == OS.OTHER or is_dry_run():
         return False
     try:
+        _migrate_legacy_service()
         doc = _read_app_config()
         otel = doc.setdefault("otel", {})
         if not isinstance(otel, dict):
             raise RuntimeError(f"otel in {_legacy_config_path()} is not a table")
-        # ug's own unit records the port, so only an exporter at that port is ug's.
-        port = _service_port("port")
-        ours = port is not None and otel.get("trace_exporter") == _desktop_trace_exporter(port)
-        model_service_port = _service_port("model-service-relay-port")
-        relay_port = model_service_port or _service_port("relay-port")
+        # Only an exporter at the background service's Codex path is ug's.
+        endpoint = _service_url(_OTEL_TRACES_PATH)
+        ours = endpoint is not None and otel.get("trace_exporter") == _desktop_trace_exporter(
+            endpoint
+        )
+        relay = background_service.listener(CODEX_RELAY_LISTENER)
         if workspace is None:
-            if not relay_port:  # the Codex app's relay still needs the service
-                _remove_otel_service()
+            background_service.disable(CODEX_OTEL_LISTENER)
             if ours:
                 del otel["trace_exporter"]
                 if not otel:
                     del doc["otel"]
                 write_toml_file(_legacy_config_path(), doc)
             return ours
+        workspace_id = _selected_workspace_id(workspace)
         # The app's relay stays on the workspace `ug configure` set it up for; a launch elsewhere
         # must not move the service (and the app's MPS headers) to another workspace.
-        if relay_port and workspace not in _read_otel_service(_otel_service_path()):
+        if relay and (relay.args.get("host"), relay.args.get("workspace_id")) != (
+            workspace,
+            workspace_id,
+        ):
             return False
-        if model_service_port:
+        if relay and relay.args.get("model_service"):
             providers = doc.get("model_providers")
             block = (
                 providers.get(CODEX_APP_RELAY_PROVIDER_NAME)
                 if isinstance(providers, dict)
                 else None
             )
-            if (
-                not isinstance(block, dict)
-                or block.get("base_url") != f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+            if not isinstance(block, dict) or block.get("base_url") != _service_url(
+                _RELAY_BASE_PATH
             ):
                 return False
             headers = block.get("http_headers", {})
@@ -1224,13 +1248,11 @@ def _sync_desktop_tracing(workspace: str | None) -> bool:
                 "skipped desktop tracing."
             )
             return False
-        port = port or _allocate_otel_port()
-        # Before the exporter, so a missing systemd user manager leaves Codex settings untouched.
-        relay_flag = "--model-service-relay-port" if model_service_port else "--relay-port"
-        _ensure_otel_service(workspace, port, [relay_flag, str(relay_port)] if relay_port else [])
+        # Before the exporter, so a service that can't start leaves Codex settings untouched.
+        background_service.enable(_otel_listener(workspace, workspace_id))
         if ours:
             return False
-        otel["trace_exporter"] = _desktop_trace_exporter(port)
+        otel["trace_exporter"] = _desktop_trace_exporter(background_service.url(_OTEL_TRACES_PATH))
         write_toml_file(_legacy_config_path(), doc)
         print_warning_err("Restart the Codex app server once to start exporting desktop traces.")
         return True
@@ -1260,10 +1282,9 @@ def _sync_desktop_relay(
     *,
     parent_schema: str | None,
     catalog: dict | None,
-    tracing: bool,
     model_service_relay: bool,
 ) -> bool:
-    """Point the Codex app at ug's login service as a ChatGPT relay for ``provider``; None removes.
+    """Point the Codex app at ug's background service as a ChatGPT relay for ``provider``; None removes.
 
     It goes in the Codex App settings (``ug codex`` sessions' own ``-c`` provider outranks it and
     keeps a per-session proxy). Its own provider name is ug's, like Claude Desktop's reserved
@@ -1273,13 +1294,12 @@ def _sync_desktop_relay(
     if current_os() == OS.OTHER or is_dry_run():
         return False
     try:
+        _migrate_legacy_service(removing=workspace is None)
         doc = _read_app_config()
         providers = doc.get("model_providers")
         current = (
             providers.get(CODEX_APP_RELAY_PROVIDER_NAME) if isinstance(providers, dict) else None
         )
-        model_service_port = _service_port("model-service-relay-port")
-        pinned_port = _service_port("relay-port")
         catalog_path = _desktop_relay_catalog_path()
         previous_catalog = doc.get("model_catalog_json")
         if previous_catalog == str(catalog_path):
@@ -1317,10 +1337,7 @@ def _sync_desktop_relay(
             changed = selected or isinstance(current, dict) or previous_catalog == str(catalog_path)
             if changed:
                 write_toml_file(_legacy_config_path(), doc)
-            if tracing and workspace and (model_service_port or pinned_port):
-                _ensure_otel_service(workspace, _service_port("port") or _allocate_otel_port(), [])
-            elif not tracing:
-                _remove_otel_service()
+            background_service.disable(CODEX_RELAY_LISTENER)
             (config_io.APP_DIR / "codex-desktop-relay.json").unlink(missing_ok=True)
             catalog_path.unlink(missing_ok=True)
             return changed
@@ -1335,13 +1352,12 @@ def _sync_desktop_relay(
             relayed=bool(provider or model_service_relay),
         )
         if provider or model_service_relay:
-            relay_port = (pinned_port if provider else model_service_port) or _allocate_otel_port()
-            port = _service_port("port")
-            while not port or port == relay_port:
-                port = _allocate_otel_port()
-            flag = "--relay-port" if provider else "--model-service-relay-port"
-            _ensure_otel_service(workspace, port, [flag, str(relay_port)])
-            block["base_url"] = f"http://{LOOPBACK_HOST}:{relay_port}/v1"
+            background_service.enable(
+                _relay_listener(
+                    workspace, _selected_workspace_id(workspace), model_service=not provider
+                )
+            )
+            block["base_url"] = background_service.url(_RELAY_BASE_PATH)
         catalog_changed = False
         if (
             model_service_relay
@@ -1456,7 +1472,7 @@ def _reconcile_managed_config(
     state: dict,
     compose: Callable[[dict], dict],
     relayed: bool = False,
-    catalog: dict | None = None,
+    legacy_catalog: dict | None = None,
     requirements_passthrough: SettingsPassthrough | None = None,
     announce: bool = True,
 ) -> bool:
@@ -1540,10 +1556,17 @@ def _reconcile_managed_config(
         )
     conflicts = managed_file_conflicts(managed_before, desired_doc, conflict_paths)
     named = _named_managed_catalog(managed_before)
-    # ug's enforced list outranks the local one, so a dropped or changed list must be written.
-    if named and (
-        catalog is None or catalog_slugs(read_json_safe(named)) != catalog_slugs(catalog)
+    desired_named = _named_managed_catalog(desired_doc)
+    if named is not None and (
+        desired_named is None
+        or (
+            legacy_catalog is not None
+            and catalog_slugs(read_json_safe(named)) != catalog_slugs(legacy_catalog)
+        )
     ):
+        # A legacy ug named its catalog in this lock file, where it outranks every user's own
+        # settings: clearing it (or refreshing a kept lock whose model list changed) must run even
+        # headless so provider/UC discovery isn't blocked and users aren't stranded on stale models.
         conflicts.append("model_catalog_json")
     # A CLI launch may use workspace auth while the independently configured Desktop uses a seat.
     if not conflicts and (
@@ -1563,13 +1586,18 @@ def _reconcile_managed_config(
     owned_paths: list[list[str]] = [*MANAGED_KEYS, ["model_catalog_json"]]
     if requirements_passthrough is not None:
         owned_paths.extend(requirements_passthrough.paths)
+    companion: tuple[Path, str | None] | None = None
+    if desired_named is not None and legacy_catalog is not None:
+        companion = (desired_named, json.dumps(legacy_catalog, indent=2) + "\n")
+    elif (
+        named is not None
+        and desired_named is None
+        and not _file_names_managed_catalog(codex_system_config_path())
+    ):
+        # Dropping a legacy lock without migrating it to system config.toml removes the shared
+        # catalog as a companion so `ug revert` restores both in lockstep.
+        companion = (named, None)
     try:
-        companion = None
-        if (catalog_path := _managed_catalog_path()) is not None and (catalog is not None or named):
-            companion = (
-                catalog_path,
-                json.dumps(catalog, indent=2) + "\n" if catalog is not None else None,
-            )
         with managed_companion_file("codex", path, companion, display="Codex"):
             outcome = reconcile_managed_file(
                 path,
@@ -1596,8 +1624,6 @@ def _reconcile_managed_config(
         return False
     if requirements_passthrough is not None:
         record_settings_passthrough("codex", requirements_passthrough.record())
-    if catalog is None:
-        _remove_managed_catalog()
     mark_managed_file_verified(
         state, "codex", path, scope="relay-compatible" if relayed else "managed"
     )
@@ -1605,12 +1631,10 @@ def _reconcile_managed_config(
 
 
 def _managed_catalog_path() -> Path | None:
-    """ug's root-owned model catalog beside ``managed_config.toml``; None on Windows, whose
-    ``requirements.toml`` can't name one."""
-    path = codex_managed_config_path()
-    if path is None or path.name == CODEX_REQUIREMENTS_FILE:
-        return None
-    return path.parent / MANAGED_MODEL_CATALOG_NAME
+    """ug's root-owned model catalog beside the machine-wide ``config.toml`` that names it; None
+    where the platform has no machine-wide config.toml."""
+    path = codex_system_config_path()
+    return codex_model_catalog_path(path) if path is not None else None
 
 
 def _named_managed_catalog(doc: dict) -> Path | None:
@@ -1619,34 +1643,189 @@ def _named_managed_catalog(doc: dict) -> Path | None:
     return ours if ours is not None and doc.get("model_catalog_json") == str(ours) else None
 
 
+def _managed_toml_matches(path: Path | None, predicate: Callable[[dict], bool]) -> bool:
+    """Whether ``path`` is a readable TOML file whose parsed document satisfies ``predicate``."""
+    if path is None or path.is_symlink():
+        return False
+    try:
+        text = read_managed_file(path)
+        return text is not None and predicate(_parse_managed_config(text))
+    except (RuntimeError, ValueError):
+        return False
+
+
+def _file_names_managed_catalog(path: Path | None) -> bool:
+    """Whether ``path`` is a readable TOML file naming ug's machine-wide catalog."""
+    return _managed_toml_matches(path, lambda doc: _named_managed_catalog(doc) is not None)
+
+
+def _system_config_names_catalog(path: Path | None) -> bool:
+    """Whether the system ``config.toml`` is readable and sets any ``model_catalog_json``."""
+    return _managed_toml_matches(path, lambda doc: bool(doc.get("model_catalog_json")))
+
+
 def _remove_managed_catalog() -> None:
-    """Remove ug's machine-wide catalog unless the managed file still names it; a failure only
+    """Remove ug's machine-wide catalog unless a config file still names it; a failure only
     warns."""
-    path = codex_managed_config_path()
     catalog_path = _managed_catalog_path()
     if catalog_path is None or is_dry_run():
         return
-    try:
-        text = read_managed_file(path) if path is not None else None
-        if text is not None and _named_managed_catalog(_parse_managed_config(text)):
-            return
-    except RuntimeError:
-        return  # An unreadable managed file may still name it.
+    for path in (codex_managed_config_path(), codex_system_config_path()):
+        try:
+            text = read_managed_file(path) if path is not None else None
+            if text is not None and _named_managed_catalog(_parse_managed_config(text)):
+                return
+        except (RuntimeError, ValueError):
+            return  # An unreadable or non-UTF-8 config file may still name it.
     try:
         reconcile_privileged_files({catalog_path: None}, display="Codex")
     except (OSError, CalledProcessError, ManagedFileWriteUnavailable) as exc:
         print_warning_err(f"Could not remove the Codex model catalog at {catalog_path}: {exc}")
 
 
+def _reconcile_system_catalog(catalog: dict | None) -> bool:
+    """Name or withdraw ug's machine-wide catalog in Codex's system ``config.toml``.
+
+    The system file is Codex's overridable machine default: a developer's own
+    ``~/.codex/config.toml`` or a ``-c model_catalog_json=...`` overrides the catalog, which the
+    managed lock file that used to name it never allowed. Returns True when the file was created
+    or updated.
+    """
+    path = codex_system_config_path()
+    catalog_path = _managed_catalog_path()
+    if managed_settings_skipped() or path is None or catalog_path is None:
+        return False
+
+    from ucode.os_compatibility import system_cross_os
+
+    managed_path = codex_managed_config_path()
+    windows_unelevated_requirements = (
+        current_os() is OS.WINDOWS
+        and managed_path is not None
+        and managed_path.name == CODEX_REQUIREMENTS_FILE
+        and not system_cross_os.is_admin()
+        and not machine_wide_only()
+    )
+
+    def unusable(detail: str, exc: Exception | None = None) -> None:
+        """Report an unusable admin file: raise only when an explicit run has a catalog to write."""
+        message = (
+            f"Cannot safely update Codex system settings at {path}: {detail}. ucode did not "
+            "modify the file. Repair it or contact your administrator."
+        )
+        if (
+            catalog is not None
+            and (_explicit_configure or machine_wide_only())
+            and not windows_unelevated_requirements
+        ):
+            raise RuntimeError(message) from exc
+        print_warning_err(message)
+
+    if path.is_symlink():
+        unusable(f"it is a symlink ({path})")
+        return False
+    try:
+        current_text = read_managed_file(path)
+        existing = _parse_managed_config(current_text) if current_text is not None else {}
+    except (RuntimeError, ValueError) as exc:
+        # ValueError: a file that isn't UTF-8, like the unreadable and malformed cases.
+        unusable(str(exc), exc)
+        return False
+    named = _named_managed_catalog(existing)
+    if catalog is None and named is None:
+        # Nothing to withdraw; also drop a catalog file left unreferenced by an earlier ug.
+        _remove_managed_catalog()
+        return False
+    if catalog is not None and existing.get("model_catalog_json") not in (None, str(catalog_path)):
+        # The administrator already picked this machine's default catalog; an overridable
+        # default must not clobber it.
+        print_warning_err(
+            f"Kept the administrator's model_catalog_json in {path}; `ug codex` still applies "
+            f"the workspace's list through {CODEX_CONFIG_PATH}."
+        )
+        return False
+    desired = copy.deepcopy(existing)
+    if catalog is None:
+        desired.pop("model_catalog_json", None)
+    else:
+        desired["model_catalog_json"] = str(catalog_path)
+    desired_text = tomlkit.dumps(desired)
+    # A Codex upgrade changes model details, not the admin's list, and a launch-triggered
+    # reconfigure must neither prompt for sudo nor fail: only a changed reference or a changed
+    # model list forces the machine-wide write headless.
+    material = desired_text != current_text or (
+        catalog is not None
+        and catalog_slugs(read_json_safe(catalog_path)) != catalog_slugs(catalog)
+    )
+    if not is_dry_run() and not managed_writes_allowed() and (not material or current_text is None):
+        # A headless run can't create the file and doesn't need a metadata-only refresh; the
+        # per-user reference still applies the list to `ug codex`.
+        warn_managed_write_skipped(path, existing, desired)
+        return False
+    from ucode.published_agent_config import CODEX_NATIVE_CONFIG_TOOL
+
+    desired_catalog = json.dumps(catalog, indent=2) + "\n" if catalog is not None else None
+    lock_names_catalog = catalog is None and _file_names_managed_catalog(managed_path)
+    if (
+        catalog is None
+        and not desired
+        and not is_dry_run()
+        and managed_writes_allowed()
+        and not windows_unelevated_requirements
+    ):
+        snapshots = managed_file_snapshots(CODEX_NATIVE_CONFIG_TOOL, _parse_managed_config)
+        if snapshots.original_before_ug is None and snapshots.last_applied_by_ug is not None:
+            revert_managed_file(
+                CODEX_NATIVE_CONFIG_TOOL,
+                display="Codex",
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                companion_reference=("model_catalog_json", catalog_path),
+                companion_referenced_elsewhere=lock_names_catalog,
+            )
+            _remove_managed_catalog()
+            return True
+    companion = None if lock_names_catalog else (catalog_path, desired_catalog)
+    try:
+        # The companion writes the catalog before this reference and removes it after a
+        # withdrawal, so Codex never sees a reference to a missing file.
+        with managed_companion_file(CODEX_NATIVE_CONFIG_TOOL, path, companion, display="Codex"):
+            outcome = reconcile_managed_file(
+                path,
+                desired_text,
+                tool=CODEX_NATIVE_CONFIG_TOOL,
+                display="Codex",
+                owned_paths=[["model_catalog_json"]],
+                parser=_parse_managed_config,
+                dumper=tomlkit.dumps,
+                expected_current_text=current_text,
+                quiet=True,
+            )
+    except ManagedFileWriteUnavailable:
+        # Explicit POSIX configure and `--global` must leave the machine default correct;
+        # launches and compatible unelevated Windows reruns degrade to the per-user reference.
+        if machine_wide_only() or (_explicit_configure and not windows_unelevated_requirements):
+            raise
+        print_warning_err(
+            f"Codex's machine-wide model catalog could not be updated at {path}; `ug codex` still "
+            f"applies the list through {CODEX_CONFIG_PATH}."
+        )
+        return False
+    if catalog is None:
+        _remove_managed_catalog()
+    return outcome in ("created", "written")
+
+
 def _as_requirements(compose: Callable[[dict], dict]) -> Callable[[dict], dict]:
     """Shape ug's managed config for ``requirements.toml``, which ignores ``model``."""
 
     def compose_requirements(base: dict) -> dict:
+        locked = copy.deepcopy(base)
         doc = compose(base)
         doc.pop("model", None)
-        doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]["env_http_headers"] = dict(
-            _LAUNCH_ROUTING_HEADER_ENV_VARS
-        )
+        provider = doc["model_providers"][CODEX_MODEL_PROVIDER_NAME]
+        provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
+        set_requirements_user_agent(provider, locked)
         return doc
 
     return compose_requirements
@@ -1980,29 +2159,17 @@ def default_model(state: dict) -> str | None:
     if isinstance(state.get("codex_default_model"), str):
         return state["codex_default_model"]
     if smart_routing_v2.smart_routing_enabled(None, default=False, agent=AGENT_CODEX):
-        return _smart_routing_config_model(state)
+        return settings_default_model(state)
     return None
 
 
-def _smart_routing_config_model(state: dict) -> str | None:
-    """Read the startup model in managed, profile, then user config precedence."""
+def settings_default_model(state: dict) -> str | None:
+    """The default model set in Codex's settings: the workspace's published default, else
+    the ``model`` key across Codex's config precedence."""
     model = state.get("codex_default_model")
     if isinstance(model, str) and model.strip():
         return model
-
-    for path in config_precedence_paths():
-        model = read_toml_safe(path).get("model")
-        if isinstance(model, str) and model.strip():
-            return model
-    return None
-
-
-def config_precedence_paths() -> tuple[Path, ...]:
-    """Return Codex config paths in managed, profile, then user precedence."""
-    return codex_config_precedence_paths(
-        codex_managed_config_path(),
-        CODEX_CONFIG_PATH,
-    )
+    return first_config_value(codex_managed_config_path(), CODEX_CONFIG_PATH, "model")
 
 
 def clear_model_preferences(state: dict) -> bool:
@@ -2148,11 +2315,24 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
         headers.pop(header, None)
 
 
+_CATALOG_SCOPE_DIGEST_LENGTH = 16
+
+
 def _model_catalog_path(workspace: str, scope: str) -> Path:
     key = f"{workspace.rstrip('/')}\0{scope}".encode()
-    digest = hashlib.sha256(key).hexdigest()[:16]
+    digest = hashlib.sha256(key).hexdigest()[:_CATALOG_SCOPE_DIGEST_LENGTH]
     base = CODEX_MODEL_CATALOG_PATH
     return base.with_name(f"{base.stem}-{digest}{base.suffix}")
+
+
+def _is_scoped_model_catalog_path(path: Path) -> bool:
+    base = CODEX_MODEL_CATALOG_PATH.resolve()
+    return path.parent == base.parent and bool(
+        re.fullmatch(
+            rf"{re.escape(base.stem)}-[0-9a-f]{{{_CATALOG_SCOPE_DIGEST_LENGTH}}}{re.escape(base.suffix)}",
+            path.name,
+        )
+    )
 
 
 def _write_model_catalog(path: Path, catalog: dict) -> None:
@@ -2181,6 +2361,188 @@ def _write_model_catalog(path: Path, catalog: dict) -> None:
 
 def _is_ucode_catalog_reference(value: object) -> bool:
     return isinstance(value, str) and Path(value).expanduser() == CODEX_MODEL_CATALOG_PATH
+
+
+def _is_desktop_relay_catalog_reference(value: object) -> bool:
+    """Whether ``model_catalog_json`` names the Desktop relay's catalog, which ug writes into
+    the developer's own ``config.toml`` for the app's relay launches."""
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and Path(value).expanduser() == _desktop_relay_catalog_path()
+    )
+
+
+def _is_ug_owned_catalog_reference(value: object) -> bool:
+    """Whether ``model_catalog_json`` names a catalog ug itself wrote: the per-user static list
+    or the Desktop relay's catalog, both in the developer's own ``config.toml``."""
+    return _is_ucode_catalog_reference(value) or _is_desktop_relay_catalog_reference(value)
+
+
+def accepts_config_catalog(
+    managed: dict | None, provider: str | None, parent_schema: str | None
+) -> bool:
+    return managed is None and not (provider or parent_schema)
+
+
+def _codex_config_override(
+    tool_args: list[str], key: str, *, stop_at_separator: bool
+) -> tuple[bool, str | None]:
+    args = iter(tool_args)
+    found = False
+    value = None
+    for arg in args:
+        if arg == "--" and stop_at_separator:
+            break
+        if arg in ("-c", "--config"):
+            entry = next(args, "")
+        elif arg.startswith("--config="):
+            entry = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            entry = arg[2:].removeprefix("=")
+        else:
+            continue
+        override_key, separator, override_value = entry.partition("=")
+        if separator and override_key.strip() == key:
+            found = True
+            value = override_value
+    return found, value
+
+
+def _has_codex_project_model_override(config: Path) -> bool:
+    try:
+        for directory in (Path.cwd(), *Path.cwd().parents):
+            project = directory / ".codex" / "config.toml"
+            if project.resolve() != config.resolve():
+                project_doc = read_toml_safe(project)
+                if "model_catalog_json" in project_doc or "model_provider" in project_doc:
+                    return True
+    except (OSError, ValueError, RuntimeError):
+        return True
+    return False
+
+
+def _external_catalog_is_ug_owned(path: Path) -> bool:
+    try:
+        machine = _managed_catalog_path()
+        return (
+            _is_ug_owned_catalog_reference(str(path))
+            or path == CODEX_MODEL_CATALOG_PATH.resolve()
+            or path == _desktop_relay_catalog_path().resolve()
+            or _is_scoped_model_catalog_path(path)
+            or (machine is not None and path == machine.resolve())
+            or (
+                path.name == routing.session_catalog_path("env.json").name
+                and path.parent.name.startswith(SESSION_DIRECTORY_PREFIX)
+            )
+        )
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
+def _external_catalog_models(path: Path) -> list[str] | None:
+    catalog = read_json_safe(path)
+    rows = catalog.get("models")
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or not all(
+            isinstance(row, dict) and isinstance(row.get("slug"), str) and row["slug"].strip()
+            for row in rows
+        )
+    ):
+        return None
+    models = list(
+        dict.fromkeys(
+            row["slug"].strip()
+            for row in rows
+            if row.get("visibility", ModelVisibility.LIST) == ModelVisibility.LIST
+        )
+    )
+    return models or None
+
+
+def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | None:
+    args_before_separator = tool_args
+    if "--" in tool_args:
+        args_before_separator = tool_args[: tool_args.index("--")]
+    if any(
+        arg in ("-p", "--profile", "-C", "--cd")
+        or arg.startswith(("--profile=", "--cd=", "-p", "-C"))
+        for arg in args_before_separator
+    ):
+        return None
+    if _codex_config_override(tool_args, "model_catalog_json", stop_at_separator=True)[0]:
+        return None
+    _, cli_provider_value = _codex_config_override(
+        tool_args, "model_provider", stop_at_separator=True
+    )
+    cli_provider = None
+    if cli_provider_value is not None:
+        try:
+            cli_provider = tomllib.loads(f"value = {cli_provider_value}")["value"]
+        except tomllib.TOMLDecodeError:
+            cli_provider = cli_provider_value.strip()
+
+    config = user_mcp_config_path()
+    if _has_codex_project_model_override(config):
+        return None
+    managed = codex_managed_config_path()
+    managed_doc = read_toml_safe(managed) if managed else {}
+    if "model_catalog_json" in managed_doc:
+        return None
+    profile_doc = read_toml_safe(CODEX_CONFIG_PATH)
+    if "model_catalog_json" in profile_doc:
+        return None
+    doc = read_toml_safe(config)
+    provider = (
+        managed_doc.get("model_provider")
+        or cli_provider
+        or profile_doc.get("model_provider")
+        or doc.get("model_provider")
+    )
+    if provider and provider not in (
+        CODEX_MODEL_PROVIDER_NAME,
+        LEGACY_CODEX_MODEL_PROVIDER_NAME,
+    ):
+        return None
+    value = doc.get("model_catalog_json")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        path = Path(value).expanduser()
+        path = (path if path.is_absolute() else config.parent / path).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if _external_catalog_is_ug_owned(path):
+        return None
+    models = _external_catalog_models(path)
+    return CodexConfigCatalog(path, models) if models else None
+
+
+def _catalog_supplied_below_launch(tool_args: list[str]) -> bool:
+    """Whether an explicit caller/user override or ug's matching machine-wide catalog already
+    supplies Codex's model catalog so ug's per-launch ``-c`` can step aside."""
+    if _codex_config_override(tool_args, "model_catalog_json", stop_at_separator=False)[0]:
+        return True
+    user_value = read_toml_safe(user_mcp_config_path()).get("model_catalog_json")
+    if user_value and not _is_ug_owned_catalog_reference(user_value):
+        return True
+    if _is_desktop_relay_catalog_reference(user_value):
+        # The relay catalog would outrank the system config.toml, so dropping the `-c` would run
+        # the CLI on the Desktop relay's list; keep the `-c` and the static list wins.
+        return False
+    system = codex_system_config_path()
+    value = read_toml_safe(system).get("model_catalog_json") if system is not None else None
+    if value:
+        machine = _managed_catalog_path()
+        if machine is None or value != str(machine):
+            return False  # A foreign admin default ranks below ug's `-c`; keep the workspace list.
+        # ug's own machine catalog: step aside only while it matches the profile's list.
+        return catalog_slugs(read_json_safe(machine)) == catalog_slugs(
+            read_json_safe(CODEX_MODEL_CATALOG_PATH)
+        )
+    return False
 
 
 def _read_app_config() -> tomlkit.TOMLDocument:
@@ -2643,7 +3005,11 @@ def launch(
     if not (provider or parent_schema or state.get("_codex_launch_model_service")):
         provider = get_provider_service(state, AGENT_CODEX)
     if options.launch_smart_routing and not (provider or parent_schema):
-        _launch_smart_routing(state, tool_args)
+        _launch_smart_routing(
+            state,
+            tool_args,
+            configured_catalog=options.codex_config_catalog,
+        )
         return
     if workspace and (provider or parent_schema):
         _reject_managed_model_catalog()
@@ -2659,9 +3025,13 @@ def launch(
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
         )
+        # The legacy layout has no profile document to layer, so report the settings
+        # default as ordinary config overrides alongside `--profile`.
+        legacy_doc: dict = {}
+        report_default_model(legacy_doc, settings_default_model(state))
         _run_codex(
             state,
-            [binary, "--profile", CODEX_PROFILE_NAME],
+            [binary, *codex_config_args(legacy_doc), "--profile", CODEX_PROFILE_NAME],
             tool_args,
             otel_tracing=otel_tracing,
             workspace=workspace,
@@ -2686,7 +3056,11 @@ def launch(
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
     if launches_session_on_mps:
         profile_doc.update(_bedrock_runtime_web_search_overlay(state, workspace, token, provider))
-    if updating and _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")):
+    if _is_ucode_catalog_reference(profile_doc.get("model_catalog_json")) and (
+        updating or _catalog_supplied_below_launch(tool_args)
+    ):
+        # A config layer the user controls already names a catalog, and this `-c` would outrank
+        # it, so ug's static-list reference steps aside.
         profile_doc.pop("model_catalog_json")
     source_models = None
     if workspace and token and (provider or parent_schema) and not updating and not relayed:
@@ -2769,6 +3143,9 @@ def launch(
         threading.Thread(target=relay[0].serve_forever, daemon=True).start()
         port = relay[0].server_address[1]
         provider_config["base_url"] = f"http://{LOOPBACK_HOST}:{port}/v1"
+    # The default model set in Codex's settings — the same resolution the routed launch
+    # reports; a caller's `-m`, `-c model=` or `-p` never feeds it.
+    report_default_model(profile_doc, settings_default_model(state))
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
@@ -2785,16 +3162,18 @@ def _launch_smart_routing(
     *,
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
+    configured_catalog: CodexConfigCatalog | None = None,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
-    configured_model = _smart_routing_config_model(state)
+    settings_model = settings_default_model(state)
     # Prefer the custom catalog if it exists.
-    models = (
-        available_models
-        if available_models is not None
-        else custom_catalog_models() or routing_models(state)
-    )
+    models = available_models
+    if configured_catalog:
+        models = configured_catalog.models or routing_models(state)
+    if models is None:
+        models = custom_catalog_models() or routing_models(state)
+    configured_model = settings_model
     if launch_config is not None:
         configured_model = (
             configured_model if configured_model in models else launch_config.get("model")
@@ -2809,12 +3188,11 @@ def _launch_smart_routing(
         tool_args,
         binary=binary,
         start_model=start_model,
+        configured_model=settings_model or None,
         render_overlay=_render_launch_overlay,
-        **(
-            {"launch_config": launch_config, "available_models": models}
-            if launch_config is not None
-            else {}
-        ),
+        launch_config=launch_config,
+        available_models=models if launch_config is not None or configured_catalog else None,
+        configured_catalog_path=configured_catalog.path if configured_catalog else None,
     )
 
 

@@ -106,6 +106,7 @@ $script:UserStatePaths = @('.ucode') + $script:UserSidecarFiles
 $script:UserPurgeFiles = @(
   '.claude\settings.json', '.claude\settings.local.json', '.claude\skills', '.claude.json',
   'AppData\Local\Claude-3p', '.codex\config.toml', '.codex\skills', '.copilot\mcp-config.json',
+  '.genie\config.toml',
   '.gemini\config\skills.json', '.gemini\config\mcp_config.json', '.cursor\mcp.json', '.agents\skills'
 )
 
@@ -882,9 +883,42 @@ elseif ($DryRun) {
 }
 $elevatedRevertOk = (-not $SkipRevert) -and (-not $fallback)
 
-$task = 'com.databricks.ug-codex-otel'
-if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task" }
-else {
+# GitHub Copilot's device managed settings, where `ug configure` points copilotInferenceUrl at the user's
+# background service. Every Copilot client on the device sends its built-in model turns there, so the key must
+# go before the service does. Only a URL ug wrote for the user's seat relay (on the user's port) is removed.
+function Remove-UgCopilotInferenceUrl([string]$ProfilePath) {
+  if (-not $ProfilePath -or -not $ProgramFilesDir) { return }
+  $copilotManagedSettings = Join-Path $ProgramFilesDir 'GitHubCopilot\managed-settings.json'
+  $config = Join-Path $ProfilePath '.ucode\background-service.json'
+  # An earlier ug named it login-service.json.
+  if (-not (Test-Path -LiteralPath $config)) { $config = Join-Path $ProfilePath '.ucode\login-service.json' }
+  if (-not (Test-Path -LiteralPath $copilotManagedSettings -PathType Leaf)) { return }
+  if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return }
+  try {
+    $settings = Get-Content -LiteralPath $copilotManagedSettings -Raw | ConvertFrom-Json
+    $service = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+    $port = [int]$service.port
+    $expected = @()
+    if ($service.listeners.'copilot-seat-relay') { $expected += "http://127.0.0.1:$port/copilot-seat-relay" }
+    foreach ($name in @('copilot-seat-relay', 'copilot-app-relay')) {
+      $relayArgs = $service.listeners.$name.args
+      foreach ($key in @('legacy_secret', 'secret')) {
+        if ($relayArgs -and $relayArgs.$key) { $expected += "http://127.0.0.1:$port/$($relayArgs.$key)" }
+      }
+    }
+  } catch { return }
+  if (-not $expected -or $expected -notcontains $settings.copilotInferenceUrl) { return }
+  if ($DryRun) { Write-Output "[dry run] Remove ug's copilotInferenceUrl from $copilotManagedSettings"; return }
+  try {
+    $settings.PSObject.Properties.Remove('copilotInferenceUrl')
+    if (@($settings.PSObject.Properties).Count -eq 0) { Remove-Item -LiteralPath $copilotManagedSettings -Force }
+    else { $settings | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $copilotManagedSettings -Encoding UTF8 }
+  } catch { Failed "Could not update ${copilotManagedSettings}: $_" }
+}
+foreach ($userProfile in $selected) { Remove-UgCopilotInferenceUrl $userProfile.LocalPath }
+
+foreach ($task in @('com.databricks.ug-background', 'com.databricks.ug-login', 'com.databricks.ug-codex-otel')) {
+  if ($DryRun) { Write-Output "[dry run] End and delete scheduled task $task"; continue }
   $schtasksExe = Join-Path $env:SystemRoot 'System32\schtasks.exe'
   $previousAction = $ErrorActionPreference
   try {
