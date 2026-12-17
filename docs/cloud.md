@@ -102,15 +102,17 @@ To narrow the list, run `ug cloud --directory /path/to/project resume`.
 - **Attached** sessions have a client. Selecting one transfers that terminal to you.
   Other sessions stay connected, even if they share the same directory or Sandbox.
 
-With `tmux` in the Sandbox, each interactive session has its own remote terminal. If your
+With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
+session (`--fork-session`) has its own remote terminal. If your
 connection drops, you can reconnect to watch the agent work or read its result. A running
 agent keeps its original options. Omit additional agent arguments when reconnecting.
 
+When no sessions are live, UG reopens the latest local conversation for this directory.
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`. Sessions created by older launchers
-also use this path. Images without `tmux` show a warning and use the original `script` terminal
+also use this path. Images missing either tool show a warning and use the original `script` terminal
 where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 

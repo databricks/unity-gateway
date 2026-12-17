@@ -966,11 +966,20 @@ def _live_terminal(t: Target, endpoint: SSHEndpoint, terminal: str) -> bool:
     check = shlex.join([*_tmux(terminal), "has-session", "-t", "=agent"])
     # Transport failures must propagate. Trying transcript resume after a broken probe could
     # start a second writer against a live conversation.
-    result = remote_checked(
-        t, endpoint, login_shell(f"if {check} 2>/dev/null; then echo live; else echo ended; fi")
-    )
+    probe = f"""
+if error=$(LC_ALL=C {check} 2>&1); then
+    echo live
+elif [[ $? == 1 ]]; then
+    case "$error" in
+        "no server running on "*|"error connecting to "*" (No such file or directory)") echo ended ;;
+    esac
+fi
+"""
+    result = remote_checked(t, endpoint, login_shell(probe))
     if result.strip() not in {"live", "ended"}:
-        raise RuntimeError("Could not determine whether the remote agent is still running.")
+        raise RuntimeError(
+            "Could not determine whether the remote agent is still running. Check tmux on the Sandbox and retry."
+        )
     return result.strip() == "live"
 
 
@@ -1001,8 +1010,25 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
     # A tmux client normally exits with zero. Report the agent's status to whichever
     # client is attached when it finishes, without writing session output to disk.
     pane = f'{launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    # Configure the server before the first pane starts. The outer TERM describes the
+    # client, while the pane needs a terminfo entry for the terminal tmux emulates.
+    options = [
+        "set-option",
+        "-s",
+        "escape-time",
+        "0",
+        ";",
+        "set-option",
+        "-g",
+        "default-terminal",
+        "screen-256color",
+        ";",
+    ]
+    if os.environ.get("COLORTERM", "").lower() in {"truecolor", "24bit"}:
+        options += ["set-option", "-as", "terminal-overrides", ",*:Tc", ";"]
     return [
         *tmux,
+        *options,
         "new-session",
         "-s",
         "agent",
@@ -1020,6 +1046,9 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
         "prefix",
         "None",
     ]
+
+
+_TERMINAL_TOOLS = "command -v tmux >/dev/null && command -v python3 >/dev/null"
 
 
 def remote_command(
@@ -1079,9 +1108,9 @@ def remote_command(
                 # Never start a second agent when the session disappears during attach.
                 # The pane already has its working directory. Don't recreate a moved project.
                 return login_shell(f"exec {cmd}", managed=managed)
-            steps.append(f"if command -v tmux >/dev/null; then exec {cmd}; fi")
+            steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
             steps.append(
-                "echo 'Live resume unavailable: install tmux in the Sandbox image. "
+                "echo 'Live resume unavailable: install tmux and python3 in the Sandbox image. "
                 "A disconnect may interrupt this task.' >&2"
             )
         launch = shlex.join(
@@ -1098,12 +1127,6 @@ def session_path(t: Target, agent: str) -> Path:
     # Separate profiles can identify different users on the same workspace.
     key = json.dumps([t.key, t.profile, agent, t.directory])
     return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
-
-
-def _terminal_dir(t: Target, sid: str) -> Path:
-    # Legacy terminal metadata is scoped to the current workspace and profile.
-    key = json.dumps([t.key, t.profile, sid])
-    return SESSION_DIR / hashlib.sha256(key.encode()).hexdigest()
 
 
 def codex_command(args: list[str]) -> str | None:
@@ -1238,7 +1261,11 @@ def choose_previous(
     if terminal is not None and not (
         isinstance(terminal, str) and re.fullmatch(r"[0-9a-f]{32}", terminal)
     ):
-        raise RuntimeError("Invalid saved cloud terminal ID. Refusing to start a duplicate agent.")
+        raise RuntimeError(
+            f"Invalid saved cloud terminal ID in {session_path(t, agent)}. "
+            f"Check for a running agent with {ug_cloud_command(t, 'shell', sid)} before "
+            "removing the shortcut or starting another agent."
+        )
     return sid, [*resume_args, *args], session, terminal
 
 
@@ -1385,12 +1412,14 @@ class RemoteStatus:
     cac_error: str | None = None
     # The ug version the Sandbox reports; None when its ug predates reporting one.
     version: str | None = None
+    live_terminal: bool = True
 
 
 def _probe_command(host: str, *, managed: bool = False) -> str:
     probe = shlex.join(["env", *_forwarded_environment(), "ug", "cloud-probe", host])
     return login_shell(
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
+        f"{_TERMINAL_TOOLS} || echo UG_TERMINAL=script; "
         f"exec {probe}",
         managed=managed,
         image=not managed,
@@ -1419,7 +1448,9 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
                 "The Sandbox's ug returned an unreadable startup status. Upgrade ug in the "
                 "Sandbox image to match this ug, then retry."
             )
-        return _status(payload)
+        return _status(
+            payload, live_terminal="UG_TERMINAL=script" not in result.stdout.splitlines()
+        )
     if cloud_compat.is_legacy_image(result.stderr or ""):
         legacy = remote_run(
             t,
@@ -1438,7 +1469,11 @@ def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) ->
         payload = _parse_probe(_remote_output(endpoint, legacy))
         if payload is None:
             raise RuntimeError("The Sandbox's compatibility startup check returned no status.")
-        return _status(payload, default_protocol=cloud_compat.LEGACY_PROTOCOL)
+        return _status(
+            payload,
+            default_protocol=cloud_compat.LEGACY_PROTOCOL,
+            live_terminal="UG_TERMINAL=script" not in result.stdout.splitlines(),
+        )
     if result.returncode == 127:
         # The image-mode probe's own guard exits 127 when the image has no ug on PATH.
         raise ImageUgUnusable(
@@ -1463,7 +1498,10 @@ def _parse_probe(text: str) -> dict | None:
 
 
 def _status(
-    payload: dict, *, default_protocol: int = cloud_probe.MODERN_LAUNCH_PROTOCOL
+    payload: dict,
+    *,
+    default_protocol: int = cloud_probe.MODERN_LAUNCH_PROTOCOL,
+    live_terminal: bool = True,
 ) -> RemoteStatus:
     protocol = payload.get("protocol")
     workspace = payload.get("workspace")
@@ -1473,6 +1511,7 @@ def _status(
     cac_error = payload.get("cac_error")
     ug_version = payload.get("version")
     return RemoteStatus(
+        live_terminal=live_terminal,
         protocol=protocol if isinstance(protocol, int) else default_protocol,
         credential_available=payload.get("credential_available") is True,
         configured=payload.get("configured") is True,
@@ -2111,8 +2150,15 @@ def _run(
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
         forked = _forks_session(agent, region)
-        if not headless and not forked and terminal is None:
-            terminal = uuid.uuid4().hex
+        if not headless and not forked and not attach:
+            if status.live_terminal:
+                terminal = terminal or uuid.uuid4().hex
+            else:
+                terminal = None
+                ui.print_warning_err(
+                    "Live resume unavailable: install tmux and python3 in the Sandbox image. "
+                    "A disconnect may interrupt this task."
+                )
         # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
         onboarding = (
             claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
@@ -2220,7 +2266,7 @@ def _run(
                     agent,
                     None if forked else session,
                     shortcut=shortcut,
-                    live=lost and not forked,
+                    live=lost and terminal is not None,
                 )
             )
             session_hints = True
@@ -2322,9 +2368,6 @@ exit 0
 
 def _legacy_terminal(t: Target, sid: str, terminal: str) -> dict:
     """An older live terminal has no metadata. Look up only its exact cached ID."""
-    saved = read_json_safe(_terminal_dir(t, sid) / f"{terminal}.json")
-    if saved.get("sandbox") == sid and saved.get("terminal") == terminal:
-        return saved
     for agent in _AGENTS:
         saved = read_json_safe(session_path(t, agent))
         if saved.get("sandbox") == sid and saved.get("terminal") == terminal:
@@ -2404,9 +2447,38 @@ def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     return " · ".join(parts)
 
 
-def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
+def _most_recent_agent(t: Target, rows: list[dict]) -> str:
+    """The agent whose saved conversation for this workspace, profile and directory is newest.
+
+    A pointer whose Sandbox no longer exists is skipped (and dropped, like `choose_previous`
+    does), so resume falls back to the other agent instead of failing on a stale pointer.
+    """
+    existing = {sandbox_id(row) for row in rows}
+    newest: tuple[str, str] | None = None
+    for agent in _AGENTS:
+        saved = read_json_safe(session_path(t, agent))
+        sid = saved.get("sandbox")
+        if not isinstance(sid, str):
+            continue
+        if sid not in existing:
+            session_path(t, agent).unlink(missing_ok=True)
+            continue
+        opened = str(saved.get("opened_at") or "")
+        if newest is None or opened > newest[0]:
+            newest = (opened, agent)
+    if newest is None:
+        raise RuntimeError(
+            "No active cloud sessions or saved shortcuts for this workspace, profile and directory. "
+            "Run ug cloud claude or ug cloud codex to start one."
+        )
+    return newest[1]
+
+
+def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
+    """Return a selected terminal, a local shortcut's agent, or None on cancellation."""
+    rows = list_sandboxes(t)
     if not _terminal_attached():
-        raise typer.BadParameter("Run ug cloud resume in an interactive terminal.")
+        return _most_recent_agent(t, rows)
     choices: dict[str, tuple[dict, _TerminalState]] = {}
     failed = []
     with (
@@ -2415,7 +2487,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     ):
         probes = {
             sid: pool.submit(_discover_sessions, t, sid)
-            for row in list_sandboxes(t)
+            for row in rows
             if (sid := sandbox_id(row))
             and isinstance(status := row.get("status"), dict)
             and status.get("state") == "SANDBOX_STATE_RUNNING"
@@ -2435,11 +2507,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
             raise RuntimeError(message)
         _say(message)
     if not choices:
-        raise RuntimeError(
-            "No active cloud sessions found for this workspace and profile. "
-            "Run ug cloud to start one, or ug cloud resume claude or ug cloud resume codex "
-            "to reopen a saved conversation."
-        )
+        return _most_recent_agent(t, rows)
     recent = sorted(
         choices,
         key=lambda key: (not choices[key][1].attached, choices[key][1].created),
@@ -2458,7 +2526,8 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | None:
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Choose a live Claude Code or Codex session by its agent-generated title. Pass claude or codex "
+        "Choose a live Claude Code or Codex session by title. If none are running, reopen "
+        "the latest local conversation. Pass claude or codex "
         "to resume that agent's latest conversation in the current remote directory.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
@@ -2477,14 +2546,16 @@ def resume(ctx: typer.Context) -> None:
         return
     t = resolve(ctx)
     try:
-        t.selected = _pick_session(t, filter_directory=ctx.meta["cloud_directory_filter"])
+        choice = _pick_session(t, filter_directory=ctx.meta["cloud_directory_filter"])
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         typer.echo(_error_line(_brief(exc)), err=True)
         raise typer.Exit(1) from None
-    if t.selected is None:
-        return
-    t.directory = t.selected["directory"]
-    launch(ctx, t.selected["agent"], t)
+    if isinstance(choice, str):
+        launch(ctx, choice, t)
+    elif choice is not None:
+        t.selected = choice
+        t.directory = choice["directory"]
+        launch(ctx, choice["agent"], t)
 
 
 @app.command("list")
