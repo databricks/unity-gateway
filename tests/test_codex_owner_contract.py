@@ -1690,16 +1690,19 @@ def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
 def test_unreadable_controls_give_the_full_brief_not_an_exception(monkeypatch):
     """A controls file that stops parsing mid-session attaches nothing and raises nothing.
 
-    The main TUI is turned on through the controls first, so the attach is real until the
-    file breaks.
+    The main TUI is turned on through the controls first, so the first turn really attaches.
+    Once the file breaks, the owner spawn of the next turn must run uncomposed, with the
+    request left to the root.
     """
     _prompt_route_revision_on(monkeypatch)
     session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
     _priced_root(monkeypatch, AGENT_CLAUDE)
     _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
-    payload = _prompt_event()
-    payload["permission_mode"] = "auto"
-    controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    spawn_input = {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."}
+    payload = {**_prompt_event(), "permission_mode": "auto"}
     intact = orchestrator.hook_output(
         payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
     )
@@ -1707,14 +1710,49 @@ def test_unreadable_controls_give_the_full_brief_not_an_exception(monkeypatch):
         orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
         in intact["hookSpecificOutput"]["additionalContext"]
     )
-    controls.write_text("{not json", encoding="utf-8")
-    broken_payload = {**_prompt_event(), "permission_mode": "auto", "turn_id": "turn2"}
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": spawn_input,
+    }
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+    )
+
+    Path(os.environ[session_env.SESSION_ENV_VAR]).write_text("{not json", encoding="utf-8")
+    broken = {**_prompt_event(), "permission_mode": "auto", "turn_id": "turn2"}
     output = orchestrator.hook_output(
-        broken_payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+        broken, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
     )
     additional = output["hookSpecificOutput"]["additionalContext"]
-    # The orchestrator gate closes on unreadable controls, so no delegate instruction, and no
-    # promise, reaches this turn: the root writes its own request and nothing is composed.
+    assert additional.strip()
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+    broken_spawn = {
+        **broken,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": spawn_input,
+    }
+    assert (
+        orchestrator.with_verbatim_brief(broken_spawn, agent=AGENT_CLAUDE)["tool_input"]
+        == spawn_input
+    )
+
+
+def test_failed_promise_write_gives_the_full_brief(monkeypatch):
+    """A promise that cannot be recorded never leaves the turn with the delegate instruction."""
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    monkeypatch.setattr(orchestrator, "promise_brief_attachment", lambda _payload: False)
+    payload = {**_prompt_event(), "permission_mode": "auto"}
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE] in additional
     assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
 
 

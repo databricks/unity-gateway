@@ -1655,12 +1655,12 @@ def prompt_route_output(
     attaches = agent == AGENT_CLAUDE and brief_attachment_available(
         agent=agent, permission_mode=payload.get("permission_mode"), environment=brief_environment
     )
+    # The spawn composes the brief only on a turn that promised it. A promise that cannot be
+    # recorded gives the full-brief instruction, so the request is never lost to a bare note.
+    # reset_turn's cleanup is best-effort, so a turn that does not attach clears the promise itself.
     promise = _session_file(payload, "attach")
-    if attaches and promise is not None:
-        # The spawn composes the brief only on a turn that promised it, so a full-brief
-        # turn's owner spawn is never composed, and so never refused for a missing attach.
-        attaches = promise_brief_attachment(payload)
-    elif promise is not None:
+    attaches = attaches and promise is not None and promise_brief_attachment(payload)
+    if not attaches and promise is not None:
         _remove_state_file(promise)
     instruction = PROMPT_DELEGATE_CONTEXT[agent] if attaches else PROMPT_FULL_BRIEF_CONTEXT[agent]
     return {
@@ -1728,15 +1728,17 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     if synthetic_prompt(payload):
         return None
     try:
-        environment = effective_environment(agent=agent)
+        # One strict read serves both the gate and the brief decision.
+        environment = effective_environment(agent=agent, strict=True)
+        brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # An unreadable controls file closes the gate; the gate never re-reads it.
-        environment = {}
-    try:
-        # The brief decision reads the controls strictly: unreadable controls attach nothing.
-        brief_environment = effective_environment(agent=agent, strict=True)
-    except (OSError, UnicodeError, ValueError):
+        # Unreadable controls: the gate reads them as it always has, and the brief attaches nothing.
         brief_environment = None
+        try:
+            environment = effective_environment(agent=agent)
+        except (OSError, RuntimeError, UnicodeError, ValueError):
+            # An unreadable controls file closes the gate; the gate never re-reads it.
+            environment = {}
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
