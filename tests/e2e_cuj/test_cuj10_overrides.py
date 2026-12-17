@@ -858,7 +858,10 @@ class TestCujOverrides(BaseCujTest):
         _assert_sp2_stacked_policy(_read_workspace_policy(), contract)
 
     def test_scope_and_mdm_flag_parity(self, cuj, dev_client, contract):
-        """--global --mdm, --global --mdm --dry-run, and UG_SKIP_OS_SETTINGS=1 self-resolve SP2; --user is refused on managed workspaces."""
+        """Scenario: SP2 configures with MDM, MDM dry-run, user scope, and OS settings skipped.
+
+        Expected: each resolves SP2 overrides; user scope writes only per-user settings.
+        """
         session, _, _ = cuj
 
         # --global --mdm --dry-run resolves SP2 without writing machine files or persisting mdm_os.
@@ -890,10 +893,10 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # --user is refused on a managed-config workspace before writing machine or agent files.
+        # The published config applies in user scope without machine-wide writes.
         _clean_state(session)
         self._use_sp(session, dev_client)
-        user_result = session.run(
+        session.run(
             "configure",
             "--user",
             "--workspace",
@@ -901,13 +904,14 @@ class TestCujOverrides(BaseCujTest):
             "--skip-upgrade",
             "--disable-databricks-ai-tools",
             timeout=240,
-            ok=False,
         )
-        assert user_result.returncode == 1, (user_result.stdout, user_result.stderr)
         assert all(value is None for value in _machine_snapshot().values())
-        assert not (session.home / ".claude").exists()
-        assert not (session.home / ".codex").exists()
+        assert not CLAUDE_MANAGED_PLUGINS_DIR.exists()
+        assert (session.home / ".claude" / "ucode-settings.json").is_file()
+        assert (session.home / ".codex" / "ucode.config.toml").is_file()
+        assert session.state().get("config_scope") == "user"
         _assert_no_overrides_persisted(session)
+        _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
 
         # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)

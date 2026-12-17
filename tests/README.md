@@ -1220,6 +1220,11 @@ Workspace operations reuse the base class's authenticated Databricks SDK client;
 offline tests require GET-only API calls and verify config changes fail without repair.
 The live fixture compares configuration before and after the journey, even on failure.
 CUJs never republish configuration or create a remote reservation.
+
+`e2e_cuj/test_cuj10_overrides.py` checks that managed-workspace `--user` configuration
+applies SP2's resolved user/group overrides, saves user scope and creates per-user
+Claude/Codex settings without machine writes or unresolved override data.
+
 CUJ helper tests also verify that unsupported agent names fail rather than defaulting to Codex.
 Offline PTY checks verify that the Claude background-task wait observes "No tasks currently
 running", a native task menu containing only completed rows, or a completed task detail panel

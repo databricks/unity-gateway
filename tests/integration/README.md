@@ -2605,6 +2605,10 @@ journey configures only Claude under the injected config: it requires the best-e
 the admin's static models in the user settings, no OS-managed file or machine policy, and a
 launch under the saved user scope.
 
+The un-stubbed scope case in `../e2e_cuj/test_cuj10_overrides.py` checks SP2's published
+user/group overrides under `--user`, including the saved user scope and per-user
+Claude/Codex settings, with no machine writes or unresolved override data.
+
 `test_unmanaged_claude_preserves_preexisting_family_defaults` is a live lifecycle journey against
 one real workspace. A read-only check first proves that the workspace publishes no
 CodingAgentConfig. The test then seeds `/etc/claude-code/managed-settings.json`, runs public
