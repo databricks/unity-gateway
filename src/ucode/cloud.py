@@ -84,8 +84,7 @@ SANDBOX_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 MIN_CLI_VERSION = (1, 29, 0)
 SANDBOX_NAME_PREFIX = "ug-cloud"
 IMAGE_URI_ENV_VAR = "UG_CLOUD_IMAGE_URI"
-# What `databricks sandbox create` sends for the idle auto-stop. The image path below calls the API
-# directly, so it repeats the value to keep both kinds of Sandbox stopping on the same schedule.
+# Match the idle timeout of the CLI when creating a Sandbox through the API.
 INACTIVITY_TIMEOUT = "600s"
 IMAGE_URI_EXAMPLE = "main.agents.agent-base:v1"
 # Light on purpose: the API judges the artifact. This only catches input that cannot be one, such
@@ -383,23 +382,21 @@ def _create_failure(recent: deque[str], returncode: int) -> str:
     )
 
 
-def _create_argv(t: Target, name: str) -> list[str]:
-    """The CLI call that creates the Sandbox.
+def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
+    """Use the same create API for persistent homes and custom images.
 
-    `databricks sandbox create` has no image option (checked through CLI 1.31), so a chosen image
-    goes through the same REST call the CLI makes, with `environment.image_uri` added. The reply is
-    the same Sandbox object, and the unique `name` is both the display name and the ID, so the
-    reconcile-by-name and delete paths work unchanged. Without an image the CLI's own path is kept.
+    The CLI added --persistence-enabled in 1.31. UG also supports 1.29 and 1.30.
+    Keep the CLI's default ephemeral create for one-off tasks on the default image.
     """
-    if t.image_uri is None:
+    if not persistent and t.image_uri is None:
         return t.cli("create", "--name", name, "--json", "--debug")
-    body = {
-        "display_name": name,
-        "spec": {
-            "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
-            "environment": {"image_uri": t.image_uri},
-        },
+    spec: dict[str, Any] = {
+        "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
+        "storage": {"persistence_enabled": persistent},
     }
+    if t.image_uri is not None:
+        spec["environment"] = {"image_uri": t.image_uri}
+    body = {"display_name": name, "spec": spec}
     return [
         databricks_cli_path(),
         "api",
@@ -412,13 +409,13 @@ def _create_argv(t: Target, name: str) -> list[str]:
     ]
 
 
-def create_sandbox(t: Target, name: str) -> str:
+def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
     """Create a Sandbox named `name` and return the CLI's JSON."""
     events: queue.Queue[str | None] = queue.Queue()
     recent: deque[str] = deque(maxlen=200)
     with tempfile.TemporaryFile(mode="w+") as output:
         process = popen(
-            _create_argv(t, name),
+            _create_argv(t, name, persistent=persistent),
             env=t.env(),
             stdin=subprocess.DEVNULL,
             stdout=output,
@@ -1841,7 +1838,7 @@ def _run(
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
                 with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
-                    data = json.loads(create_sandbox(t, created_name))
+                    data = json.loads(create_sandbox(t, created_name, persistent=not headless))
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
                 owned = _reconcile_created(t, created_name)
@@ -1863,6 +1860,11 @@ def _run(
             typer.echo(
                 f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
             )
+            if not headless:
+                typer.echo(
+                    "Home storage persists across stops and is billed until you delete the Sandbox.",
+                    err=True,
+                )
         with timer.phase("ssh-endpoint"):
             endpoint = ssh_endpoint(t, sid)
 

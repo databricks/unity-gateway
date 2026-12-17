@@ -108,6 +108,7 @@ class FakeCloud:
         self.deleted: list[str] = []
         self.created_names: list[str] = []
         self.created_images: list[str | None] = []
+        self.created_persistence: list[bool] = []
         self.child_commands: list[str] = []
         self.probe_commands: list[str] = []
         self.configure_commands: list[str] = []
@@ -182,9 +183,10 @@ class FakeCloud:
         monkeypatch.setattr(cloud, "exec_or_spawn", self.exec)
         monkeypatch.setattr(cloud, "_checked_clis", set())
 
-    def create(self, t, name):
+    def create(self, t, name, *, persistent):
         self.created_names.append(name)
         self.created_images.append(t.image_uri)
+        self.created_persistence.append(persistent)
         self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
         return json.dumps({"name": "sandboxes/test-sbx", "display_name": name})
 
@@ -632,6 +634,7 @@ def test_headless_new_sandbox_runs_remote_ug_then_is_deleted(fake, monkeypatch):
     interactive(monkeypatch, False)
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [False]
     assert fake.child_commands and "claude" in fake.child_commands[0]
     assert "-tt" not in fake.child_commands[0]
     assert fake.deleted == ["test-sbx"]
@@ -665,6 +668,7 @@ def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypat
     fake.child_returncode = 7
     result = invoke("--profile", "test", "codex", "--model", "m", "exec", "hi")
     assert result.exit_code == 7
+    assert fake.created_persistence == [False]
     assert fake.deleted == ["test-sbx"]
 
 
@@ -731,7 +735,7 @@ def test_create_timeout_reconciles_by_unique_name_and_deletes(fake, monkeypatch)
     """M5: a timed-out create may still have made a Sandbox; find it by its name and remove it."""
     interactive(monkeypatch, False)
 
-    def timed_out(t, name):
+    def timed_out(t, name, *, persistent):
         fake.created_names.append(name)
         fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
         raise cloud.CreateTimedOut("timed out")
@@ -747,7 +751,7 @@ def test_create_timeout_without_a_found_sandbox_names_it_and_points_at_list(fake
     """N1: a create still finishing server-side is found later only through its unique name."""
     interactive(monkeypatch, False)
 
-    def timed_out(t, name):
+    def timed_out(t, name, *, persistent):
         fake.created_names.append(name)
         raise cloud.CreateTimedOut("timed out")
 
@@ -793,7 +797,7 @@ def test_second_ctrl_c_during_reconciliation_keeps_ownership(fake, monkeypatch):
     """S1: dropping `owned` on a second signal would leak the Sandbox this run created."""
     interactive(monkeypatch, False)
 
-    def interrupted_create(t, name):
+    def interrupted_create(t, name, *, persistent):
         fake.created_names.append(name)
         fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
         raise KeyboardInterrupt
@@ -1237,6 +1241,7 @@ def test_bare_cloud_launches_claude_like_the_claude_command(fake, monkeypatch, a
     assert result.exit_code == 0, result.output
     assert len(fake.created_names) == 1
     assert fake.created_names[0].startswith("ug-cloud-claude")
+    assert fake.created_persistence == [True]
     assert fake.session_argv is not None and "-tt" in fake.session_argv
     assert _remote_agent(fake) == "claude"
 
@@ -1268,6 +1273,7 @@ def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
     result = invoke("--profile", "test")
     assert result.exit_code == 0, result.output
     assert fake.created_names[0].startswith("ug-cloud-codex")
+    assert fake.created_persistence == [True]
     assert _remote_agent(fake) == "codex"
 
 
@@ -1513,6 +1519,7 @@ def test_codex_options_before_command_keep_headless_transport(fake, monkeypatch,
     result = invoke("--profile", "test", "codex", *args)
     assert result.exit_code == 0, result.output
     assert remote_argv(fake.child_commands[0])[-len(args) :] == args
+    assert fake.created_persistence == [False]
     assert fake.deleted == ["test-sbx"]
 
 
@@ -2321,7 +2328,7 @@ def test_quota_rejection_stops_retries_and_hides_debug_secrets(monkeypatch):
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="configured limit: 200") as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert "secret-test-value" not in str(error.value)
     assert time.monotonic() - started < 10
     assert processes[0].poll() is not None
@@ -2341,7 +2348,7 @@ def test_create_failure_shows_redacted_cli_error_line(monkeypatch):
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
     with pytest.raises(RuntimeError, match="workspace rejected the request") as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert "dapi0123456789abcdef0123" not in str(error.value)
 
 
@@ -2382,7 +2389,7 @@ def test_create_success_returns_json(monkeypatch):
         ),
     )
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
-    assert json.loads(cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")) == {
+    assert json.loads(cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)) == {
         "name": "sandboxes/created"
     }
 
@@ -3662,7 +3669,7 @@ def test_preview_notice_quiet_at_startup(capsys, monkeypatch):
 IMAGE = "main.agents.agent-base:v1"
 
 
-def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
+def _recorded_create(monkeypatch, t, *, persistent):
     """Run the real create_sandbox against a stand-in process; returns the argv it started."""
     started = []
 
@@ -3675,22 +3682,23 @@ def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
 
     monkeypatch.setattr(cloud, "popen", start)
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
-    cloud.create_sandbox(t, name)
+    cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=persistent)
     return started[0]
 
 
-def test_create_without_an_image_keeps_the_cli_create_command(monkeypatch):
+def test_one_off_default_image_keeps_ephemeral_cli_create(monkeypatch):
     t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
-    argv = _recorded_create(monkeypatch, t)
+    argv = _recorded_create(monkeypatch, t, persistent=False)
     assert argv[:3] == ["databricks", "sandbox", "create"]
     assert "api" not in argv and "environment" not in " ".join(argv)
 
 
-def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
+@pytest.mark.parametrize(("image", "persistent"), [(None, True), (IMAGE, True), (IMAGE, False)])
+def test_create_posts_storage_and_optional_image(monkeypatch, image, persistent):
     t = cloud.Target(
-        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=IMAGE
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=image
     )
-    argv = _recorded_create(monkeypatch, t, "ug-cloud-claude-abcdef12")
+    argv = _recorded_create(monkeypatch, t, persistent=persistent)
     assert argv[:4] == [
         "databricks",
         "api",
@@ -3699,7 +3707,12 @@ def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
     ]
     assert argv[argv.index("-p") + 1] == "test"
     body = json.loads(argv[argv.index("--json") + 1])
-    assert body["spec"]["environment"] == {"image_uri": IMAGE}
+    assert body["spec"]["storage"] == {"persistence_enabled": persistent}
+    assert body["spec"]["compute"] == {"inactivity_timeout": "600s"}
+    if image is None:
+        assert "environment" not in body["spec"]
+    else:
+        assert body["spec"]["environment"] == {"image_uri": image}
     # The unique name stays the display name, so reconcile-by-name finds the Sandbox as before.
     assert body["display_name"] == "ug-cloud-claude-abcdef12"
 
@@ -3716,14 +3729,25 @@ def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch
         "https://test.cloud.databricks.com", None, None, "/tmp/project", image_uri=IMAGE
     )
     with pytest.raises(RuntimeError) as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert IMAGE in str(error.value) and "Schema 'main.agents' not found" in str(error.value)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_interactive_custom_image_keeps_home_and_warns_about_storage(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--image-uri", IMAGE, agent)
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [IMAGE] and fake.created_persistence == [True]
+    assert "billed until you delete" in plain(result.stderr)
+    assert fake.deleted == []
 
 
 def test_image_option_reaches_creation_and_is_shown(fake, headless_launch):
     result = headless("--image-uri", IMAGE)
     assert result.exit_code == 0, result.output
-    assert fake.created_images == [IMAGE]
+    assert fake.created_images == [IMAGE] and fake.created_persistence == [False]
+    assert fake.deleted == ["test-sbx"]
     assert f"Sandbox: test-sbx (image {IMAGE})" in result.stderr
 
 

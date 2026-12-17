@@ -3407,6 +3407,8 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It checks that new interactive sessions request persistent homes, that one-off tasks use
+ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
