@@ -892,9 +892,13 @@ def open_model_rows(
             return found
         return desktop.find("menu item", r"^No models available$")
 
-    for _ in range(4):
+    for attempt in range(4):
         desktop.press("picker", PICKER)
         if not desktop.poll("menu item", r"^Model, ", 3):
+            if not attempt:
+                desktop.session.record(
+                    f"copilot-app-picker-{len(desktop.actions)}.json", desktop.tree()
+                )
             continue
         desktop.press("menu item", r"^Model, ")
         if _wait_until(listed, 5):

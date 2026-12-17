@@ -62,6 +62,7 @@ class FakeSystem:
         self.osascript = osascript
         self.tray = tray
         self.force = force
+        self.image = "C:\\Programs\\github.exe"
 
     def deps(self) -> dict:
         return {
@@ -72,6 +73,7 @@ class FakeSystem:
             "sleep": self.clock.sleep,
             "clock": self.clock,
             "env": {"HOME": "/home/u", "DISPLAY": ":0", "GH_TOKEN": "secret", "COPILOT_X": "1"},
+            "image": lambda pid: self.image if pid == 4242 else None,
         }
 
     def terminate(self, pid):
@@ -115,6 +117,11 @@ class TestTarget:
             "win32", 7, "C:\\a\\github.exe", Path("/h"), Path("/l")
         )
 
+    def test_a_windows_target_may_leave_the_executable_to_the_helper(self):
+        text = json.dumps({"platform": "win32", "pid": 7, "app": None, "home": "/h"})
+
+        assert restart.parse_target(text) == restart.Target("win32", 7, None, Path("/h"))
+
     @pytest.mark.parametrize(
         "text",
         [
@@ -124,6 +131,8 @@ class TestTarget:
             json.dumps({"platform": "linux", "pid": True, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 1, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 7, "app": "", "home": "/h"}),
+            json.dumps({"platform": "darwin", "pid": 7, "app": None, "home": "/h"}),
+            json.dumps({"platform": "win32", "pid": 7, "app": "", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 7, "app": "a"}),
         ],
     )
@@ -255,6 +264,24 @@ class TestRestartApp:
         ]
         assert runs[1][2] >= restart.CLOSE_GRACE_S
         assert system.calls[-1][1] == ["C:\\GitHub\\github.exe"]
+
+    def test_windows_relaunches_the_executable_the_running_app_has(self):
+        system = FakeSystem(Clock())
+        target = restart.Target("win32", 4242, None, Path("/h"))
+
+        assert restart.restart_app(target, **system.deps()) == "relaunched"
+
+        assert system.calls[0][1] == ["taskkill", "/PID", "4242"]
+        assert system.calls[-1][1] == ["C:\\Programs\\github.exe"]
+
+    def test_windows_an_app_whose_executable_cant_be_read_is_left_running(self):
+        system = FakeSystem(Clock())
+        system.image = None
+        target = restart.Target("win32", 4242, None, Path("/h"))
+
+        assert restart.restart_app(target, **system.deps()) == "no_executable"
+
+        assert system.calls == []
 
     def test_windows_an_app_that_survives_the_forced_close_is_left_running(self):
         clock = Clock()

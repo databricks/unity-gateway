@@ -76,14 +76,7 @@ test("planRestart takes the app's pid from its run file", async () => {
     pid: 4242,
     app: "com.github.githubapp",
   });
-  const calls = [];
-  const run = async (command, args) => (calls.push([command, ...args]), "C:\\Program Files\\GitHub\\github.exe\r\n");
-  assert.deepEqual(await planRestart({ home, platform: "win32", alive, run }), {
-    platform: "win32",
-    pid: 4242,
-    app: "C:\\Program Files\\GitHub\\github.exe",
-  });
-  assert.match(calls[0].at(-1), /Get-Process -Id 4242/);
+  assert.deepEqual(await planRestart({ home, platform: "win32", alive }), { platform: "win32", pid: 4242, app: null });
 });
 
 test("planRestart reads the app's pid from app-owner.pid, as the app writes it", async () => {
@@ -107,6 +100,6 @@ test("planRestart gives up without a display, the app's pid or a known launcher"
   assert.equal(await planRestart({ home: homeWithPid("1234\n"), platform: "darwin", alive }), null);
   assert.equal(await planRestart({ home: emptyHome(), platform: "darwin", alive }), null);
   assert.equal(await planRestart({ home: homeWithPid(`1234\n${process.pid}\n`), platform: "darwin", alive }), null);
-  assert.equal(await planRestart({ home, platform: "win32", alive, run: async () => null }), null);
+  assert.equal(await planRestart({ home, platform: "win32", alive: () => false }), null);
   assert.equal(await planRestart({ home, platform: "freebsd", alive }), null);
 });

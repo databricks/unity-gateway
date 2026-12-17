@@ -1,26 +1,15 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { copilotHome, isAlive, readAppPid } from "./app-rows.mjs";
-import { windowsTool } from "./app-windows.mjs";
 
 export const RESTARTING_MESSAGE =
   "The GitHub Copilot app restarts once, as soon as no chat is running a turn, to finish loading the Databricks models.";
 export const RESTART_HINT = "Restart the GitHub Copilot app to show the Databricks model names and icons.";
 export const RESTART_LOG_FILE = "app-restart.log";
-const COMMAND_TIMEOUT_MS = 10_000;
 const LINUX_APP = "/usr/bin/github";
 const MAC_BUNDLE_ID = "com.github.githubapp";
-
-// Resolves to the command's output, or null when it failed.
-function runCommand(command, args) {
-  return new Promise((resolve) => {
-    execFile(command, args, { timeout: COMMAND_TIMEOUT_MS, windowsHide: true }, (error, stdout) =>
-      resolve(error ? null : String(stdout)),
-    );
-  });
-}
 
 // What the restart needs to close the app and start it again, or null when it can't here.
 export async function planRestart({
@@ -29,7 +18,6 @@ export async function planRestart({
   env = process.env,
   alive = isAlive,
   exists = existsSync,
-  run = runCommand,
 } = {}) {
   const pid = readAppPid(home);
   if (!pid || pid === process.pid || !alive(pid)) return null;
@@ -37,11 +25,9 @@ export async function planRestart({
     return (env.DISPLAY || env.WAYLAND_DISPLAY) && exists(LINUX_APP) ? { platform, pid, app: LINUX_APP } : null;
   }
   if (platform === "darwin") return { platform, pid, app: MAC_BUNDLE_ID };
-  if (platform === "win32") {
-    const command = `(Get-Process -Id ${pid}).Path`;
-    const app = (await run(windowsTool("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", command]))?.trim();
-    return app ? { platform, pid, app } : null;
-  }
+  // The helper reads the executable from the pid: PowerShell, which the extension would need for it,
+  // can take over 10 s to start on a busy machine.
+  if (platform === "win32") return { platform, pid, app: null };
   return null;
 }
 
