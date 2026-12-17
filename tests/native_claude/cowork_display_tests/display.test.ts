@@ -67,7 +67,7 @@ test('logs use the local Cowork reader and native command output without inferen
 test('usage prices recorded parent and routed child usage through the local reader', async ($, on) => {
   const host = $;
   const runs: {argv: string[]; snapshot: any}[] = [];
-  const alias = 'anthropic-aigw-' + ['system', 'ai', 'claude-haiku-5-5']
+  const alias = 'anthropic-aigw-' + ['system', 'ai', 'glm-5-3']
     .map(part => [...part].map(char => char.charCodeAt(0).toString().padStart(3, '0')).join('')).join('.');
   let response: any = {exitCode: 0, stderr: '', stdout: 'Smart Router usage\nEst. saved: <$0.01 (22%)\n'};
   let bare = false;
@@ -85,7 +85,7 @@ test('usage prices recorded parent and routed child usage through the local read
     }
     const payload = JSON.parse(e.init.stdin);
     if (payload.hook_event_name === 'NativeControl') return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
-    return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.claude-haiku-5-5","rationale":"Simple task."}'}};
+    return {value: {exitCode: 0, stderr: '', stdout: '{"model":"system.ai.glm-5-3","rationale":"Simple task."}'}};
   });
   on('tool.call', async (_c, e) => ({result: 'Started'}));
   on('agent.spawn', (_c, e) => ({agentId: `child-${e.tool_use_id}`, model: e.model || e.parentModel}));
