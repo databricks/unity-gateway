@@ -45,8 +45,8 @@ from ucode.agents import (
     install_databricks_ai_tools_for_agents,
     install_tool_binary,
     normalize_tool,
+    note_user_scope_over_managed_config,
     opencode_family,
-    refuse_user_scope_over_managed_config,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
@@ -1389,8 +1389,6 @@ def _setup_single_agent(
     elif apply_managed:
         # Other agents only read the policy; they never install it.
         managed, _ = _read_policy_for_other_agent(state, previous_workspace)
-    if apply_managed:
-        refuse_user_scope_over_managed_config(state.get("workspace"), managed)
     if apply_managed and tool in MODEL_LOCATION_TOOLS:
         _reject_disabled_agent(managed, tool)
         if managed is not None:
@@ -1404,6 +1402,12 @@ def _setup_single_agent(
         parent_schema = model_location
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
+    if apply_managed and tool in _FRESH_POLICY_AGENTS:
+        # The managed MCP and skills syncs after this configure run for every enabled agent,
+        # not just this one, so an enabled agent's managed file refuses `--user` here too.
+        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+        # After every check above that can still refuse the run: the note says it is applying.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
         tool, state, parent_schema=parent_schema, provider=provider, with_vscode=True
     )
@@ -1720,14 +1724,17 @@ def _configure_workspace_command(
     # enabled agent when `--agents` is omitted, or only the requested subset when `--agents` is set.
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
-    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+    managed_tools = managed_enabled_tools(managed) if managed is not None else []
+    # Before the Genie registration and the requested subset: the MCP and skills syncs below run
+    # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
+    # refuses `--user` even when the run names only other agents — leaving nothing behind.
+    refuse_user_scope_over_managed_files(managed_tools)
     if genie_client:
         from ucode.agents import genie
 
         genie.register_setup()
         state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
         save_state(state)
-    managed_tools = managed_enabled_tools(managed) if managed is not None else []
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -1747,9 +1754,14 @@ def _configure_workspace_command(
                     )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
+                # The syncs just applied the config's MCP servers and skills to this user, so the
+                # note runs here too; no agent was configured, so no native settings are named.
+                note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
                 print_note("No coding agents selected — nothing to configure.")
                 return 0
-        refuse_user_scope_over_managed_files(managed_tools)
+        # After every refusal that can still stop the run: the note says "applying", so it must
+        # not print and then fail. `managed_tools` is the partitioned set this run configures.
+        note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
             # Only agents with per-user settings remain: nothing to write.
@@ -6908,7 +6920,12 @@ def configure(
                 state = load_state()
                 if not model_agent_names:
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
-                    refuse_user_scope_over_managed_config(state.get("workspace"), managed)
+                    # The sync below registers servers and skills for every enabled agent, so
+                    # their managed files refuse here as any other `--user` run.
+                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+                    note_user_scope_over_managed_config(
+                        state.get("workspace"), managed, tools=[AGENT_GENIE]
+                    )
                     genie.register_setup()
                     state["mcp_clients"] = sorted(
                         set(state.get("mcp_clients") or []) | {AGENT_GENIE}
