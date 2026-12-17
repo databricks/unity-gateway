@@ -925,6 +925,8 @@ def open_model_rows(
         desktop.press("menu item", r"^Model, ")
         if _wait_until(listed, 5):
             return desktop.find("model row", r".")
+        # A shortcut or typing into a menu left open can pick a row.
+        desktop.key("Escape", "Escape")
     desktop.fail("The model picker never listed its Model submenu")
     raise AssertionError  # unreachable
 
