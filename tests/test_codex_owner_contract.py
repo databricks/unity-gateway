@@ -434,6 +434,9 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
     assert orchestrator.ROUTED_EASY_TASK_ESCAPE in additional
     assert orchestrator.INLINE_TASK_GUIDANCE not in additional
     assert "follows the router's pick" in additional
+    # The routed owner return carries the acceptance check, not bare file existence.
+    assert "inspect edit diffs and cited evidence" in additional
+    assert "confirm any required output file exists" not in additional
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()
