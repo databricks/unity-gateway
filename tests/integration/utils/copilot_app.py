@@ -882,13 +882,14 @@ def wait_for_restart(desktop: AppDesktop, reopened: int, timeout: float = 240) -
 
 
 def row_label(row: dict) -> str:
-    """A picker row's model label, without the provider name the app appends after a comma."""
-    head, comma, _ = row["name"].rpartition(", ")
-    return head if comma and head.endswith(APP_LABEL_SUFFIX) else row["name"]
+    """A picker row's model label, without the provider details the app appends after commas
+    (", Databricks Claude, Other providers")."""
+    head, suffix, _ = row["name"].partition(APP_LABEL_SUFFIX + ", ")
+    return head + APP_LABEL_SUFFIX if suffix else row["name"]
 
 
 def open_model_rows(
-    desktop: AppDesktop, rows: str = r"\(Databricks\)(, [^,]+)?$", *, empty: bool = False
+    desktop: AppDesktop, rows: str = r"\(Databricks\)(, .+)?$", *, empty: bool = False
 ) -> list[dict]:
     """Open the composer's Model submenu and return its rows once one matches ``rows``, or no
     rows when ``empty`` and the submenu says it has no models.
@@ -933,7 +934,7 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
     desktop.session.record(f"copilot-app-rows-{len(desktop.actions)}.json", rows)
     if not any(row_label(row) == label for row in rows):
         desktop.fail(f"The picker has no row {label!r}")
-    desktop.press("model row", f"^{re.escape(label)}(, [^,]+)?$")
+    desktop.press("model row", f"^{re.escape(label)}(, .+)?$")
     if not _wait_until(lambda: _chip_shows(desktop, model), 10):
         desktop.fail(f"The composer never showed {model!r} as its model")
 

@@ -218,6 +218,8 @@ def restart_app(
     app = target.app or image(target.pid)
     if not app:
         return "no_executable"
+    # A helper that ends with the app leaves only this line.
+    _log(target.log, "closing")
     if target.platform == "darwin":
         if not run(["/usr/bin/osascript", "-e", f'quit app id "{app}"']):
             terminate(target.pid)
