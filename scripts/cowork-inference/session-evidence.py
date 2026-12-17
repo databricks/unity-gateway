@@ -13,6 +13,7 @@ from urllib.parse import unquote_plus, urlparse
 from ucode.agents.desktop.claude_config import PROFILE_ID
 
 DATABRICKS_HOSTS = {"databricks.com", "www.databricks.com"}
+MTIME_SLACK_S = 2.0
 
 
 def content_blocks(content):
@@ -572,7 +573,9 @@ def transcript_checkpoint(path):
     raise RuntimeError("Native transcript has no valid UUID checkpoint")
 
 
-MTIME_SLACK_S = 2.0
+def mtime_is_current(modified, started):
+    # Filesystem mtimes can trail the wall clock by a few ms; the prompt nonce rejects stale files.
+    return modified >= started - MTIME_SLACK_S
 
 
 def inspect_sessions(root, task):
@@ -596,8 +599,7 @@ def inspect_sessions(root, task):
             modified = path.stat().st_mtime
         except FileNotFoundError:
             continue
-        # Filesystem mtimes can trail the wall clock by a few ms; the prompt nonce rejects stale files.
-        if modified >= started - MTIME_SLACK_S:
+        if mtime_is_current(modified, started):
             paths.append((modified, path))
     pending = {"status": "pending"}
     for _, path in sorted(paths, reverse=True):
