@@ -855,6 +855,7 @@ class TestLaunchCodex:
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
         self, monkeypatch, managed_model, platform_name, app_server_args
     ):
+        monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
         launches = []
         validations = []
         # Windows waits on the spawned app-server, so only there does the background check survive.
@@ -870,6 +871,8 @@ class TestLaunchCodex:
         )
 
         def hand_off(argv):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert (controls.parent / "selected-revision").read_text() == "subagent_orch_v0"
             launches.append(argv)
             raise SystemExit(0)
 
