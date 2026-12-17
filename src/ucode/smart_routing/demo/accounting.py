@@ -268,7 +268,12 @@ class StreamAccounting:
     @property
     def spawn_count(self) -> int:
         count = self.subagent_stats.get("spawned", 0) if self.subagent_stats else 0
-        return max(len(self.spawned_tools), count if type(count) is int and count >= 0 else 0)
+        # Native stats count actual starts; a refused Agent invocation still has a tool_use.
+        return (
+            count
+            if self.subagent_stats is not None and type(count) is int and count >= 0
+            else len(self.spawned_tools)
+        )
 
     def _child_warnings(self) -> list[str]:
         warnings = []

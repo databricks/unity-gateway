@@ -360,3 +360,18 @@ def test_verified_native_subagent_stats_schema_fixture():
     for event in (root, child, completed, result_event(root, child, subagent_stats=stats)):
         accounting.add(event)
     assert not accounting.summary()["partial"]
+
+
+def test_native_spawn_count_excludes_a_refused_tool_invocation():
+    root, _child, completed = _complete_child_events()
+    stats = _stats(
+        spawned=0,
+        completed=0,
+        requested={"background": 0, "foreground": 0, "unset": 0},
+        by_type={},
+        refused={"depth_limit": 0, "concurrency_limit": 0, "budget": 1},
+    )
+    accounting = StreamAccounting(PRICES)
+    for event in (root, completed, result_event(root, subagent_stats=stats)):
+        accounting.add(event)
+    assert accounting.spawn_count == 0 and not accounting.summary()["partial"]

@@ -7,6 +7,7 @@ import os
 import runpy
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -384,12 +385,23 @@ def test_probe_plan_follows_validation_and_excludes_unoffered_or_ineligible_mode
 
 
 def _not_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    status = Path(f"/proc/{pid}/stat")
-    return status.is_file() and status.read_text().split()[2] == "Z"
+    # SIGKILL delivery to a grandchild is asynchronous even after its parent is reaped.
+    deadline = time.monotonic() + 5
+    wait = threading.Event()
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        status = Path(f"/proc/{pid}/stat")
+        try:
+            if status.is_file() and status.read_text().split()[2] == "Z":
+                return True
+        except FileNotFoundError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        wait.wait(0.01)
 
 
 def _sleeping_tree(pid_file: Path) -> str:
