@@ -5610,3 +5610,17 @@ def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
         assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
     else:
         assert output["model"] == "prompt-pick"
+
+
+def test_prompt_launch_uses_its_own_revision_before_its_session_exists(monkeypatch, tmp_path):
+    controls = tmp_path / "parent-controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    session_env.record_session_revision("subagent_orch_v0")
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v3")
+    with config.version_scope():
+        previous = config.apply_config(agent="claude")
+        try:
+            assert v2._prompt_route_launch("claude") is True
+        finally:
+            v2.restore_smart_routing_env(previous)
