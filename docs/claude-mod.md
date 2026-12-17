@@ -410,13 +410,19 @@ for a category when none was supplied, and for feedback text when the invocation
 reports pin the current session's most recent task by its native user-message ID.
 The `session.append` hook remembers that ID; a session with no observed prompt uses
 Isaac's existing target inspection before opening the form. The target stays pinned
-through failed opens and empty-form retries. A retry for an earlier task shows that
-choice, with a prompt preview when available; Cancel and reopen to select the latest
-task. Any submission, including text-only Other feedback, Cancel, Escape, or session
-end releases the pin. New feedback text starts a report about the latest task.
-Leaving Auto starts a new report unless retrying an unavailable Auto form; an empty
-`/isaac-feedback` retry keeps that target and leaves routing unchanged. Empty sessions use
-an unmatched `no-prior-task` selector so subsequent work cannot become their target.
+through failed opens and empty-form retries. A form for an earlier task shows that
+choice and a single-line prompt preview when available. Cancel and reopen to select
+the latest task. The form reserves room for this notice before another task starts.
+
+- Leaving Auto after manual feedback starts a new report.
+- Retrying an unavailable Auto form keeps its original target. An empty
+  `/isaac-feedback` retry also keeps that target and leaves routing unchanged.
+- New feedback text starts a report about the latest task.
+- Any submission, including text-only Other feedback, Cancel, Escape, or session
+  end releases the pin.
+
+Empty sessions use an unmatched `no-prior-task` selector so subsequent work cannot
+become their target.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
 snapshot in the background without capturing it again.

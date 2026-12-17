@@ -2125,6 +2125,11 @@ native engine runs the production mod; pane placement and the outgoing Isaac pro
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the
 native test facade cannot dispatch that host event.
+A retained form shows the earlier task's prompt preview. Submitting text-only Other
+feedback releases that pending report before a later smart-routing report.
+The component renderer returns a semantic tree, so it does not check terminal
+clipping. Native acceptance must also check a form kept open across a later task,
+including its prompt preview, input and Cancel button in a narrow terminal.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
@@ -2138,8 +2143,6 @@ with either category entry and leaves routing enabled. A further failed empty-fo
 retry also preserves the original Auto target when the person returns to Auto.
 The adapter simulates the plugin origin on internal closes and dispatches the
 registered close handlers; this does not establish native host dispatch behavior.
-A retained form shows the earlier task's prompt preview. Submitting text-only Other
-feedback releases that pending report before a later smart-routing report.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 Under quiet/narrow output, off must update persisted and live routing without

@@ -240,7 +240,8 @@ async function openFeedbackForm(
   const pane = await $.ui.open({
     id: state.paneId ?? FEEDBACK_PANE, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
     focus: true, closeOnEscape: true,
-    rows: state.pendingTarget && state.pendingTarget.promptId !== state.lastPromptId ? 10 : 6, columns: 56,
+    // Leave room for the notice if another task starts while the form is open.
+    rows: state.category === 'other' ? 6 : 9, columns: 56,
   });
   state.formPlaced = pane.isPlaced;
   if (pane.isPlaced) return true;
@@ -451,12 +452,15 @@ export function registerIsaacFeedback(
     if (e.requestId !== (state.paneId ?? FEEDBACK_PANE) || e.surface === 'mobile') return next(e);
     const { Box, Text, Input, Button } = $.ui.resolve(e);
     const target = state.pendingTarget;
-    const targetNote = state.category !== 'other' && target && target.promptId !== state.lastPromptId
-      ? (target.promptId === null ? 'This report has no prior task.'
-        : `This report is for an earlier task${target.promptPreview ? ': ' + target.promptPreview : '.'}`)
-        + ' Cancel and reopen to report the latest task.'
-      : '';
-    const targetNotice = targetNote ? [Text({ children: [targetNote] })] : [];
+    const targetNotice = [];
+    if (state.category !== 'other' && target && target.promptId !== state.lastPromptId) {
+      targetNotice.push(Text({ children: [target.promptId === null
+        ? 'This report has no prior task.' : 'This report is for an earlier task.'] }));
+      if (target.promptPreview) {
+        targetNotice.push(Text({ wrap: 'truncate-end', children: [target.promptPreview] }));
+      }
+      targetNotice.push(Text({ children: ['Cancel and reopen to report the latest task.'] }));
+    }
     if (!state.category) {
       const choose = async (category: FeedbackCategory) => {
         state.category = category;
