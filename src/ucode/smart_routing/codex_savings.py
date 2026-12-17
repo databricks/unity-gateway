@@ -172,9 +172,10 @@ def render_usage_report(report: dict[str, object], *, markdown: bool = False) ->
     if not usage or not segment:
         return USAGE_UNAVAILABLE
     if markdown:
-        from ucode.smart_routing.session_log import _markdown_table
+        from ucode.smart_routing.session_log import _markdown_table, _markdown_text
 
         label = "saved" if segment["saved"] else "extra cost"
+        estimate = _markdown_text(f"Est. {label}: {segment['amount']} ({segment['percent']})")
         requests = [
             (
                 _age(row["at"], time.time()),
@@ -199,11 +200,10 @@ def render_usage_report(report: dict[str, object], *, markdown: bool = False) ->
         ]
         sections = [
             "Smart Routing usage",
-            "Completed turns; current command excluded.",
-            f"Actual estimated cost:   {_report_cost(usage['actual'])}",
-            f"Baseline estimated cost: {_report_cost(usage['baseline'])}",
-            f"Est. {label}: {segment['amount']} ({segment['percent']})",
-            "Requests (newest last)",
+            f"**{estimate}**",
+            f"Actual estimated cost:   {_markdown_text(_report_cost(usage['actual']))}",
+            f"Baseline estimated cost: {_markdown_text(_report_cost(usage['baseline']))}",
+            "**Requests**",
             _markdown_table(
                 ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests
             ),
@@ -214,7 +214,7 @@ def render_usage_report(report: dict[str, object], *, markdown: bool = False) ->
             )
         sections.extend(
             [
-                "Usage by model",
+                "**Usage by model**",
                 _markdown_table(
                     ("MODEL", "COST", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE"), models
                 ),
