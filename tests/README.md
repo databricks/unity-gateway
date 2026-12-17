@@ -454,7 +454,8 @@ Checks resolve external and pay-per-token destinations using selected credential
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
 and warn on unreadable or incomplete destinations. Error and budget fallbacks
-participate in compatibility checks; idle/deleted destinations do not. Workspace-selector headers
+participate in compatibility checks; idle/deleted destinations and fallbacks with an
+explicit zero traffic share do not. Workspace-selector headers
 are covered in `test_workspace_selection.py`. Provisioned endpoint identities remain unresolved.
 Recovery checks cover failed metadata authentication, the shared lookup-time budget, and
 credential-free custom-service draft previews. Relay and metadata parsing share the single-primary
