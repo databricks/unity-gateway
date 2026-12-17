@@ -128,18 +128,20 @@ def test_routed_effort_acceptance_follows_the_revision_record(
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_a_stale_effort_export_does_not_beat_a_capable_revision(monkeypatch, tmp_path, agent):
-    """A retired effort export has no vote once a revision is on the record.
+def test_a_session_effort_off_beats_a_capable_revision(monkeypatch, tmp_path, agent):
+    """An explicit exported off turns routed effort off on a capable revision.
 
-    The flag no longer reaches the acceptance gate from either side: an
-    explicit off in an older ug's session controls drops on the read, and the
-    recorded revision decides.
+    The restored regression for the capable-revision gate: the flag's off
+    value stays the user-facing opt-out through the deprecation window, read
+    from the effective environment. Session controls no longer carry the
+    key — an older ug's file drops it on the read — so the shell export is
+    the live off path.
     """
     controls = tmp_path / "env.json"
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": "0"}))
     monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "0")
     session_env.record_session_revision("subagent_orch_savings_v2_blind_subagent_model")
 
     def respond(request, timeout):
@@ -169,7 +171,7 @@ def test_a_stale_effort_export_does_not_beat_a_capable_revision(monkeypatch, tmp
         )
     assert error is None
     assert decision is not None
-    assert decision.reasoning_effort == "high"
+    assert decision.reasoning_effort is None
 
 
 class TestSelectRouteEffortParsing:

@@ -3,8 +3,8 @@
 - kind: change detector
 - PR: #2517
 
-The test pinned the two-argument acceptance gate: the retired effort flag
-answering for an unknown selector and a session-control off beating a capable
-revision. The flag is retired, so acceptance follows the recorded revision
-alone — renamed to `test_routed_effort_acceptance_gates_by_revision`, with the
-unknown selector asserting no effort and the override rows dropped.
+The test pinned the retired on-value answering for an unknown selector. The
+on-value maps at the launch boundary instead, so that row now asserts no
+effort without a recorded revision; the explicit-off override row keeps the
+user-facing opt-out, read from the effective environment, and the gate takes
+that environment again.

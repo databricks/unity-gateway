@@ -1486,7 +1486,7 @@ _PROMPT_ROUTE_REVISIONS = frozenset(
 )
 
 
-def _prompt_route_revision(revision: str) -> bool:
+def prompt_route_revision(revision: str) -> bool:
     return revision in _PROMPT_ROUTE_REVISIONS
 
 
@@ -1520,7 +1520,7 @@ def prompt_route_active(
         return True
     if revision is None:
         revision = session_revision(environment)
-    return _prompt_route_revision(revision)
+    return prompt_route_revision(revision)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1817,7 +1817,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     # no-selector launch) keeps their existing no-spawning instruction,
     # and only a revision carrying the per-prompt route honors an explicit
     # spawn request. The same single record read the gate used feeds it.
-    prompt_route_revision = _prompt_route_revision(revision)
+    revision_routes_prompt = prompt_route_revision(revision)
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
@@ -1857,7 +1857,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 route_options=handoff["route_options"],
                 reasoning_effort=handoff.get("reasoning_effort"),
                 brief_environment=brief_environment,
-                prompt_route_revision=prompt_route_revision,
+                prompt_route_revision=revision_routes_prompt,
             )
         from ucode.smart_routing import prompt_route
 
@@ -1881,7 +1881,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             route_options=decision.route_options if decision else (),
             reasoning_effort=decision.reasoning_effort if decision else None,
             brief_environment=brief_environment,
-            prompt_route_revision=prompt_route_revision,
+            prompt_route_revision=revision_routes_prompt,
         )
     except Exception:
         # Whatever broke after the routing gate — the claim, a check, the router call,

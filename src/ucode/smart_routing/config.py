@@ -155,8 +155,18 @@ _ROUTED_EFFORT_REVISIONS = frozenset(
 )
 
 
-def routed_effort_accepted(revision: str) -> bool:
-    """Whether the session revision accepts a routed effort level."""
+def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
+    """Whether a routing select accepts an effort level.
+
+    An explicit off beats a capable revision — the exported `=0` stays the
+    user-facing opt-out through the deprecation window, read from the
+    effective environment. A revision that accepts routed effort decides over
+    every other known revision; a launch that selected none accepts none —
+    the retired on-value maps at the launch boundary instead.
+    """
+    exported = env.get(RETIRED_EFFORT_FLAG, "").strip().lower()
+    if exported and exported not in TRUE_ENV_VALUES:
+        return False
     return revision in _ROUTED_EFFORT_REVISIONS
 
 
@@ -502,11 +512,21 @@ _selected_version: ContextVar[str] = ContextVar("smart_router_config_version", d
 
 
 def selected_version(env: Mapping[str, str] | None = None) -> str:
-    """Read a selector or the current launch's already-consumed selector."""
+    """Read a selector or the current launch's already-consumed selector.
+
+    An unknown selector is a no-op — it names no preset — so a scoped
+    selection (a consumed preset, or the retirement mapping for a routed
+    no-selector launch) answers before it; a caller-owned dict reads its own
+    selector verbatim.
+    """
     source = os.environ if env is None else env
-    if env is not None or SMART_ROUTER_CONFIG_VERSION_ENV_VAR in source:
+    if env is not None:
         return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
-    return _selected_version.get()
+    selector = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    if selector in _VERSIONS:
+        return selector
+    scoped = _selected_version.get()
+    return scoped or selector
 
 
 @contextmanager
@@ -590,11 +610,7 @@ def legacy_behavior_requested(env: Mapping[str, str] | None = None) -> bool:
     )
 
 
-RETIRED_ROUTING_FLAGS = (
-    "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
-    "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
-    "ENABLE_SMART_ROUTING_EFFORT",
-)
+RETIRED_ROUTING_FLAGS = (*RETIRED_BEHAVIOR_FLAGS, ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR)
 
 
 _retired_flag_warning_shown = False
@@ -606,7 +622,11 @@ _RETIREMENT_MARKER = "retired-routing-flags"
 _ATTACHMENT_OPT_OUT_MARKER = "attachment-context-opt-out"
 
 
-def warn_retired_routing_flags(env: MutableMapping[str, str] | None = None) -> None:
+def warn_retired_routing_flags(
+    env: MutableMapping[str, str] | None = None,
+    *,
+    records_mapping: str | None = None,
+) -> None:
     """Note once per install that the retired opt-in flags no longer control routing.
 
     The notices go to stderr: hooks answer on stdout, and stdout is never safe
@@ -615,7 +635,10 @@ def warn_retired_routing_flags(env: MutableMapping[str, str] | None = None) -> N
     shown-once record — so the attachment opt-out message and the retirement
     message never mask each other. Every set value draws the retirement
     notice except the attachment flag's off value, whose tombstone notice
-    says it still opts the process out.
+    says it still opts the process out. ``records_mapping`` names the revision
+    the caller's launch mapping actually records; the notice says so only
+    when the mapping applies, because only the caller knows the launch's
+    shape.
     """
     global _retired_flag_warning_shown
     from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
@@ -659,10 +682,9 @@ def warn_retired_routing_flags(env: MutableMapping[str, str] | None = None) -> N
         verb = "no longer controls" if len(retired) == 1 else "no longer control"
         suffix = (
             " This no-selector routed launch records the revision"
-            f" ({legacy_behavior_version(source)}), which carries the behavior the"
-            " exported flag opted into."
-            if legacy_behavior_requested(source)
-            and source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip() not in _VERSIONS
+            f" ({records_mapping}), which carries the behavior the exported"
+            " flag opted into."
+            if records_mapping is not None
             else ""
         )
         print(
@@ -698,11 +720,24 @@ def apply_config(
 ) -> dict[str, str | None]:
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
-    # The savings v2 preset covers both agents, so its presence marks a
-    # smart-routing agent: only those draw the retirement notice or the mapping.
-    routing_agent = _VERSIONS[LEGACY_BEHAVIOR_VERSION].get(agent) is not None
+    routing_agent = agent in (AGENT_CLAUDE, AGENT_CODEX)
+    # The retirement mapping applies only to the launch's own environment:
+    # it needs the scoped selection a caller-owned dict does not carry, a
+    # smart-routing agent, no known selector (an unknown one is a no-op), no
+    # already-consumed preset, and routing already on with a retired flag's
+    # on-value. The notice names the recorded revision only when this call
+    # actually records one.
+    records_mapping = (
+        legacy_behavior_version(target)
+        if routing_agent
+        and target is os.environ
+        and target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip() not in _VERSIONS
+        and not version_chosen()
+        and legacy_behavior_requested(target)
+        else None
+    )
     if routing_agent:
-        warn_retired_routing_flags(target)
+        warn_retired_routing_flags(target, records_mapping=records_mapping)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:
@@ -711,30 +746,21 @@ def apply_config(
         # consumed-version check applies to the launch's own env — a
         # caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
-        # An unknown selector is a no-op per the contract — it launches like no
-        # selector at all — so both it and an absent selector take the
-        # no-selector paths below; only an unknown selector mutates the env,
-        # and only through the migration's consume.
+        # An unknown selector is a no-op per the contract — it launches like
+        # no selector at all — so both it and an absent selector take the
+        # no-selector paths below.
         if version not in _VERSIONS and not launch_consumed_preset:
             # The deprecation window: a no-selector launch that exports a
-            # retired behavior flag's "=1" records the revision whose capabilities
-            # are exactly those opt-ins. The mapping writes no preset key, so
-            # every routing key the user set or left unset keeps its value and
-            # the shell keeps its own routing mode, orchestrator and price
-            # wait; the recording lives in the launch's scoped selection,
-            # which the launch then persists as the session record its hooks
-            # read. A caller-owned dict carries no version scope, so it keeps
-            # only the no-op below.
-            if routing_agent and legacy_behavior_requested(target):
-                # The scoped selection answers once the selector is consumed,
-                # so an unknown name is popped like a preset's — and returns
-                # for the launch's restore, where an absent one has nothing
-                # to give back.
-                consumed = target.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
-                if target is os.environ:
-                    _selected_version.set(legacy_behavior_version(target))
-                if consumed:
-                    return {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: consumed}
+            # retired behavior flag's "=1" records the revision whose
+            # capabilities are exactly those opt-ins. The mapping writes no
+            # preset key and consumes nothing — an unknown selector stays in
+            # the env as-is — so every routing key the user set or left unset
+            # keeps its value and the shell keeps its own routing mode,
+            # orchestrator and price wait; the recording lives only in the
+            # launch's scoped selection, which the launch then persists as
+            # the session record its hooks read.
+            if records_mapping is not None:
+                _selected_version.set(records_mapping)
             if not version:
                 value = target.get(ROUTER_POLICIES_VERSION_ENV_VAR, "")
                 if value not in ("", "0"):

@@ -117,9 +117,12 @@ def request_routing_decision(
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
     # Routed effort is revision-scoped: a codex select accepts an effort level
-    # only on a revision that enables it (a routed session only).
+    # only on a revision that enables it (a routed session only), and an
+    # explicit exported off beats the revision.
     revision = session_revision()
-    accept_effort = routed_effort_accepted(revision)
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
+    )
     return routing.select_route(
         workspace,
         token,

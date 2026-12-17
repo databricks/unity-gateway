@@ -82,6 +82,7 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
+test('a toggle moves the flags and never the protected body', { options: ROUTED }, async ($, on) => {
   const { env, writes } = setup(on);
   // A routed launch supplies the session controls the toggle must also reach.
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
@@ -95,6 +96,7 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(reply.text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
   await $.command.run({ command: 'smart-router', args: 'on' });
+  expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
   // A body that is not even a JSON object is no concern of the session mod's.
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);

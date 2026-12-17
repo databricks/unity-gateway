@@ -123,6 +123,7 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     codex_app_server_session_directory,
+    effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
     record_session_revision,
@@ -324,10 +325,14 @@ def override_smart_routing(
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
     previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
-    previous.update(apply_config(target, agent=agent))
-    # The launch environment clears the config-key set, matching the mod's own
-    # off write: the revision flag goes to "0" here too, while the session
-    # controls' wholesale clear stays the eight session-visible keys.
+    # The selector returns for the restore, like a consumed preset's flags.
+    previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
+    # Routing goes off before the consume so the off path never maps a
+    # retired flag — the mapping needs routing already on — and the wholesale
+    # clear after the consume still wins, matching the mod's own off write.
+    target[ENABLE_SMART_ROUTING_ENV_VAR] = "0"
+    target[ENABLE_SUBAGENT_ROUTING_ENV_VAR] = "0"
+    apply_config(target, agent=agent)
     target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     return previous
 
@@ -1292,9 +1297,11 @@ def request_claude_routing_decision(
         attribution_headers = routing.attribution_headers("claude")
     # Routed effort is revision-scoped: a spawn whose agent accepts an effort
     # level carries it on a revision that enables it (a routed session only).
-    # The launch writes the revision record before its first prompt routes, so
-    # every caller reads the session's record.
-    accept_effort = accept_subagent_effort and routed_effort_accepted(session_revision())
+    # The launch writes the revision record before its first prompt routes,
+    # and an explicit exported off beats the revision either way.
+    accept_effort = accept_subagent_effort and routed_effort_accepted(
+        session_revision(), effective_environment(agent=AGENT_CLAUDE)
+    )
     return routing.select_route(
         workspace,
         token,

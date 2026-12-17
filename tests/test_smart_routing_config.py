@@ -840,7 +840,10 @@ def test_version_scope_retains_identity_without_reapplying_flags(monkeypatch):
     assert not config.auto_mode_enabled()
 
 
-@pytest.mark.parametrize("override", ["", "unknown_v99", config.SUBAGENT_ONLY_V0])
+# The overrides are known selectors: a no-op env selector (empty or unknown)
+# no longer overrides the scoped selection — the retirement mapping answers
+# through it — which the unknown-selector mapping test covers.
+@pytest.mark.parametrize("override", [config.SUBAGENT_ONLY_V0, config.SUBAGENT_ORCH_V1])
 def test_nested_version_scope_overrides_and_restores_identity(monkeypatch, override):
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_AUTO_V0_CLAUDE_ONLY)
     with config.version_scope():
@@ -1011,8 +1014,8 @@ def test_default_preset_attaches_the_policy_layer(agent):
     resolved = config.resolve_environment(source, agent=agent)
     assert resolved[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
     assert resolved[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] == "1"
-    assert not config.routed_effort_accepted(config.DEFAULT_ENABLED_VERSION)
-    assert not orchestrator._prompt_route_revision(config.DEFAULT_ENABLED_VERSION)
+    assert not config.routed_effort_accepted(config.DEFAULT_ENABLED_VERSION, {})
+    assert not orchestrator.prompt_route_revision(config.DEFAULT_ENABLED_VERSION)
 
 
 def test_apply_config_drops_and_restores_an_exported_policy_version():
@@ -1108,13 +1111,18 @@ def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypa
     assert not session_env.revision_record_path(controls).exists()
 
 
-def test_routed_effort_acceptance_gates_by_revision():
+def test_routed_effort_acceptance_gates_by_revision_and_overrides():
     # The capable revisions accept; every other known revision does not.
-    assert config.routed_effort_accepted(config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL)
-    assert not config.routed_effort_accepted(config.SUBAGENT_ORCH_V0)
-    # An unknown selector is a no-op: it records no revision, so no effort is
-    # accepted — the retired flag no longer decides on its own.
-    assert not config.routed_effort_accepted("unknown_v99")
+    assert config.routed_effort_accepted(config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL, {})
+    assert not config.routed_effort_accepted(config.SUBAGENT_ORCH_V0, {})
+    # An unknown selector is a no-op: it records no revision, so the retired
+    # on-value alone accepts nothing — the launch mapping records the revision.
+    assert not config.routed_effort_accepted("unknown_v99", {})
+    # An explicit exported off beats a capable revision.
+    assert not config.routed_effort_accepted(
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        {config.RETIRED_EFFORT_FLAG: "0"},
+    )
 
 
 @pytest.mark.parametrize("exported", ["0", "off", "No"], ids=["zero", "off", "no"])
@@ -1219,34 +1227,26 @@ def test_retired_routing_flags_warn_once_per_install(monkeypatch, capsys, tmp_pa
 @pytest.mark.parametrize(
     ("exported", "selector", "maps"),
     [
-        ({"ENABLE_SMART_ROUTING_EFFORT": "1"}, None, True),
-        ({"ENABLE_SMART_ROUTER_PROMPT_ROUTE": "1"}, None, True),
-        (
-            {"ENABLE_SMART_ROUTING_EFFORT": "1", "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "1"},
-            None,
-            True,
-        ),
         # The attachment flag is not one of the two behavior flags: its "1"
         # draws the notice but enables nothing — the default revision carries
         # no attachment context.
         ({"ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "1"}, None, False),
         ({"ENABLE_SMART_ROUTING_EFFORT": "0"}, None, False),
         ({"ENABLE_SMART_ROUTING_EFFORT": "false"}, None, False),
-        # An explicit selector always wins, known or not.
+        # A known selector always wins; the on-value cases it would map are
+        # covered by the recording, probe and separation tests below.
         (
             {"ENABLE_SMART_ROUTING_EFFORT": "1"},
             config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
             False,
         ),
         # An unknown selector is a no-op: it launches like no selector at all,
-        # so a routed shell with a retired flag maps exactly like an absent one.
+        # so a routed shell with a retired flag maps exactly like an absent
+        # one — and its name stays in the env, unconsumed.
         ({"ENABLE_SMART_ROUTING_EFFORT": "1"}, "typo_v99", True),
         ({}, None, False),
     ],
     ids=[
-        "effort-on",
-        "prompt-route-on",
-        "both-on",
         "attachment-on-only",
         "effort-off",
         "effort-false",
@@ -1292,14 +1292,9 @@ def test_legacy_behavior_flags_map_only_a_no_selector_launch(
 
     if maps:
         # The mapping records a revision; it never writes a preset's routing
-        # keys, so the shell keeps exactly the flags it exported — including
-        # absent ones, which a preset would have filled. An unknown selector
-        # is consumed like the no-op it is and returns for the restore; an
-        # absent one never appears.
-        expected = dict(exported)
-        expected.pop(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, None)
-        assert source == expected
-        assert SMART_ROUTER_CONFIG_VERSION_ENV_VAR not in source
+        # keys and consumes nothing, so the shell keeps exactly the flags it
+        # exported — including absent ones, which a preset would have filled.
+        assert source == exported
     elif selector == config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL:
         expected = config._VERSIONS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL][agent]
         assert all(source.get(key) == value for key, value in expected.items())
@@ -1310,7 +1305,7 @@ def test_legacy_behavior_flags_map_only_a_no_selector_launch(
         if selector is None and any(name in exported for name in config.RETIRED_BEHAVIOR_FLAGS):
             notice = capsys.readouterr()
             assert "retired" not in notice.out
-            assert "no longer controls" in notice.err or "no longer control" in notice.err
+            assert "no longer control" in notice.err
             assert "uses the default revision" not in notice.err
 
 
@@ -1417,8 +1412,8 @@ def test_legacy_mapping_records_the_capable_revision(
         previous = config.apply_config(agent=agent)
         try:
             assert config.selected_version() == recorded
-            assert config.routed_effort_accepted(recorded) is accepts_effort
-            assert orchestrator._prompt_route_revision(recorded) is routes_prompts
+            assert config.routed_effort_accepted(recorded, {}) is accepts_effort
+            assert orchestrator.prompt_route_revision(recorded) is routes_prompts
             session_env.record_session_revision(config.selected_version())
             with monkeypatch.context() as fresh:
                 fresh.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
@@ -1434,10 +1429,10 @@ def test_an_unknown_selector_maps_retired_flags_like_no_selector(
 ):
     """An unknown selector is a no-op, so it launches like no selector at all.
 
-    The migration records the retired flag's capability for it too, consuming
-    the unknown name — which returns for the launch's restore — while writing
-    no preset key; the retirement notice explains where the behavior now
-    comes from.
+    The mapping records the retired flag's capability for it too, but only in
+    the scoped selection: the unknown name stays in the env as-is, unconsumed
+    and unreplaced, nothing is written, and the retirement notice explains
+    where the behavior now comes from.
     """
     from ucode import config_io
 
@@ -1458,14 +1453,15 @@ def test_an_unknown_selector_maps_retired_flags_like_no_selector(
             assert config.selected_version() == (
                 config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0
             )
-            # The consumed unknown name returns for the launch's restore.
-            assert previous == {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "typo_v99"}
+            # The no-op contract holds literally: the unknown selector
+            # stays in the env as-is, and nothing was written or consumed.
+            assert os.environ[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] == "typo_v99"
+            assert previous == {}
         finally:
             v2.restore_smart_routing_env(previous)
-    assert os.environ[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] == "typo_v99"
     notice = capsys.readouterr()
     assert "records the revision" in notice.err
-    assert "no longer controls" in notice.err
+    assert "no longer control" in notice.err
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -1496,8 +1492,8 @@ def test_legacy_effort_mapping_keeps_the_no_selector_v2_shell(monkeypatch, tmp_p
         try:
             assert {key: os.environ.get(key) for key in keys} == before
             assert config.first_prompt_routing_enabled(agent=agent) is True
-            assert config.routed_effort_accepted(config.selected_version()) is True
-            assert orchestrator._prompt_route_revision(config.selected_version()) is False
+            assert config.routed_effort_accepted(config.selected_version(), os.environ) is True
+            assert orchestrator.prompt_route_revision(config.selected_version()) is False
         finally:
             v2.restore_smart_routing_env(previous)
     assert {key: os.environ.get(key) for key in keys} == before
@@ -1541,12 +1537,15 @@ def test_retired_flags_map_to_the_capability_they_opted_into(
     }
 
     with config.version_scope():
-        config.apply_config(agent=agent)
-        recorded = config.selected_version()
-        assert config.routed_effort_accepted(recorded) is accepts_effort
-        assert orchestrator._prompt_route_revision(recorded) is routes_prompts
-        # The gate both the launch price wait and the per-prompt hook consult.
-        assert (
-            orchestrator.prompt_route_active(agent, environment=shell, revision=recorded)
-            is routes_prompts
-        )
+        previous = config.apply_config(agent=agent)
+        try:
+            recorded = config.selected_version()
+            assert config.routed_effort_accepted(recorded, shell) is accepts_effort
+            assert orchestrator.prompt_route_revision(recorded) is routes_prompts
+            # The gate both the launch price wait and the per-prompt hook consult.
+            assert (
+                orchestrator.prompt_route_active(agent, environment=shell, revision=recorded)
+                is routes_prompts
+            )
+        finally:
+            v2.restore_smart_routing_env(previous)

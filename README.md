@@ -1071,12 +1071,14 @@ During retirement, an already-routed launch with no selector records the revisio
 capabilities are exactly the retired flags it exports: `ENABLE_SMART_ROUTING_EFFORT=1`
 records routed effort only, and `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` records the per-prompt
 route only; both together record both capabilities. The mapping never writes a routing key
-the user did not set, so the shell keeps its own routing mode, orchestrator, savings, model
-visibility and policy layer, including the first-prompt launch hold a `V2` shell already
-had. These flags alone never turn routing on; a known selector always wins, and an
-unknown selector is a no-op that launches like no selector at all, mapping included. Every
-exported retired flag draws one stderr retirement notice. The attachment flag's off value
-remains the process privacy opt-out described below.
+the user did not set and consumes nothing, so the shell keeps its own routing mode,
+orchestrator, savings, model visibility and first-prompt launch hold a `V2` shell already
+had. An exported `ENABLE_SMART_ROUTING_EFFORT=0` still turns routed effort off, read from
+the effective environment. These flags alone never turn routing on; a known selector
+always wins, and an unknown selector is a no-op that launches like no selector at all,
+mapping included. Exported retired flags draw one combined stderr retirement notice, shown
+once per install. The attachment flag's off value remains the process privacy opt-out
+described below.
 
 The orchestrator uses the selected revision's Per-prompt route. A prompt-time
 verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
