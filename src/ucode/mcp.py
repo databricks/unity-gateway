@@ -3353,10 +3353,13 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     statuses = parse_mcp_list_output(client, output) if output is not None else {}
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
-        # health. Codex exposes a local enabled bit; Claude's connection remains unknown.
+        # health. Codex exposes a local enabled bit; Claude's and Gemini's remain unknown.
         if client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
+        elif client == "gemini":
+            servers = read_json_safe(gemini.GEMINI_SETTINGS_PATH).get("mcpServers")
+            managed = []
         else:
             servers = read_toml_safe(codex.user_mcp_config_path()).get("mcp_servers")
             managed = codex.read_managed_mcp_urls()

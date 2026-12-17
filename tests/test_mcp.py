@@ -124,15 +124,19 @@ class TestBuildMcpProxyArgv:
 
 
 class TestConfigOnlyMcpClients:
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "gemini"])
     def test_detects_existing_config_without_cli(self, tmp_path, monkeypatch, client):
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
-        path = tmp_path / (".claude.json" if client == "claude" else "config.toml")
         if client == "claude":
+            path = tmp_path / ".claude.json"
             monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+        elif client == "gemini":
+            path = tmp_path / "settings.json"
+            monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
         else:
+            path = tmp_path / "config.toml"
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
-        path.write_text("{}" if client == "claude" else "")
+        path.write_text("{}" if client != "codex" else "")
 
         assert client in mcp.available_mcp_clients()
         assert client in mcp.configured_mcp_clients(
@@ -142,7 +146,7 @@ class TestConfigOnlyMcpClients:
         path.unlink()
         assert client not in mcp.available_mcp_clients()
 
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "gemini"])
     def test_config_only_registration_creates_file_and_reports_no_live_health(
         self, tmp_path, monkeypatch, client
     ):
@@ -156,6 +160,9 @@ class TestConfigOnlyMcpClients:
         if client == "claude":
             path = tmp_path / ".claude.json"
             monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+        elif client == "gemini":
+            path = tmp_path / "settings.json"
+            monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
         else:
             path = tmp_path / "config.toml"
             monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
@@ -163,7 +170,9 @@ class TestConfigOnlyMcpClients:
         assert mcp.configure_client_mcp_server(client, "github", GH_URL, WS, "p") == []
         assert path.exists()
         status = mcp.query_live_mcp_status(client)
-        assert status["github"] == (mcp.LIVE_UNKNOWN if client == "claude" else mcp.LIVE_ENABLED)
+        assert status["github"] == (
+            mcp.LIVE_UNKNOWN if client in ("claude", "gemini") else mcp.LIVE_ENABLED
+        )
         if client == "codex":
             path.write_text(path.read_text() + "enabled = false\n")
             assert mcp.query_live_mcp_status(client)["github"] == mcp.LIVE_DISABLED

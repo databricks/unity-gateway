@@ -4752,11 +4752,27 @@ class TestConfigureAgentsForMcp:
             patch("ucode.cli.load_state", return_value={}),
             patch("ucode.cli.available_mcp_clients", return_value=[]),
             patch("ucode.cli._prompt_for_configuration") as prompt,
-            pytest.raises(RuntimeError, match="Not installed or not set up: Gemini CLI"),
+            pytest.raises(RuntimeError, match="Not installed or not set up: GitHub Copilot"),
         ):
-            cli_mod._configure_agents_for_mcp(["gemini"])
+            cli_mod._configure_agents_for_mcp(["copilot"])
 
         prompt.assert_not_called()
+
+    def test_config_writable_client_without_cli_is_accepted(self):
+        # Gemini joins Claude and Codex: its user MCP config is written directly, so naming it
+        # needs no CLI on PATH.
+        saved: dict = {}
+        with (
+            patch("ucode.cli.load_state", return_value={"workspace": "https://w.com"}),
+            patch("ucode.cli.load_full_state", return_value={"workspaces": {}}),
+            patch("ucode.cli.available_mcp_clients", return_value=[]),
+            patch("ucode.cli.save_state", lambda state: saved.update(state)),
+            patch("ucode.cli._prompt_for_configuration") as prompt,
+        ):
+            assert cli_mod._configure_agents_for_mcp(["gemini"]) == {"gemini"}
+
+        prompt.assert_not_called()
+        assert saved["mcp_clients"] == ["gemini"]
 
 
 class TestMcpAddWorkspace:
