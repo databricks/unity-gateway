@@ -1567,9 +1567,9 @@ class TestV2Launch:
 
         def fake_run(argv, **kwargs):
             controls = Path(os.environ[session_env.SESSION_ENV_VAR])
-            assert (
-                controls.parent / "selected-revision"
-            ).read_text() == "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+            assert session_env.revision_record_path(controls).read_text() == (
+                "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+            )
             return 0
 
         monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)

@@ -170,6 +170,14 @@ def test_claude_route_record_carries_the_gated_effort(monkeypatch, model, effort
         assert output["effort"] == expected
 
 
+def test_claude_route_record_without_a_capable_revision_leaves_effort_out(monkeypatch):
+    """A non-capable revision's hook output carries no effort field."""
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    output = _claude_route_record(monkeypatch, "system.ai.claude-opus-5-5", "high")
+    assert output is not None
+    assert "effort" not in output
+
+
 @pytest.mark.parametrize(
     ("model", "effort", "expected"),
     [

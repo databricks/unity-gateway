@@ -872,7 +872,7 @@ class TestLaunchCodex:
 
         def hand_off(argv):
             controls = Path(os.environ[session_env.SESSION_ENV_VAR])
-            assert (controls.parent / "selected-revision").read_text() == "subagent_orch_v0"
+            assert session_env.revision_record_path(controls).read_text() == "subagent_orch_v0"
             launches.append(argv)
             raise SystemExit(0)
 

@@ -969,10 +969,12 @@ For validation and upgrade behavior, see
 ### Smart Router Orchestrator
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
-Each version defines separate Claude Code and Codex flag mappings. The Claude-only
+Each version defines separate Claude Code and Codex flag mappings. The Replaces column
+names the opt-in predecessor a new revision succeeds; the managed default stays
+`subagent_orch_savings_v1_blind_subagent_model`. The Claude-only
 versions disable routing for Codex:
 
-| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route (capability) | Attachment context |
+| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route | Attachment context |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `first_prompt_and_subagent_no_orch_v0` |  | Claude, Codex | On | On | Off | Off | Shown | Off | Off | Off | Off |
 | `first_prompt_and_subagent_orch_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
@@ -1092,8 +1094,10 @@ cheaper owner, or run it natively. A native turn still honors an explicit reques
 subagent, a named agent or a named model. A route that gets no router verdict falls
 back to the standing orchestrator workflow; a route whose pick cannot be published runs
 the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
-instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
+stays Off. Presets with the Per-prompt route column On set the flag to `1`; presets
+with the column Off set it to `0`, so to opt out of the savings line launch
+`..._routed_effort_v0` instead. With no version selector, an inherited
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
 turns the route on for orchestrated sessions. Launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
@@ -1101,8 +1105,9 @@ or `ug claude`.
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
-version preset sets it to `0`, so with a version selected it is turned on through the session
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Presets
+with the Attachment context column On set the flag to `1`; presets with the column Off set it
+to `0`, so with one of those selected it is turned on through the session
 controls (session overrides apply after the version); with no version selector an inherited
 `1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
 `ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the

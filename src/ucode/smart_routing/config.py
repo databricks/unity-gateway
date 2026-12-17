@@ -35,7 +35,7 @@ SUBAGENT_ONLY_V0 = "subagent_only_v0"
 
 # Route only subagents, with both V2 and subagent-only flags enabled; no orchestration.
 SUBAGENT_ONLY_V1 = "subagent_only_v1"
-# subagent_only_v1 plus the revision capabilities (see _CAPABILITY_REVISIONS).
+# subagent_only_v1 plus the revision capabilities (see _ROUTED_EFFORT_REVISIONS).
 SUBAGENT_ONLY_V2 = "subagent_only_v2"
 
 # Route only subagents and inject the Smart Router Orchestrator workflow.
@@ -43,7 +43,7 @@ SUBAGENT_ORCH_V0 = "subagent_orch_v0"
 
 # Route only subagents with V2, subagent-only, and orchestration all enabled.
 SUBAGENT_ORCH_V1 = "subagent_orch_v1"
-# subagent_orch_v1 plus the revision capabilities (see _CAPABILITY_REVISIONS).
+# subagent_orch_v1 plus the revision capabilities (see _ROUTED_EFFORT_REVISIONS).
 SUBAGENT_ORCH_V3 = "subagent_orch_v3"
 
 # subagent_orch_v0 with the router-policies-v1 policy layer attached to
@@ -92,7 +92,7 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_
 # The original savings revision with the
 # router-policies-v1 policy layer attached to routes:select, so the server
 # honors a model the user requests in their latest message. Routed effort
-# follows the revision table (see _CAPABILITY_REVISIONS), which leaves this
+# follows the revision gate (see _ROUTED_EFFORT_REVISIONS), which leaves this
 # revision out; the per-prompt route and the attachment-context resolver
 # still follow their preset keys.
 SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v1_blind_subagent_model"
@@ -123,16 +123,6 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-# The revision-scoped behaviors, as shared constants: a bare string typo in a
-# consumer would quietly turn a feature off.
-CAPABILITY_ROUTED_EFFORT = "routed_effort"
-CAPABILITY_PROMPT_ROUTE = "prompt_route"
-CAPABILITY_ATTACHMENT_CONTEXT = "attachment_context"
-# The full set, named once so the per-revision frozensets cannot drift when a
-# fourth capability lands.
-_ALL_CAPABILITIES = frozenset(
-    {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE, CAPABILITY_ATTACHMENT_CONTEXT}
-)
 # Both match subagent_orch_savings_v0_blind_subagent_model.
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0"
@@ -140,60 +130,48 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1"
 )
-# The one internal capability table: which selected revision enables each of the
-# three revision-scoped behaviors. Only routed effort reads it; the per-prompt
-# route and the attachment-context resolver still follow their preset keys. A
-# reader consults the session's selected revision name (the launch's session
-# record, the not-yet-consumed selector, or the launch's scoped context). A
-# launch that selected no revision keeps the legacy effort fallback: the
-# effort flag applies only while the launch's routing is on.
-_CAPABILITY_REVISIONS: dict[str, frozenset[str]] = {
-    # The routed-effort opt-in revisions keep exactly their shipped capabilities:
-    # routed effort, and on ..._routed_effort_v1 the per-prompt route too.
-    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0: frozenset(
-        {CAPABILITY_ROUTED_EFFORT}
-    ),
-    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1: frozenset(
-        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
-    ),
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
-    FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
-    # The explicit capable revisions carry all three capabilities. The
-    # savings v2 revision keeps the per-prompt route and routed effort but not
-    # attachment context: sending prompt text to a resolver the user merely
-    # installed stays opt-in, behind one of these explicit selections.
-    SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL: frozenset(
-        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
-    ),
-    SUBAGENT_ORCH_V3: _ALL_CAPABILITIES,
-    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL: _ALL_CAPABILITIES,
-    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: _ALL_CAPABILITIES,
-    FIRST_PROMPT_AND_SUBAGENT_ORCH_V1: _ALL_CAPABILITIES,
-    # No orchestrator, so no per-prompt route; subagent-only routing still
-    # prices effort and, with a resolver installed, sends attachment context.
-    SUBAGENT_ONLY_V2: frozenset({CAPABILITY_ROUTED_EFFORT, CAPABILITY_ATTACHMENT_CONTEXT}),
-}
-
-
-def revision_capabilities(version: str) -> frozenset[str]:
-    """The behaviors a selected revision enables; empty for every other name."""
-    return _CAPABILITY_REVISIONS.get(version, frozenset())
+# The one internal gate: the revisions whose routing selects accept an effort
+# level — the explicit routed-effort opt-ins and their full-capability
+# successors. A reader consults the session's selected revision name (the
+# launch's session record, the not-yet-consumed selector, or the launch's
+# scoped context). A launch that selected no revision — an unknown selector is
+# a no-op — keeps the legacy effort fallback: the effort flag applies only
+# while the launch's routing is on.
+_ROUTED_EFFORT_REVISIONS = frozenset(
+    {
+        SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
+        SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0,
+        FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0,
+        SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        SUBAGENT_ORCH_V3,
+        SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+        SUBAGENT_ONLY_V2,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+    }
+)
 
 
 def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
     """Whether a routing select accepts an effort level.
 
-    A revision carrying the routed-effort capability decides. A launch that
-    selected no revision keeps the legacy answer: the effort flag, and only
+    A session's explicit off beats a capable revision: overrides apply after
+    the version resolution. A revision that accepts routed effort decides over
+    every other known revision; a launch that selected none — an unknown
+    selector is a no-op — keeps the legacy answer: the effort flag, and only
     while the launch's routing is already on.
     """
-    if CAPABILITY_ROUTED_EFFORT in revision_capabilities(revision):
+    exported = env.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower()
+    if exported and exported not in TRUE_ENV_VALUES:
+        return False
+    if revision in _ROUTED_EFFORT_REVISIONS:
         return True
-    if revision:
+    if revision in _VERSIONS:
         return False
     return (
         "1" in (env.get(ENABLE_SMART_ROUTING_ENV_VAR), env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR))
-        and env.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+        and exported in TRUE_ENV_VALUES
     )
 
 

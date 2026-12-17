@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
@@ -165,21 +165,35 @@ def prune_stale_codex_app_server_sessions() -> None:
             logging.getLogger(__name__).warning("Could not remove a stale app-server session")
 
 
-REVISION_RECORD = "selected-revision"
+REVISION_RECORD_SUFFIX = ".revision"
 
 
-def _read_record(path: Path) -> str:
-    """Read the revision record with the same shared-retry read as the controls."""
+def _retry_shared_read[ReadT](path: Path, read: Callable[[Path], ReadT]) -> ReadT:
+    """One shared, retrying read: a plain read races the atomic replace on Windows."""
     attempts = CONTROLS_READ_ATTEMPTS
     while True:
         try:
-            with open_text_read_shared(path) as handle:
-                return handle.read()
+            return read(path)
         except PermissionError:
             attempts -= 1
             if not attempts:
                 raise
             time.sleep(CONTROLS_READ_RETRY_SECONDS)
+
+
+def revision_record_path(controls: Path) -> Path:
+    """The revision record, a per-session sibling of its controls file."""
+    return controls.with_suffix(REVISION_RECORD_SUFFIX)
+
+
+def _read_text(path: Path) -> str:
+    with open_text_read_shared(path) as handle:
+        return handle.read()
+
+
+def _read_record(path: Path) -> str:
+    """The revision record, read with the same shared-retry read as the controls."""
+    return _retry_shared_read(path, _read_text)
 
 
 def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) -> None:
@@ -196,7 +210,7 @@ def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) 
     try:
         # Atomic: a hook may already be reading the record, and a partial name
         # would silently drop the session's capabilities.
-        atomic_write_text(path.parent / REVISION_RECORD, name)
+        atomic_write_text(revision_record_path(path), name)
     except (OSError, RuntimeError):
         # A missing record leaves revision-scoped behaviors off, never broken.
         pass
@@ -213,21 +227,15 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
     source = os.environ if env is None else env
     try:
         path = session_env_path(source)
-        # The same shared, retrying read the controls use: a plain read_text
-        # races the atomic replace on Windows, and a swallowed failure here
-        # would silently disable every capability for the hook.
-        recorded = _read_record(path.parent / REVISION_RECORD).strip()
+        recorded = _read_record(revision_record_path(path)).strip()
         if recorded:
             return recorded
     except (RuntimeError, OSError, UnicodeError):
         pass
     from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
 
-    # The hook path's env is effective_environment's product: it resolved the
-    # preset, which pops the selector from its copy, so only the process
-    # selector or the launch's scoped selection can still name the revision
-    # before the record exists. A caller-owned dict with its own selector
-    # reads that selector first, as before.
+    # Fallback for the window before the record exists: the launch may still
+    # hold a live selector or its scoped selection.
     selector = (
         source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
         or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
@@ -264,15 +272,7 @@ def _read(path: Path) -> dict[str, str]:
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
-    attempts_remaining = CONTROLS_READ_ATTEMPTS
-    while True:
-        try:
-            return _read(path)
-        except PermissionError:
-            attempts_remaining -= 1
-            if not attempts_remaining:
-                raise
-            time.sleep(CONTROLS_READ_RETRY_SECONDS)
+    return _retry_shared_read(path, _read)
 
 
 def session_routing_enabled(path: Path, *, retry: bool = True) -> bool:
