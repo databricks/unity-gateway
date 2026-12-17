@@ -977,12 +977,13 @@ the current task, both with an explicit category and through the category picker
 Cancel and Escape must let a new report select the latest task; retrying a form
 first opened in an empty session must retain the empty target. Resumed sessions
 must select from their own history. Leaving Auto after failed manual feedback
-must select the current task, while retrying a failed Auto form retains its target.
+must select the current task. Retrying a failed Auto form through `/model` or
+`/isaac-feedback` without new text retains its target; `/isaac-feedback` leaves
+routing unchanged.
 Reselecting Auto abandons a displayed form; the next form-based report must select
 the latest task. Native component cases cover these transitions with pane placement
-and Isaac process boundaries replaced. A local native terminal probe confirmed
-plugin-origin close dispatch on Claude 2.1.325; live target attribution still
-requires the receiving-side check.
+and Isaac process boundaries replaced. Live target attribution still requires
+the receiving-side check.
 Verify routing settings stay fixed across subsequent toggles. Check immutable saved
 evidence, upload permission denials, local previews, and text-only Other reports.
 In a session launched with routing, check that `/isaac-feedback` remains asynchronous

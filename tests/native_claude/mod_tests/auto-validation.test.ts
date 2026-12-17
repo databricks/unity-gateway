@@ -678,7 +678,11 @@ function autoFeedbackSession(settings: {
     selected:() => selected, offAttempts:() => offAttempts, uploadStarted:() => uploadStarted,
     start:() => emit('session.start', START),
     prompt:(uuid: string) => emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid, message:{type:'user', content:[]}}),
-    manualFeedback:() => emit('command.run', {command:'isaac-feedback', args:'--category smart-routing'}),
+    manualFeedback:(args = '--category smart-routing') => emit('command.run', {command:'isaac-feedback', args}),
+    async chooseRouting() {
+      const form = await emit('ui.render', {component:'Pane', requestId:'smart-router-feedback', surface:'terminal'});
+      await formElement(form, 'routing').onPress();
+    },
     async leaveAuto() {
       selected = MANUAL;
       await modelNotice(MANUAL, {kind:'engine'});
@@ -754,6 +758,32 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     await session.submit('auto-main');
     expect(session.targets).toEqual(['task-a']);
   });
+}
+
+for (const failure of ['unplaced', 'thrown'] as const) {
+  for (const args of ['', '--category smart-routing']) {
+    test(`bare /isaac-feedback ${args} retries the ${failure} Auto target without turning routing off`, async () => {
+      const session = autoFeedbackSession({placePane:id => {
+        if (id !== 'auto-main') return true;
+        if (failure === 'thrown') throw new Error('Pane unavailable');
+        return false;
+      }});
+      await session.start();
+      await session.prompt('task-a');
+      await session.leaveAuto();
+      expect(session.panes.has('auto-main')).toBe(false);
+      expect(session.targets).toEqual([]);
+      await session.prompt('task-b');
+      await session.manualFeedback(args);
+      if (!args) await session.chooseRouting();
+      expect(session.panes.has('smart-router-feedback')).toBe(true);
+      await session.submit('smart-router-feedback');
+      expect(session.targets).toEqual(['task-a']);
+      expect(session.offAttempts()).toBe(0);
+      expect(session.selected()).toBe(AUTO_ALIAS);
+      expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    });
+  }
 }
 
 for (const command of ['auto', 'model'] as const) {

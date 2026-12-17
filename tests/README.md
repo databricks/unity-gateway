@@ -2124,17 +2124,18 @@ from either form, external pane closure, and session clearing or resuming. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
 are replaced at their boundaries.
 External pane closure uses the shared registered-handler adapter because the
-native test facade cannot dispatch that host event. Auto component cases use the
-same adapter for post-command continuations and assert outgoing targets for
-manual-to-Auto reports, failed Auto-form retries, and abandonment through `/auto`
-or `/model`. Internal closes carry the plugin origin observed in the native
-terminal; they reach the registered close handlers.
+native test facade cannot dispatch that host event.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
 and feedback upload can still complete.
-That scenario uses a handler adapter because the pinned native runner cannot
-complete the transcript append that opens the Auto form.
+Auto component cases use the same handler adapter for post-command continuations
+because the native runner cannot complete the transcript append that opens the
+Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
+retries through `/model` or `/isaac-feedback` without new text, and abandonment
+through `/auto` or `/model`. Retrying through `/isaac-feedback` retains the target
+with either category entry and leaves routing enabled. Internal closes carry the
+plugin origin and reach the registered close handlers.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 Under quiet/narrow output, off must update persisted and live routing without
