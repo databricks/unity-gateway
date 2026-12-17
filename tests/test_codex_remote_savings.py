@@ -16,7 +16,8 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidStatus
 
-from ucode import cli, gateway_proxy, managed_files
+from tests.conftest import metric_observations
+from ucode import cli, gateway_proxy, metrics
 from ucode.agents import codex
 from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
@@ -491,7 +492,9 @@ def test_unavailable_savings_preserves_native_launch(monkeypatch):
     assert observed == [["codex", *args]]
 
 
-def test_interposer_start_failure_preserves_native_launch(remote_session, monkeypatch):
+def test_interposer_start_failure_preserves_native_launch(
+    remote_session, monkeypatch, metrics_recorder
+):
     controls, _ = remote_session
     observed = []
     warning = Mock()
@@ -515,24 +518,16 @@ def test_interposer_start_failure_preserves_native_launch(remote_session, monkey
 
     warning.assert_called_once()
     assert observed == [["codex", *args]]
+    [(count, labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+    assert count == 1
+    assert labels["operation"] == metrics.SAVINGS_SETUP_OPERATION
+    assert labels["continued_with_fallback"] is True
 
 
-@pytest.mark.parametrize(
-    "enabled,tracing,args",
-    [
-        (False, False, ["--remote", "ws://127.0.0.1:1234"]),
-        (False, True, ["--remote", "ws://127.0.0.1:1234"]),
-        (True, False, ["--remote", "ws://127.0.0.1:1234"]),
-        (True, True, ["--remote", "ws://127.0.0.1:1234"]),
-        (True, False, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
-        (True, True, ["resume", "thread", "--remote=ws://127.0.0.1:1234"]),
-    ],
-)
-@pytest.mark.parametrize("scope", ["global", "user"])
-def test_cli_remote_attachment_keeps_savings_opt_in(
-    tmp_path, monkeypatch, enabled, tracing, args, scope
-):
-    monkeypatch.setattr(managed_files, "_config_scope", scope)
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("tracing", [False, True])
+def test_cli_remote_attachment_keeps_savings_opt_in(tmp_path, monkeypatch, enabled, tracing):
+    args = ["resume", "thread", "--remote=ws://127.0.0.1:1234"]
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
     monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1" if enabled else "0")

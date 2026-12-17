@@ -270,7 +270,8 @@ def launch(state: dict, base_argv: list[str], tool_args: list[str]) -> None:
         OSError,
         RuntimeError,
         WebSocketException,
-    ):
+    ) as exc:
+        metrics.failure(metrics.SAVINGS_SETUP_OPERATION, exc, continued_with_fallback=True)
         print_warning_err(
             "Smart Routing savings could not attach; continuing with the native terminal."
         )

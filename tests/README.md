@@ -3163,17 +3163,18 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_remote_savings.py` covers opted-in external app-server preparation and
-local terminal attachment in global and user configuration scopes.
+local terminal attachment.
 `test_cli.py::TestConfigureScopeFlags` checks that bare configure and `--global`
 select global scope, while `--user` selects user scope. The attachment tests check native
 argument preservation, authentication, workspace and private-directory validation,
-disabled or unavailable discovery, interposer-startup failure, bounded startup and
+disabled or unavailable discovery, recoverable interposer-startup failure metrics, bounded startup and
 app-server survival after terminal exit. Discovery consumes the real launch writer's
 publication. An authenticated WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then reconnects to the
 original server. The terminal handoff check passes discovered model names to background
 price refresh. The CLI boundary retains the remote savings opt-in while suppressing
-local routing, including tracing-enabled resume and savings-off launches. Session controls use the shared
+local routing, using resume across the savings on/off and tracing on/off cases.
+Session controls use the shared
 validation and process-liveness helpers. The foreign-path case uses an otherwise
 valid publication outside the owning root. A loopback server rejects unexpected
 credentials to check authenticated and unauthenticated upstream attachment while
@@ -3182,8 +3183,8 @@ receives inherited and explicit environments without UG's quiet-startup flag and
 receives only one interrupt when its POSIX foreground process group is interrupted.
 These are component checks;
 live native attachment needs a separate
-recording. POSIX filesystem checks are excluded on Windows, which retains native
-attachment behavior.
+recording. POSIX filesystem checks are excluded on Windows. Native Windows
+attachment fallback has not been validated.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
