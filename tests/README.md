@@ -3167,7 +3167,9 @@ local terminal attachment. The attachment tests check native
 argument preservation, authentication, workspace and private-directory validation,
 disabled or unavailable discovery, recoverable interposer-startup failure metrics, bounded startup and
 app-server survival after terminal exit. Discovery consumes the real launch writer's
-publication. An authenticated WebSocket scenario runs the real interposer and
+publication, distinguishes workspace selectors on the same host, and rejects
+routing-off sessions. Fresh discovery succeeds after routing is enabled.
+An authenticated WebSocket scenario runs the real interposer and
 collector, checks actual/baseline costs and the footer, then reconnects to the
 original server. The terminal handoff check passes discovered model names to background
 price refresh. The CLI boundary retains the remote savings opt-in while suppressing

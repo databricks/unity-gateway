@@ -20,6 +20,7 @@ from tests.conftest import metric_observations
 from ucode import cli, gateway_proxy, metrics
 from ucode.agents import codex
 from ucode.constants import (
+    ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
 )
@@ -34,6 +35,7 @@ from ucode.smart_routing import (
     session_env,
     v2,
 )
+from ucode.workspace import workspace_key
 
 WS = "https://example.databricks.com"
 
@@ -71,7 +73,7 @@ def test_external_app_server_prepares_optional_collector(tmp_path, monkeypatch, 
 
 
 @pytest.fixture
-def remote_session(tmp_path, monkeypatch):
+def remote_session(tmp_path, monkeypatch, request):
     if os.name == "nt":
         pytest.skip("Local app-server savings attachment uses POSIX-owned directories")
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
@@ -85,7 +87,7 @@ def remote_session(tmp_path, monkeypatch):
     writes = session_env.SessionFileWrites()
     try:
         with v2._codex_savings_launch(
-            {"workspace": WS},
+            {"workspace": WS, **getattr(request, "param", {})},
             controls,
             "token",
             ["system.ai.gpt-6-sol"],
@@ -133,13 +135,36 @@ def test_unsupported_remote_arguments_keep_native_behavior(args):
     assert codex_remote.attachment(args) is None
 
 
-def test_discovery_reads_only_own_live_workspace_publication(remote_session):
+@pytest.mark.parametrize(
+    ("remote_session", "workspace"),
+    [({}, WS), ({"workspace_id": "123"}, workspace_key(WS, "123"))],
+    indirect=["remote_session"],
+    ids=["single-workspace", "shared-host"],
+)
+def test_discovery_reads_only_own_live_workspace_publication(remote_session, workspace):
     controls, response = remote_session
-    session = codex_remote._session(response, WS)
+    session = codex_remote._session(response, workspace)
     assert session is not None and session.controls == controls
     assert codex_remote._session(response, "https://other.databricks.com") is None
+    assert codex_remote._session(response, workspace_key(WS, "456")) is None
+    environment = {session_env.SESSION_ENV_VAR: str(controls)}
+    session_env.set_session_environment(
+        {
+            ENABLE_SMART_ROUTING_ENV_VAR: "0",
+            ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0",
+            ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1",
+        },
+        env=environment,
+    )
+    assert codex_remote._session(response, workspace) is None
+    session_env.set_session_environment(
+        {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1", ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR: "1"},
+        env=environment,
+    )
+    session = codex_remote._session(response, workspace)
+    assert session is not None and session.controls == controls
     controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_SAVINGS": "0"}))
-    assert codex_remote._session(response, WS) is None
+    assert codex_remote._session(response, workspace) is None
 
 
 @pytest.mark.parametrize(

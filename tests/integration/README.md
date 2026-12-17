@@ -18,7 +18,8 @@ That index also covers noninteractive authentication during Codex attachment pri
 Attachment authorization and POSIX interrupt checks are component
 coverage in the same index; they do not establish native integration coverage.
 The component checks also cover attachment price-refresh wiring, recoverable startup-failure
-metrics, tracing-enabled resume and local rejection of upstream credentials.
+metrics, tracing-enabled resume, local rejection of upstream credentials, workspace
+selectors and routing changes during discovery.
 Native Windows attachment fallback remains unverified.
 No live waiting-policy CI journey is claimed.
 
