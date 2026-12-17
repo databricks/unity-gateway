@@ -160,7 +160,9 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
     directory.chmod(0o700)
     (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
-    opted_out = {**configured, "attachment_opt_out": True}
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+    # A revision that sends attachments, so only the opt-out keeps the hook silent.
+    opted_out = {**configured, "revision": "subagent_orch_v3", "attachment_opt_out": True}
 
     opener, requests = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):

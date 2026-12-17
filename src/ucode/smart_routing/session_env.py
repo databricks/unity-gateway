@@ -277,8 +277,8 @@ def _read_validate(values: object) -> dict[str, str]:
     A controls file written by an older ug can still carry a key a newer ug
     removed; dropping that key keeps the user's remaining overrides — a
     routing-off override must survive an upgrade — while a malformed value for
-    a key this ug knows is still a broken file. Writes stay strict: ug never
-    republishes a removed key.
+    a key this ug knows is still a broken file. Writes stay strict: a key
+    outside the allowlist is rejected.
     """
     if not isinstance(values, dict):
         raise ValueError("invalid session environment")
