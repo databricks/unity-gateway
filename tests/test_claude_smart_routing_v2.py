@@ -1522,7 +1522,7 @@ class TestV2Launch:
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
-        # A capable revision whose V2 routing keeps the PTY harness running.
+        # A per-prompt-route revision whose V2 routing keeps the PTY harness running.
         monkeypatch.setenv(
             config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
             config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
@@ -1565,8 +1565,9 @@ class TestV2Launch:
 
         def fake_run(argv, **kwargs):
             controls = Path(os.environ[session_env.SESSION_ENV_VAR])
-            assert session_env.revision_record_path(controls).read_text() == (
-                "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+            assert (
+                session_env.revision_record_path(controls).read_text()
+                == "first_prompt_and_subagent_orch_v1"
             )
             return 0
 
@@ -2397,7 +2398,7 @@ class TestV2Launch:
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        # A capable subagent-only revision, so only the pin or print shape
+        # A per-prompt-route subagent-only revision, so only the pin or print shape
         # closes the gate (a V2 first-prompt revision keeps the hold's options
         # on pin, which test_pinned_launches_preserve_shipped_revision_behavior
         # covers).
@@ -2480,12 +2481,12 @@ class TestV2Launch:
             (None, True),
             (config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL, False),
         ],
-        ids=["v0-first-prompt", "no-selector-v2", "capable-default"],
+        ids=["v0-first-prompt", "no-selector-v2", "per-prompt-route-default"],
     )
     def test_pinned_launches_preserve_shipped_revision_behavior(
         self, monkeypatch, version, pins_keep_route
     ):
-        """A pinned or headless launch keeps the capability route off, and only it.
+        """A pinned or headless launch keeps the per-prompt route off, and only it.
 
         The launch hold's first-prompt routing — the pre-revision behavior of
         every V2 first-prompt name and a no-selector session — keeps its hook
@@ -2506,7 +2507,7 @@ class TestV2Launch:
             (["-p", "do it"], None),
         ):
             assert v2._prompt_route_launch("claude", tool_args, launch_model) is pins_keep_route
-        # Unpinned, the capable default routes; the shipped names route via the
+        # Unpinned, the per-prompt-route default routes; the shipped names route via the
         # hold either way.
         assert v2._prompt_route_launch("claude", [], None) is True
 
@@ -5254,17 +5255,18 @@ def _launch_wait(agent, services, tool_args=(), launch_model=None):
             "workspace.example",
             services,
             Path(launch) / "prices.json",
-            prompt_route_launch=v2._prompt_route_launch(agent, list(tool_args), launch_model),
+            prompt_route_launch=v2._prompt_rate_wait_launch(agent, list(tool_args), launch_model),
         )
     return plan.join_timeout
 
 
 def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, tmp_path):
-    """Every orchestrating routed version's launch waits for rates; routing off never does.
+    """Only a revision carrying the per-prompt route waits for rates; the hold never does.
 
-    The wait belongs to prompt-route sessions alone, and the prompt route
-    follows the orchestrator switch, so a version (or bare environment) whose
-    routing or orchestration is off keeps the non-blocking refresh.
+    The wait belongs to the per-prompt route alone: a first-prompt hold — every
+    _v0 first-prompt preset and a no-selector V2 session — keeps the
+    non-blocking refresh its launch always had, free or pinned, while the
+    orchestrator-off and routing-off launches never wait either.
     """
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
 
@@ -5272,23 +5274,35 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
         return _launch_wait(config.AGENT_CLAUDE, services)
 
-    # The default revision routes prompts, so its cold launch waits for rates;
-    # so does the stem's new revision and the main-branch opt-in.
+    # The managed default is subagent-only: no prompt route, no wait. The
+    # stem's new revision and the main-branch opt-in carry the per-prompt route, so
+    # their cold launches wait for rates.
     assert join_timeout(config.DEFAULT_ENABLED_VERSION) is None
     assert join_timeout(config.SUBAGENT_ORCH_V3) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     assert (
         join_timeout(config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1)
         == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
     )
-    # A _v0 name keeps its existing behavior: no prompt route, no wait, even
-    # with the orchestrator on. A non-orchestrating revision never prices a turn.
+    # A V2 first-prompt name keeps its hold's existing behavior: its launch
+    # prices no per-prompt-routed turn, so it never waits — free or pinned.
+    assert join_timeout(config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0) is None
+    assert _launch_wait(config.AGENT_CLAUDE, services, tool_args=["--model", "opus"]) is None
+    # Other _v0 names keep their existing behavior: no prompt route, no wait,
+    # even with the orchestrator on. A non-orchestrating revision never prices
+    # a turn.
     assert join_timeout(config.SUBAGENT_ORCH_V0) is None
     assert join_timeout(config.SUBAGENT_ONLY_V2) is None
     assert join_timeout(config.SUBAGENT_ONLY_V1) is None
-    # A bare environment exercises the legacy path itself: routing off means
-    # no wait, whatever the orchestrator flag says.
+    # A no-selector V2 session keeps the same hold-only behavior, free or pinned.
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    assert _launch_wait(config.AGENT_CLAUDE, services) is None
+    assert _launch_wait(config.AGENT_CLAUDE, services, tool_args=["--model", "opus"]) is None
+    # A bare flag cannot force a wait over routing that is off, whatever it says.
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
 

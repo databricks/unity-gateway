@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NoReturn, TextIO
+from typing import NamedTuple, NoReturn, TextIO
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
@@ -754,18 +754,32 @@ def _refresh_savings_prices(
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
 
 
-def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
-    """Whether this launch routes its prompts through the prompt route.
+class LaunchPromptRoute(NamedTuple):
+    """One launch shape's two prompt-route gates.
 
-    One predicate for the hook's route options and the prompt-route price wait,
-    so the two cannot drift. The revision's per-prompt route replaces the
-    session's own model choice, so a pinned root model — ug's ``--model`` or a
-    forwarded model flag — or a headless run (Claude ``--print``, Codex
-    ``exec``, which has no turn to hand a delegated answer back through) drops
-    it, together with the rate wait it gates. A first-prompt preset's launch
+    ``route_options`` is whether the launch's prompt hook registers its routing
+    options, so the hook can make its routes:select calls. ``rate_wait`` is
+    whether the launch waits for the rates a per-prompt-routed first turn
+    prices.
+    """
+
+    route_options: bool
+    rate_wait: bool
+
+
+def _launch_prompt_route(
+    agent: str, tool_args: list[str], launch_model: str | None
+) -> LaunchPromptRoute:
+    """Both prompt-route gates for this launch shape.
+
+    The revision's per-prompt route replaces the session's own model choice,
+    so a pinned root model — ug's ``--model`` or a forwarded model flag — or a
+    headless run (Claude ``--print``, Codex ``exec``, which has no turn to hand
+    a delegated answer back through) drops it. A first-prompt preset's launch
     hold is unchanged: a pinned or headless launch still routes its first
-    prompt with its existing behavior. The hook still runs without route options,
-    delivering the standing context.
+    prompt with its existing behavior, so its hook keeps its route options;
+    only the per-prompt route itself — a per-prompt-route revision, or
+    the legacy flag — turns the rate wait on, and a hold alone never did.
     """
     from ucode.agents.args import has_explicit_model_arg
     from ucode.codex_config import is_codex_interactive_launch
@@ -774,15 +788,16 @@ def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | N
         headless = claude_print_mode(tool_args)
         profile_pinned = False
     else:
-        headless = not is_codex_interactive_launch(tool_args) and not is_codex_app_server_launch(
-            tool_args
-        )
-        # A config override can pin the root model (`-c model=...` /
-        # `--config model=...`), and a profile can too: the prompt route would
-        # replace a model the profile chose. Profile resolution needs the full
-        # machine config, which the launch shape here does not carry, so any
-        # `-p/--profile` counts as pinned.
-        profile_pinned = _codex_model_pinned_by_args(tool_args)
+        app_server = is_codex_app_server_launch(tool_args)
+        headless = not is_codex_interactive_launch(tool_args) and not app_server
+        # An app-server serves many client threads, each choosing its own
+        # model, so a leading `-c model=...` names only the default root
+        # (launch_codex's config_model) and a `-p/--profile` only the machine's
+        # own config: neither pins, and the threads keep the per-prompt route.
+        # A TUI launch's config override or profile does pin: the prompt route
+        # would replace a model the caller chose, and profile resolution needs
+        # the full machine config, which the launch shape here does not carry.
+        profile_pinned = not app_server and _codex_model_pinned_by_args(tool_args)
     pinned = headless or launch_model or profile_pinned or has_explicit_model_arg(tool_args)
     # Before start_session, the controls file still belongs to the parent.
     # A pin keeps the launch hold but disables per-prompt routing.
@@ -790,11 +805,27 @@ def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | N
     if pinned:
         # The legacy opt-in must not bypass a pinned or headless launch.
         environment[ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR] = "0"
-    return orchestrator.prompt_route_active(
+    route_options = orchestrator.prompt_route_active(
         agent,
         environment=environment,
         revision="" if pinned else selected_version(),
     )
+    # The rate wait keeps the gate it had before the hooks joined it: only the
+    # per-prompt route prices a launch's first turn. The hold's presets and a
+    # no-selector V2 session set the flag off, so they never waited for rates
+    # before this split either.
+    rate_wait = route_options and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    return LaunchPromptRoute(route_options, rate_wait)
+
+
+def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
+    """Whether this launch's prompt hook registers the prompt route's options."""
+    return _launch_prompt_route(agent, tool_args, launch_model).route_options
+
+
+def _prompt_rate_wait_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
+    """Whether this launch waits for the per-prompt route's rates at startup."""
+    return _launch_prompt_route(agent, tool_args, launch_model).rate_wait
 
 
 def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
@@ -830,13 +861,14 @@ def _prepare_launch_price_refresh(
     *,
     prompt_route_launch: bool,
 ) -> LaunchPricePlan:
-    """Seed a prompt-route launch's cache and plan its price refresh.
+    """Seed a per-prompt-routed launch's cache and plan its price refresh.
 
-    A launch without the prompt route neither waits nor warms the workspace
-    cache. With it, the workspace's fresh rates are seeded into the launch's
-    cache (each entry keeping its own fetch time), and the launch waits,
-    bounded like the app-server launch, only when the seeded cache still lacks
-    a rate the session needs and the rates API has not failed recently.
+    A launch without the per-prompt route neither waits nor warms the
+    workspace cache. With it, the workspace's fresh rates are seeded into the
+    launch's cache (each entry keeping its own fetch time), and the launch
+    waits, bounded like the app-server launch, only when the seeded cache
+    still lacks a rate the session needs and the rates API has not failed
+    recently.
     """
     if not prompt_route_launch:
         return LaunchPricePlan()
@@ -996,8 +1028,8 @@ def _codex_savings_launch(
 ):
     """Prepare rates for orchestration and optional native savings accounting.
 
-    The caller passes the shared prompt-route predicate's verdict for this
-    launch: a pinned or headless launch waits for none of the prompt route's
+    The caller passes the rate-wait gate's verdict for this launch: a pinned,
+    headless, or hold-routed launch waits for none of the per-prompt route's
     rates.
     """
     show_savings = savings_enabled(agent=AGENT_CODEX)
@@ -1978,10 +2010,10 @@ def launch_claude(
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
         sync_first_prompt_hook(settings, hook_executable)
-    # One predicate feeds the hook's route options and the prompt-route price
-    # wait: a pinned or headless print launch keeps the revision's per-prompt
-    # route and its rate wait off; a first-prompt preset's hold still routes.
-    prompt_route_launch = _prompt_route_launch(AGENT_CLAUDE, remaining, launch_model)
+    # One launch read feeds both prompt-route gates: a pinned or headless
+    # print launch keeps the revision's per-prompt route and its rate wait off,
+    # while a first-prompt preset's hold keeps its hook options, never the wait.
+    prompt_route = _launch_prompt_route(AGENT_CLAUDE, remaining, launch_model)
     orchestrator.sync_hooks(
         settings,
         agent="claude",
@@ -1995,7 +2027,7 @@ def launch_claude(
                 "provider": state.get("_claude_launch_provider"),
                 "models": model_ids,
             }
-            if prompt_route_launch
+            if prompt_route.route_options
             else None
         ),
     )
@@ -2154,14 +2186,15 @@ def launch_claude(
                     ],
                     {**settings, "env": effective_model_env},
                 )
-                # A prompt-route launch prices its first turn, so it waits for missing rates.
+                # A per-prompt-routed launch prices its first turn, so it waits
+                # for missing rates.
                 claude_workspace = state_workspace_key(state) or workspace
                 claude_plan = _prepare_launch_price_refresh(
                     AGENT_CLAUDE,
                     claude_workspace,
                     model_services,
                     price_cache,
-                    prompt_route_launch=prompt_route_launch,
+                    prompt_route_launch=prompt_route.rate_wait,
                 )
                 _start_savings_price_refresh(
                     claude_workspace,
@@ -2375,9 +2408,10 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
-    # The same predicate as Claude's launch: a pinned or headless exec launch
-    # keeps the prompt hook's route options off while subagent routing stays on.
-    prompt_route_launch = _prompt_route_launch(AGENT_CODEX, tool_args, None)
+    # The same launch read as Claude's: a pinned or headless exec launch keeps
+    # the prompt hook's route options off while subagent routing stays on, and
+    # an app-server's threads keep theirs.
+    prompt_route = _launch_prompt_route(AGENT_CODEX, tool_args, None)
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
@@ -2392,7 +2426,9 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(state, available_models, prompt_route_launch=prompt_route_launch)
+    overlay["hooks"] = _v2_hooks(
+        state, available_models, prompt_route_launch=prompt_route.route_options
+    )
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
@@ -2518,7 +2554,7 @@ def launch_codex(
             ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,
-            prompt_route_launch=prompt_route_launch,
+            prompt_route_launch=prompt_route.rate_wait,
         ),
     ):
         config_args = codex_config_args(overlay)

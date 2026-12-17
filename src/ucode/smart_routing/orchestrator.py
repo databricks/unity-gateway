@@ -1772,6 +1772,13 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     answers the turn.
     """
     if launch is None:
+        # A pinned or headless launch supplies no route options: its prompts
+        # never route here, but the session still orchestrates, so a Codex root
+        # keeps the forced delegation instruction an unrouted prompt gets. A
+        # Claude root returns to the standing delivery, as every other
+        # non-routing path does.
+        if agent == AGENT_CODEX and enabled(agent=agent):
+            return unrouted_delegate_output()
         return None
     if agent == AGENT_CLAUDE:
         from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV

@@ -1092,9 +1092,11 @@ or `ug claude`.
 
 An explicit root model, a Codex model/profile override, or a headless Claude print/Codex
 exec launch disables the revision's per-prompt route and its prompt-price wait. The hook
-still supplies the standing workflow. A preset's existing first-prompt launch hold remains
-unchanged, including on pinned and headless launches. The same launch eligibility decision
-controls hook route options and the price-refresh plan.
+still supplies the standing workflow. A Codex app-server's `-c model=...` names only its
+default root — its client threads pick their own models, so they keep the per-prompt
+route. A preset's existing first-prompt launch hold keeps its hook route options, including
+on pinned and headless launches, but never turns the prompt-price wait on: only a per-prompt-route revision (or the transitional flag)
+does.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.

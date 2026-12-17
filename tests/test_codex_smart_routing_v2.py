@@ -3361,3 +3361,93 @@ def test_pinned_codex_launch_registers_the_prompt_hook_without_route_options(mon
 
     assert "--host" not in hook_command(False)
     assert "--host" in hook_command(True)
+
+
+def test_app_server_default_model_launch_keeps_the_prompt_route(monkeypatch):
+    """An app-server's `-c model=...` default root is not a user pin.
+
+    The server's clients pick each thread's model, so the leading config
+    override only names the default root launch_codex records as config_model —
+    its threads keep the per-prompt route — where the same override pins a
+    TUI launch, whose route the pin replaces.
+    """
+    from ucode.smart_routing import config
+
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
+    server = ["-c", "model=gpt-6-luna", "app-server", "--listen", "ws://127.0.0.1:4310"]
+    assert v2._prompt_route_launch(v2.AGENT_CODEX, server, None) is True
+    assert v2._prompt_route_launch(v2.AGENT_CODEX, ["-c", "model=gpt-6-luna"], None) is False
+
+
+def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, monkeypatch):
+    """launch_codex feeds its own tool_args into the launch gates.
+
+    A pinned TUI launch (`--model`) registers its prompt hook without route
+    options and its savings launch without the rate wait, so a caller's model
+    pin keeps the per-prompt route off end to end — where a predicate fed the
+    empty list instead would turn both back on.
+    """
+    from ucode.smart_routing import codex_interposer, config, session_env
+
+    monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+    )
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
+    monkeypatch.setattr(session_env, "set_session_environment", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        codex_interposer, "start_interposer_thread", lambda *_a, **_k: (1234, lambda: None)
+    )
+
+    class Child:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    recorded = {}
+    original_hooks = v2._v2_hooks
+
+    def recording_hooks(state, models, *, prompt_route_launch):
+        hooks = original_hooks(state, models, prompt_route_launch=prompt_route_launch)
+        recorded["route_options"] = prompt_route_launch
+        recorded["hook_command"] = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+        return hooks
+
+    monkeypatch.setattr(v2, "_v2_hooks", recording_hooks)
+    savings_waits = []
+    original_savings = v2._codex_savings_launch
+
+    def recording_savings(*args, **kwargs):
+        savings_waits.append(kwargs["prompt_route_launch"])
+        return original_savings(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "_codex_savings_launch", recording_savings)
+    with config.version_scope():
+        config.apply_enabled_version(agent="codex")
+        try:
+            v2.launch_codex(
+                {"workspace": WS},
+                ["--model", "gpt-pinned"],
+                binary="codex",
+                start_model="gpt-start",
+                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
+                available_models=["gpt-start"],
+            )
+        except SystemExit:
+            pass
+    # The hook is registered with no routing options, so it can make no
+    # routes:select, and the savings launch waits for none of the rates.
+    assert recorded["route_options"] is False
+    assert "--host" not in recorded["hook_command"]
+    assert savings_waits == [False]

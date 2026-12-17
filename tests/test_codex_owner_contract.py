@@ -1938,12 +1938,58 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.CONTEXT_ID_PREFIX in additional
 
 
+def test_pinned_codex_prompt_keeps_the_unrouted_delegate_instruction(monkeypatch):
+    """A pinned or headless Codex launch still forces delegation for its prompts.
+
+    The launch supplies no route options, so the prompt never routes — no
+    router call, no claim, no pinned pick — but the session still orchestrates,
+    and the root still needs the forced delegation instruction a routed
+    delegate turn delivers, with the standing workflow beside it.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    calls = _stub_router(monkeypatch, AGENT_CODEX, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=AGENT_CODEX, launch=None)
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    assert not orchestrator._session_file(payload, "pick").exists()
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
+    assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
+
+
+def test_pinned_or_headless_launches_never_route_and_never_pin(monkeypatch):
+    """A Claude launch without route options routes no prompt and pins no pick.
+
+    The same launch shape a pinned or headless session registers: a Claude
+    root keeps its standing delivery, no instruction of any kind here. The
+    Codex sibling is `test_pinned_codex_prompt_keeps_the_unrouted_delegate_instruction`.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    calls = _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=None)
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    assert not orchestrator._session_file(payload, "pick").exists()
+    additional = output["hookSpecificOutput"]["additionalContext"] if output is not None else ""
+    for instruction in (
+        orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE],
+        orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+    ):
+        assert instruction not in additional
+    assert orchestrator.CONTEXT_ID_PREFIX in additional
+
+
 def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
     """A session whose routing is off entirely never activates the instruction.
 
-    The instruction follows the standing context's own gate, so routing off
-    entirely — flag or not — never activates the delegation workflow, and the
-    standing answer covers the prompt.
+    The pinned-launch path and the routing-off path share the ``enabled`` gate,
+    so a Codex root whose routing is off keeps the plain standing answer.
     """
     _prompt_route_revision_on(monkeypatch)
     # Drop the selector so the preset cannot expand back over the routing-off flags.
@@ -1953,9 +1999,7 @@ def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
     _priced_root(monkeypatch, AGENT_CODEX)
     calls = _stub_router(monkeypatch, AGENT_CODEX, "system.ai.gpt-6-luna")
     payload = _prompt_event()
-    output = orchestrator.hook_output(
-        payload, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
-    )
+    output = orchestrator.hook_output(payload, agent=AGENT_CODEX, launch=None)
     assert calls == []
     additional = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional

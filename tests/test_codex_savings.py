@@ -608,7 +608,6 @@ def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, backing):
 def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path, monkeypatch):
     """A rates outage keeps the persistent custom price; the next success reprices it."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
-    monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     custom = "team.models.worker"
     old_price = ModelPrice(input=Decimal(1), billing_model=f"system.ai.{CHEAP}")
     hosted_price = ModelPrice(input=Decimal(10))
@@ -2139,7 +2138,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 "catalog.schema.custom",
             ],
             interactive=interactive,
-            prompt_route_launch=v2._prompt_route_launch(v2.AGENT_CODEX, [], None),
+            prompt_route_launch=v2._prompt_rate_wait_launch(v2.AGENT_CODEX, [], None),
             file_writes=writes,
         ),
     ):
