@@ -1222,7 +1222,10 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     )
 
 
-def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "suffix", ["", "\n\nParent note: implement"], ids=["request", "composed-brief"]
+)
+def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tmp_path, suffix):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
@@ -1231,7 +1234,7 @@ def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tm
     payload = {"session_id": "s1"}
     orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CODEX)
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
-    forwarded = "Review the PR.\nDescription:\nFix metric names."
+    forwarded = "Review the PR.\nDescription:\nFix metric names." + suffix
     spawn = {**payload, "tool_input": {"agent_type": "worker", "message": forwarded}}
 
     routed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)
