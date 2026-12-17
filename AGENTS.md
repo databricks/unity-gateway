@@ -181,7 +181,9 @@ Usage and routing instrumentation uses these constants (all in `metrics`):
 All three durations are recorded on success and failure. Use `subagent_routing()` around
 subagent route selection so its trigger is scoped to that decision. Each routing HTTP
 attempt also uses `HTTP_REQUEST_DURATION_MS` with `api_operation="routes_select"`,
-`http_method="POST"`, `attempt=1`, and `http_status_code` when a response is available.
+`http_method="POST"`, `attempt=1`, `2`, or `3`, and `http_status_code` when a response is
+available. Each retry also records `HTTP_RETRY_COUNT` with `api_operation="routes_select"`
+and `http_method="POST"` before the next attempt.
 
 Proxy instrumentation uses these constants (all in `metrics`):
 
