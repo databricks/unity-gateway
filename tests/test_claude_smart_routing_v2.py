@@ -5613,3 +5613,93 @@ def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
         assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
     else:
         assert output["model"] == "prompt-pick"
+
+
+def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkeypatch):
+    """A UC-named root reaches the rates API through its destination's alias.
+
+    The delegate gate prices the root by its catalog-qualified key, so the
+    refresh must resolve the custom service, fetch the destination's rates under
+    the alias-stripped spelling the API carries, and cache the price under the
+    service's own name.
+    """
+    root = "catalog.schema.claude-opus-5-5"
+    destination = "system.ai.databricks-claude-opus-5-5"
+    rates_service = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried: list[list[str]] = []
+
+    def service(_name, _workspace, _token, *, timeout):
+        return (
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {"pay_per_token_config": {"model": f"models/{destination}"}}
+                        ],
+                        # The live service keeps an older model as a disabled,
+                        # zero-traffic fallback; it never serves and must not veto
+                        # the billing resolution.
+                        "fallback": {
+                            "destinations": [
+                                {
+                                    "pay_per_token_config": {
+                                        "model": "models/system.ai.databricks-claude-opus-4-8"
+                                    },
+                                    "traffic_percentage": 0,
+                                }
+                            ]
+                        },
+                    }
+                }
+            },
+            None,
+        )
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.append(sorted(names))
+        # The rates API carries the hosted model only under the alias-stripped
+        # spelling; the destination spelling returns no entry.
+        return (
+            [
+                {
+                    "model_service": rates_service,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": token_type, "cost": cost}
+                                for token_type, cost in zip(
+                                    (
+                                        "TOKEN_TYPE_INPUT",
+                                        "TOKEN_TYPE_OUTPUT",
+                                        "TOKEN_TYPE_CACHE_READ",
+                                    ),
+                                    ("4", "20", "0.2"),
+                                    strict=True,
+                                )
+                            ],
+                        }
+                    ],
+                }
+            ],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "get_model_service", service)
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+
+    result = v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+
+    assert result == v2.RefreshResult.WROTE
+    assert queried == [sorted([root, rates_service, destination])]
+    prices = pricing.read_price_cache(path) or {}
+    price = prices[pricing.model_key(root)]
+    assert price == pricing.ModelPrice(
+        input=Decimal("4"),
+        output=Decimal("20"),
+        cache_read=Decimal("0.2"),
+        billing_model=destination,
+    )
+    # The delegate gate reads the root by the same key the cache now carries.
+    assert pricing.model_key(root) in prices

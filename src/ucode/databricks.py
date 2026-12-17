@@ -4111,7 +4111,13 @@ def _model_service_fallback_destinations(service: dict) -> list | None:
     fallback = routing.get("fallback") or {}
     if not isinstance(fallback, dict) or not isinstance(fallback.get("destinations", []), list):
         return None
-    destinations = list(fallback.get("destinations", []))
+    # A zero-share fallback never serves a request, so every consumer skips it:
+    # billing resolution, the pay-per-token-only check, and relay detection.
+    destinations = [
+        destination
+        for destination in fallback.get("destinations", [])
+        if not (isinstance(destination, dict) and destination.get("traffic_percentage") == 0)
+    ]
     budget_fallbacks = routing.get("budget_fallbacks") or []
     if not isinstance(budget_fallbacks, list):
         return None
