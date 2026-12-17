@@ -119,6 +119,7 @@ class StreamAccounting:
     completed: bool = False
     succeeded: bool = False
     pinned_worker: bool = False
+    response_aliases: dict[str, str] = field(default_factory=dict)
     _codex_turn: int = 0
     _active_streams: dict[str, dict] = field(default_factory=dict)
     _final_output_ids: set[str] = field(default_factory=set)
@@ -127,10 +128,7 @@ class StreamAccounting:
         # Messages can report the serving deployment instead of the requested
         # service. Only match observed spellings to their exact pinned service.
         key = model_key(model)
-        service = {
-            "glm-5-3-flash-on-sp-v1": "system.ai.glm-5-3-flash",
-            "kimi-k3-1-pro-highspeed-on-sp-v1": "system.ai.kimi-k3-1-pro",
-        }.get(key)
+        service = self.response_aliases.get(key)
         if self.pinned_worker and service and self.main_model == service:
             return model_key(service)
         return key

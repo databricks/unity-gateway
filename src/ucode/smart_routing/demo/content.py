@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import sys
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +39,7 @@ class Manifest:
     expected_route_models: dict[str, list[str]]
     tasks: list[DemoTask]
     controlled_delegation: bool = False
+    response_aliases: dict[str, str] = field(default_factory=dict)
     main_models: dict[str, str] = field(default_factory=dict)
 
     def select(self, tasks: str | None = None, *, all_tasks: bool = False) -> list[DemoTask]:
@@ -73,8 +73,18 @@ def inside(root: Path, relative: str) -> Path:
 
 
 def load_manifest(root: Path) -> Manifest:
+    import tomllib
+
     try:
         raw = tomllib.loads(inside(root, "manifest.toml").read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"Invalid demo manifest: {exc}") from exc
+    return parse_manifest(root, raw)
+
+
+def parse_manifest(root: Path, raw: dict) -> Manifest:
+    """Apply the same content contract in UG and the offline task validator."""
+    try:
         if type(raw.get("schema_version")) is not int or raw["schema_version"] != 1:
             raise ValueError("Unsupported demo manifest schema_version (expected 1).")
         name, project = raw["name"], raw["project_dir"]
@@ -85,6 +95,9 @@ def load_manifest(root: Path) -> Manifest:
             raise ValueError("python_min must be a major.minor string, for example '3.12'.")
         check = _strings(raw["project_check"], "project_check", nonempty=True)
         defaults = _strings(raw["default_tasks"], "default_tasks", nonempty=True)
+        for harness in ("claude", "codex"):
+            if not isinstance(raw["harness"][harness], dict):
+                raise ValueError(f"Invalid demo manifest: harness.{harness} must be a table.")
         expected = {
             harness: _strings(raw["harness"][harness].get("expected_route_models", []), harness)
             for harness in ("claude", "codex")
@@ -129,6 +142,16 @@ def load_manifest(root: Path) -> Manifest:
             )
         ):
             raise ValueError("Set a system.ai main model for each agent.")
+        aliases = raw.get("response_aliases", {})
+        if not isinstance(aliases, dict) or any(
+            not SAFE_ID.fullmatch(alias)
+            or not isinstance(target, str)
+            or not re.fullmatch(r"system[.]ai[.][a-zA-Z0-9_-]+", target)
+            for alias, target in aliases.items()
+        ):
+            raise ValueError(
+                "Invalid demo manifest: expected deployment names mapped to system.ai models."
+            )
         manifest = Manifest(
             name,
             project,
@@ -137,12 +160,13 @@ def load_manifest(root: Path) -> Manifest:
             defaults,
             expected,
             tasks,
-            controlled,
-            mains,
+            controlled_delegation=controlled,
+            response_aliases=aliases,
+            main_models=mains,
         )
         manifest.select()
         return manifest
-    except (KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+    except (KeyError, TypeError) as exc:
         raise ValueError(f"Invalid demo manifest: {exc}") from exc
 
 

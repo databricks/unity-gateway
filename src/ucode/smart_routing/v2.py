@@ -219,7 +219,7 @@ def remove_smart_router_session_skills(agent: str) -> None:
             print_warning(f"Could not remove the {skill} skill: {exc}")
 
 
-def _model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog | None:
+def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog | None:
     """Read model-picker rows using the managed-settings then ucode-settings waterfall.
 
     A managed picker is authoritative for smart routing: its rows are the models the
@@ -534,7 +534,7 @@ _MAIN_MODEL_ENV_KEYS = (
 )
 
 
-def _savings_model_service(model: str) -> str | None:
+def savings_model_service(model: str) -> str | None:
     """Resolve native model aliases to endpoint-rate service names."""
     name = _unwrapped_claude_model_id(model.strip()).removesuffix("[1m]")
     if re.match(r"(?:databricks-)?gpt-\d", name):
@@ -561,12 +561,12 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     for model in candidates:
         if not isinstance(model, str) or not model:
             continue
-        if name := _savings_model_service(model):
+        if name := savings_model_service(model):
             services.add(name)
     return sorted(services)
 
 
-def _savings_billing_models(
+def savings_billing_models(
     workspace: str, token: str, model_services: list[str], *, timeout: float = 10
 ) -> tuple[dict[str, str], set[str]]:
     """Resolve custom services only when all destinations share one hosted billing model.
@@ -673,7 +673,7 @@ def _refresh_savings_prices(
         # ordering keeps the selected main first among equally cold services and
         # lets subsequent launches progress before revalidating warm entries.
         cached_keys = pricing.read_price_cache_keys(price_cache)
-        aliases, unavailable = _savings_billing_models(
+        aliases, unavailable = savings_billing_models(
             workspace,
             token,
             sorted(model_services, key=lambda name: pricing.model_key(name) in cached_keys),
@@ -978,7 +978,7 @@ def _codex_savings_launch(
                 create_parent=False,
             )
         services = list(
-            dict.fromkeys(service for model in models if (service := _savings_model_service(model)))
+            dict.fromkeys(service for model in models if (service := savings_model_service(model)))
         )
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
@@ -1197,7 +1197,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
     )
 
 
-def _claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
+def claude_route_options(model_ids: list[str]) -> list[tuple[str, str]]:
     return routing.route_options_for(
         routing.capped_route_models(_canonical_claude_models(model_ids)), "claude"
     )
@@ -1216,7 +1216,7 @@ def request_claude_routing_decision(
     accept_subagent_effort: bool = False,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
-    route_options = _claude_route_options(model_ids)
+    route_options = claude_route_options(model_ids)
     if not route_options:
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
@@ -1315,7 +1315,7 @@ def validate_claude_model_list(
     return route_validation.validate(
         workspace,
         token,
-        _claude_route_options(available_models),
+        claude_route_options(available_models),
         router_name=routing.configured_router_name(),
         provider=provider,
     )
@@ -1745,7 +1745,7 @@ def launch_claude(
     token = launch_token(state, workspace)
     os.environ[OAUTH_TOKEN_ENV_VAR] = token
     # if modelPicker is defined, then skip model discovery.
-    picker_catalog = _model_picker_catalog(include_user=not relayed)
+    picker_catalog = model_picker_catalog(include_user=not relayed)
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
@@ -1981,7 +1981,7 @@ def launch_claude(
                 route_validation.start(
                     workspace,
                     token,
-                    _claude_route_options(model_ids),
+                    claude_route_options(model_ids),
                     router_name=routing.configured_router_name(),
                     session_controls=session_path,
                     file_writes=file_writes,

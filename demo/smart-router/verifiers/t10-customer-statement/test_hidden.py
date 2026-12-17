@@ -6,14 +6,11 @@ from tinyledger.refunds import issue_refund
 from tinyledger.reports import customer_statement
 
 
-class ReportTests(unittest.TestCase):
+class StatementTests(unittest.TestCase):
     def setUp(self):
         self.store = LedgerStore()
         self.addCleanup(self.store.close)
         seed_demo(self.store)
-
-    def refund(self, amount, key):
-        return issue_refund(self.store, "inv_001", amount, "credit", key, lambda: date(2025, 2, 1))
 
     def test_statement(self):
         import io, json, tempfile, contextlib

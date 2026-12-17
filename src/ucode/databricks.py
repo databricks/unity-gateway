@@ -5458,6 +5458,37 @@ def _codex_listing(
     return catalog_slugs(catalog), None
 
 
+def probe_model_usage(
+    workspace: str, token: str, *, harness: str, model: str, provider: str | None, output_limit: int
+) -> str | None:
+    """Send one billable inference request and return the reason if usage cannot be verified."""
+    base = build_tool_base_url(harness, workspace_origin(workspace))
+    headers = {MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}
+    if harness == "claude":
+        headers["anthropic-version"] = "2023-06-01"
+        body = {
+            "model": model,
+            "max_tokens": output_limit,
+            "messages": [{"role": "user", "content": "Say OK."}],
+        }
+        path = "/v1/messages"
+    elif harness == "codex":
+        body = {
+            "model": model,
+            "max_output_tokens": output_limit,
+            "input": "Say OK.",
+        }
+        path = "/responses"
+    else:
+        raise ValueError(f"Unsupported probe harness: {harness}")
+    payload, reason = _http_post_json(base + path, token, body, headers=headers, timeout=45)
+    if reason:
+        return reason
+    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
+        return "Probe returned no inference usage."
+    return None
+
+
 def list_anthropic_provider_models(
     workspace: str, token: str, service_name: str
 ) -> tuple[list[str], str | None]:

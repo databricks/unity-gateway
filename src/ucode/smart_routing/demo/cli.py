@@ -12,7 +12,7 @@ import textwrap
 import time
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich import box
@@ -21,17 +21,10 @@ from rich.table import Table
 from rich.text import Text
 
 from ucode.config_io import APP_DIR
-from ucode.smart_routing.demo.accounting import event_from_line, transcript_lines
-from ucode.smart_routing.demo.capabilities import require_demo_harness
-from ucode.smart_routing.demo.configuration import ensure_hosted_sources
-from ucode.smart_routing.demo.content import (
-    SAFE_ID,
-    DemoSource,
-    load_manifest,
-)
-from ucode.smart_routing.demo.diagnostics import print_diagnostics, print_workspace
-from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway, preflight
-from ucode.smart_routing.demo.report import open_view, print_results, report_html, write_view
+
+if TYPE_CHECKING:
+    from ucode.smart_routing.demo.content import DemoSource
+    from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 demo_app = typer.Typer(add_completion=False, invoke_without_command=True, no_args_is_help=False)
@@ -45,6 +38,8 @@ def demo_root() -> Path:
 
 
 def _open_source(destination: Path, *, announce: bool = True) -> DemoSource:
+    from ucode.smart_routing.demo.content import DemoSource
+
     source = DemoSource.open(destination)
     if source.development and announce:
         typer.echo(f"Development demo content: {source.root} (not release-pinned).", err=True)
@@ -52,6 +47,8 @@ def _open_source(destination: Path, *, announce: bool = True) -> DemoSource:
 
 
 def _run_directory(run_id: str | None) -> Path:
+    from ucode.smart_routing.demo.content import SAFE_ID
+
     root = demo_root()
     if run_id is not None:
         if not SAFE_ID.fullmatch(run_id):
@@ -125,6 +122,8 @@ def _show_preflight(
     title: str = "Smart Router doctor",
     started: bool = False,
 ) -> None:
+    from ucode.smart_routing.demo.diagnostics import print_diagnostics
+
     if verbose:
         _show_preflight_verbose(result)
     if result.pools:
@@ -168,6 +167,9 @@ def _begin_workspace(
     demo_intro: bool = False,
     verbose: bool = False,
 ) -> PreflightResult | None:
+    from ucode.smart_routing.demo.diagnostics import print_workspace
+    from ucode.smart_routing.demo.preflight import PreflightResult
+
     console = _console()
     if not machine:
         if demo_intro:
@@ -179,6 +181,7 @@ def _begin_workspace(
             console.print()
     try:
         info = client.prepare_workspace(
+            harness=harnesses[0],
             interactive=sys.stdin.isatty() and not machine,
             yes=yes,
             confirm=lambda question: typer.confirm(
@@ -311,6 +314,12 @@ def demo(
         bool, typer.Option("--verbose", help="Show full diagnostics and execution warnings.")
     ] = False,
 ) -> None:
+    from ucode.smart_routing.demo.capabilities import require_demo_harness
+    from ucode.smart_routing.demo.configuration import ensure_hosted_sources
+    from ucode.smart_routing.demo.content import load_manifest
+    from ucode.smart_routing.demo.preflight import WorkspaceGateway, preflight
+    from ucode.smart_routing.demo.report import print_results
+
     if ctx.invoked_subcommand:
         return
     if open_browser is None:
@@ -464,6 +473,9 @@ def preflight_command(
     ] = False,
 ) -> None:
     """Check the selected demo pool with tiny billable model probes."""
+    from ucode.smart_routing.demo.content import load_manifest
+    from ucode.smart_routing.demo.preflight import WorkspaceGateway, preflight
+
     try:
         client = WorkspaceGateway()
         _check_target(client, workspace, profile)
@@ -521,6 +533,8 @@ def tasks_command(
     """List the quick and full task sets without contacting the gateway."""
     from dataclasses import asdict
 
+    from ucode.smart_routing.demo.content import load_manifest
+
     try:
         with tempfile.TemporaryDirectory(prefix="ug-demo-tasks-") as temporary:
             source = _open_source(Path(temporary) / "repo", announce=False)
@@ -570,9 +584,16 @@ def report_command(
     machine: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Reprint a saved comparison without launching agents or authenticating."""
+    from ucode.smart_routing.demo.report import open_view, print_results, report_html, write_view
+
     try:
         directory = _run_directory(run_id)
         if not (directory / "report.json").is_file():
+            if (
+                json.loads((directory / "run.json").read_text(encoding="utf-8")).get("status")
+                == "failed"
+            ):
+                raise ValueError("Demo failed before a report was available. Check the run logs.")
             raise ValueError("This run has no final report yet; use demo watch.")
         document = json.loads((directory / "report.json").read_text(encoding="utf-8"))
         if open_browser:
@@ -597,6 +618,9 @@ def watch_command(
     task: Annotated[str | None, typer.Option(help="Filter task id.")] = None,
 ) -> None:
     """Tail one session as a readable transcript, including recorded routing reasons."""
+    from ucode.smart_routing.demo.accounting import event_from_line, transcript_lines
+    from ucode.smart_routing.demo.content import SAFE_ID
+
     try:
         if arm not in (None, "on", "off") or task is not None and not SAFE_ID.fullmatch(task):
             raise ValueError("Use --arm on|off and a manifest task id.")
@@ -648,6 +672,11 @@ def watch_command(
                             typer.echo(rendered)
             if (session / "session.json").is_file() or (directory / "report.json").is_file():
                 break
+            if (
+                json.loads((directory / "run.json").read_text(encoding="utf-8")).get("status")
+                == "failed"
+            ):
+                raise RuntimeError("Demo stopped after a session failed. Check the run logs.")
             time.sleep(0.2)
     except KeyboardInterrupt:
         return
@@ -672,6 +701,8 @@ def doctor_command(
     yes: Annotated[bool, typer.Option("--yes", help="Skip workspace confirmation.")] = False,
 ) -> None:
     """Validate the installed agent's model list. No inference or pricing calls."""
+    from ucode.smart_routing.demo.preflight import WorkspaceGateway
+
     try:
         if codex and all_harnesses:
             raise ValueError("Use --codex or --all-harnesses, not both.")

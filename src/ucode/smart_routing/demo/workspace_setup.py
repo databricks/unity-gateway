@@ -13,7 +13,7 @@ from ucode.smart_routing.demo.credentials import (
 from ucode.workspace import activate_state, split_workspace_key, state_workspace_key
 
 
-def workspace_details(state: dict) -> tuple[dict, dict]:
+def workspace_details(state: dict, *, harness: str = "claude") -> tuple[dict, dict]:
     from ucode.managed_config import managed_launch_workspace
 
     selected = state_workspace_key(state)
@@ -37,7 +37,7 @@ def workspace_details(state: dict) -> tuple[dict, dict]:
     elif effective.get("use_pat"):
         auth_type = "PAT"
     elif isinstance(config, dict):
-        auth_type = "custom CLI OAuth" if config.get("profile") else "custom SDK OAuth"
+        auth_type = "custom CLI OAuth"
     else:
         auth_type = "CLI OAuth"
     return effective, {
@@ -48,19 +48,20 @@ def workspace_details(state: dict) -> tuple[dict, dict]:
         if selected
         else "installed ug workspace policy",
         "signed_in": False,
-        "fix": "Run `ug claude` once to sign in.",
+        "fix": f"Run `ug {harness}` once to sign in.",
     }
 
 
 def prepare_workspace(
     state: dict,
     *,
+    harness: str = "claude",
     interactive: bool,
     yes: bool,
     confirm: Callable[[str], bool],
     announce: Callable[[str], None],
 ) -> tuple[dict, dict, str | None]:
-    effective, info = workspace_details(state)
+    effective, info = workspace_details(state, harness=harness)
     target = info["workspace"]
     activate_state(effective)
     if interactive and not yes and not confirm(f"Check workspace {target}?"):

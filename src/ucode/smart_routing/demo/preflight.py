@@ -9,16 +9,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from ucode.smart_routing.demo.capabilities import CODEX_DEMO_UNSUPPORTED
+from ucode.smart_routing.demo.capabilities import LEGACY_CODEX_UNSUPPORTED
 from ucode.smart_routing.demo.configuration import (
     SourceConfiguration,
-    effective_claude_settings,
     on_routing_readiness,
     source_configuration,
 )
 from ucode.smart_routing.demo.content import Manifest, executable
 from ucode.smart_routing.demo.credentials import AUTH_CACHE_NOTICE, noninteractive_token
 from ucode.smart_routing.pricing import ModelPrice, model_key
+
+PROBE_TOKEN_LIMIT = 16
+
+
+def probe_limit(harness: str, model: str) -> int:
+    return 1 if harness == "claude" and not model.startswith("system.ai.") else PROBE_TOKEN_LIMIT
 
 
 @dataclass
@@ -280,17 +285,19 @@ def preflight(
     inventories = {}
     for harness in harnesses:
         if manifest is not None and harness == "codex":
+            result.skipped_harnesses.append(harness)
             check(
                 harness,
                 "demo support",
                 False,
-                CODEX_DEMO_UNSUPPORTED,
+                LEGACY_CODEX_UNSUPPORTED,
                 "Use the Claude demo; doctor --codex remains available.",
                 blocking=len(harnesses) == 1,
             )
             if len(harnesses) == 1:
                 notify("Planned billable model probes: 0 (unsupported demo harness).")
                 return result
+            continue
         try:
             source = client.source(harness, model)
             check(
@@ -322,7 +329,7 @@ def preflight(
                 "readiness/auth",
                 False,
                 str(exc),
-                "Run `ug claude` once to sign in, then retry.",
+                f"Run `ug {harness}` once to sign in, then retry.",
             )
             result.skipped_harnesses.append(harness)
             continue
@@ -509,28 +516,16 @@ def preflight(
                 )
                 if skip_missing and (mandatory or key in offered):
                     result.skipped_models.append(f"{harness}: {candidate}")
-                if (
-                    blocking
-                    and not mandatory
-                    and skip_missing
-                    and (not present or not priced or hosted is not True)
-                ):
-                    result.skipped_models.append(f"{harness}: {candidate}")
-                elif (
-                    not mandatory
-                    and key in offered
-                    and (not present or not priced or hosted is not True)
-                    and skip_missing
-                ):
-                    result.skipped_models.append(f"{harness}: {candidate}")
     if not unions and result.skipped_harnesses:
         notify("Model checks SKIPPED: workspace sign-in or harness readiness is required.")
         return result
     count = sum(map(len, result.probe_plan.values()))
     details = ", ".join(f"{harness} {len(models)}" for harness, models in result.probe_plan.items())
+    limits = sorted({probe_limit(h, m) for h, models in result.probe_plan.items() for m in models})
+    caps = " or ".join(map(str, limits))
     notify(
         f"Planned billable model probes: {count}"
-        + (f" ({details}); output caps: Claude 1, Codex 16 tokens." if details else ".")
+        + (f" ({details}); output caps: {caps} tokens." if details else ".")
     )
     approved = count <= max_unconfirmed_probes or yes
     if not approved and confirm_probes is not None:
@@ -602,12 +597,12 @@ def recipe_pool(client: Gateway, harness: str) -> list[str]:
 
 def eligible_model_keys(payload: dict, harness: str) -> set[str]:
     from ucode.constants import ROUTER_HARNESS_CLAUDE_CODE
-    from ucode.smart_routing.route_validation import _route_options
+    from ucode.smart_routing.route_validation import parse_route_options
 
     aliases = {harness, ROUTER_HARNESS_CLAUDE_CODE} if harness == "claude" else {harness}
     return {
         model_key(option["model"])
-        for option in _route_options(payload.get("eligible_route_options"))
+        for option in parse_route_options(payload.get("eligible_route_options"))
         if isinstance(option["model"], str) and option.get("harness") in aliases | {None}
     }
 
@@ -621,7 +616,7 @@ def recipe_table(
     workspace_models: list[str] | None = None,
 ) -> dict:
     from ucode.constants import ROUTER_HARNESS_CLAUDE_CODE
-    from ucode.smart_routing.route_validation import _route_options
+    from ucode.smart_routing.route_validation import parse_route_options
 
     aliases = {harness, ROUTER_HARNESS_CLAUDE_CODE} if harness == "claude" else {harness}
     offered_keys = {model_key(value) for value in offered}
@@ -635,7 +630,7 @@ def recipe_table(
         ("ineligible_route_options", "ineligible"),
         ("available_route_options", "not offered by this session"),
     ):
-        for option in _route_options(payload.get(key), with_reason=True):
+        for option in parse_route_options(payload.get(key), with_reason=True):
             if option.get("harness") not in aliases | {None}:
                 continue
             model = option["model"]
@@ -711,11 +706,18 @@ class WorkspaceGateway:
         self._providers: dict[str, str | None] = {}
         self._billing_aliases: dict[str, str] = {}
 
-    def prepare_workspace(self, *, interactive: bool, yes: bool, confirm, announce) -> dict:
+    def prepare_workspace(
+        self, *, harness: str = "claude", interactive: bool, yes: bool, confirm, announce
+    ) -> dict:
         from ucode.smart_routing.demo.workspace_setup import prepare_workspace
 
         state, info, token = prepare_workspace(
-            self.state, interactive=interactive, yes=yes, confirm=confirm, announce=announce
+            self.state,
+            harness=harness,
+            interactive=interactive,
+            yes=yes,
+            confirm=confirm,
+            announce=announce,
         )
         self.state, self.workspace_info, self._token = state, info, token
         return info
@@ -744,19 +746,10 @@ class WorkspaceGateway:
 
     def tagging_supported(self, harness: str) -> bool:
         from ucode.agents import claude, codex
-        from ucode.config_io import read_toml_safe
-        from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
-        from ucode.managed_files import published_agent_config_used
 
         if harness == "claude":
             return claude.header_mod_active()
-        profile = read_toml_safe(codex.CODEX_CONFIG_PATH)
-        headers = codex._managed_provider_headers(profile) or {}
-        return not (
-            published_agent_config_used()
-            or codex._requirements_locks_provider()
-            or any(key.casefold() == AI_GATEWAY_REQUEST_TAGS_HEADER.casefold() for key in headers)
-        )
+        return codex.launch_request_tags_supported()
 
     def reconfigure(self, harness: str) -> None:
         from ucode.cli import configure_workspace_command
@@ -801,7 +794,7 @@ class WorkspaceGateway:
     def inventory(self, harness: str, model: str | None) -> HarnessInventory:
         from ucode import databricks
         from ucode.agents import claude, codex
-        from ucode.codex_config import catalog_slugs, custom_catalog_models
+        from ucode.codex_config import custom_catalog_models
         from ucode.smart_routing import v2
         from ucode.smart_routing.codex_hooks import routing_models
         from ucode.smart_routing.codex_routing import codex_route_options
@@ -814,12 +807,7 @@ class WorkspaceGateway:
         version_result = run([binary, "--version"], capture_output=True, text=True, timeout=15)
         version = version_result.stdout.strip()
         module = claude if harness == "claude" else codex
-        parsed = module._parse_version(version)
-        version_ok = parsed is not None and (
-            parsed >= claude.MINIMUM_CLAUDE_VERSION
-            if harness == "claude"
-            else codex._smart_routing_version_supported(version)
-        )
+        version_ok = module.smart_routing_version_supported(version)
         provider = get_provider_service(self.state, harness)
         parent = get_model_location(self.state, harness)
         self._providers[harness] = provider
@@ -829,27 +817,24 @@ class WorkspaceGateway:
             )
         defaults: list[str] = []
         if harness == "claude":
-            picker = v2._model_picker_catalog()
+            picker = v2.model_picker_catalog()
             catalog = picker or databricks.list_anthropic_model_catalog(
                 workspace, token, parent_schema=parent, provider=provider
             )
             if catalog.error_msg:
                 raise RuntimeError(catalog.error_msg)
             listed = catalog.model_ids
-            routes = [value for value, _ in v2._claude_route_options(listed)]
+            routes = [value for value, _ in v2.claude_route_options(listed)]
             mains = []
             for cwd in self.workdirs or (None,):
-                settings = effective_claude_settings(cwd)
-                env = settings.get("env", {})
+                settings = claude.effective_launch_settings(cwd)
+                env = settings.get("env")
+                env = env if isinstance(env, dict) else {}
                 for family in databricks.ANTHROPIC_FAMILIES:
                     value = env.get(f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL")
                     if isinstance(value, str) and value:
                         defaults.append(claude.resolve_picker_model_id(value, env))
-                native_default = (
-                    claude.settings_default_model(self.state)
-                    if cwd is None
-                    else claude.settings_default_model(self.state, cwd=cwd)
-                )
+                native_default = claude.settings_default_model(self.state, cwd=cwd)
                 main = (
                     model or native_default or env.get("ANTHROPIC_MODEL") or settings.get("model")
                 )
@@ -865,15 +850,14 @@ class WorkspaceGateway:
         else:
             external = codex.configured_external_catalog([])
             if provider or parent:
-                catalog = databricks._fetch_codex_model_catalog(
-                    workspace,
-                    token,
-                    source=databricks.CodexCatalogSource.PROVIDER
+                list_models = (
+                    databricks.list_codex_provider_models
                     if provider
-                    else databricks.CodexCatalogSource.PARENT_SCHEMA,
-                    identifier=provider or parent or "",
+                    else databricks.list_codex_schema_models
                 )
-                listed = catalog_slugs(catalog)
+                listed, reason = list_models(workspace, token, provider or parent or "")
+                if reason:
+                    raise RuntimeError(reason)
             else:
                 listed = (
                     (external.models if external else None)
@@ -932,9 +916,9 @@ class WorkspaceGateway:
 
     def hosted(self, model: str) -> tuple[bool | None, str]:
         from ucode.databricks import get_model_service, model_service_destination_models
-        from ucode.smart_routing.v2 import _savings_model_service
+        from ucode.smart_routing.v2 import savings_model_service
 
-        name = _savings_model_service(model)
+        name = savings_model_service(model)
         if name is None:
             return False, "Not a gateway model service id."
         if name.startswith("system.ai.") or name in self._billing_aliases:
@@ -957,13 +941,13 @@ class WorkspaceGateway:
 
         from ucode.databricks import fetch_endpoint_rates
         from ucode.smart_routing.pricing import prices_from_endpoint_rates
-        from ucode.smart_routing.v2 import _savings_billing_models, _savings_model_service
+        from ucode.smart_routing.v2 import savings_billing_models, savings_model_service
 
         workspace, token = self._credentials()
         services = list(
-            dict.fromkeys(name for model in models if (name := _savings_model_service(model)))
+            dict.fromkeys(name for model in models if (name := savings_model_service(model)))
         )
-        aliases, _unavailable = _savings_billing_models(workspace, token, services)
+        aliases, _unavailable = savings_billing_models(workspace, token, services)
         self._billing_aliases.update(aliases)
         hosted = sorted(
             {name for name in services if name.startswith("system.ai.")} | set(aliases.values())
@@ -981,38 +965,16 @@ class WorkspaceGateway:
         return prices
 
     def probe(self, harness: str, model: str) -> str | None:
-        from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
-        from ucode.databricks import _http_post_json, build_tool_base_url, workspace_origin
-        from ucode.smart_routing.pricing import _CONTEXT_SUFFIX_RE
+        from ucode.databricks import probe_model_usage
+        from ucode.smart_routing.pricing import strip_context_suffix
 
-        workspace, token = self._credentials()
-        base = build_tool_base_url(harness, workspace_origin(workspace))
-        headers = (
-            {MODEL_PROVIDER_SERVICE_HEADER: self._providers[harness]}
-            if self._providers.get(harness)
-            else {}
+        return probe_model_usage(
+            *self._credentials(),
+            harness=harness,
+            model=strip_context_suffix(model),
+            provider=self._providers.get(harness),
+            output_limit=probe_limit(harness, model),
         )
-        if harness == "claude":
-            headers["anthropic-version"] = "2023-06-01"
-            body = {
-                "model": _CONTEXT_SUFFIX_RE.sub("", model),
-                "max_tokens": 16 if model.startswith("system.ai.") else 1,
-                "messages": [{"role": "user", "content": "Say OK."}],
-            }
-            path = "/v1/messages"
-        else:
-            body = {
-                "model": _CONTEXT_SUFFIX_RE.sub("", model),
-                "max_output_tokens": 16,
-                "input": "Say OK.",
-            }
-            path = "/responses"
-        payload, reason = _http_post_json(base + path, token, body, headers=headers, timeout=45)
-        if reason:
-            return reason
-        if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
-            return "Probe returned no inference usage."
-        return None
 
     def validate(self, harness: str, models: list[str]) -> tuple[dict, str | None]:
         from ucode.smart_routing import route_validation, routing

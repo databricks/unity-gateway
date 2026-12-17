@@ -6,6 +6,11 @@ python_min = "3.10"
 project_check = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
 default_tasks = ["t1-trace-setting", "t2-coupon-boundaries", "t3-fix-pagination", "t5-add-dry-run"]
 
+# Exact response deployment IDs, accepted only for the corresponding pinned service.
+[response_aliases]
+glm-5-3-flash-on-sp-v1 = "system.ai.glm-5-3-flash"
+kimi-k3-1-pro-highspeed-on-sp-v1 = "system.ai.kimi-k3-1-pro"
+
 [harness.claude]
 main_model = "system.ai.claude-opus-5-5"
 

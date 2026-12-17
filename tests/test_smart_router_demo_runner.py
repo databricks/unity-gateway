@@ -229,7 +229,7 @@ def test_cli_registered_on_ug_root_without_network():
 
 
 def test_cli_default_is_actionable_after_workspace_step(monkeypatch):
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", FakeGateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", FakeGateway)
     monkeypatch.setattr(content, "development_source", lambda: None)
     monkeypatch.setattr(content, "installed_version", lambda: "unknown")
     result = CliRunner().invoke(demo_cli.app, ["demo", "--json"])
@@ -238,7 +238,7 @@ def test_cli_default_is_actionable_after_workspace_step(monkeypatch):
 
 
 def test_cli_requires_cost_confirmation_before_model_access(monkeypatch):
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", FakeGateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", FakeGateway)
     result = CliRunner().invoke(demo_cli.app, ["demo", "--json"])
     assert result.exit_code == 1
     assert "--yes" in json.loads(result.stdout)["error"]
@@ -246,7 +246,9 @@ def test_cli_requires_cost_confirmation_before_model_access(monkeypatch):
 
 def test_preflight_checks_only_selected_agent(monkeypatch):
     gateway = FakeGateway()
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", lambda **kwargs: gateway)
+    monkeypatch.setattr(
+        "ucode.smart_routing.demo.preflight.WorkspaceGateway", lambda **kwargs: gateway
+    )
     result = CliRunner().invoke(demo_cli.app, ["demo", "preflight", "--json"])
     assert result.exit_code == 0, result.output
     assert not json.loads(result.stdout)["blocked"]
@@ -290,6 +292,9 @@ def test_cli_saved_report_and_readable_watch(tmp_path, monkeypatch):
     assert invalid.exit_code == 1
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="os.kill(SIGINT) terminates the process on Windows"
+)
 def test_actual_sigint_reaps_agents_and_writes_partial_report(tmp_path):
     """A separate driver keeps pytest's own interrupt handling out of this regression."""
     code = """
@@ -420,7 +425,7 @@ def test_doctor_reports_both_agents_without_content(monkeypatch):
         "development_source",
         lambda: (_ for _ in ()).throw(AssertionError("doctor must not resolve content")),
     )
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", FakeGateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", FakeGateway)
     result = CliRunner().invoke(demo_cli.app, ["doctor", "--all-harnesses", "--json"])
     assert result.exit_code == 0, result.output
     document = json.loads(result.stdout)
@@ -445,7 +450,7 @@ def test_yes_never_authorizes_source_reconfiguration(monkeypatch):
         def reconfigure(self, harness):
             calls.append(harness)
 
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", CustomGateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", CustomGateway)
     result = CliRunner().invoke(demo_cli.app, ["demo", "--yes", "--json"])
     assert result.exit_code == 1, result.output
     assert "ug configure" in json.loads(result.stdout)["error"]
@@ -460,3 +465,65 @@ def test_removed_repository_options_are_not_accepted():
     for option in ("--demo-repo", "--ref"):
         result = runner.invoke(demo_cli.app, ["demo", option, "anything"])
         assert result.exit_code != 0
+
+
+def test_unexpected_session_failure_cancels_sibling_and_stops_watch(monkeypatch):
+    import threading
+
+    runner, _ = build_runner(demo_cli.demo_root())
+    started = threading.Event()
+    stopped = threading.Event()
+
+    def session(arm, task):
+        if arm == "off":
+            assert started.wait(5)
+            raise LookupError("worker failed")
+        started.set()
+        if runner.cancelled.wait(5):
+            stopped.set()
+
+    monkeypatch.setattr(runner, "_session", session)
+    with pytest.raises(RuntimeError) as failure:
+        runner.run()
+    assert isinstance(failure.value.__cause__, LookupError)
+    assert stopped.is_set()
+    assert json.loads((runner.directory / "run.json").read_text())["status"] == "failed"
+    assert not (runner.directory / "report.json").exists()
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        demo_cli,
+        "time",
+        SimpleNamespace(sleep=lambda delay: pytest.fail("watch waited for a failed run")),
+    )
+    result = CliRunner().invoke(demo_cli.app, ["demo", "watch", "run"])
+    assert result.exit_code == 1 and "failed" in result.output.lower()
+
+
+def test_ordinary_cli_import_defers_demo_dependencies():
+    check = subprocess.run(
+        [sys.executable, "-c", "import sys, ucode.cli; print(*sys.modules, sep=chr(10))"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert check.returncode == 0, check.stderr
+    loaded = set(check.stdout.splitlines())
+    for name in ("preflight", "accounting", "report", "runner"):
+        assert f"ucode.smart_routing.demo.{name}" not in loaded
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group signals")
+def test_stop_does_not_escalate_after_process_group_disappears(monkeypatch):
+    import signal
+    from unittest.mock import Mock
+
+    from ucode.smart_routing.demo.runner import stop_process_tree
+
+    def signal_group(pid, sig):
+        if sig == signal.SIGKILL:
+            pytest.fail("An already absent process group must not receive SIGKILL")
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    stop_process_tree(Mock(pid=1234, returncode=0))

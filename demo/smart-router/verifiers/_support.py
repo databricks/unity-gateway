@@ -89,6 +89,8 @@ def _reject_symlinks(root):
 
 def _kill_group(process):
     if os.name == "nt":
+        if process.poll() is not None:
+            return
         taskkill = shutil.which("taskkill.exe")
         if taskkill:
             subprocess.run(
@@ -140,12 +142,16 @@ def _run_candidate(argv, cwd, environ, timeout):
         try:
             stdout, stderr = process.communicate(timeout=timeout)
             return process.returncode, stdout + stderr
-        except BaseException:
-            _kill_group(process)
-            process.communicate(timeout=10)
-            raise
         finally:
             _kill_group(process)
+
+
+def candidate_environment():
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("TINYLEDGER_") and key != "TL_RETRIES"
+    }
 
 
 def run_test_checks(workdir, hidden_directory, *, timeout=60):
@@ -154,9 +160,11 @@ def run_test_checks(workdir, hidden_directory, *, timeout=60):
     with tempfile.TemporaryDirectory(prefix="tinyledger-verify-") as folder:
         candidate = Path(folder) / "project"
         shutil.copytree(workdir, candidate, ignore=_ignore)
+        hidden = Path(folder) / "hidden"
+        shutil.copytree(hidden_directory, hidden, ignore=_ignore)
         suites = [
             ("project_suite", candidate / "tests", "test*.py", candidate),
-            ("hidden_suite", hidden_directory, "test_hidden.py", hidden_directory),
+            ("hidden_suite", hidden, "test_hidden.py", hidden),
         ]
         for name, start, pattern, top in suites:
             code = (
@@ -168,15 +176,9 @@ def run_test_checks(workdir, hidden_directory, *, timeout=60):
                 "result = unittest.TextTestRunner(verbosity=2).run(suite); "
                 "sys.exit(0 if count > 0 and result.wasSuccessful() else 1)"
             )
-            # Configuration inherited from the user's shell must not change a task.
-            environ = {
-                key: value
-                for key, value in os.environ.items()
-                if not key.startswith("TINYLEDGER_") and key != "TL_RETRIES"
-            }
             try:
                 returncode, output = _run_candidate(
-                    [sys.executable, "-I", "-B", "-c", code], candidate, environ, timeout
+                    [sys.executable, "-I", "-B", "-c", code], candidate, candidate_environment(), timeout
                 )
                 results.append(check(name, returncode == 0, output.strip()[-8000:]))
             except subprocess.TimeoutExpired:

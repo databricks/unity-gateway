@@ -36,7 +36,8 @@ Reference solutions are for content validation only.
 
 ## Validate
 
-Run from this directory:
+Run from this directory in a source checkout. The validator imports the CLI
+manifest parser from `src/` and needs no installed UG package.
 
 ```sh
 python3 -I scripts/validate.py

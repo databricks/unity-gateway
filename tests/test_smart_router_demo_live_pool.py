@@ -178,7 +178,10 @@ print({event!r})
 def test_pinned_messages_adapter_single_write_tariff_and_deployment_suffix(model, suffix, partial):
     price = replace(PRICES["cheap"], cache_write_1h=None)
     accounting = StreamAccounting(
-        {model: price}, main_model="system.ai." + model, pinned_worker=True
+        {model: price},
+        main_model="system.ai." + model,
+        pinned_worker=True,
+        response_aliases={model + suffix: "system.ai." + model} if suffix else {},
     )
     accounting.add(
         {
@@ -219,10 +222,10 @@ def test_declining_demo_after_preview_preserves_budget_and_task_choice(
     monkeypatch, manifest, flags, agent
 ):
     gateway = RecipeGateway()
-    monkeypatch.setattr(cli, "WorkspaceGateway", lambda: gateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", lambda: gateway)
     monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
     monkeypatch.setattr(cli, "_open_source", lambda *a, **kw: DemoSource(FIXTURE, None, False))
-    monkeypatch.setattr(cli, "load_manifest", lambda root: manifest)
+    monkeypatch.setattr("ucode.smart_routing.demo.content.load_manifest", lambda root: manifest)
     result = CliRunner().invoke(
         cli.app,
         ["demo", *flags, "--tasks", "trace", "--max-cost-per-arm", "1.75", "--model", OTHER],
@@ -251,9 +254,9 @@ def test_demo_browser_choice(tmp_path, monkeypatch, manifest, tty, flags, expect
 
     monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: tty)))
     monkeypatch.setattr(cli, "demo_root", lambda: tmp_path)
-    monkeypatch.setattr(cli, "WorkspaceGateway", RecipeGateway)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", RecipeGateway)
     monkeypatch.setattr(cli, "_open_source", lambda *a, **kw: DemoSource(FIXTURE, None, False))
-    monkeypatch.setattr(cli, "load_manifest", lambda root: manifest)
+    monkeypatch.setattr("ucode.smart_routing.demo.content.load_manifest", lambda root: manifest)
 
     def check_browser(self):
         assert self.open_browser is expected

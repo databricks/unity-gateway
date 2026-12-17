@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from dataclasses import replace
@@ -149,7 +150,21 @@ def test_manifest_rejects_invalid_values(fixture_copy, before, after):
         load_manifest(fixture_copy)
 
 
-def test_manifest_missing_prompt_and_duplicates(fixture_copy):
+def test_manifest_duplicate_task_ids(fixture_copy):
+    path = fixture_copy / "manifest.toml"
+    path.write_text(path.read_text().replace('id = "trace"', 'id = "fix"'))
+    with pytest.raises(ValueError, match="distinct"):
+        load_manifest(fixture_copy)
+
+
+def test_manifest_rejects_non_table_harness(fixture_copy):
+    path = fixture_copy / "manifest.toml"
+    path.write_text(path.read_text().replace("[harness.claude]", '[harness]\nclaude = "invalid"'))
+    with pytest.raises(ValueError, match="harness.claude"):
+        load_manifest(fixture_copy)
+
+
+def test_manifest_missing_prompt(fixture_copy):
     (fixture_copy / "tasks" / "trace" / "prompt.md").unlink()
     with pytest.raises(ValueError, match="prompt"):
         load_manifest(fixture_copy)
@@ -193,9 +208,14 @@ def test_paths_and_symlinks_do_not_expose_private_content(fixture_copy, tmp_path
     for relative in ("../outside", str(tmp_path)):
         with pytest.raises(ValueError):
             inside(fixture_copy, relative)
-    (fixture_copy / "project" / "leak").symlink_to(
-        fixture_copy / "verifiers", target_is_directory=True
-    )
+    try:
+        (fixture_copy / "project" / "leak").symlink_to(
+            fixture_copy / "verifiers", target_is_directory=True
+        )
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Creating symlinks requires Windows developer mode or privilege.")
+        raise
     with pytest.raises(ValueError, match="Symlinks"):
         copy_project(fixture_copy / "project", tmp_path / "arm")
 
@@ -316,13 +336,13 @@ def test_child_environment_is_clean_and_does_not_mutate_parent():
     )
     assert child["KEEP_ME"] == "yes"
     assert child["CLAUDE_CONFIG_DIR"] == "/native/config"
-    assert child["PATH"].split(":")[0] == str(Path(sys.executable).parent)
+    assert child["PATH"].split(os.pathsep)[0] == str(Path(sys.executable).parent)
     assert "AI_GATEWAY_REQUEST_TAGS" not in child
     assert json.loads(child["UG_HEADERS"].partition(": ")[2])["demo_arm"] == "off"
 
 
-@pytest.mark.parametrize("harness", ["claude"])
-def test_launch_arms_only_differ_in_routing_flag(manifest, harness):
+def test_claude_launch_arms_only_differ_in_routing_flag(manifest):
+    harness = "claude"
     task = manifest.tasks[0]
     off = launch_argv(harness, "off", task, "custom.main")
     on = launch_argv(harness, "on", task, "custom.main")
@@ -332,11 +352,8 @@ def test_launch_arms_only_differ_in_routing_flag(manifest, harness):
         "--enable-smart-routing" if arg == "--disable-smart-routing" else arg for arg in off
     ]
     assert off[off.index("--model") + 1] == "custom.main"
-    if harness == "claude":
-        assert off[off.index("--max-turns") + 1] == str(task.max_turns)
-        assert off[off.index("--output-format") + 1] == "stream-json"
-    else:
-        assert "exec" in off and "--json" in off and off[-1] == "-"
+    assert off[off.index("--max-turns") + 1] == str(task.max_turns)
+    assert off[off.index("--output-format") + 1] == "stream-json"
     assert "--model" not in launch_argv(harness, "on", task)
 
 
@@ -475,12 +492,12 @@ def test_activity_shows_spawn_model_and_tools():
     assert event_from_line("[]") == {}
 
 
-def test_preflight_both_harnesses_use_shared_rates_and_probes(manifest):
+def test_legacy_preflight_skips_unsupported_codex_without_charging(manifest):
     client = FakeGateway()
     result = preflight(manifest, client)
     assert not result.blocked
-    assert client.harnesses == ["claude", "codex"]
-    assert set(client.probes) == {(h, m) for h in ("claude", "codex") for m in client.routes}
+    assert "codex" in result.skipped_harnesses
+    assert set(client.probes) == {("claude", m) for m in client.routes}
     assert result.prices == PRICES
     assert result.document()["recipe_inventory"]["claude"]["is_supported"] is True
 

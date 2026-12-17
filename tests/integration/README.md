@@ -17,13 +17,13 @@ subprocesses, plus workspace-selector checks in `../test_workspace_selection.py`
 Native shared config writers are isolated to temporary paths. Review regressions
 also cover native predicate gating, terminal whole-tree usage, positive ON proof,
 cached and interactive-auth flows with fake providers, context resolution, probe
-counts and verifier process groups. Human diagnostics have deterministic snapshots;
-no real browser/keychain/device sign-in is performed by these component checks.
+counts and verifier process groups. Diagnostics tests check results and suggested fixes.
+These checks do not perform real browser, keychain or device sign-in.
 The controlled worker and review tests cover cross-family picks and pricing
 with synthetic events. Live acceptance requires matched tasks and checks,
 the router's real picks and correlated usage for worker and review. The
 component tests cannot establish workspace eligibility or actual spend. The sample content under `demo/smart-router/` is excluded from package
-artifacts and has its own offline validator; it is not an integration-test lane.
+artifacts. CI runs its offline validator through the component suite from the checkout.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

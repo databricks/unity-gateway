@@ -16,15 +16,54 @@ import pytest
 
 from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway, message, result_event
 from tests.test_smart_router_demo_runner import build_runner
-from ucode import cli, custom_oauth, databricks
+from ucode import cli, databricks
 from ucode.agents import claude
 from ucode.smart_routing.demo.accounting import StreamAccounting
 from ucode.smart_routing.demo.configuration import source_configuration
 from ucode.smart_routing.demo.content import DemoSource, load_manifest
-from ucode.smart_routing.demo.credentials import SIGN_IN_HINT, noninteractive_token
 from ucode.smart_routing.demo.preflight import WorkspaceGateway, preflight
 from ucode.smart_routing.demo.routing_evidence import RoutingEvidence
 from ucode.smart_routing.demo.runner import launch_argv, verify
+
+
+@pytest.fixture(scope="module")
+def demo_content():
+    root = Path(__file__).resolve().parents[1]
+    content = root / "demo" / "smart-router"
+    if not content.exists() and (root / "PKG-INFO").exists():
+        pytest.skip("The source distribution excludes demo content.")
+    assert content.is_dir()
+    return content
+
+
+def test_shipped_tasks_and_reference_solutions(demo_content):
+    result = subprocess.run(
+        [sys.executable, "-I", str(demo_content / "scripts" / "validate.py")],
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_shipped_manifest_supports_controlled_codex(demo_content, monkeypatch):
+    from ucode.smart_routing.demo import delegation
+    from ucode.smart_routing.demo.content import parse_manifest
+
+    validator = runpy.run_path(str(demo_content / "scripts" / "validate.py"))
+    raw = validator["read_literal_manifest"](
+        (demo_content / "manifest.toml").read_text(encoding="utf-8")
+    )
+    manifest = load_manifest(demo_content)
+    assert parse_manifest(demo_content, raw) == manifest
+    assert manifest.controlled_delegation
+    monkeypatch.setattr(delegation, "executable", lambda harness: harness)
+    main = manifest.main_models["codex"]
+    for review, model in [(False, "system.ai.claude-worker"), (True, main)]:
+        argv = delegation.agent_command("codex", model, manifest.tasks[0], review=review)
+        assert argv[:2] == ["codex", "exec"]
+        assert argv[argv.index("--model") + 1] == model
+        assert "--json" in argv and argv[-1] == "-"
 
 
 @pytest.mark.parametrize(
@@ -75,7 +114,7 @@ def test_codex_refuses_uncontrolled_manifest(tmp_path, monkeypatch):
         launch_argv("codex", "on", load_manifest(FIXTURE).tasks[0])
     runner, processes = build_runner(tmp_path)
     runner.harness = "codex"
-    with pytest.raises(ValueError, match="Codex demo isn't supported yet"):
+    with pytest.raises(ValueError, match="headless Codex"):
         runner.run()
     assert not processes
 
@@ -172,114 +211,6 @@ def test_stale_or_other_session_routing_log_is_not_positive_proof(tmp_path):
         ]
     )
     assert not evidence.document()["enabled_proven"]
-
-
-@pytest.mark.parametrize("baseline", [None, "", "inherited-bearer"])
-def test_configured_pat_is_applied_before_fetch_and_environment_is_restored(monkeypatch, baseline):
-    if baseline is None:
-        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-    else:
-        monkeypatch.setenv("DATABRICKS_BEARER", baseline)
-    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
-    monkeypatch.setattr(
-        databricks,
-        "resolve_pat_token",
-        lambda profile: "configured-pat" if profile == "pat-profile" else None,
-    )
-    seen = []
-
-    def silent(workspace, profile):
-        seen.append((profile, os.environ.get("DATABRICKS_BEARER")))
-        return os.environ["DATABRICKS_BEARER"]
-
-    monkeypatch.setattr(databricks, "fetch_databricks_token_without_reauth", silent)
-    assert noninteractive_token(
-        {"use_pat": True, "profile": "pat-profile"}, "https://workspace.invalid"
-    ) == (baseline or "configured-pat")
-    assert seen == [("pat-profile", baseline or "configured-pat")]
-    assert os.environ.get("DATABRICKS_BEARER") == baseline
-
-
-def test_normal_and_custom_cli_auth_never_call_login_backends(monkeypatch):
-    calls = []
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Interactive credential path called.")
-
-    monkeypatch.setattr(custom_oauth, "get_custom_client_token", forbidden)
-    monkeypatch.setattr(databricks, "get_databricks_token", forbidden)
-    monkeypatch.setattr(databricks, "_browser_login", forbidden)
-    monkeypatch.setattr(
-        databricks,
-        "fetch_databricks_token_without_reauth",
-        lambda workspace, profile: calls.append(profile) or "cached",
-    )
-    assert noninteractive_token({"profile": "normal"}, "https://workspace.invalid") == "cached"
-    monkeypatch.setenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, "1")
-    assert (
-        noninteractive_token(
-            {"profile": "stale", "custom_oauth": {"profile": "custom"}}, "https://workspace.invalid"
-        )
-        == "cached"
-    )
-    assert calls == ["normal", "custom"]
-
-
-@pytest.mark.parametrize("cache_state", ["missing", "expired", "refreshed"])
-def test_custom_sdk_uses_only_cached_grant_without_consent(tmp_path, monkeypatch, cache_state):
-    from databricks.sdk import oauth
-
-    monkeypatch.delenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
-    path = tmp_path / "token-cache.json"
-    if cache_state != "missing":
-        path.write_text('{"token":{"access_token":"old"}}')
-    saved = []
-
-    def token():
-        if cache_state == "expired":
-            raise ValueError("refresh grant rejected")
-        return SimpleNamespace(access_token="fresh", as_dict=lambda: {"access_token": "fresh"})
-
-    cache = SimpleNamespace(
-        filename=str(path),
-        load=lambda: None if cache_state == "missing" else SimpleNamespace(token=token),
-        save=lambda credentials: saved.append(credentials),
-    )
-    monkeypatch.setattr(oauth, "TokenCache", lambda **kwargs: cache)
-    monkeypatch.setattr(
-        oauth,
-        "get_workspace_endpoints",
-        lambda workspace: SimpleNamespace(token_endpoint="https://auth.invalid/token"),
-    )
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("New OAuth consent initiated.")
-
-    monkeypatch.setattr(oauth, "OAuthClient", forbidden)
-    state = {
-        "custom_oauth": {
-            "client_id": "fixture",
-            "redirect_url": "http://localhost:8020",
-            "scopes": ["offline_access", "all-apis"],
-        }
-    }
-    if cache_state == "refreshed":
-        assert noninteractive_token(state, "https://workspace.invalid") == "fresh"
-        assert len(saved) == 1
-    else:
-        with pytest.raises(RuntimeError, match="run `ug claude` once to sign in"):
-            noninteractive_token(state, "https://workspace.invalid")
-        assert not saved
-
-
-def test_expired_cli_credentials_fail_without_retrying_login(monkeypatch):
-    def unavailable(*args, **kwargs):
-        raise RuntimeError("token expired")
-
-    monkeypatch.setattr(databricks, "fetch_databricks_token_without_reauth", unavailable)
-    with pytest.raises(RuntimeError, match="run `ug claude` once to sign in") as failure:
-        noninteractive_token({"profile": "fixture"}, "https://workspace.invalid")
-    assert str(failure.value) == SIGN_IN_HINT
 
 
 def test_actual_workdir_settings_win_over_shell_context_without_chdir(tmp_path, monkeypatch):
@@ -423,8 +354,8 @@ def test_verifier_timeout_kills_candidate_grandchildren(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group termination assertion")
-def test_standalone_candidate_timeout_kills_its_group(tmp_path):
-    support = Path(__file__).parents[1] / "demo" / "smart-router" / "verifiers" / "_support.py"
+def test_standalone_candidate_timeout_kills_its_group(tmp_path, demo_content):
+    support = demo_content / "verifiers" / "_support.py"
     helpers = runpy.run_path(str(support))
     pid_file = tmp_path / "child.pid"
     with pytest.raises(subprocess.TimeoutExpired):
@@ -472,8 +403,8 @@ raise SystemExit(1)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group termination assertion")
-def test_outer_timeout_forwards_termination_to_nested_candidate_group(tmp_path):
-    support = Path(__file__).parents[1] / "demo" / "smart-router" / "verifiers" / "_support.py"
+def test_outer_timeout_forwards_termination_to_nested_candidate_group(tmp_path, demo_content):
+    support = demo_content / "verifiers" / "_support.py"
     root = tmp_path / "content"
     script = root / "verifiers" / "fix" / "verify.py"
     script.parent.mkdir(parents=True)

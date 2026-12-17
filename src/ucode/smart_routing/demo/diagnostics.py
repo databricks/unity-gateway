@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.padding import Padding
 from rich.text import Text
 
+from ucode.smart_routing import routing
 from ucode.smart_routing.demo.preflight import PreflightResult
 from ucode.smart_routing.pricing import model_key
 from ucode.smart_routing.routing import unwrap_anthropic_gateway_model
@@ -72,14 +73,10 @@ def print_workspace(console: Console, info: dict) -> None:
         if info.get("error"):
             _print(
                 console,
-                Text(
-                    "Credentials are unavailable or expired."
-                    if str(info["error"]).startswith("Credentials are unavailable")
-                    else str(info["error"])
-                ),
+                Text(str(info["error"])),
                 14,
             )
-        _fix(console, str(info.get("fix") or "Run `ug claude` once to sign in."))
+        _fix(console, str(info.get("fix") or "Sign in to your workspace and retry."))
     console.print()
 
 
@@ -138,9 +135,9 @@ def print_diagnostics(
         if validation is not None:
             count = re.search(r"\d+", by_name.get("route options", {}).get("detail", ""))
             total = int(count.group()) if count else len(offered)
-            text = f'Router "stable" can use {len(offered)} of {total} models'
+            text = f'Router "{routing.configured_router_name()}" can use {len(offered)} of {total} models'
             if recipe.get("notice"):
-                text = 'Router "stable" accepted options; recipe list not returned'
+                text = f'Router "{routing.configured_router_name()}" accepted options; recipe list not returned'
             _line(console, validation["ok"], text)
             if validation["ok"] is not True:
                 _print(console, Text(validation["detail"]), 8)

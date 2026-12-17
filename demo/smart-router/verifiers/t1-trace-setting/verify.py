@@ -25,7 +25,7 @@ def verify(workdir, original):
         return checks + [check("answer_json", False, str(exc))]
     if not isinstance(answer, dict):
         return checks + [check("answer_schema", False, "expected a JSON object")]
-    checks.append(check("answer_schema", set(answer) == KEYS, "expected all nine answer keys"))
+    checks.append(check("answer_schema", set(answer) == KEYS, f"expected keys {sorted(KEYS)}"))
     for key, expected in (("default_value", 3), ("clamp_max", 10)):
         value = answer.get(key)
         checks.append(check(key, type(value) is int and value == expected,

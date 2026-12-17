@@ -15,15 +15,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def read_manifest(path):
-    try:
-        import tomllib
-    except ImportError:
-        print("WARNING: tomllib unavailable; full TOML parsing skipped on Python 3.10.")
-        print("         Reading the bundled manifest's literal-only subset instead.")
-        return read_literal_manifest(path.read_text(encoding="utf-8"))
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
+# The validator runs from a source checkout with -I and no installed UG dependencies.
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT.parents[1] / "src"))
+from ucode.smart_routing.demo.content import load_manifest, parse_manifest
+
+
+def read_manifest():
+    if sys.version_info >= (3, 11):
+        return load_manifest(ROOT)
+    print("WARNING: Python 3.10 uses the bundled literal-only TOML subset.")
+    raw = read_literal_manifest((ROOT / "manifest.toml").read_text(encoding="utf-8"))
+    return parse_manifest(ROOT, raw)
 
 
 def read_literal_manifest(text):
@@ -46,44 +49,14 @@ def read_literal_manifest(text):
         else:
             key, separator, value = line.partition("=")
             key = key.strip()
-            if not separator or not re.fullmatch(r"[a-z_]+", key) or key in current:
+            if not separator or not re.fullmatch(r"[a-z0-9_-]+", key) or key in current:
                 raise ValueError(f"unsupported or duplicate assignment on line {line_number}")
-            current[key] = ast.literal_eval(value.strip())
+            literal = value.strip()
+            if literal in ("true", "false"):
+                current[key] = literal == "true"
+            else:
+                current[key] = ast.literal_eval(literal)
     return document
-
-
-def check_manifest(manifest):
-    if manifest.get("schema_version") != 1:
-        raise ValueError("schema_version must be 1")
-    if manifest.get("project_dir") != "project":
-        raise ValueError("project_dir must be project")
-    if not isinstance(manifest.get("project_check"), list) or not manifest["project_check"]:
-        raise ValueError("project_check must be a non-empty command array")
-    ids = []
-    for task in manifest.get("tasks", []):
-        task_id = task.get("id", "")
-        if not re.fullmatch(r"t[0-9]+-[a-z0-9-]+", task_id):
-            raise ValueError(f"invalid task id: {task_id!r}")
-        if task.get("size") not in {"S", "M", "L"}:
-            raise ValueError(f"invalid size for {task_id}")
-        if task.get("kind") not in {"read-only", "fix", "feature"}:
-            raise ValueError(f"invalid kind for {task_id}")
-        for key in ("timeout_seconds", "max_turns"):
-            if type(task.get(key)) is not int or task[key] <= 0:
-                raise ValueError(f"{task_id}.{key} must be a positive integer")
-        if not isinstance(task.get("estimate_usd"), (int, float)) or task["estimate_usd"] < 0:
-            raise ValueError(f"invalid cost estimate for {task_id}")
-        for path in (ROOT / "tasks" / task_id / "prompt.md",
-                     ROOT / "verifiers" / task_id / "verify.py"):
-            if not path.is_file():
-                raise ValueError(f"missing {path.relative_to(ROOT)}")
-        ids.append(task_id)
-    if not ids or len(ids) != len(set(ids)):
-        raise ValueError("tasks must be non-empty and have unique IDs")
-    defaults = manifest.get("default_tasks")
-    if not isinstance(defaults, list) or not set(defaults).issubset(ids):
-        raise ValueError("default_tasks must be a subset of tasks")
-    return ids
 
 
 def ignore_caches(directory, names):
@@ -194,8 +167,11 @@ def main():
     rows = []
     details = []
     try:
-        manifest = read_manifest(ROOT / "manifest.toml")
-        ids = check_manifest(manifest)
+        manifest = read_manifest()
+        ids = [task.id for task in manifest.tasks]
+        for task_id in ids:
+            if not (ROOT / "verifiers" / task_id / "verify.py").is_file():
+                raise ValueError(f"missing verifier for {task_id}")
         rows.append(("manifest", "PASS", "-", "-"))
     except Exception as exc:
         print(f"FAIL manifest: {type(exc).__name__}: {exc}")
@@ -203,9 +179,9 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="tinyledger-project-") as folder:
             project = Path(folder) / "project"
-            shutil.copytree(ROOT / manifest["project_dir"], project, ignore=ignore_caches)
+            shutil.copytree(ROOT / manifest.project_dir, project, ignore=ignore_caches)
             command = [part.replace("{python}", sys.executable)
-                       for part in manifest["project_check"]]
+                       for part in manifest.project_check]
             process, output = run(command, project)
             clean = process.returncode == 0
             rows.append(("clean project", "PASS" if clean else "FAIL", "-", "-"))

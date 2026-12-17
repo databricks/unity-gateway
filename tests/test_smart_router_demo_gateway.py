@@ -53,7 +53,7 @@ def test_claude_route_inventory_uses_launch_picker_and_resolves_family_aliases(
     configured_gateway, monkeypatch
 ):
     picker = databricks.AnthropicModelCatalog(["databricks-claude-main", "system.ai.cheap"], {})
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda: picker)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda: picker)
 
     # Workspace enumeration is separate; it cannot replace the session's picker candidates.
     monkeypatch.setattr(
@@ -61,7 +61,7 @@ def test_claude_route_inventory_uses_launch_picker_and_resolves_family_aliases(
         "list_anthropic_model_catalog",
         lambda *args, **kwargs: databricks.AnthropicModelCatalog(["system.ai.workspace-extra"], {}),
     )
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
     monkeypatch.setattr(
         claude,
         "_compose_v2_settings",
@@ -75,7 +75,7 @@ def test_claude_route_inventory_uses_launch_picker_and_resolves_family_aliases(
             [],
         ),
     )
-    monkeypatch.setattr(claude, "settings_default_model", lambda state: "opus")
+    monkeypatch.setattr(claude, "settings_default_model", lambda state, **kwargs: "opus")
     inventory = configured_gateway.inventory("claude", None)
     assert inventory.ready
     assert inventory.main_model == "system.ai.claude-main"
@@ -84,15 +84,15 @@ def test_claude_route_inventory_uses_launch_picker_and_resolves_family_aliases(
 
 
 def test_claude_without_picker_uses_gateway_catalog(configured_gateway, monkeypatch):
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda: None)
     monkeypatch.setattr(
         databricks,
         "list_anthropic_model_catalog",
         lambda *args, **kwargs: databricks.AnthropicModelCatalog(["system.ai.claude-main"], {}),
     )
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
     monkeypatch.setattr(claude, "_compose_v2_settings", lambda args: ({"env": {}}, []))
-    monkeypatch.setattr(claude, "settings_default_model", lambda state: None)
+    monkeypatch.setattr(claude, "settings_default_model", lambda state, **kwargs: None)
     inventory = configured_gateway.inventory("claude", None)
     assert inventory.main_model is None  # A catalog's first model is not a native default.
     assert inventory.route_models == ["system.ai.claude-main"]
@@ -217,8 +217,10 @@ def test_source_classification_is_read_only_and_checks_family_defaults(tmp_path,
         )
     )
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", settings)
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
-    monkeypatch.setattr(claude, "settings_default_model", lambda state: "system.ai.claude-main")
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
+    monkeypatch.setattr(
+        claude, "settings_default_model", lambda state, **kwargs: "system.ai.claude-main"
+    )
     before = settings.read_bytes()
     result = source_configuration({"workspace": "https://workspace.invalid"}, "claude")
     assert result.databricks_hosted  # UC namespace alone says nothing about external hosting.
@@ -519,7 +521,9 @@ def test_demo_validates_only_offered_models():
     from ucode.smart_routing.demo.preflight import preflight
 
     class UnionGateway(FakeGateway):
-        calls = []
+        def __init__(self):
+            super().__init__()
+            self.calls = []
 
         def inventory(self, harness, model):
             original = super().inventory(harness, model)

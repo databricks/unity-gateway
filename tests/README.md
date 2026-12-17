@@ -29,16 +29,16 @@ handling, legacy Codex manifest gating, credential reuse/PAT restoration,
 actual-workdir settings, validation-first probe planning, startup serialization
 with overlapping execution, cancellation/limits, verifier process groups,
 reports, and Typer registration. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
-PATs and environment bearers without real sign-in. Compact pass/block/skipped/
-narrow output has deterministic snapshots. Gateway and agent boundaries are synthetic;
+PATs and environment bearers without real sign-in. Diagnostics tests check outcomes and recovery instructions. Gateway and agent boundaries are synthetic;
 subprocess lifecycle and native JSON/TOML config writers are real but isolated.
 Claude persistent settings are byte-identical across routing arms, and neither
 harness persists demo tags. `test_workspace_selection.py::TestHelperArgv` checks
 selected-workspace headers on both harness probes. These checks do not establish
 live model availability, routing quality, native headless compatibility, gateway
-recipe-list completeness, or complete Codex subagent accounting. The relocated
-content validator is a separate offline check, not a live demo.
-`test_smart_router_demo_round_three.py` also checks hook lockdown before spend,
+recipe-list completeness, or complete Codex subagent accounting. In a source checkout,
+`test_smart_router_demo_session_integrity.py` runs the offline validator for every
+unsolved and solved task and checks the bundled manifest with both parsers.
+`test_smart_router_demo_guardrails.py` also checks hook lockdown before spend,
 SessionStart canary provenance (not plugin presence), child stats/tool completion,
 UNKNOWN callability, both-arm completion versus quality outcomes, usage-only
 accounting updates, dashboard coalescing and large-probe consent.

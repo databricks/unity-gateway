@@ -821,7 +821,7 @@ def test_claude_route_options_keep_latest_families_within_api_limit(catalog_size
     ]
     models += preferred
 
-    options = v2._claude_route_options(models)
+    options = v2.claude_route_options(models)
     offered = [model for model, _harness in options]
 
     assert len(options) == 128
@@ -859,7 +859,7 @@ class TestManagedModelPicker:
         )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
@@ -874,7 +874,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
 
-        assert v2._model_picker_catalog() is None
+        assert v2.model_picker_catalog() is None
 
     def test_falls_back_to_ucode_settings_picker(self, tmp_path, monkeypatch):
         managed = tmp_path / "managed-settings.json"
@@ -886,7 +886,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_settings)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-opus-5"]
@@ -900,7 +900,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "missing-ucode")
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-sonnet-5"]
@@ -1370,7 +1370,7 @@ class TestV2Launch:
     ):
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", _isolate_gateway_cache_io)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+        monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
         monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         login = Mock()
@@ -1885,7 +1885,7 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "")
         monkeypatch.setenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
         monkeypatch.setattr(
@@ -2324,7 +2324,7 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(
             v2,
-            "_model_picker_catalog",
+            "model_picker_catalog",
             lambda **_kw: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
             ),
@@ -2428,7 +2428,7 @@ class TestV2ModelPickerDiscovery:
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: picker_catalog)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: picker_catalog)
 
         discovery_calls = 0
 
@@ -3124,7 +3124,7 @@ class TestV2HeadlessClaude:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -3589,7 +3589,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
 
 
 def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path):
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **kwargs: None)
     monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
     fetch = Mock()
     monkeypatch.setattr(v2, "list_anthropic_model_catalog", fetch)
@@ -4355,7 +4355,7 @@ def test_explicit_root_is_included_in_price_refresh(tmp_path, monkeypatch, model
     monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -4434,7 +4434,7 @@ def test_managed_family_target_overrides_private_root_in_price_refresh(
     monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -4487,7 +4487,7 @@ def test_auto_root_uses_serving_model_not_picker_alias(tmp_path, monkeypatch):
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -5097,7 +5097,7 @@ def test_orchestrator_off_launch_clears_inherited_price_context(tmp_path, monkey
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",

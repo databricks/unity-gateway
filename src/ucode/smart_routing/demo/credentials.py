@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from ucode import custom_oauth, databricks
 
 AUTH_CACHE_NOTICE = "Sign-in tokens and token-cache files may be refreshed; ug and agent configuration are not changed."
-SIGN_IN_HINT = "Credentials are unavailable or expired; run `ug claude` once to sign in."
+SIGN_IN_HINT = "Credentials are unavailable or expired."
 _AUTH_ENV_LOCK = threading.RLock()
 
 
@@ -91,9 +91,7 @@ def sign_in_token(
             and not config.get("profile")
             and not custom_oauth.custom_oauth_cli_enabled(config)
         ):
-            return custom_oauth.launch_token(
-                state, host, **({"on_login": on_login} if announce is not None else {})
-            ), None
+            return custom_oauth.launch_token(state, host, on_login=on_login), None
         if isinstance(config, dict) and all(
             key in config for key in ("client_id", "redirect_url", "scopes")
         ):
@@ -106,7 +104,7 @@ def sign_in_token(
                 host,
                 saved,
                 workspace_id,
-                **({"on_login": on_login} if announce is not None else {}),
+                on_login=on_login,
             )
             return token, saved.get("profile")
         profile = resolved_profile(state, workspace)
@@ -118,8 +116,8 @@ def sign_in_token(
             host,
             profile,
             quiet=True,
-            **({"workspace_id": workspace_id} if workspace_id else {}),
-            **({"on_login": on_login} if announce is not None else {}),
+            workspace_id=workspace_id,
+            on_login=on_login,
         )
         profile = profile or databricks.find_profile_name_for_workspace(host, workspace_id)
         return databricks.get_databricks_token(host, profile), profile

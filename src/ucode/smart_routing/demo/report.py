@@ -184,6 +184,10 @@ def _page(status: str, body: str, live: bool) -> str:
     )
 
 
+def failed_html() -> str:
+    return _page("Failed", "<h1>Demo stopped</h1><p>Check the terminal for details.</p>", False)
+
+
 def report_html(report: dict, *, live: bool = False) -> str:
     off, on = [report["arms"][a] for a in ("off", "on")]
     delta, pct = report.get("delta_usd"), report.get("delta_pct")

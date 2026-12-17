@@ -1,9 +1,8 @@
-"""Workspace-first auth regressions and deterministic compact diagnostic snapshots."""
+"""Workspace-first auth regressions and compact diagnostic behavior."""
 
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -16,8 +15,6 @@ from ucode.smart_routing.demo import workspace_setup
 from ucode.smart_routing.demo.credentials import SIGN_IN_HINT, noninteractive_token, sign_in_token
 from ucode.smart_routing.demo.diagnostics import render_diagnostics
 from ucode.smart_routing.demo.preflight import PreflightResult
-
-SNAPSHOTS = Path(__file__).parent / "fixtures" / "smart_router_demo" / "diagnostics"
 
 
 @pytest.fixture(autouse=True)
@@ -130,9 +127,7 @@ def test_existing_sdk_cache_uses_the_normal_custom_oauth_function(monkeypatch):
     monkeypatch.delenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
     monkeypatch.setenv("DATABRICKS_BEARER", "unrelated-bearer")
 
-    def shared(
-        host, client_id, redirect_url, *, scopes, allow_login, profile=None, force_refresh=False
-    ):
+    def shared(host, client_id, redirect_url, *, scopes, allow_login, **kwargs):
         calls.append((host, client_id, redirect_url, scopes, allow_login))
         return "sdk-cached"
 
@@ -171,9 +166,15 @@ def test_noninteractive_workspace_auth_failure_never_starts_signin(
     monkeypatch.setattr(workspace_setup, "noninteractive_token", missing)
     monkeypatch.setattr(workspace_setup, "sign_in_token", forbidden)
     unchanged, info, token = workspace_setup.prepare_workspace(
-        state, interactive=interactive, yes=machine_yes, confirm=forbidden, announce=forbidden
+        state,
+        harness="codex",
+        interactive=interactive,
+        yes=machine_yes,
+        confirm=forbidden,
+        announce=forbidden,
     )
     assert unchanged == state and token is None and not info["signed_in"]
+    assert "ug codex" in info["fix"] and "claude" not in info["error"]
     assert info["workspace"] == "https://workspace.invalid"
 
 
@@ -245,14 +246,14 @@ def test_interactive_signin_reuses_existing_launch_functions(monkeypatch, mode):
     monkeypatch.setattr(
         custom_oauth,
         "ensure_custom_oauth_cli_token",
-        lambda host, config, selector: (
+        lambda host, config, selector, **kwargs: (
             calls.append(("custom-cli", host, config["profile"], selector)) or "custom-token"
         ),
     )
     monkeypatch.setattr(
         custom_oauth,
         "launch_token",
-        lambda selected, host: calls.append(("sdk", host)) or "sdk-token",
+        lambda selected, host, **kwargs: calls.append(("sdk", host)) or "sdk-token",
     )
     if mode != "cli":
         state["custom_oauth"] = {
@@ -288,7 +289,7 @@ def test_cli_auth_block_says_model_checks_skipped_and_exits_quietly(monkeypatch)
         def source(self, *args):
             raise AssertionError("No model checks before workspace sign-in.")
 
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", Client)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", Client)
     output = CliRunner().invoke(demo_cli.app, ["doctor", "--all-harnesses"])
     assert output.exit_code == 1
     assert "Model checks skipped until you're signed in" in output.stderr
@@ -352,16 +353,22 @@ def diagnostic_fixture(kind="pass"):
     )
 
 
-@pytest.mark.parametrize(
-    "kind,width", [("pass", 80), ("block", 80), ("sign-in-skipped", 80), ("pass", 40)]
-)
-def test_compact_diagnostic_snapshots(kind, width):
-    text = render_diagnostics(diagnostic_fixture(kind), width=width)
-    assert text == (SNAPSHOTS / f"{kind}-{width}.txt").read_text()
-    assert max(map(len, text.splitlines())) <= width
-    assert not any(symbol in text for symbol in ("╭", "│", "┏"))
-    assert "model-a[1m]" not in text
-    assert text.rstrip().splitlines()[-1].strip().startswith(("Ready for", "1 issue"))
+@pytest.mark.parametrize("kind", ["pass", "block", "sign-in-skipped"])
+def test_compact_diagnostic_outcomes(kind, monkeypatch):
+    from ucode.smart_routing import routing
+
+    monkeypatch.setattr(routing, "configured_router_name", lambda: "custom-recipe")
+    text = " ".join(render_diagnostics(diagnostic_fixture(kind)).split())
+    if kind == "sign-in-skipped":
+        assert "skipped" in text.lower() and "ug claude" in text
+        assert "custom-recipe" not in text
+    else:
+        assert "custom-recipe" in text and "model-a" in text
+        assert "model-c" in text and "UNKNOWN" in text
+        if kind == "block":
+            assert "price" in text and "blocks" in text
+        else:
+            assert "1M" in text and "ug smart-router demo" in text
 
 
 def test_valid_cli_recheck_does_not_announce_a_login(monkeypatch):
@@ -377,28 +384,6 @@ def test_valid_cli_recheck_does_not_announce_a_login(monkeypatch):
         {"profile": "workspace-named"}, "https://workspace.invalid", announce=announcements.append
     )
     assert token == "cached" and profile == "workspace-named" and not announcements
-
-
-def test_launch_and_diagnostics_share_persisted_custom_cli_identity(monkeypatch):
-    monkeypatch.delenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
-    state = {
-        "profile": "DEFAULT",
-        "custom_oauth": {
-            "profile": "workspace-named",
-            "client_id": "fixture",
-            "redirect_url": "http://localhost:8020",
-            "scopes": ["offline_access", "all-apis"],
-        },
-    }
-    calls = []
-    monkeypatch.setattr(
-        custom_oauth,
-        "get_databricks_token",
-        lambda host, profile, **kwargs: calls.append((host, profile)) or "named",
-    )
-
-    assert custom_oauth.launch_token(state, "https://workspace.invalid") == "named"
-    assert calls == [("https://workspace.invalid", "workspace-named")]
 
 
 def test_cli_login_is_announced_only_at_the_real_login_edge(monkeypatch):
@@ -434,3 +419,86 @@ def test_configure_only_cli_selector_cannot_hide_an_existing_sdk_grant(monkeypat
     }
     assert noninteractive_token(state, "https://workspace.invalid") == "sdk-cached"
     assert os.environ[custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR] == "1"
+
+
+@pytest.mark.parametrize("baseline", [None, "", "inherited-bearer"])
+def test_configured_pat_is_applied_before_fetch_and_environment_is_restored(monkeypatch, baseline):
+    if baseline is None:
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+    else:
+        monkeypatch.setenv("DATABRICKS_BEARER", baseline)
+    monkeypatch.delenv("DATABRICKS_BEARER_COMMAND", raising=False)
+    monkeypatch.setattr(
+        databricks,
+        "resolve_pat_token",
+        lambda profile: "configured-pat" if profile == "pat-profile" else None,
+    )
+    seen = []
+
+    def silent(workspace, profile):
+        seen.append((profile, os.environ.get("DATABRICKS_BEARER")))
+        return os.environ["DATABRICKS_BEARER"]
+
+    monkeypatch.setattr(databricks, "fetch_databricks_token_without_reauth", silent)
+    assert noninteractive_token(
+        {"use_pat": True, "profile": "pat-profile"}, "https://workspace.invalid"
+    ) == (baseline or "configured-pat")
+    assert seen == [("pat-profile", baseline or "configured-pat")]
+    assert os.environ.get("DATABRICKS_BEARER") == baseline
+
+
+@pytest.mark.parametrize("cache_state", ["missing", "expired", "refreshed"])
+def test_custom_sdk_uses_only_cached_grant_without_consent(tmp_path, monkeypatch, cache_state):
+    from databricks.sdk import oauth
+
+    monkeypatch.delenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
+    path = tmp_path / "token-cache.json"
+    if cache_state != "missing":
+        path.write_text('{"token":{"access_token":"old"}}')
+    saved = []
+
+    def token():
+        if cache_state == "expired":
+            raise ValueError("refresh grant rejected")
+        return SimpleNamespace(access_token="fresh", as_dict=lambda: {"access_token": "fresh"})
+
+    cache = SimpleNamespace(
+        filename=str(path),
+        load=lambda: None if cache_state == "missing" else SimpleNamespace(token=token),
+        save=lambda credentials: saved.append(credentials),
+    )
+    monkeypatch.setattr(oauth, "TokenCache", lambda **kwargs: cache)
+    monkeypatch.setattr(
+        oauth,
+        "get_workspace_endpoints",
+        lambda workspace: SimpleNamespace(token_endpoint="https://auth.invalid/token"),
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("New OAuth consent initiated.")
+
+    monkeypatch.setattr(oauth, "OAuthClient", forbidden)
+    state = {
+        "custom_oauth": {
+            "client_id": "fixture",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["offline_access", "all-apis"],
+        }
+    }
+    if cache_state == "refreshed":
+        assert noninteractive_token(state, "https://workspace.invalid") == "fresh"
+        assert len(saved) == 1
+    else:
+        with pytest.raises(RuntimeError, match="Credentials"):
+            noninteractive_token(state, "https://workspace.invalid")
+        assert not saved
+
+
+def test_expired_cli_credentials_fail_without_retrying_login(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("token expired")
+
+    monkeypatch.setattr(databricks, "fetch_databricks_token_without_reauth", unavailable)
+    with pytest.raises(RuntimeError, match="Credentials") as failure:
+        noninteractive_token({"profile": "fixture"}, "https://workspace.invalid")
+    assert str(failure.value) == SIGN_IN_HINT

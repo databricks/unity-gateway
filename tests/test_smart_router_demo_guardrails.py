@@ -328,7 +328,7 @@ def test_doctor_never_bills_for_large_catalog(monkeypatch):
         clients.append(client)
         return client
 
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", factory)
+    monkeypatch.setattr("ucode.smart_routing.demo.preflight.WorkspaceGateway", factory)
     for flags in ([], ["--yes"]):
         result = CliRunner().invoke(demo_cli.app, ["doctor", "--json", *flags])
         assert result.exit_code == 0, result.output

@@ -135,37 +135,36 @@ def launch_argv(harness: str, arm: str, task: DemoTask, model: str | None = None
 
 def stop_process_tree(proc: Any) -> None:
     if os.name == "nt":
+        if proc.poll() is not None:
+            return
         from ucode.os_compatibility.system_cross_os import windows_system32_dir
 
         run(
             [str(windows_system32_dir() / "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)],
             capture_output=True,
-            text=True,
             timeout=15,
         )
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        return
+
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        proc.wait(timeout=3)
+        return
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        if os.name != "nt":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            proc.kill()
-        proc.wait(timeout=10)
-    finally:
-        # The group leader can exit before tool grandchildren; wait() alone cannot reap those.
-        if os.name != "nt":
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        pass
+    # The leader may have exited before a tool grandchild. Escalate only for a live group.
+    try:
+        os.killpg(proc.pid, 0)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait(timeout=10)
 
 
 def prepare_workdir(source: DemoSource, manifest: Manifest, task: DemoTask, target: Path) -> None:
@@ -227,10 +226,6 @@ def verify(
         )
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
-        except BaseException:
-            stop_process_tree(proc)
-            proc.communicate(timeout=10)
-            raise
         finally:
             # A completed verifier can still leave candidate descendants in its group.
             stop_process_tree(proc)
@@ -536,6 +531,7 @@ class DemoRunner:
             self.harness,
             worker or self.preflight.main_models.get(self.harness),
             pinned_worker=worker is not None,
+            response_aliases=self.manifest.response_aliases,
         )
         result = {
             "arm": arm,
@@ -646,7 +642,6 @@ Use python from PATH. Work only in this project. No network, subagents or commit
                             or (deadline is not None and time.time() >= deadline)
                         ):
                             result["status"] = reason or "timeout"
-                            stop_process_tree(proc)
                             break
                         try:
                             line = lines.get(timeout=0.1)
@@ -840,42 +835,28 @@ Use python from PATH. Work only in this project. No network, subagents or commit
         )
         if workspace:
             write_price_cache(price_cache_path(self.directory, workspace), self.preflight.prices)
-        atomic_write_json(
-            self.directory / "run.json",
-            {
-                "run_id": self.directory.name,
-                "harness": self.harness,
-                "tasks": [task.id for task in self.tasks],
-                "status": "running",
-            },
-        )
-        results = []
-        if self.manifest.controlled_delegation:
-            self.dashboard.present(
-                self.directory / "report.html",
-                self.harness,
-                self.model or "",
-                {t.id: t.title for t in self.tasks},
-                launch=self.open_browser,
-            )
-        with (
-            self.dashboard,
-            ThreadPoolExecutor(max_workers=self.concurrency) as off_pool,
-            ThreadPoolExecutor(max_workers=self.concurrency) as on_pool,
-        ):
-            futures = [
-                (off_pool if arm == "off" else on_pool).submit(self._session, arm, task)
-                for task in self.tasks
-                for arm in ("off", "on")
-            ]
-            try:
-                for future in as_completed(futures):
-                    results.append(future.result())
-            except KeyboardInterrupt:
-                self.cancelled.set()
-            finally:
-                # Workers observe cancellation while reading even a completely silent child.
-                results = [future.result() for future in futures]
+        run_info = {
+            "run_id": self.directory.name,
+            "harness": self.harness,
+            "tasks": [task.id for task in self.tasks],
+        }
+        status_path = self.directory / "run.json"
+        atomic_write_json(status_path, {**run_info, "status": "running"})
+        try:
+            results = self._run_sessions()
+        except Exception as exc:
+            atomic_write_json(status_path, {**run_info, "status": "failed"})
+            if self.manifest.controlled_delegation:
+                from ucode.smart_routing.demo.report import failed_html, write_view
+
+                try:
+                    write_view(self.directory / "report.html", failed_html())
+                except OSError as error:
+                    print(f"Could not update HTML report: {error}", file=sys.stderr)
+            raise RuntimeError(
+                f"Demo session failed. Remaining work cancelled. Check logs in {self.directory}."
+            ) from exc
+
         # No verifier bytes are checked out until every arm's process tree has stopped.
         verifier_error = None
         try:
@@ -949,13 +930,36 @@ Use python from PATH. Work only in this project. No network, subagents or commit
             except (RuntimeError, OSError) as exc:
                 print(f"Could not save HTML report: {exc}", file=sys.stderr)
         (self.directory / "report.md").write_text(render_report(report), encoding="utf-8")
-        atomic_write_json(
-            self.directory / "run.json",
-            {
-                "run_id": self.directory.name,
-                "harness": self.harness,
-                "tasks": [task.id for task in self.tasks],
-                "status": "finished",
-            },
-        )
+        atomic_write_json(status_path, {**run_info, "status": "finished"})
         return report
+
+    def _run_sessions(self) -> list[dict]:
+        if self.manifest.controlled_delegation:
+            self.dashboard.present(
+                self.directory / "report.html",
+                self.harness,
+                self.model or "",
+                {t.id: t.title for t in self.tasks},
+                launch=self.open_browser,
+            )
+        with (
+            self.dashboard,
+            ThreadPoolExecutor(max_workers=self.concurrency) as off_pool,
+            ThreadPoolExecutor(max_workers=self.concurrency) as on_pool,
+        ):
+            futures = []
+            try:
+                for task in self.tasks:
+                    for arm, pool in (("off", off_pool), ("on", on_pool)):
+                        futures.append(pool.submit(self._session, arm, task))
+                for future in as_completed(futures):
+                    future.result()
+            except KeyboardInterrupt:
+                # Workers observe cancellation even for a silent child and return partial rows.
+                self.cancelled.set()
+            except BaseException:
+                self.cancelled.set()
+                for future in futures:
+                    future.cancel()
+                raise
+        return [future.result() for future in futures]

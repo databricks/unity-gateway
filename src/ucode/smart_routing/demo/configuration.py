@@ -32,30 +32,6 @@ def is_gateway_model_service_id(model: str) -> bool:
     )
 
 
-def effective_claude_settings(cwd: Path | None = None) -> dict:
-    from ucode.agents import claude
-    from ucode.config_io import read_json_safe
-
-    settings, _ = claude._compose_v2_settings([])
-    managed = claude._managed_settings_path()
-    paths = claude.native_settings_paths() if cwd is None else claude.native_settings_paths(cwd=cwd)
-
-    def is_managed(path):
-        return managed is not None and (
-            path == managed or path.parent == managed.with_name("managed-settings.d")
-        )
-
-    lower = {}
-    for path in reversed(paths):
-        if not is_managed(path):
-            lower = claude._merge_claude_settings(lower, read_json_safe(path))
-    settings = claude._merge_claude_settings(lower, settings)
-    for path in reversed(paths):
-        if is_managed(path):
-            settings = claude._merge_claude_settings(settings, read_json_safe(path))
-    return settings
-
-
 def source_configuration(
     state: dict, harness: str, model: str | None = None, *, cwd: Path | None = None
 ) -> SourceConfiguration:
@@ -86,16 +62,12 @@ def source_configuration(
     models = []
     headers: dict[str, str] = {}
     if harness == "claude":
-        settings = effective_claude_settings(cwd)
+        settings = claude.effective_launch_settings(cwd)
         env = settings.get("env")
         env = env if isinstance(env, dict) else {}
         main = (
             model
-            or (
-                claude.settings_default_model(state)
-                if cwd is None
-                else claude.settings_default_model(state, cwd=cwd)
-            )
+            or claude.settings_default_model(state, cwd=cwd)
             or env.get("ANTHROPIC_MODEL")
             or settings.get("model")
         )
@@ -213,7 +185,7 @@ def on_routing_readiness(cwd: Path | None = None) -> tuple[bool, str]:
     )
     from ucode.smart_routing.config import DEFAULT_ENABLED_VERSION, resolve_environment
 
-    settings = effective_claude_settings(cwd)
+    settings = claude.effective_launch_settings(cwd)
     lockdown = [key for key in claude.CLAUDE_HOOK_LOCKDOWN_KEYS if settings.get(key) is True]
     if lockdown:
         return False, "ON routing hooks are blocked by effective settings: " + ", ".join(lockdown)
