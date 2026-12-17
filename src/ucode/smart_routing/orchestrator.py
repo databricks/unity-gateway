@@ -42,7 +42,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import resolve_environment, subagent_model_visible
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
     effective_environment,
@@ -184,8 +184,9 @@ PROMPT_DELEGATE_CONTEXT = {
         "user faithfully and in full."
     ),
 }
-# Server review never runs a rewritten brief unreviewed and telemetry opt-outs keep UG from
-# editing a spawn at all; under either, nothing attaches the request, so the delegation
+# Server review never runs a rewritten brief unreviewed, telemetry opt-outs keep UG from
+# editing a spawn at all, and most permission modes never route a spawn through the review
+# gate the rewrite needs; under any of these, nothing attaches the request, so the delegation
 # instruction instead points the root at the full request preserved in its own prompt.
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
@@ -1141,7 +1142,7 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
         # A claimed route belongs to this turn and must survive the standing hook. A
         # prompt without any turn identity cannot carry a claim, so its previous
         # markers are always cleared: a stale pick must never pin a later spawn.
-        for kind in ("delegated", "pick"):
+        for kind in ("delegated", "pick", "attach"):
             previous = _session_file(payload, kind)
             if previous is not None:
                 _remove_state_file(previous)
@@ -1332,7 +1333,7 @@ def reset_turn(payload: dict) -> None:
     until the next prompt's reset, because a duplicate hook for this event may still
     arrive and a held first prompt's replay reuses its recorded pick.
     """
-    for kind in ("delegated", "pick", "task"):
+    for kind in ("delegated", "pick", "task", "attach"):
         path = _session_file(payload, kind)
         if path is None:
             continue
@@ -1518,19 +1519,34 @@ BRIEF_ATTACHMENT_FLAGS = (
 )
 
 
-def brief_attachment_available(*, agent: str) -> bool:
+# The Claude permission modes whose permission decider answers "ask" for an Agent spawn
+# both before and after the rewrite, so the mod's review gate (routing-state.ts's
+# hasReviewGate) lets it attach the request. Measured on Claude Code 2.1.325: default,
+# acceptEdits, dontAsk and bypassPermissions answer "allow", so the mod never rewrites
+# there. A mode outside this set, or none, gets the full-brief instruction.
+BRIEF_ATTACHMENT_PERMISSION_MODES = frozenset({"auto", "plan"})
+
+
+def brief_attachment_available(
+    *, agent: str, permission_mode: object = None, environment: Mapping[str, str] | None
+) -> bool:
     """Whether the spawn path can attach the verbatim request to the owner's brief.
 
-    Claude uses its mod's review and telemetry gates. Codex keeps native permission
-    review when routing is skipped, so the root writes the full brief itself.
+    Claude uses its mod's review and telemetry gates, its permission mode, and the
+    controls the caller read strictly. The mod never rewrites a spawn while the main TUI hides
+    subagent models or while Auto models are active, so no brief attaches there either. Missing
+    controls fail closed to the full brief. Codex keeps native permission review when routing
+    is skipped, so the root writes the full brief itself.
     """
-    if agent != AGENT_CLAUDE:
+    if agent != AGENT_CLAUDE or permission_mode not in BRIEF_ATTACHMENT_PERMISSION_MODES:
+        return False
+    if not environment:
+        return False
+    auto_models = environment.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
+    if auto_models or not subagent_model_visible(environment):
         return False
     flags = {flag: os.environ.get(flag) for flag in BRIEF_ATTACHMENT_FLAGS}
-    if (
-        flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1"
-        or os.environ.get(ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR) == "1"
-    ):
+    if flags["CLAUDE_CODE_AUTO_MODE_SERVER"] == "1":
         return False
     if flags["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] or flags["DISABLE_TELEMETRY"]:
         return False
@@ -1566,6 +1582,7 @@ def prompt_route_output(
     route_options=(),
     reasoning_effort: str | None = None,
     prompt_route_revision: bool = False,
+    brief_environment: Mapping[str, str] | None,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1650,11 +1667,19 @@ def prompt_route_output(
         # leftover delegate state.
         reset_turn(payload)
         return _native_turn_output(honors_request=prompt_route_revision)
-    instruction = (
-        PROMPT_DELEGATE_CONTEXT[agent]
-        if agent == AGENT_CLAUDE and brief_attachment_available(agent=agent)
-        else PROMPT_FULL_BRIEF_CONTEXT[agent]
+    attaches = agent == AGENT_CLAUDE and brief_attachment_available(
+        agent=agent, permission_mode=payload.get("permission_mode"), environment=brief_environment
     )
+    # The spawn composes the brief only on a turn that promised it. A promise that cannot be
+    # recorded gives the full-brief instruction, so the request is never lost to a bare note.
+    # reset_turn's cleanup is best-effort, so a turn that does not attach clears the promise itself.
+    promise = _session_file(payload, "attach")
+    attaches = attaches and promise is not None
+    if attaches:
+        attaches = promise_brief_attachment(payload)
+    if not attaches and promise is not None:
+        _remove_state_file(promise)
+    instruction = PROMPT_DELEGATE_CONTEXT[agent] if attaches else PROMPT_FULL_BRIEF_CONTEXT[agent]
     return {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -1720,10 +1745,13 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     if synthetic_prompt(payload):
         return None
     try:
-        environment = effective_environment(agent=agent)
+        # One strict read serves both the gate and the brief decision.
+        environment = effective_environment(agent=agent, strict=True)
+        brief_environment = environment
     except (OSError, RuntimeError, UnicodeError, ValueError):
-        # An unreadable controls file closes the gate; the gate never re-reads it.
+        # Unreadable controls close the gate, as _orchestrating does, and attach nothing.
         environment = {}
+        brief_environment = None
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
             # A subagent-only session runs the orchestrator without routing its
@@ -1780,6 +1808,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 route_options=handoff["route_options"],
                 reasoning_effort=handoff.get("reasoning_effort"),
                 prompt_route_revision=prompt_route_revision,
+                brief_environment=brief_environment,
             )
         from ucode.smart_routing import prompt_route
 
@@ -1803,6 +1832,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             route_options=decision.route_options if decision else (),
             reasoning_effort=decision.reasoning_effort if decision else None,
             prompt_route_revision=prompt_route_revision,
+            brief_environment=brief_environment,
         )
     except Exception:
         # Whatever broke after the routing gate — the claim, a check, the router call,
@@ -1885,6 +1915,34 @@ def owner_task_digest(payload: dict) -> str | None:
         return None
 
 
+# The owner roles the delegate instructions name. A spawn with no role, or with the
+# agent's native default role, is also the owner: roots often omit the role, and
+# re-routing that spawn would undo the prompt-time pick.
+_OWNER_ROLES = ("worker", "reviewer")
+_UNNAMED_ROLES = {AGENT_CLAUDE: ("general-purpose",), AGENT_CODEX: ("default",)}
+_OWNER_NAMESPACE = "ug-smart-router"
+
+
+def _owner_roles(payload: dict, agent: str) -> list[str] | None:
+    """The owner roles a root spawn requests, or None when it is not an owner spawn.
+
+    Every owner spawn of the routed task on the turn is pinned, so a second owner (a
+    reviewer after a worker, say) runs on the same pick instead of a fresh route. A role
+    counts only bare or under UG's own namespace: another plugin's ``worker`` is not UG's
+    owner. Explorers keep their own cheap-model path and children never inherit the pin.
+    """
+    if payload.get("agent_id"):
+        return None
+    roles = []
+    for name in _spawn_role_names(payload):
+        namespace, _, role = name.rpartition(":")
+        if namespace not in ("", _OWNER_NAMESPACE):
+            return None
+        roles.append(role)
+    owner_roles = _OWNER_ROLES + _UNNAMED_ROLES.get(agent, ())
+    return roles if all(role in owner_roles for role in roles) else None
+
+
 def pinned_pick(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> RoutingDecision | None:
@@ -1895,9 +1953,8 @@ def pinned_pick(
     """
     from ucode.smart_routing import routing
 
-    roles = spawn_roles(payload)
-    if payload.get("agent_id") or not roles or any(role != "worker" for role in roles):
-        # Only an owner worker may reuse the delegated owner's decision.
+    roles = _owner_roles(payload, agent)
+    if roles is None:
         return None
     if installed_skill_active(payload):
         # A skill invoked mid-turn directs the session's own spawns; the turn's pin
@@ -1914,6 +1971,10 @@ def pinned_pick(
         if not isinstance(model, str) or not model:
             return None
         if "task_sha256" in pick:
+            if "reviewer" in roles:
+                # A spawn-recorded pick is the first worker's own route; a reviewer of
+                # that work routes afresh. Only a prompt-time pick covers a reviewer.
+                return None
             if pick["task_sha256"] != owner_task_digest(payload):
                 return None
             task_path = _session_file(payload, "task")
@@ -1975,8 +2036,8 @@ def record_owner_pick(
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
-        or payload.get("agent_id")
-        or tool_input.get("subagent_type") != "ug-smart-router:worker"
+        or (roles := _owner_roles(payload, agent)) is None
+        or "reviewer" in roles
         or (agent == AGENT_CLAUDE and not task_sha256)
         or not _delegating_turn(payload, agent)
     ):
@@ -2101,6 +2162,38 @@ def _claude_request_matches(
     )
 
 
+def _normalized_lines(text: str) -> list[str]:
+    """Lines with CRLF folded, inner whitespace collapsed and blank lines dropped."""
+    lines = (" ".join(line.split()) for line in text.replace("\r\n", "\n").split("\n"))
+    return [line for line in lines if line]
+
+
+def _carries_request(note: str, task: str) -> bool:
+    """Whether the note already holds the request's lines, in order and consecutively."""
+    wanted = _normalized_lines(task)
+    lines = _normalized_lines(note)
+    size = len(wanted)
+    return bool(wanted) and any(
+        lines[start : start + size] == wanted for start in range(len(lines) - size + 1)
+    )
+
+
+def promise_brief_attachment(payload: dict) -> bool:
+    """Record that this turn's owner spawn carries the request, so the spawn composes its brief.
+
+    Returns False when the promise cannot be recorded; the turn then gets the full-brief instruction.
+    """
+    promise = _session_file(payload, "attach")
+    if promise is None:
+        return False
+    try:
+        _write_private_text(promise, "1")
+    except OSError as error:
+        _log_state_failure("attach promise write", error)
+        return False
+    return True
+
+
 def with_verbatim_brief(
     payload: dict, *, agent: str, request_cache: dict[str, str | None] | None = None
 ) -> dict:
@@ -2111,6 +2204,9 @@ def with_verbatim_brief(
     spawns, spawns without a plaintext assignment, or briefs that already contain the request,
     the payload is unchanged.
     """
+    if payload.get("_brief_retry") is True:
+        # The mod already refused this owner's brief this turn: the retry routes and runs as written.
+        return payload
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return payload
@@ -2142,8 +2238,19 @@ def with_verbatim_brief(
     except (OSError, UnicodeError) as error:
         _log_state_failure("task read", error)
         return payload
+    if agent == AGENT_CLAUDE:
+        promise = _session_file(payload, "attach")
+        if promise is None or not promise.is_file():
+            # The turn told the root to write the full brief; its spawn runs as written.
+            return payload
     note = tool_input[field].strip()
-    if not task or note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} "):
+    if agent == AGENT_CLAUDE:
+        # A re-spawn that already writes the request as consecutive lines runs as written; a note
+        # that only quotes part of the request inside a longer line is still composed.
+        carries_request = _carries_request(note, task)
+    else:
+        carries_request = note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} ")
+    if not task or carries_request:
         return payload
     from ucode.smart_routing import routing
 
@@ -2272,23 +2379,19 @@ def _script_spawn_roles(text: str) -> list[str]:
                     if separator[1] == ":" and role[0] == "string":
                         name = role[1][1:-1]
                         if re.fullmatch(r"[\w:.-]+", name):
-                            roles.append(name.rsplit(":", 1)[-1].lower())
+                            roles.append(name.lower())
     return roles
 
 
-def spawn_roles(payload: dict) -> list[str]:
-    """Role names a spawn requests: its role fields, or a code-mode ``exec`` script's text.
-
-    Free text in a prompt or message is never scanned — a pasted diff that mentions
-    ``agent_type: "reviewer"`` must not turn a worker into a reviewer.
-    """
+def _spawn_role_names(payload: dict) -> list[str]:
+    """A spawn's requested role names, lowercased, with any plugin namespace kept."""
     tool_input = payload.get("tool_input")
     if isinstance(tool_input, dict):
         roles = []
         for field in ("subagent_type", "agent_type"):
             value = tool_input.get(field)
             if isinstance(value, str) and value.strip():
-                roles.append(value.rsplit(":", 1)[-1].strip().lower())
+                roles.append(value.strip().lower())
         return roles
     try:
         text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
@@ -2297,9 +2400,22 @@ def spawn_roles(payload: dict) -> list[str]:
     return _script_spawn_roles(text)
 
 
+def spawn_roles(payload: dict) -> list[str]:
+    """Role names a spawn requests: its role fields, or a code-mode ``exec`` script's text.
+
+    Free text in a prompt or message is never scanned — a pasted diff that mentions
+    ``agent_type: "reviewer"`` must not turn a worker into a reviewer.
+    """
+    return [name.rsplit(":", 1)[-1] for name in _spawn_role_names(payload)]
+
+
+# The explorer roles; the Claude mod mirrors them in EXPLORER_SPAWN_ROLES, which a test pins equal.
+EXPLORER_SPAWN_ROLES = ("explorer", "explore")
+
+
 def _is_explorer_spawn(payload: dict) -> bool:
     roles = spawn_roles(payload)
-    return bool(roles) and all(role in ("explorer", "explore") for role in roles)
+    return bool(roles) and all(role in EXPLORER_SPAWN_ROLES for role in roles)
 
 
 def explorer_route_models(payload: dict, models: list[str], *, agent: str) -> list[str]:
@@ -2499,6 +2615,7 @@ def hook_output(payload: object, *, agent: str, launch: dict | None = None) -> d
                 "task",
                 "pick",
                 "delegated",
+                "attach",
                 "root-model",
                 "spawned-tool-uses",
                 "explorer-filter",

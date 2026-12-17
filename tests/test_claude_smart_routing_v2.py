@@ -997,6 +997,7 @@ class TestFirstPromptHook:
             "session_id": "s1",
             "turn_id": "turn1",
             "prompt": "fix the parser",
+            "permission_mode": "auto",
         }
         output = orchestrator.hook_output(
             payload, agent="claude", launch={"host": "https://w", "models": ["x"]}
@@ -4584,8 +4585,23 @@ def test_brief_uses_full_request_when_assignment_only_contains_substring(tmp_pat
         "tool_input": {"subagent_type": "worker", "prompt": "Explain how to fix it later"},
     }
     orchestrator._session_file(payload, "task").write_text("fix it")
+    orchestrator.promise_brief_attachment(payload)
     result = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
     assert result["tool_input"]["prompt"] == "fix it\n\nParent note: Explain how to fix it later"
+
+
+def test_brief_composes_only_on_a_turn_that_promised_the_attach(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": "note"}}
+    orchestrator._session_file(payload, "task").write_text("fix it")
+    # No attach promise on this turn: the root was told to write the full brief.
+    assert orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE) == payload
+    orchestrator.promise_brief_attachment(payload)
+    composed = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)
+    assert composed["tool_input"]["prompt"] == "fix it\n\nParent note: note"
 
 
 def test_only_worker_roles_reuse_owner_pin_and_native_explore_uses_cap(tmp_path, monkeypatch):
@@ -4637,6 +4653,7 @@ def test_core_tool_heavy_turn_preserves_brief_and_pin_with_one_transcript_scan(
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     if policy_enabled:
         monkeypatch.setenv("ROUTER_POLICIES_VERSION", "v1")
@@ -5453,3 +5470,133 @@ def test_local_write_failure_does_not_write_the_stamp(monkeypatch, tmp_path):
         persistent_cache=persistent,
     )
     assert not persistent.with_suffix(".refresh-failed").exists()
+
+
+@pytest.mark.parametrize(
+    ("role", "records"),
+    [
+        ("ug-smart-router:worker", True),
+        ("general-purpose", True),
+        (None, True),
+        ("ug-smart-router:reviewer", False),
+        ("someplugin:worker", False),
+    ],
+    ids=["worker", "general-purpose", "untyped", "reviewer", "foreign-namespace"],
+)
+def test_record_owner_pick_records_only_worker_and_unnamed_owners(
+    tmp_path, monkeypatch, role, records
+):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_args: True)
+    tool_input = {"prompt": "work"} | ({"subagent_type": role} if role else {})
+    payload = {"session_id": "s1", "tool_input": tool_input}
+    task = orchestrator._session_file(payload, "task")
+    task.write_text("first request")
+    first_digest = orchestrator.owner_task_digest(payload)
+    pick = orchestrator._session_file(payload, "pick")
+
+    first = orchestrator.record_owner_pick(
+        payload,
+        routing.RoutingDecision(model="first"),
+        agent=AGENT_CLAUDE,
+        task_sha256=first_digest,
+    )
+    if not records:
+        assert first is None
+        assert not pick.exists()
+        return
+    assert first.model == "first"
+    again = orchestrator.record_owner_pick(
+        payload,
+        routing.RoutingDecision(model="other"),
+        agent=AGENT_CLAUDE,
+        task_sha256=first_digest,
+    )
+    assert again.model == "first"
+
+    task.write_text("second request")
+    second_digest = orchestrator.owner_task_digest(payload)
+    replaced = orchestrator.record_owner_pick(
+        payload,
+        routing.RoutingDecision(model="second"),
+        agent=AGENT_CLAUDE,
+        task_sha256=second_digest,
+    )
+    assert replaced.model == "second"
+    assert json.loads(pick.read_text())["task_sha256"] == second_digest
+
+
+def test_claude_reviewer_owner_reuses_the_prompt_pick_without_a_second_route(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("re-routed")
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."},
+    }
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "prompt-pick"}))
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["prompt-pick", "other"],
+    )
+
+    assert output["model"] == "prompt-pick"
+
+
+@pytest.mark.parametrize(
+    ("pick_rate", "declined"),
+    [(4, False), (10, True), (12, True)],
+    ids=["under-half-of-root", "at-root-cost", "above-root-cost"],
+)
+def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
+    tmp_path, monkeypatch, pick_rate, declined
+):
+    def price(value):
+        rate = Decimal(value)
+        return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "prompt-pick": price(pick_rate)}),
+    )
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: pytest.fail("re-routed")
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."},
+    }
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "prompt-pick"}))
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["prompt-pick", "other"],
+    )
+
+    if declined:
+        assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
+    else:
+        assert output["model"] == "prompt-pick"

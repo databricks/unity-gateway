@@ -890,7 +890,18 @@ never used, calls still routing waiting for a later reply, cards kept across a t
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
 routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
-and user text copied from an inspection. Python tests cover the inspection provenance signal.
+and user text copied from an inspection. Native brief tests cover parallel brief-less
+spawns with a held brief being refused, and after a refusal every later owner spawn of the
+turn routed with the retry flag and forwarded as written, never refused, with explorers and
+parallel batches unaffected and the next turn starting fresh. A hidden main TUI never forwards
+a composed brief bare, and a held brief with no review rewrite API is refused.
+Python tests cover the inspection provenance signal, the normalized Claude check that leaves a
+re-spawn carrying the request as written, Codex's exact-prefix check, the retry flag skipping
+composition, `test_failed_promise_write_gives_the_full_brief` (a promise that cannot be
+recorded gives the full brief), and the partial-quote note that still composes. The
+permission-mode attach promise is covered too: the root is told the request is attached only
+in auto and plan mode, with the main TUI on. Auto models, the server-review flag, the telemetry
+and nonessential-traffic opt-outs and unreadable controls all withhold it.
 These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID
@@ -1244,7 +1255,13 @@ hash-bound contract the library extracts. The actual bundled skill
 is checked for both contract delivery and the absence of an unsupported capability claim.
 `test_codex_smart_routing_v2.py` checks root-model cleanup and recording on the first turn,
 including failed selection and missing-prompt behavior. `test_codex_routing.py` checks that
-an expensive reviewer is denied and logged without leaving a pending decision.
+an expensive reviewer is denied and logged without leaving a pending decision, and that an
+owner spawn on a delegating turn (worker, reviewer, `default` role or no role) reuses the
+prompt-time pick with no second router call. `test_smart_router.py` and
+`test_claude_smart_routing_v2.py` cover the owner-pin contract for both agents: worker,
+reviewer and unnamed owners pin, a reviewer never inherits a pick a worker recorded at spawn
+time, only worker and unnamed owners record a pick, and explorers, children, other roles and
+other plugins' namespaces never pin.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 
