@@ -118,14 +118,14 @@ function engine(on: On, model = 'sonnet') {
   });
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('ui.close', () => ({ value: undefined }));
-  on('ui.invalidate', () => {
+  on('ui.invalidate', ($, e, next) => {
     if (initialCheckpointReturned && captures.length === 0) cancelledBeforeCapture.resolve();
     if (!rejectAcknowledgment) for (const revision of acknowledged) finished[revision - 1]?.resolve();
     if (results.length && (rejectResult || rejectAcknowledgment)) failedSave.resolve();
     if (rejectCapture && captures.length) failedCapture.resolve();
     if (pendingCheckpointRejected) failedPendingSave.resolve();
     if (targetReturned && captures.length === 0) selectionStopped.resolve();
-    return { value: undefined };
+    return next(e);
   });
   on('process.run', async ($, e) => {
     let value: unknown;
