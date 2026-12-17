@@ -9351,7 +9351,11 @@ class TestConfigureScopeFlags:
         assert seen == [True, False]
         assert managed_files.machine_wide_only() is False
 
-    @pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
+    @pytest.mark.parametrize(
+        "scope",
+        [[], ["--user"], ["--global"], ["--global", "--mdm"]],
+        ids=["bare", "user", "global", "global-mdm"],
+    )
     def test_skip_installs_flag_scopes_to_the_run(self, scope):
         seen: list[bool] = []
         with (
@@ -9364,6 +9368,7 @@ class TestConfigureScopeFlags:
             assert runner.invoke(app, [*self.ARGS, *scope, "--skip-installs"]).exit_code == 0
             assert runner.invoke(app, [*self.ARGS, *scope]).exit_code == 0
         assert seen == [True, False]
+        assert managed_files.machine_wide_only() is False
         assert cli_mod.skip_agent_installs() is False
 
     @pytest.mark.parametrize(
@@ -9387,21 +9392,6 @@ class TestConfigureScopeFlags:
             result = runner.invoke(app, [*self.ARGS, "--global", "--skip-installs"])
         assert result.exit_code == exit_code
         assert seen == [True]
-        assert cli_mod.skip_agent_installs() is False
-
-    def test_global_mdm_and_skip_installs_combine(self):
-        seen: list[bool] = []
-        with (
-            patch("ucode.cli.install_databricks_cli"),
-            patch(
-                "ucode.cli.configure_workspace_command",
-                side_effect=lambda **_kw: seen.append(cli_mod.skip_agent_installs()),
-            ),
-        ):
-            result = runner.invoke(app, [*self.ARGS, "--global", "--mdm", "--skip-installs"])
-        assert result.exit_code == 0, result.output
-        assert seen == [True]
-        assert managed_files.machine_wide_only() is False
         assert cli_mod.skip_agent_installs() is False
 
     @pytest.mark.parametrize(

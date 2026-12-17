@@ -2746,6 +2746,44 @@ class TestCodexManagedConfig:
         with pytest.raises(RuntimeError, match="Could not build the Codex model catalog"):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
+    def test_skip_installs_skips_the_relay_sign_in_and_still_writes_settings(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """--skip-installs provisions before Codex exists: the relay's `codex login` is skipped
+        with a warning while the settings files land. Without the flag the login still runs, so
+        the missing CLI fails the configure instead."""
+        import ucode.agents as agents_mod
+
+        config_path, _managed_path = self._patch(tmp_path, monkeypatch)
+        commands: list[list[str]] = []
+
+        def missing_cli(args, **kwargs):
+            commands.append(list(args))
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(codex.subprocess_cross_os, "run", missing_cli)
+        monkeypatch.setattr(codex.shutil, "which", lambda _binary: None)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "_sync_desktop_relay", lambda *a, **k: None)
+        monkeypatch.setattr(codex, "_sync_desktop_tracing", lambda *a, **k: None)
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+
+        codex.write_tool_config({"workspace": WS}, relayed=True)
+
+        # No `codex login status` / `codex login` attempt, and the relay settings still land.
+        assert commands == []
+        doc = read_toml_safe(config_path)
+        assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
+        assert doc["model_providers"][codex.CODEX_APP_RELAY_PROVIDER_NAME]["requires_openai_auth"]
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Skipped the ChatGPT relay sign-in: Codex is not installed" in out
+
+        # Without the flag the login runs; the missing CLI fails the configure.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
+        with pytest.raises(FileNotFoundError):
+            codex.write_tool_config({"workspace": WS}, relayed=True)
+        assert commands == [["codex", "login", "status"], ["codex", "login"]]
+
     def _managed_catalog(self, managed_path):
         """ug's machine-wide catalog beside the system config.toml this class reconciles."""
         return self._system_config_path(managed_path).with_name(codex.MANAGED_MODEL_CATALOG_NAME)

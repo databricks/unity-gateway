@@ -627,7 +627,15 @@ def write_tool_config(
         return state
 
     if relayed and _explicit_configure and not is_dry_run():
-        _ensure_chatgpt_login(SPEC["binary"])
+        if agents.skip_agent_installs() and shutil.which(SPEC["binary"]) is None:
+            # --skip-installs provisions before Codex exists: write the settings now and run the
+            # relay sign-in on the first configure or launch with Codex installed.
+            print_warning(
+                "Skipped the ChatGPT relay sign-in: Codex is not installed. It runs on the "
+                "first `ug configure` or `ug codex` after Codex is installed."
+            )
+        else:
+            _ensure_chatgpt_login(SPEC["binary"])
     catalog_path = str(CODEX_MODEL_CATALOG_PATH) if static_models and not provider else None
     # Build and validate before modifying config so failure cannot leave a stale
     # catalog enabled or partially rewrite the user's configuration.
