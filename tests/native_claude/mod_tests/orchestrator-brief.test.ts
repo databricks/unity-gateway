@@ -1694,21 +1694,26 @@ test('a dropped notice mid-turn queues no slot', {
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
 });
 
-test('every brief-less spawn with a held brief is denied, and a re-spawn carrying the request passes', {
+test('parallel brief-less spawns are refused, and the next route of the owner carries the retry once', {
   options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
 }, async ($, on) => {
   mock.clock(on);
-  const request = 'fix the parser\n\nParent note: inspect the parser';
-  const composed = JSON.stringify({ model: 'system.ai.claude-sonnet-5', rationale: 'Small task', prompt: request });
-  const plain = JSON.stringify({ model: 'system.ai.claude-sonnet-5', rationale: 'Small task' });
-  // One router answer per routed call, in call order: the bare calls hold a composed brief, and
-  // the re-spawn, which already carries the request, gets no composed prompt.
-  const answers = [composed, composed, composed, plain, composed];
-  // The review approves only the brief itself, so every composed brief is refused on the stream.
-  on('tool.check', (_$, e) => ({ decision: JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = 'Request: fix the parser\n\ninspect the parser';
+  const retryFlags: boolean[] = [];
+  // The hook composes only when the mod did not send the retry flag, as the real hook does. The
+  // review gate sees the composed candidate ask, so a held brief is refused; the call itself is allowed.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
   on('session.id', () => ({ value: 'session-1' }));
   on('env.get', () => ({ value: undefined }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: answers.shift() ?? plain } }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags.push(request._brief_retry === true);
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
   on('ui.log', () => ({ value: undefined }));
   on('fs.write', () => ({ value: undefined }));
   const calls: any[] = [];
@@ -1717,8 +1722,8 @@ test('every brief-less spawn with a held brief is denied, and a re-spawn carryin
   on('turn.complete', () => ({ text: '' }));
   const steps = [
     spawnStep([['batch-a', originalInput], ['batch-b', originalInput]]),
+    spawnStep([['retry', { ...originalInput, prompt: paraphrase }]]),
     spawnStep([['later-bare', originalInput]]),
-    spawnStep([['respawn', { ...originalInput, prompt: request }]]),
     spawnStep([['next-turn', originalInput]]),
   ];
   on('turn.step', async function* (_$, e) {
@@ -1731,17 +1736,22 @@ test('every brief-less spawn with a held brief is denied, and a re-spawn carryin
     denials.push([id, (await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny]);
   }
   expect(denials).toEqual([['batch-a', BRIEF_NOT_ATTACHED_DENY], ['batch-b', BRIEF_NOT_ATTACHED_DENY]]);
-  const [[laterId, laterInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 1));
+  expect(retryFlags).toEqual([false, false]);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 1));
+  const retry = await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput });
+  expect(retry.deny).toBeUndefined();
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'retry', prompt: paraphrase });
+  expect(retryFlags.at(-1)).toBe(true);
+  // One retry, not a standing pass: the owner's next spawn is composed and refused again.
+  const [[laterId, laterInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 2));
   expect((await $.tool.call({ tool: 'Agent', tool_use_id: laterId, ...laterInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
-  expect(calls).toEqual([]);
-  const [[respawnId, respawnInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 2));
-  expect((await $.tool.call({ tool: 'Agent', tool_use_id: respawnId, ...respawnInput })).deny).toBeUndefined();
-  expect(calls.map((call) => call.tool_use_id)).toEqual(['respawn']);
-  // The refusal ends with its turn: the next turn's first brief-less spawn is refused again.
+  expect(retryFlags.at(-1)).toBe(false);
+  // The retry state ends with its turn.
   await $.turn.complete({ answer: '', isAborted: false });
   await $.prompt.submit({ text: 'fix the parser' });
   const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
   expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  expect(retryFlags.at(-1)).toBe(false);
 });
 
 test('a hidden main TUI never forwards a composed brief bare', {

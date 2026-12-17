@@ -1609,7 +1609,6 @@ def _composing_spawn(monkeypatch, tmp_path, *, agent: str, task: str, note: str)
     return payload
 
 
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 @pytest.mark.parametrize(
     ("task", "note"),
     [
@@ -1620,14 +1619,50 @@ def _composing_spawn(monkeypatch, tmp_path, *, agent: str, task: str, note: str)
         ("fix the parser", "Context first.\nfix the parser\nthen stop."),
     ],
 )
-def test_respawn_carrying_the_request_runs_as_written(monkeypatch, tmp_path, agent, task, note):
+def test_respawn_carrying_the_request_runs_as_written(monkeypatch, tmp_path, task, note):
     """A re-spawn whose note already writes the request in order runs as written.
 
     Line endings, inner spacing and blank lines do not change what the note carries, so none
     of these spawns is composed again: a composed brief would only be refused once more.
     """
-    payload = _composing_spawn(monkeypatch, tmp_path, agent=agent, task=task, note=note)
-    assert orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"] == note
+    payload = _composing_spawn(monkeypatch, tmp_path, agent=AGENT_CLAUDE, task=task, note=note)
+    assert (
+        orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+        == note
+    )
+
+
+def test_codex_keeps_the_origin_request_check(monkeypatch, tmp_path):
+    """Codex keeps origin/main's exact check: only an exact or prefixed re-spawn runs as written."""
+    prefixed = "fix the parser\n\nParent note: inspect"
+    payload = _composing_spawn(
+        monkeypatch, tmp_path, agent=AGENT_CODEX, task="fix the parser", note=prefixed
+    )
+    assert (
+        orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"]
+        == prefixed
+    )
+    crlf = "fix the parser\r\n\r\nmy note"
+    payload = _composing_spawn(
+        monkeypatch, tmp_path, agent=AGENT_CODEX, task="fix the parser", note=crlf
+    )
+    assert orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"] == (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} fix the parser\r\n\r\nmy note"
+    )
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_retry_flag_skips_composition_for_claude(monkeypatch, tmp_path, retry):
+    """After a mod refusal the retry routes as written; without the flag the same note composes."""
+    note = "Request: fix the parser\n\nmy note"
+    payload = _composing_spawn(
+        monkeypatch, tmp_path, agent=AGENT_CLAUDE, task="fix the parser", note=note
+    )
+    payload["_brief_retry"] = retry
+    prompt = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+    assert prompt == (
+        note if retry else f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
+    )
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

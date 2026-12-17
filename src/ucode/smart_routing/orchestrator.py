@@ -1659,7 +1659,9 @@ def prompt_route_output(
     # recorded gives the full-brief instruction, so the request is never lost to a bare note.
     # reset_turn's cleanup is best-effort, so a turn that does not attach clears the promise itself.
     promise = _session_file(payload, "attach")
-    attaches = attaches and promise is not None and promise_brief_attachment(payload)
+    attaches = attaches and promise is not None
+    if attaches:
+        attaches = promise_brief_attachment(payload)
     if not attaches and promise is not None:
         _remove_state_file(promise)
     instruction = PROMPT_DELEGATE_CONTEXT[agent] if attaches else PROMPT_FULL_BRIEF_CONTEXT[agent]
@@ -2160,6 +2162,9 @@ def with_verbatim_brief(
     spawns, spawns without a plaintext assignment, or briefs that already contain the request,
     the payload is unchanged.
     """
+    if payload.get("_brief_retry") is True:
+        # The mod already refused this owner's brief this turn: the retry routes and runs as written.
+        return payload
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         return payload
@@ -2197,9 +2202,13 @@ def with_verbatim_brief(
             # The turn told the root to write the full brief; its spawn runs as written.
             return payload
     note = tool_input[field].strip()
-    # A re-spawn that already writes the request as consecutive lines runs as written; a note
-    # that only quotes part of the request inside a longer line is still composed.
-    if not task or _carries_request(note, task):
+    if agent == AGENT_CLAUDE:
+        # A re-spawn that already writes the request as consecutive lines runs as written; a note
+        # that only quotes part of the request inside a longer line is still composed.
+        carries_request = _carries_request(note, task)
+    else:
+        carries_request = note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} ")
+    if not task or carries_request:
         return payload
     from ucode.smart_routing import routing
 

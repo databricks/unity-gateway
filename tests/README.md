@@ -855,14 +855,17 @@ never used, calls still routing waiting for a later reply, cards kept across a t
 ends while a background agent runs and dropped on abort), distinct IDs for identical tasks,
 nothing above the prompt, pending row and turn-spinner routing timers, and disabled/failed
 routing. Brief tests cover fresh task-file reads, session changes, aborts, routing toggles,
-and user text copied from an inspection. Native brief tests cover every brief-less spawn with a
-held brief being refused (parallel calls and later steps alike), a re-spawn that carries the
-request running as written, the refusal ending with its turn, a hidden main TUI holding no
-brief, and a held brief with no review rewrite API being refused. Python tests cover the
-inspection provenance signal, the normalized check that leaves a re-spawn carrying the request
-as written (Claude and Codex), and the permission-mode attach promise: the root is told the
-request is attached only in auto and plan mode, with the main TUI on. Auto models, the server-review
-flag, the telemetry and nonessential-traffic opt-outs and unreadable controls all withhold it.
+and user text copied from an inspection. Native brief tests cover parallel brief-less
+spawns with a held brief being refused, a paraphrased re-spawn routed with the retry flag and
+forwarded as written (the flag is one-shot and ends with the turn), a hidden main TUI never
+forwarding a composed brief bare, and a held brief with no review rewrite API being refused.
+Python tests cover the inspection provenance signal, the normalized Claude check that leaves a
+re-spawn carrying the request as written, Codex's exact-prefix check, the retry flag skipping
+composition, `test_failed_promise_write_gives_the_full_brief` (a promise that cannot be
+recorded gives the full brief), and the partial-quote note that still composes. The
+permission-mode attach promise is covered too: the root is told the request is attached only
+in auto and plan mode, with the main TUI on. Auto models, the server-review flag, the telemetry
+and nonessential-traffic opt-outs and unreadable controls all withhold it.
 These checks do not establish live parallel-agent TUI or gateway coverage.
 
 The bottom-bar regression in the native mod suite checks the spawn's returned child ID

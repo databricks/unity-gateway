@@ -499,6 +499,11 @@ function refuseUnattachedBrief(id: string, owner: string): string {
   denials.set(id, { reason: BRIEF_NOT_ATTACHED_DENY, owner })
   return BRIEF_NOT_ATTACHED_DENY
 }
+// Owners whose brief was refused this turn. Their next route call sends _brief_retry, so the
+// hook composes nothing and the router routes the re-spawn on the exact text the child receives;
+// a paraphrased re-spawn therefore cannot be refused in a loop. Marked only after a batch has
+// routed, so its parallel siblings are never the retry.
+const briefRetry = new Set<string>()
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -515,6 +520,7 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
+  briefRetry.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -619,8 +625,9 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     const session_id = await $.session.id()
     sessionId = session_id
     const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
+    const retry = briefRetry.delete(agentId ?? '')
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -696,6 +703,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
+    const refusedOwners = new Set<string>()
     // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
       const input = inputs.get(index)
@@ -716,7 +724,10 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
             try { approved = await $.reviewableRewrite(call.tool, input, candidate) } catch {}
           }
           if (approved) changed = candidate
-          else refuseUnattachedBrief(call.id, step.agentId ?? '')
+          else {
+            refuseUnattachedBrief(call.id, step.agentId ?? '')
+            refusedOwners.add(step.agentId ?? '')
+          }
         }
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))
@@ -724,6 +735,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
     }))
+    for (const owner of refusedOwners) briefRetry.add(owner)
     const written = new Set<number>()
     for (const chunk of held) {
       const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined
@@ -771,6 +783,7 @@ export const registerSubagentRouting = (
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
+  briefRetry.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
@@ -781,6 +794,7 @@ export const registerSubagentRouting = (
     // The stream rewrite may have routed this call and recorded the refusal already.
     // A brief still held here was never attached: the stream rewrite did not run.
     const unattached = tool_use_id && record?.prompt ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '') : undefined
+    if (unattached !== undefined) briefRetry.add(e.agentId ?? '')
     const denied = refusal ?? unattached ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) {
       discardBrief(record)
