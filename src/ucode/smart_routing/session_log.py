@@ -49,6 +49,7 @@ TABLE_TASK_COLUMN = 2
 TABLE_MODEL_COLUMN = 3
 TABLE_COLUMN_GAP = 2
 TABLE_MIN_TASK_WIDTH = 12
+TABLE_EMPTY_CELL = "—"
 ID_PREFIX_CHARS = 8
 MAX_EPOCH_SECONDS = 8.64e12  # largest time a JavaScript Date accepts
 PROMPT_PLACEHOLDER = "(prompt not recorded)"
@@ -420,10 +421,14 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
             _short_id(record["validation_id"]),
             _age(record["at"], now),
             _validation_task(record),
-            "—",
+            TABLE_EMPTY_CELL,
+            TABLE_EMPTY_CELL,
             f"{round(record['validation_ms'])} ms",
         )
     summary = overview(record)
+    # The router's recorded level; a spawn that kept its own effort is reconciled
+    # by the detail view's receipt, not by this row.
+    effort = summary.get("effort")
     return (
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
@@ -431,6 +436,7 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _display_model(
             summary["selected_model"], record.get("display_model"), harness=record.get("harness")
         ),
+        effort if isinstance(effort, str) and effort else TABLE_EMPTY_CELL,
         f"{round(summary['routing_ms'])} ms",
     )
 
@@ -474,7 +480,7 @@ def render_table(
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
     decisions = sum(1 for record in records if not _is_validation(record))
-    headers = ("ID", "WHEN", "TASK", "MODEL", "ROUTING")
+    headers = ("ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING")
     if markdown:
         return "\n\n".join(
             [

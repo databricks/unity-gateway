@@ -613,8 +613,9 @@ Python component tests gate the routed level against the selected model's levels
 and cover both router opt-in states. Native component tests cover the routed level
 the mod applies: the proven levels only, inherited-effort replacement including an
 omitted subagent_type and GPT targets, an explicit call effort winning, a record
-without effort leaving the spawn untouched, and a fallback launch model or missing
-parent keeping the spawn's own effort.
+without effort leaving the spawn untouched, and any parent model — a different one,
+a missing one or an invalid one — still carrying the level, which the card shows
+after a successful spawn.
 These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
@@ -1047,7 +1048,10 @@ retain raw candidate/explanation identity even when labels collide, and fall bac
 stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
 recorded profile labels; these checks do not establish a live Desktop UI pass.
 Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
-and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
+and `--decision` hit/miss; local component checks only. The table, its Markdown form and the
+native pane rows list the recorded routed effort beside the selected model, and drop a level
+Claude does not accept rather than showing it; older records without effort keep their layout.
+Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
 errors and recovery including truncated output, missing configuration, and refreshes on turn

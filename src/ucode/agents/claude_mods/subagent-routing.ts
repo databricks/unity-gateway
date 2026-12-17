@@ -849,9 +849,9 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // The routed level is added when the spawn carries no effort of its own and
     // replaces an inherited one; an agent definition that pins a level still wins,
-    // because Claude Code applies it over the spawn input.
-    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    // because Claude Code applies it over the spawn input. The gate already clamped
+    // the level to the selected model's levels, and this spawn runs that model.
+    const routedEffort = route?.effort
     const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {

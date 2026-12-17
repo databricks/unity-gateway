@@ -1548,7 +1548,8 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   on('ui.log', () => ({ value: undefined }));
   const spawnEvent = (tool_use_id: string, effort?: string) => ({
     tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    // A parent model other than the routed one: the selection still carries the level.
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-opus-5',
     provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
     name: 'caller-address', permissionMode: 'default' as const,
     parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
@@ -1727,7 +1728,7 @@ test('a record without an effort, as for a custom service, leaves the spawn unto
   expect('effort' in spawns[1]).toBe(false);
 });
 
-test('routed effort only replaces a native level for the same model', async ($, on) => {
+test('routed effort rides the spawn on any routed model', async ($, on) => {
   const spawns: any[] = [];
   let routed: string | undefined = 'high';
   on('session.id', () => ({ value: 'native-capability' }));
@@ -1752,16 +1753,16 @@ test('routed effort only replaces a native level for the same model', async ($, 
   await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
   expect(spawns[0].effort).toBe('high');
   expect(spawns[1].effort).toBe('high');
-  // A different model keeps its own effort, and a router that sent none leaves the
-  // spawn untouched.
+  // A spawn the route moved to another model still carries the routed level,
+  // and a router that sent none leaves the spawn untouched.
   await spawn('different-model', 'system.ai.claude-opus-5', 'low');
   routed = undefined;
   await spawn('no-effort', 'system.ai.claude-sonnet-5');
-  expect(spawns[2].effort).toBe('low');
+  expect(spawns[2].effort).toBe('high');
   expect('effort' in spawns[3]).toBe(false);
 });
 
-test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+test('missing or invalid parent model still allows the routed effort', async ($, on) => {
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'invalid-parent' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1780,8 +1781,8 @@ test('missing or invalid parent model preserves effort and allows the spawn', as
     } as any);
   }
   expect(spawns.length).toBe(2);
-  expect(spawns[0].effort).toBe('low');
-  expect(spawns[1].effort).toBe('low');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
 });
 
 test('the stream applies routed effort for each distinct tool use', {

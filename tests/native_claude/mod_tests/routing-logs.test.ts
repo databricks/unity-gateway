@@ -84,6 +84,22 @@ test('opens and refreshes session rows newest first', { options }, async ($, on)
   await ui.unmount();
 });
 
+test('rows show the routed effort beside the model', { options }, async ($, on) => {
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ v: 1, decisions: [
+    { ...records[0], effort: 'high' },
+    { ...records[0], decision_id: 'd3', effort: 'turbo' },
+  ] }) } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('claude-sonnet · high');
+  // A level Claude does not accept is dropped rather than shown.
+  expect(tree).not.toContain('turbo');
+  await ui.unmount();
+});
+
 test('uses reader display names while matching candidates by raw identity', { options }, async ($, on) => {
   const desktopAlias = 'anthropic-aigw-115121115116101109.097105.103108109045053045051';
   const hintedDesktopAlias = `${desktopAlias}[1m]`;

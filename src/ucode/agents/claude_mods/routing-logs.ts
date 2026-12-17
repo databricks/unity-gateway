@@ -48,6 +48,7 @@ type Decision = {
   selected_model: string;
   selected_model_display_name?: unknown;
   routing_ms: number;
+  effort?: string;
 };
 type Detail = {
   id: string;
@@ -552,15 +553,18 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         continue;
       }
       const model = shortModel(row.selected_model, row.selected_model_display_name);
+      // The routed level trails the model, so the row reads "model · effort".
+      const routedEffort = claudeEffort(row.effort);
+      const effortSuffix = routedEffort ? ` · ${routedEffort}` : '';
       // Age (8) + "  " + preview + "  " + model fills the row, so the model ends at the right edge.
-      const room = Math.max(1, columns - model.length - 12);
+      const room = Math.max(1, columns - model.length - effortSuffix.length - 12);
       const preview = (row.preview || '(prompt not recorded)').replace(/\s+/g, ' ');
       const label = preview.length > room ? preview.slice(0, Math.max(0, room - 1)) + '…' : preview;
       children.push(Button({
         key: row.decision_id, plain: true,
         // The label prop is the only portable form: 2.1.290 rejects mixed
         // string/Text children ("takes one string child, its label, or none").
-        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}`,
+        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}${effortSuffix}`,
         onPress: async () => {
           const request = ++detailRequest;
           const loaded = await openDecision($, options, row.decision_id);

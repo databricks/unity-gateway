@@ -204,8 +204,16 @@ def box(*lines):
 def test_render_table_formats_age_and_collapses_whitespace():
     lines = session_log.render_table([listed()], now=1000.0 + 7200).splitlines()
     assert lines[2:-1] == box(
-        "ID        WHEN    TASK               MODEL  ROUTING",
-        "abcd1234  2h ago  line one line two  m      5 ms",
+        "ID        WHEN    TASK               MODEL  EFFORT  ROUTING",
+        "abcd1234  2h ago  line one line two  m      —       5 ms",
+    )
+
+
+def test_render_table_shows_the_recorded_effort():
+    lines = session_log.render_table([listed(effort="high")], now=1000.0 + 7200).splitlines()
+    assert lines[2:-1] == box(
+        "ID        WHEN    TASK               MODEL  EFFORT  ROUTING",
+        "abcd1234  2h ago  line one line two  m      high    5 ms",
     )
 
 
@@ -241,8 +249,9 @@ def test_render_table_shrinks_task_column_to_fit_the_box():
     assert lines[1] == ""
     assert lines[-1] == "Show one: $smart-router logs --id <ID>"
     assert all(len(line) == 77 for line in lines[2:-1])
-    # 73 columns minus ID 8, WHEN 8, MODEL 11, ROUTING 7 and four 2-column gaps leaves 31 for TASK.
-    assert lines[4] == f"│ abcd1234  just now  {'t' * 30}…  gpt-5-6-sol  5 ms    │"
+    # 73 columns minus ID 8, WHEN 8, MODEL 11, EFFORT 6, ROUTING 7 and five
+    # 2-column gaps leaves 23 for TASK.
+    assert lines[4] == f"│ abcd1234  just now  {'t' * 22}…  gpt-5-6-sol  —       5 ms    │"
 
 
 def test_render_table_truncates_model_only_after_task_hits_its_minimum():
