@@ -1044,3 +1044,63 @@ def test_apply_config_keeps_an_exported_policy_version_for_an_unknown_selector()
 
     assert config.apply_config(env, agent=AGENT_CLAUDE) == {}
     assert env[ROUTER_POLICIES_VERSION_ENV_VAR] == "router-policies-v1"
+
+
+@pytest.mark.parametrize(
+    ("version", "capabilities"),
+    [
+        (
+            config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+            # The default keeps the per-prompt route and routed effort; a
+            # merely installed resolver never sees a prompt from it.
+            {"routed_effort", "prompt_route"},
+        ),
+        (config.SUBAGENT_ORCH_V3, {"routed_effort", "prompt_route", "attachment_context"}),
+        (
+            config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+            {"routed_effort", "prompt_route", "attachment_context"},
+        ),
+        (
+            config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+            {"routed_effort", "prompt_route", "attachment_context"},
+        ),
+        (
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+            {"routed_effort", "prompt_route", "attachment_context"},
+        ),
+        (config.SUBAGENT_ONLY_V2, {"routed_effort", "attachment_context"}),
+        # The main-branch opt-in revisions keep exactly their origin/main behavior.
+        (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0,
+            {"routed_effort"},
+        ),
+        (
+            config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
+            {"routed_effort", "prompt_route"},
+        ),
+        (config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0, {"routed_effort"}),
+        (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0, {"routed_effort"}),
+    ],
+)
+def test_revision_capabilities(version, capabilities):
+    """One internal table decides the three revision-scoped behaviors."""
+    assert config.revision_capabilities(version) == frozenset(capabilities)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        config.SUBAGENT_ORCH_V0,
+        config.SUBAGENT_ONLY_V0,
+        "subagent_orch_savings_v0_blind_subagent_model",
+        config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL,
+    ],
+    ids=["orch-v0", "only-v0", "savings-v0", "savings-v1"],
+)
+def test_every_other_revision_carries_no_capability(version):
+    """A name outside the table keeps exactly its origin/main behavior.
+
+    Each existing preset — including the savings stem's shipped _v1 — enables
+    none of the three revision-scoped behaviors.
+    """
+    assert config.revision_capabilities(version) == frozenset()

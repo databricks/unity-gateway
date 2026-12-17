@@ -1067,3 +1067,20 @@ def release_first_response_when_retry_starts(requests, stalls):
         stalls["release"].set()
 
     Thread(target=release_first_response, daemon=True).start()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_selected_version():
+    """No test's scoped version choice leaks into another.
+
+    ``apply_enabled_version`` records the applied version in a ContextVar; a
+    test that applies it outside a scope would otherwise change what
+    ``selected_version()`` reports for every later test in that worker.
+    """
+    from ucode.smart_routing import config as routing_config
+
+    token = routing_config._selected_version.set("")
+    try:
+        yield
+    finally:
+        routing_config._selected_version.reset(token)

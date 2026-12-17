@@ -129,6 +129,7 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    record_session_revision,
     session_env_path,
     start_session,
     validation_result_path,
@@ -1962,6 +1963,7 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            record_session_revision(selected_version())
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
             orchestrator.record_caller_plugin_roots(session_path, remaining)
@@ -2338,6 +2340,7 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    record_session_revision(selected_version())
     config_model = _codex_config_model(tool_args) if app_server_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.

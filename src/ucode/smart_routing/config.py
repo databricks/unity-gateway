@@ -252,6 +252,71 @@ _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1] =
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
 }
 
+SUBAGENT_ONLY_V2 = "subagent_only_v2"
+
+
+SUBAGENT_ORCH_V3 = "subagent_orch_v3"
+
+
+SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
+
+
+SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_v1_blind_subagent_model"
+
+
+SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v2_blind_subagent_model"
+
+
+FIRST_PROMPT_AND_SUBAGENT_ORCH_V1 = "first_prompt_and_subagent_orch_v1"
+
+
+CAPABILITY_ROUTED_EFFORT = "routed_effort"
+
+
+CAPABILITY_PROMPT_ROUTE = "prompt_route"
+
+
+CAPABILITY_ATTACHMENT_CONTEXT = "attachment_context"
+
+
+_ALL_CAPABILITIES = frozenset(
+    {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE, CAPABILITY_ATTACHMENT_CONTEXT}
+)
+
+
+_CAPABILITY_REVISIONS: dict[str, frozenset[str]] = {
+    # The routed-effort opt-in revisions keep exactly their shipped capabilities:
+    # routed effort, and on ..._routed_effort_v1 the per-prompt route too.
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0: frozenset(
+        {CAPABILITY_ROUTED_EFFORT}
+    ),
+    SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1: frozenset(
+        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
+    ),
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0: frozenset({CAPABILITY_ROUTED_EFFORT}),
+    # The explicit capable revisions carry all three capabilities. The
+    # default revision keeps the per-prompt route and routed effort but not
+    # attachment context: sending prompt text to a resolver the user merely
+    # installed stays opt-in, behind one of these explicit selections.
+    SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL: frozenset(
+        {CAPABILITY_ROUTED_EFFORT, CAPABILITY_PROMPT_ROUTE}
+    ),
+    SUBAGENT_ORCH_V3: _ALL_CAPABILITIES,
+    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL: _ALL_CAPABILITIES,
+    SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2: _ALL_CAPABILITIES,
+    FIRST_PROMPT_AND_SUBAGENT_ORCH_V1: _ALL_CAPABILITIES,
+    # No orchestrator, so no per-prompt route; subagent-only routing still
+    # prices effort and, with a resolver installed, sends attachment context.
+    SUBAGENT_ONLY_V2: frozenset({CAPABILITY_ROUTED_EFFORT, CAPABILITY_ATTACHMENT_CONTEXT}),
+}
+
+
+def revision_capabilities(version: str) -> frozenset[str]:
+    """The behaviors a selected revision enables; empty for every other name."""
+    return _CAPABILITY_REVISIONS.get(version, frozenset())
+
+
 _AUTO_V0 = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR: "1",
@@ -542,7 +607,10 @@ def apply_enabled_version(
     if not known_version(target):
         target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = DEFAULT_ENABLED_VERSION
     version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
+    version = target[SMART_ROUTER_CONFIG_VERSION_ENV_VAR].strip()
     apply_config(target, agent=agent)
+    if target is os.environ:
+        _selected_version.set(version)
     if target is os.environ:
         # apply_config consumes the selector, so record the applied version for the enclosing
         # version_scope; otherwise a launch that fell back to the default would report none.
