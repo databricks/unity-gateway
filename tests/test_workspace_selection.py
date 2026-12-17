@@ -234,6 +234,34 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    @pytest.mark.parametrize("harness", ["claude", "codex"])
+    def test_demo_preflight_probe_carries_selected_workspace(self, monkeypatch, harness):
+        from ucode.smart_routing.demo.preflight import WorkspaceGateway
+
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        monkeypatch.setattr(
+            db_mod, "fetch_databricks_token_without_reauth", lambda *args: "synthetic"
+        )
+        requests = []
+
+        def open_request(request, **kwargs):
+            requests.append(request)
+            return _Response(
+                b'{"usage":{"input_tokens":1,"output_tokens":1}}', request.full_url, WSID
+            )
+
+        monkeypatch.setattr(db_mod, "_http_open", open_request)
+        client = WorkspaceGateway({"workspace": SHARED, "workspace_id": WSID})
+        try:
+            assert client.probe(harness, "system.ai.example") is None
+            assert len(requests) == 1
+            sent = {key.lower(): value for key, value in requests[0].header_items()}
+            assert sent["x-databricks-org-id"] == WSID
+            assert sent["x-databricks-workspace-id"] == WSID
+            assert sent["authorization"] == "Bearer synthetic"
+        finally:
+            activate(None, None)
+
     def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
         from ucode import managed_claude_relay
 

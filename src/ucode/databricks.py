@@ -1904,6 +1904,7 @@ def ensure_databricks_auth(
     *,
     quiet: bool = False,
     workspace_id: str | None = None,
+    on_login: Callable[[], None] | None = None,
 ) -> None:
     """Check auth and login only if needed (used by launch path).
 
@@ -1917,6 +1918,8 @@ def ensure_databricks_auth(
         if not quiet:
             print_success(f"Databricks auth already available for {workspace}")
         return
+    if on_login is not None:
+        on_login()
     run_databricks_login(workspace, profile, workspace_id=workspace_id)
 
 

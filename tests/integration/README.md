@@ -11,6 +11,19 @@ Storage recovery and command availability have native component coverage. Live
 request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
+Smart Router demo/doctor coverage is component-only in
+`../test_smart_router_demo*.py`, with synthetic gateway responses and fake-agent
+subprocesses, plus workspace-selector checks in `../test_workspace_selection.py`.
+Native shared config writers are isolated to temporary paths. Review regressions
+also cover native predicate gating, terminal whole-tree usage, positive ON proof,
+cached and interactive-auth flows with fake providers, context resolution, probe
+counts and verifier process groups. Human diagnostics have deterministic snapshots;
+no real browser/keychain/device sign-in is performed by these component checks.
+No live demo,
+workspace recipe inventory, or complete Codex accounting is established by those
+checks. The sample content under `demo/smart-router/` is excluded from package
+artifacts and has its own offline validator; it is not an integration-test lane.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

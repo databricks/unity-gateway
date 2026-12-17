@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import NotRequired, TypedDict
 from urllib.parse import urlparse
@@ -35,6 +36,7 @@ DEFAULT_CLI_SCOPES = ("offline_access", "all-apis")
 CUSTOM_OAUTH_TIMEOUT_MS = 180_000
 CUSTOM_OAUTH_CLI_MIN_VERSION = (1, 17, 0)
 CUSTOM_OAUTH_CLI_ENV_VAR = "ENABLE_CUSTOM_OAUTH_FROM_CLI"
+_SAVED_CLI_PROFILE: ContextVar[bool] = ContextVar("saved_custom_cli_profile", default=False)
 
 
 class CustomOAuthConfig(TypedDict):
@@ -151,6 +153,8 @@ def ensure_custom_oauth_cli_token(
     workspace: str,
     config: CustomOAuthConfig,
     workspace_id: str | None = None,
+    *,
+    on_login: Callable[[], None] | None = None,
 ) -> str:
     """Create/reuse the custom-client CLI profile and return its access token.
 
@@ -167,6 +171,8 @@ def ensure_custom_oauth_cli_token(
         )
     if has_valid_databricks_auth(workspace, profile):
         return get_databricks_token(workspace, profile)
+    if on_login is not None:
+        on_login()
     login_args = [
         databricks_cli_path(),
         "auth",
@@ -202,12 +208,18 @@ def get_custom_client_token(
     scopes: Sequence[str],
     profile: str | None = None,
     force_refresh: bool = False,
+    allow_login: bool = True,
+    on_login: Callable[[], None] | None = None,
 ) -> str:
     """Fetch a custom-client token through the selected SDK or CLI backend."""
     config = create_custom_oauth_config(client_id, scopes, redirect_url)
     workspace = normalize_workspace_url(workspace)
-    if custom_oauth_cli_enabled(config):
+    if custom_oauth_cli_enabled(config) or (_SAVED_CLI_PROFILE.get() and profile):
         profile = profile or _custom_cli_profile(workspace, config["client_id"])
+        if not allow_login:
+            from ucode.databricks import fetch_databricks_token_without_reauth
+
+            return fetch_databricks_token_without_reauth(workspace, profile)
         return get_databricks_token(workspace, profile, force_refresh=force_refresh)
     # `databricks.sdk` eagerly imports every service module (~0.7s); only the SDK backend needs it.
     from databricks.sdk import oauth
@@ -243,11 +255,18 @@ def get_custom_client_token(
                             )
                         credentials.token()
                     except Exception:
-                        print_warning_err(
-                            "Cached OAuth token could not be refreshed. Sign in again."
-                        )
+                        if allow_login:
+                            print_warning_err(
+                                "Cached OAuth token could not be refreshed. Sign in again."
+                            )
                         credentials = None
                 if credentials is None:
+                    if not allow_login:
+                        raise RuntimeError(
+                            "Cached custom OAuth credentials are unavailable; sign in with ug claude."
+                        )
+                    if on_login is not None:
+                        on_login()
                     client = oauth.OAuthClient(
                         oidc_endpoints=endpoints,
                         client_id=config["client_id"],
@@ -282,17 +301,41 @@ def get_custom_client_token(
             ) from exc
 
 
-def launch_token(state: dict, workspace: str, *, force_refresh: bool = False) -> str:
-    """The token an agent launch authenticates with: the custom-OAuth client token when
-    configured, else the CLI profile's."""
-    custom_oauth = state.get("custom_oauth")
-    if isinstance(custom_oauth, dict):
-        return get_custom_client_token(
-            workspace,
-            custom_oauth["client_id"],
-            custom_oauth["redirect_url"],
-            scopes=custom_oauth["scopes"],
-            profile=custom_oauth.get("profile"),
-            force_refresh=force_refresh,
-        )
-    return get_databricks_token(workspace, state.get("profile"), force_refresh=force_refresh)
+def launch_token(
+    state: dict,
+    workspace: str,
+    *,
+    force_refresh: bool = False,
+    on_login: Callable[[], None] | None = None,
+    allow_login: bool = True,
+) -> str:
+    """Fetch the installed agent's token, honoring its persisted CLI-profile backend.
+
+    A saved custom profile emits a plain CLI auth helper regardless of the transient
+    configure-time selector. Re-reading an unrelated SDK cache would change identities.
+    """
+    custom = state.get("custom_oauth")
+    if isinstance(custom, dict) and (
+        not custom.get("profile")
+        or all(key in custom for key in ("client_id", "redirect_url", "scopes"))
+    ):
+        selection = _SAVED_CLI_PROFILE.set(bool(custom.get("profile")))
+        try:
+            return get_custom_client_token(
+                workspace,
+                custom["client_id"],
+                custom["redirect_url"],
+                scopes=custom["scopes"],
+                profile=custom.get("profile"),
+                force_refresh=force_refresh,
+                **({"allow_login": False} if not allow_login else {}),
+                **({"on_login": on_login} if on_login is not None else {}),
+            )
+        finally:
+            _SAVED_CLI_PROFILE.reset(selection)
+    profile = state_cli_profile(state)
+    if not allow_login:
+        from ucode.databricks import fetch_databricks_token_without_reauth
+
+        return fetch_databricks_token_without_reauth(workspace, profile)
+    return get_databricks_token(workspace, profile, force_refresh=force_refresh)

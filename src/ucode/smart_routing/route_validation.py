@@ -439,6 +439,25 @@ def check_failed(router_name: str, started: float) -> dict[str, Any]:
     }
 
 
+def inspect_route_options(
+    workspace: str,
+    token: str,
+    route_options: list[tuple[str, str]],
+    *,
+    router_name: str,
+    provider: str | None = None,
+) -> tuple[object, str | None]:
+    """Return the full gateway payload for diagnostics, including supported recipe lists.
+
+    Launch verdicts intentionally retain their existing compact shape; diagnostic callers need
+    the original eligibility metadata even when the router accepts the offered options.
+    """
+    payload, _diagnostics, reason = _check_route_options(
+        workspace, token, _request_body(route_options, router_name), provider
+    )
+    return payload, reason
+
+
 def validate(
     workspace: str,
     token: str,

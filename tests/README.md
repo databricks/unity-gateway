@@ -13,6 +13,29 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+`test_smart_router_demo*.py` covers automatic development/release-tagged content
+selection, partial/sparse local-git fetches without solution blobs, manifest and
+launch contracts, source classification and separately consented reconfiguration,
+raw supported/unsupported recipe diagnostics, authoritative whole-tree terminal
+usage with stream/cache cross-checks, positive routing evidence and invalid-run
+handling, fail-fast Codex demo gating, credential reuse/PAT restoration,
+actual-workdir settings, validation-first probe planning, startup serialization
+with overlapping execution, cancellation/limits, verifier process groups,
+reports, and Typer registration. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
+PATs and environment bearers without real sign-in. Compact pass/block/skipped/
+narrow output has deterministic snapshots. Gateway and agent boundaries are synthetic;
+subprocess lifecycle and native JSON/TOML config writers are real but isolated.
+Claude persistent settings are byte-identical across routing arms, and neither
+harness persists demo tags. `test_workspace_selection.py::TestHelperArgv` checks
+selected-workspace headers on both harness probes. These checks do not establish
+live model availability, routing quality, native headless compatibility, gateway
+recipe-list completeness, or complete Codex subagent accounting. The relocated
+content validator is a separate offline check, not a live demo.
+`test_smart_router_demo_round_three.py` also checks hook lockdown before spend,
+SessionStart canary provenance (not plugin presence), child stats/tool completion,
+UNKNOWN callability, both-arm completion versus quality outcomes, usage-only
+accounting updates, dashboard coalescing and large-probe consent.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

@@ -1,0 +1,14 @@
+Smart Router doctor
+
+  Workspace   https://workspace.invalid   ✓ signed in
+              state.json current_workspace · profile workspace-named · CLI OAuth
+
+  Claude Code
+    ✓ Databricks-hosted models
+    ✓ Routing allowed by your settings
+    ✓ Router "stable" can use 1 of 2 models
+        model-a 1M  main   ✓ priced  ✓ responds
+      not in recipe: model-c (callability UNKNOWN)
+
+  1 tiny billable probe · may refresh sign-in tokens · details: --verbose
+  Ready for `ug smart-router demo`

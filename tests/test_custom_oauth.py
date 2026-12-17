@@ -174,6 +174,38 @@ class TestCustomClientToken:
         assert "Sign in again" in output.err
         assert "sensitive server response" not in output.err
 
+    def test_cached_only_mode_never_starts_consent(self):
+        callbacks = []
+        with pytest.raises(RuntimeError):
+            get_custom_client_token(
+                WS,
+                client_id="custom-client",
+                scopes=TEST_SCOPES,
+                allow_login=False,
+                on_login=lambda: callbacks.append("login"),
+            )
+        self.browser.assert_not_called()
+        assert not callbacks
+
+    def test_consent_callback_precedes_browser_flow(self):
+        callbacks = []
+        original = self.browser.return_value
+
+        def browser():
+            assert callbacks == ["login"]
+            return original
+
+        self.browser.side_effect = browser
+        assert (
+            get_custom_client_token(
+                WS,
+                client_id="custom-client",
+                scopes=TEST_SCOPES,
+                on_login=lambda: callbacks.append("login"),
+            )
+            == "browser-token"
+        )
+
     def test_invalid_redirect_fails_before_network(self):
         with pytest.raises(RuntimeError, match="--redirect-url must be"):
             get_custom_client_token(

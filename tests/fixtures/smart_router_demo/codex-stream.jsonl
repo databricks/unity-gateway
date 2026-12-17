@@ -1,0 +1,3 @@
+{"type": "thread.started", "thread_id": "fixture-thread"}
+{"type": "item.completed", "item": {"type": "command_execution", "command": "read project", "exit_code": 0}}
+{"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 20}}

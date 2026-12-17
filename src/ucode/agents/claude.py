@@ -3286,15 +3286,16 @@ def _denies_web_search_or_unreadable(path: Path) -> bool:
     return isinstance(deny, list) and "WebSearch" in deny
 
 
-def native_settings_paths() -> tuple[Path, ...]:
+def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
     """Native settings that can affect a Claude launch, in Claude's own precedence order
     (highest first): the managed tier — its ``managed-settings.d`` drop-ins in reverse
     filename order over the base file, so ``20-z.json`` beats ``10-a.json`` which beats
     ``managed-settings.json`` — then project-local and project settings (nearest directory
-    first), then the user file."""
+    first), then the user file. ``cwd`` resolves a planned launch without changing process cwd."""
     managed_path = _managed_settings_path()
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    directories = [Path.cwd(), *Path.cwd().parents]
+    directory = Path.cwd() if cwd is None else cwd.resolve()
+    directories = [directory, *directory.parents]
     return (
         *(
             [
@@ -3392,14 +3393,18 @@ def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
     return None
 
 
-def settings_default_model(state: dict) -> str | None:
+def settings_default_model(state: dict, *, cwd: Path | None = None) -> str | None:
     """The default model a Claude session is configured with: the workspace's managed
     default, else the first one Claude's own settings files set."""
     from ucode.agents.claude_auto import is_auto_model
 
     model = state.get("claude_default_model")
     if not (isinstance(model, str) and model):
-        model = _settings_default_model_from_files()
+        model = (
+            _settings_default_model_from_files()
+            if cwd is None
+            else _settings_default_model_from_files(cwd=cwd)
+        )
     if not (isinstance(model, str) and model):
         return None
     if not is_auto_model(model):
@@ -3411,7 +3416,7 @@ def settings_default_model(state: dict) -> str | None:
     return _resolve_auto_alias_target(model, managed)
 
 
-def _settings_default_model_from_files() -> str | None:
+def _settings_default_model_from_files(*, cwd: Path | None = None) -> str | None:
     """The default Claude's settings files set, in precedence order: the first
     ``env.ANTHROPIC_MODEL`` in any tier (the managed tier — drop-ins over the base file —
     then project-local, project, and user), and only if none sets one, the first
@@ -3423,7 +3428,7 @@ def _settings_default_model_from_files() -> str | None:
     applied_env = applied.get("env")
     ug_applied_model = applied_env.get("ANTHROPIC_MODEL") if isinstance(applied_env, dict) else None
     settings_by_path: list[tuple[Path, dict]] = []
-    for path in native_settings_paths():
+    for path in native_settings_paths() if cwd is None else native_settings_paths(cwd=cwd):
         try:
             settings_by_path.append((path, read_native_settings(path)))
         except (OSError, RuntimeError, ValueError):

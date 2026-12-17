@@ -1,0 +1,15 @@
+Smart Router doctor
+
+  Workspace   https://workspace.invalid   ✗ not signed in
+              state.json current_workspace · profile workspace-named · CLI OAuth
+              Credentials are unavailable or expired.
+        Fix: Run `ug claude` once to sign in.
+
+  Claude Code
+    – Model checks skipped until you're signed in
+
+  Codex
+    – Model checks skipped until you're signed in
+
+  May refresh sign-in tokens · details: --verbose
+  1 issue blocks the demo
