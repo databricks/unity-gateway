@@ -2287,6 +2287,37 @@ def test_selective_decline_preserves_caller_defined_unprefixed_role(monkeypatch,
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
 
 
+@pytest.mark.parametrize("scope", ["user", "project"])
+@pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
+@pytest.mark.parametrize("script", [False, True])
+def test_selective_decline_preserves_codex_caller_role(monkeypatch, tmp_path, scope, role, script):
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    project = tmp_path / "project"
+    project.mkdir()
+    config_dir = codex_home if scope == "user" else project / ".codex"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "config.toml").write_text(f'[agents.{role}]\ndescription = "Custom role"\n')
+    cwd = project / "nested"
+    cwd.mkdir()
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    tool_input = (
+        f'spawn_agent({{agent_type: "{role}", message: "inspect"}})'
+        if script
+        else {"agent_type": role}
+    )
+    payload = {"cwd": str(cwd), "tool_input": tool_input}
+    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is None
+
+
 @pytest.mark.parametrize(
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )

@@ -655,6 +655,31 @@ def _caller_agent_defined(name: str, cwd: str) -> bool:
         return False
 
 
+def _codex_caller_agent(name: str, cwd: str) -> bool:
+    from ucode.codex_config import (
+        DEFAULT_CODEX_CONFIG_PATH,
+        codex_config_precedence_paths,
+        codex_managed_config_path,
+    )
+    from ucode.config_io import read_toml_safe
+
+    try:
+        project = Path(cwd)
+        paths = codex_config_precedence_paths(
+            codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH
+        )
+        paths += tuple(
+            directory / ".codex" / "config.toml" for directory in (project, *project.parents)
+        )
+        for path in paths:
+            agents = read_toml_safe(path).get("agents")
+            if isinstance(agents, Mapping) and isinstance(agents.get(name), Mapping):
+                return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return False
+
+
 def _spawns_caller_agent(entry: object, cwd: str) -> bool:
     """Whether an entry spawns an agent type the caller defined."""
     if not isinstance(entry, dict):
@@ -2593,6 +2618,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     roles = spawn_roles(payload)
     owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
     if not roles or any(role not in owned for role in roles) or installed_skill_active(payload):
+        return None
+    if agent == AGENT_CODEX and any(_codex_caller_agent(role, cwd) for role in role_names):
         return None
     if not _delegating_turn(payload, agent):
         return None
