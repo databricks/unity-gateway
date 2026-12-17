@@ -1,5 +1,17 @@
 # Integration tests
 
+Managed Claude relay overlap has real subprocess/loopback component coverage in
+`tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
+contexts join one helper; A/B tagged streaming requests preserve their own synthetic
+subscription auth before and after A exits or is killed. Final release (including
+last-wrapper kill), simultaneous joins, repeated shutdown/join handoffs, identity
+mismatch, unrelated-port refusal, bounded credential-free ownership probes and
+failed-bind recovery are covered. Subscription login is bypassed only in these
+component wrapper processes; upstream responses and Databricks credentials are
+synthetic. This does not establish live interactive Claude or native macOS/Windows
+validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
+
+
 Headless inactivity-policy and savings-accounting component coverage is described in
 [the test index](../README.md).
 No live waiting-policy CI journey is claimed.
@@ -3091,7 +3103,8 @@ reconciliation behavior retains existing component coverage; terminal appearance
 ## Cloud Sandbox launcher
 
 `ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
-The opt-in live driver `tests/cloud_live.py` creates billable Sandboxes and is not part of this suite.
+The opt-in live driver `tests/cloud_live.py` and the pytest suite `tests/cloud_integration/` create
+billable Sandboxes and are not part of this suite.
 
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays

@@ -1,5 +1,36 @@
 # Test suites and user journeys
 
+Managed Claude relay overlap has real subprocess/loopback component coverage in
+`tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
+contexts join one helper; A/B tagged streaming requests preserve their own synthetic
+subscription auth before and after A exits or is killed. Final release (including
+last-wrapper kill), simultaneous joins, repeated shutdown/join handoffs, identity
+mismatch, unrelated-port refusal, bounded credential-free ownership probes and
+failed-bind recovery are covered. Subscription login is bypassed only in these
+component wrapper processes; upstream responses and Databricks credentials are
+synthetic. This does not establish live interactive Claude or native macOS/Windows
+validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
+
+Component tests in `test_agent_claude.py` cover changing a UG-written provider on
+`--global` reconfigure, preserving admin headers, rejecting credential headers and
+selecting subscription auth for static models under matching machine policy.
+`test_background_service.py` checks that new automatic allocations skip port 24863,
+existing and explicit assignments work without a Claude policy pin, and enabling
+the pin preserves registered clients' URLs on conflict.
+`test_published_agent_config.py` checks offline Codex-only provider draft previews,
+cached-credential Claude provider previews and validation during provisioning.
+`test_gateway_proxy_integration.py` checks that the shared helper refreshes its
+Databricks token after a 401 while preserving Claude's subscription credentials on retry.
+
+`test_genie_launch.py` and `test_agent_genie.py` cover native argument forwarding,
+independent workspace selection, configuration scopes, MCP and skill preservation, and
+revert. `test_e2e.py::TestGenieConfigureLaunch` exercises the CLI configure and
+launch journey with isolated configuration and simulated external dependencies.
+Genie component coverage also checks that managed Genie One is omitted only for Genie,
+other MCP services and clients are retained, reconfigure removes an old UG-owned copy,
+and global configure leaves user entries untouched. Native Genie One support depends on
+the Genie version and is not exercised by these component checks.
+
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
 wait for a current-launch `web_search` connection before preparing or opening the test task.
@@ -757,7 +788,11 @@ journeys use vendor model IDs.
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
 settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
-These component checks do not establish native or live subscription/gateway behavior.
+Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
+and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
+`UG_SKIP_OS_SETTINGS` launches remain dynamic. `test_gateway_proxy_integration.py` checks the managed
+URL and credential forwarding over local sockets, refresh after an upstream 401, refusal of an
+occupied port, and relay shutdown on session exit. These checks use a local test upstream.
 
 `test_budget.py` covers the workspace-authenticated spend-status client in
 `src/ucode/budget.py`:
@@ -3367,5 +3402,6 @@ overwrite them); normalized workspace comparisons in saved state and hints; and 
 around `--` and nested-launch flags. Regressions cover a single complete timing summary for bare
 `ug cloud` and shell tunnel failures remaining on stderr. `test_claude_launch_settings.py` covers
 headless auto defaults with the bypass-availability flag, BOM-prefixed permission settings, and
-unreadable native settings. `tests/cloud_live.py` is the opt-in live driver. It is not run by the
-unit suite; these cases do not establish live Sandbox or native Claude behavior.
+unreadable native settings. `tests/cloud_live.py` is the opt-in live driver, and `tests/cloud_integration/` the opt-in live pytest
+suite (see its README). Neither is run by the unit suite; these cases do not establish live Sandbox or
+native Claude behavior.

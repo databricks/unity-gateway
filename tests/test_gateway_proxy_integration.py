@@ -20,6 +20,7 @@ import contextlib
 import gzip
 import json
 import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
-from ucode import gateway_proxy, metrics
+from tests.test_managed_claude_relay import _port_free, _wait
+from ucode import gateway_proxy, managed_claude_relay, metrics
+from ucode.agents import claude
 
 
 class _CapturedRequest:
@@ -247,6 +250,49 @@ class TestRelayedProxyEndToEnd:
             and event["elapsed_ms"] >= 0
             for event in transport
         )
+
+    def test_managed_claude_relay_binds_only_the_provisioned_port_for_the_session(
+        self, make_gateway, monkeypatch, tmp_path
+    ):
+        gateway = make_gateway(statuses=[401, 200])
+        monkeypatch.setattr(claude, "_ensure_subscription_login", lambda: None)
+        token_command = tmp_path / "token.py"
+        token_command.write_text("print('initial')", encoding="utf-8")
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", f'"{sys.executable}" "{token_command}"')
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            monkeypatch.setattr(claude, "CLAUDE_RELAY_FIXED_PORT", port)
+            monkeypatch.setattr(managed_claude_relay, "CLAUDE_RELAY_FIXED_PORT", port)
+            state = {
+                "workspace": gateway.base_url,
+                "profile": "developer",
+                "claude_relay_fixed_port": port,
+            }
+            with pytest.raises(RuntimeError, match=f"port {port} is already in use"):
+                with claude._relayed_proxy(state):
+                    pytest.fail("a managed launch must not fall back to a different port")
+
+        with claude._relayed_proxy(state):
+            token_command.write_text("print('fresh')", encoding="utf-8")
+            response = httpx.post(
+                f"http://127.0.0.1:{port}{claude.CLAUDE_RELAY_PATH}/v1/messages",
+                headers={"Authorization": "Bearer native-claude"},
+                json={"model": "claude-sonnet"},
+                timeout=5,
+            )
+            assert response.status_code == 200
+        assert [req.path for req in gateway.requests] == ["/ai-gateway/anthropic/v1/messages"] * 2
+        assert [req.header("Authorization") for req in gateway.requests] == [
+            "Bearer native-claude"
+        ] * 2
+        assert [req.header("X-Databricks-AI-Gateway-Token") for req in gateway.requests] == [
+            "Bearer initial",
+            "Bearer fresh",
+        ]
+        _wait(lambda: _port_free(port))
 
     def test_forwards_request_with_swap_header_and_passthrough(self, make_gateway):
         # The whole relayed data-plane over real sockets: the proxy injects a fresh

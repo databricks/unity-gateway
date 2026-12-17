@@ -110,6 +110,15 @@ is missing, the launch still tries to install it for that developer, with `npm i
 Claude Code and Codex, which needs Node.js and npm and fails without them. Install the agents
 beforehand.
 
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude`: it
+prompts for subscription sign-in when needed, and bare `claude` doesn't start the relay. Overlapping launches by the
+same user, workspace and provider share one on-demand relay. Closing or killing the first
+launcher leaves other sessions running; the last launcher disconnect stops the relay and
+frees the port. Each request keeps its own subscription credentials and request tags.
+UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
+Close existing sessions before switching workspace, profile or provider.
+
 Macs provisioned by older versions of the script keep the Node.js, npm and agents that those runs
 installed; rerunning the policy does not remove them, and the old `claude` and `codex` aliases in
 `/etc/zshrc` and `/etc/bashrc` are removed. To remove the leftovers, see

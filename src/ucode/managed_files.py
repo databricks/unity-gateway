@@ -526,6 +526,19 @@ def read_managed_file(path: Path) -> str | None:
         raise RuntimeError(f"Cannot read managed settings at {path}: {exc}") from exc
 
 
+def machine_managed_file_is_trusted(path: Path) -> bool:
+    """Whether an OS-managed file is owned by root or an administrator, not a developer."""
+    if current_os() is OS.WINDOWS:
+        from ucode.os_compatibility import windows_machine_paths
+
+        return windows_machine_paths.is_admin_owned(path)
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+
+
 def managed_file_fingerprint(path: Path) -> dict[str, int | bool]:
     """Return metadata sufficient to detect normal MDM replacement or in-place edits."""
     try:
