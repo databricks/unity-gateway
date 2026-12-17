@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_cli.py::TestExternalCodexConfigCatalog`
 - kind: pending investigation
-- PR: #0
+- PR: #2516
 
 Three existing external-catalog cases failed in the broader review gate because
 Codex project-config discovery scans cwd ancestors. The same three failures were

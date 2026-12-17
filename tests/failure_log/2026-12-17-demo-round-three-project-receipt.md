@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_smart_router_demo_runner.py::test_runner_checks_unpatched_project_not_the_injected_bug`
 - kind: change detector
-- PR: #0
+- PR: #2516
 
 The stricter diagnostic contract intentionally rejects inferred callability,
 plugin-only routing proof and missing child completion. Synthetic successful
