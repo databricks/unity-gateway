@@ -156,7 +156,9 @@ def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_explorer_root_fallback_is_not_declined(monkeypatch, tmp_path, agent):
+def test_explorer_root_fallback_is_not_declined(
+    monkeypatch, tmp_path, isolated_codex_config, agent
+):
     from ucode.smart_routing import codex_routing
 
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
@@ -2166,32 +2168,6 @@ def test_owned_role_at_or_above_root_price_is_declined(
     )
 
 
-@pytest.mark.parametrize("child_rate", [10, 11])
-def test_codex_exec_reviewer_at_or_above_root_price_is_declined(
-    monkeypatch, isolated_codex_config, child_rate
-):
-    def price(rate):
-        value = Decimal(rate)
-        return pricing.ModelPrice(input=value, output=value, cache_read=value)
-
-    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
-    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    monkeypatch.setattr(
-        orchestrator,
-        "_orchestrator_context",
-        lambda *_args: ("root", {"root": price(10), "child": price(child_rate)}),
-    )
-    payload = {
-        "session_id": "s1",
-        "tool_name": "exec",
-        "tool_input": 'spawn_agent({agent_type: "reviewer", message: "Review the change"})',
-    }
-
-    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) == (
-        orchestrator.SELECTIVE_DECLINE_REASON
-    )
-
-
 @pytest.mark.parametrize(
     "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
 )
@@ -2265,6 +2241,10 @@ def test_codex_explicit_reviewer_model_keeps_caller_choice_but_router_pick_is_pr
     }
     output = codex_routing.route_pre_tool_use(routed, **kwargs)
     assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        output["hookSpecificOutput"]["permissionDecisionReason"]
+        == orchestrator.SELECTIVE_DECLINE_REASON
+    )
 
 
 @pytest.mark.parametrize(
@@ -2308,11 +2288,9 @@ def test_selective_decline_preserves_caller_defined_unprefixed_role(monkeypatch,
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
 
 
-@pytest.mark.parametrize(
-    "scope,role,script", [("user", "worker", False), ("project", "tester", True)]
-)
+@pytest.mark.parametrize("scope,role", [("user", "worker"), ("project", "tester")])
 def test_selective_decline_preserves_codex_caller_role(
-    monkeypatch, tmp_path, isolated_codex_config, scope, role, script
+    monkeypatch, tmp_path, isolated_codex_config, scope, role
 ):
     project = tmp_path / "project"
     project.mkdir()
@@ -2334,12 +2312,7 @@ def test_selective_decline_preserves_codex_caller_role(
         "_orchestrator_context",
         lambda *_args: ("root", {"root": price, "child": price}),
     )
-    tool_input = (
-        f'spawn_agent({{agent_type: "{role}", message: "inspect"}})'
-        if script
-        else {"agent_type": role}
-    )
-    payload = {"cwd": str(cwd), "tool_input": tool_input}
+    payload = {"cwd": str(cwd), "tool_input": {"agent_type": role}}
     assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is None
 
 
@@ -2550,51 +2523,24 @@ def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, ag
 
 
 @pytest.mark.parametrize(
-    "script,expected",
+    "script",
     [
-        ('spawn_agent({agent_type: "worker", model: "gpt-x", message: "m"})', None),
-        (
-            'spawn_agent({agent_type: "worker", model: "gpt-x"}); '
-            'spawn_agent({agent_type: "tester"})',
-            orchestrator.SELECTIVE_DECLINE_REASON,
-        ),
-        (
-            'spawn_agent({agent_type: "worker", model: "gpt-x"}); '
-            'spawn_agent({agent_type: "tester", model: "gpt-y"})',
-            None,
-        ),
-        ('spawn_agent({agent_type: "other-plugin:worker", message: "m"})', None),
-        (
-            'spawn_agent({agent_type: "other-plugin:worker"}); spawn_agent({agent_type: "tester"})',
-            orchestrator.SELECTIVE_DECLINE_REASON,
-        ),
-        (
-            'spawn_agent({agent_type: "worker", message: "m"})',
-            orchestrator.SELECTIVE_DECLINE_REASON,
-        ),
-        (
-            'spawn_agent({agent_type: "reviewer", model: "child", message: "m"})',
-            None,
-        ),
-        (
-            'spawn_agent({agent_type: "worker", model: "inherit", message: "m"})',
-            orchestrator.SELECTIVE_DECLINE_REASON,
-        ),
+        'spawn_agent({agent_type: "reviewer", message: "review"})',
+        'spawn_agent({agent_type: "worker", message: "work"}); '
+        'spawn_agent({agent_type: "explorer", message: "inspect"})',
     ],
 )
-def test_codex_exec_script_honors_explicit_model_and_caller_agents(
-    monkeypatch, isolated_codex_config, script, expected
-):
-    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
-    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
-    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    monkeypatch.setattr(
-        orchestrator,
-        "_orchestrator_context",
-        lambda *_args: ("root", {"root": price, "child": price}),
-    )
+def test_codex_exec_does_not_decline_script(monkeypatch, tmp_path, isolated_codex_config, script):
+    from ucode.smart_routing import codex_routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     payload = {"session_id": "s1", "tool_name": "exec", "tool_input": script}
-    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) == expected
+    assert (
+        codex_routing.route_pre_tool_use(
+            payload, workspace="https://example.com", token="token", available_models=["child"]
+        )
+        is None
+    )
 
 
 def test_missing_prices_allow_reviewer(monkeypatch):
