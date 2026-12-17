@@ -2,7 +2,9 @@
 
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
 feedback capture and follow-ups, cancellation and resume, failed saves, session isolation,
-malformed saved state and concurrent button presses. `test_claude_mod.py` checks the packaged guide and per-session launch options.
+malformed saved state, long answers, retained follow-up input, target-inspection
+failures and concurrent button presses. `test_claude_mod.py` checks the packaged
+guide, per-session launch options and matching capture environment capabilities.
 These component tests control the model and Isaac CLI; they do not prove live delivery.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in

@@ -3,6 +3,8 @@ import { autoTarget, type AutoPicker } from './auto-model.ts';
 import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from './isaac-feedback.ts';
 
 const PANE = 'smart-router-debug';
+const MAX_RESULT_BYTES = 32768;
+const MAX_HISTORY_CHARS = 6000;
 const INITIAL_NOTE = 'Ask about the latest task or one of its subagents.';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const ISAAC_DEBUG_UNSUPPORTED = 'This Isaac build does not support Smart Router debug. Use /isaac-feedback until the debug-enabled Isaac release is available.';
@@ -23,6 +25,21 @@ type Investigation = Saved & {
 const clean = (text: string): string => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
 const key = (sessionId: string): string => `smart-router-debug:${sessionId}`;
 
+function boundedAnswer(answer: string): string {
+  const cleaned = clean(answer);
+  const bytes = new TextEncoder().encode(cleaned);
+  if (bytes.length <= MAX_RESULT_BYTES) return cleaned;
+  const notice = '\n[Answer truncated to fit saved feedback.]';
+  let end = MAX_RESULT_BYTES - new TextEncoder().encode(notice).length;
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  return new TextDecoder().decode(bytes.subarray(0, end)) + notice;
+}
+
+function unsupportedOption(stderr: string, option: string): boolean {
+  return clean(stderr).split('\n').some(line => line.includes(option)
+    && /no such option|unknown (?:option|argument)|unrecognized arguments?/i.test(line));
+}
+
 async function checkpoint($: EngineInterface, s: Investigation): Promise<void> {
   const { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context } = s;
   await $.store.set(key(sessionId), { id, sessionId, turnId, model, question, history, revision, executing, executingQuestion, pending, environment, context });
@@ -35,7 +52,7 @@ function validPending(value: unknown, revision: number): value is Result {
     && Object.keys(r).every(k => ['schema_version', 'revision', 'status', 'question', 'result', 'model', 'elapsed_ms'].includes(k))
     && r.revision === revision && revision > 0 && revision <= 2147483647
     && ['completed', 'cancelled', 'failed'].includes(r.status)
-    && typeof r.result === 'string' && bytes(r.result) <= 32768 && (r.status !== 'completed' || r.result.trim())
+    && typeof r.result === 'string' && bytes(r.result) <= MAX_RESULT_BYTES && (r.status !== 'completed' || r.result.trim())
     && typeof r.model === 'string' && r.model.length > 0 && r.model.length <= 256 && !/[^\S ]|\p{C}/u.test(r.model)
     && Number.isFinite(r.elapsed_ms) && r.elapsed_ms >= 0 && r.elapsed_ms <= 2 ** 53
     && (r.schema_version === 1 && !('question' in r)
@@ -49,7 +66,7 @@ function restore(value: unknown, sessionId: string): Investigation | undefined {
   if (!s || !UUID.test(s.id) || s.sessionId !== sessionId || typeof s.turnId !== 'string'
       || typeof s.model !== 'string' || typeof s.question !== 'string'
       || !Array.isArray(history) || history.some(exchange => typeof exchange !== 'string')
-      || history.join('\n').length > 6000
+      || history.join('\n').length > MAX_HISTORY_CHARS
       || typeof s.executing !== 'boolean'
       || s.executingQuestion !== undefined && typeof s.executingQuestion !== 'string'
       || !environment
@@ -86,10 +103,14 @@ async function recordResult(
   $: EngineInterface, executable: string, s: Investigation, question: string,
   status: Result['status'], answer: string, elapsed: number,
 ): Promise<void> {
-  s.answer = clean(answer);
-  // Bound model context independently of the complete exchanges saved as feedback.
-  s.history = [...s.history, `User: ${question}\nInvestigator: ${s.answer}`];
-  while (s.history.join('\n').length > 6000) s.history.shift();
+  s.answer = boundedAnswer(answer);
+  // Keep the latest exchange in model context even when its full answer is too long.
+  const exchange = `User: ${question}\nInvestigator: ${s.answer}`;
+  const notice = '\n[Remaining answer omitted from diagnostic context.]';
+  const historyEntry = exchange.length <= MAX_HISTORY_CHARS ? exchange
+    : exchange.slice(0, MAX_HISTORY_CHARS - notice.length).replace(/[\uD800-\uDBFF]$/, '') + notice;
+  s.history = [...s.history, historyEntry];
+  while (s.history.join('\n').length > MAX_HISTORY_CHARS) s.history.shift();
   s.pending = { schema_version: 2, revision: ++s.revision, status, question,
     result: s.answer, model: s.model, elapsed_ms: elapsed };
   s.executing = false;
@@ -111,8 +132,8 @@ async function capture($: EngineInterface, executable: string, s: Investigation)
     ...(s.turnId ? ['--turn-id', s.turnId] : []), '--feedback-id', s.id, '--input-json', '-',
   ], { stdin: JSON.stringify({ message: s.question }), env: s.environment, timeoutMs: 30000 });
   if (result.exitCode !== 0 || result.isStdoutTruncated) {
-    const unsupported = /(?:no such option|unknown (?:option|argument)|unrecognized arguments?)[^\n]*--debug-start/i.test(clean(result.stderr));
-    throw new Error(unsupported ? ISAAC_DEBUG_UNSUPPORTED : 'Could not save the diagnostic capture.');
+    throw new Error(unsupportedOption(result.stderr, '--debug-start')
+      ? ISAAC_DEBUG_UNSUPPORTED : 'Could not save the diagnostic capture.');
   }
   const receipt = JSON.parse(result.stdout);
   if (receipt.schema_version !== 1 || receipt.feedback_id !== s.id || receipt.status !== 'queued'
@@ -125,7 +146,7 @@ async function capture($: EngineInterface, executable: string, s: Investigation)
 
 async function investigate(
   $: EngineInterface, executable: string, s: Investigation, question: string,
-  active: Map<string, Investigation>, instructions: string,
+  state: DebugSession,
 ): Promise<void> {
   const started = Date.now();
   try {
@@ -141,12 +162,13 @@ async function investigate(
       await recordResult($, executable, s, question, 'cancelled', 'Investigation cancelled before an answer was available.', Date.now() - started);
       return;
     }
+    if (state.current === s && state.input === question) state.input = '';
     s.note = 'Investigating. Closing this pane stops the investigation.';
     s.abort = new AbortController();
     $.ui.invalidate('ui.render');
     const answerStarted = Date.now();
     const result = await $.model.complete({
-      model: s.model, system: instructions,
+      model: s.model, system: state.instructions,
       prompt: `Frozen evidence:\n${s.context}\n\nPrior diagnostic conversation:\n${s.history.join('\n')}\n\nUser question:\n${question}`,
       maxTokens: 4096, effort: 'medium', timeoutMs: 45000,
     }, { signal: s.abort.signal });
@@ -183,7 +205,7 @@ async function investigate(
       }
     }
   } finally {
-    if (active.get(s.sessionId) === s) active.delete(s.sessionId);
+    if (state.active.get(s.sessionId) === s) state.active.delete(s.sessionId);
     s.busy = false;
     s.abort = undefined;
     $.ui.invalidate('ui.render');
@@ -217,10 +239,17 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
         const selected = await $.process.run([
           state.executable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', sessionId,
         ], { timeoutMs: 10000 });
-        if (selected.exitCode !== 0 || selected.isStdoutTruncated || state.target.lastPromptId !== undefined) {
+        if (selected.exitCode !== 0 || selected.isStdoutTruncated) {
+          throw new Error(unsupportedOption(selected.stderr, '--inspect-target')
+            ? ISAAC_DEBUG_UNSUPPORTED : 'Could not inspect the selected task.');
+        }
+        const inspected = JSON.parse(selected.stdout);
+        if (!inspected || typeof inspected !== 'object' || Array.isArray(inspected)
+            || !(inspected.message_id === null || typeof inspected.message_id === 'string' && inspected.message_id.trim())
+            || state.target.lastPromptId !== undefined) {
           throw new Error('Could not select a stable task. Try again.');
         }
-        turnId = JSON.parse(selected.stdout).message_id ?? null;
+        turnId = inspected.message_id;
       }
       const selectedModel = await $.session.model();
       // Claude 2.1.290 requires literal environment reads in the caller's module.
@@ -250,16 +279,16 @@ async function submit($: EngineInterface, state: DebugSession, question: string)
     }
     state.current.busy = true;
     state.current.cancelled = false;
-    if (state.input === question) state.input = '';
     const current = state.current;
     current.displayQuestion = question;
     current.answer = '';
     current.answerMs = undefined;
     current.outputTokens = undefined;
     state.active.set(current.sessionId, current);
-    void investigate($, state.executable, current, question, state.active, state.instructions);
-  } catch {
-    state.note = 'Could not select a stable task. Retry to investigate the current task.';
+    void investigate($, state.executable, current, question, state);
+  } catch (error) {
+    state.note = error instanceof Error && error.message === ISAAC_DEBUG_UNSUPPORTED ? ISAAC_DEBUG_UNSUPPORTED
+      : 'Could not select a stable task. Retry to investigate the current task.';
   } finally {
     state.opening = false;
     $.ui.invalidate('ui.render');

@@ -443,6 +443,8 @@ analysis. Reporters need no direct access to stored feedback or internal telemet
 Diagnostics use the session's model, resolving Auto to its real model. They have no tools,
 do not inherit the full conversation, and stop after 45 seconds. Instructions ask for
 short, plain-language answers; a 4,096-token ceiling protects against runaway output.
+Saved answers are limited to 32 KiB of UTF-8 text, with a visible truncation notice.
+Follow-up context retains the latest exchange, shortening it when needed to fit.
 The main session's model, effort, routing controls and children remain unchanged.
 **Details** shows the selected task, feedback ID, model, timing and token usage.
 

@@ -1,8 +1,9 @@
 # Integration tests
 
 The Smart Router debug preview has [native component coverage](../README.md).
-Live acceptance separately checks answers and follow-ups, cancellation, an unchanged
-main session, and capture/result delivery under the same feedback ID.
+No automated live integration test covers this preview. Native live acceptance
+must verify answers and follow-ups, cancellation, an unchanged main session, and
+capture/result delivery under the same feedback ID.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

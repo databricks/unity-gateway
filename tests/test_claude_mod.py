@@ -68,6 +68,18 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     }
 
 
+def test_feedback_capture_modules_declare_matching_environment_capabilities():
+    mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    reads = []
+    for name in ("isaac-feedback.ts", "smart-router-debug.ts"):
+        # Claude grants these capabilities from literal reads in each calling module.
+        declared = re.findall(r"(\w+): await \$\.env\.get\('([^']+)'\)", (mods / name).read_text())
+        assert declared
+        assert all(key == argument for key, argument in declared)
+        reads.append({key for key, _ in declared})
+    assert reads[0] == reads[1]
+
+
 def test_the_mods_default_recipe_matches_the_launch_default():
     """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
     recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
