@@ -956,6 +956,84 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
     )
 
 
+def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, monkeypatch):
+    import html
+    import time
+
+    from markdown_it import MarkdownIt
+
+    from ucode.smart_routing import savings
+
+    model = "main-bugbash-bedrock_mps-us-anthropic-claude-opus-5-5"
+    long_model = model + "_extended_identifier" * 4
+    costs = ("0.4207", "0.1233", "0.1465")
+    summary = {
+        "savings": {"saved": True, "amount": "$0.00", "percent": "0%"},
+        "usage": {
+            "actual": "0.6904",
+            "baseline": "0.6904",
+            "requests": [
+                {
+                    "at": time.time(),
+                    "model": model,
+                    "baseline_model": model,
+                    "baseline": cost,
+                    "actual": cost,
+                    "saved": "0",
+                }
+                for cost in costs
+            ]
+            + [
+                {
+                    "at": time.time(),
+                    "model": long_model,
+                    "baseline_model": long_model,
+                    "baseline": "0",
+                    "actual": "0",
+                    "saved": "0",
+                }
+            ],
+            "request_history_complete": True,
+            "models": [
+                {
+                    "model": model,
+                    "cost": "0.6904",
+                    "tokens": {
+                        "input": 21530,
+                        "output": 226,
+                        "cache_read": 39819,
+                        "cache_write_5m": 66133,
+                        "cache_write_1h": 0,
+                    },
+                }
+            ],
+        },
+    }
+    monkeypatch.setattr(savings, "usage_summary", lambda *args, **kwargs: summary)
+    monkeypatch.setattr(cowork_routing, "_refresh_usage_prices", lambda *args: None)
+    report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+    rendered = html.unescape(report)
+    assert "```" not in report
+    assert "bedrock&#95;mps" in report
+    assert "| WHEN | MODEL | BASELINE | WOULD COST | ACTUAL | SAVED |" in report
+    assert "| MODEL | COST | INPUT | OUTPUT | CACHE READ | CACHE WRITE |" in report
+    for cost in costs:
+        row = f"| just now | {model} | {model} | ${cost} | ${cost} | $0.0000 |"
+        assert row in rendered.splitlines()
+    assert len(long_model) > 60
+    assert (
+        f"| just now | {long_model} | {long_model} | $0.0000 | $0.0000 | $0.0000 |"
+        in rendered.splitlines()
+    )
+    assert f"| {model} | $0.6904 | 21,530 | 226 | 39,819 | 66,133 |" in rendered.splitlines()
+    assert "Actual estimated cost:   $0.6904\n\nBaseline estimated cost: $0.6904" in report
+    assert "\n\nEst. saved: $0.00 (0%)\n\n" in report
+    rendered_html = MarkdownIt().enable("table").render(report)
+    assert rendered_html.count("<table>") == 2
+    assert model in rendered_html and long_model in rendered_html
+    assert "<em>" not in rendered_html
+
+
 def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
     from decimal import Decimal
 
@@ -990,10 +1068,12 @@ def test_cowork_usage_report_prices_unrouted_and_encoded_models(configured):
 
 
 def test_cowork_usage_report_empty_session_names_no_completed_requests(configured):
+    from ucode.smart_routing import codex_savings
+
     report = cowork_routing.usage_report(
         configured, "session", usage_snapshot(entries=[], requests=[], routed_agents=[])
     )
-    assert "No completed requests yet. Run a task to see costs and savings." in report
+    assert report == codex_savings.NO_COMPLETED_REQUESTS
 
 
 def test_cowork_usage_report_missing_prices_stays_unavailable(configured, monkeypatch):

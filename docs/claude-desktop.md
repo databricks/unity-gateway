@@ -459,8 +459,8 @@ views use that preview. Creating a new session log removes other session logs la
 modified more than 30 days ago.
 
 `/smart-router usage` displays this task's estimated token costs and Smart Routing
-savings in the conversation, with per-request rows and per-model totals, like the
-Claude Code and Codex reports. The display module records each native response's
+savings in the conversation, with Markdown tables for per-request rows and per-model
+totals, like the routing log. The display module records each native response's
 usage — routed children price against the main model at launch; unrouted work prices
 at its own rate in both totals — and persists the snapshot after every parent turn
 under `~/.ucode/cowork-savings/`, so a restarted task restores its accounting. A failed

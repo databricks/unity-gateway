@@ -153,9 +153,9 @@ Native extension tests exercise local commands, immutable main-turn/child attrib
 resumed children. A real native process with controlled upstream responses checks actual
 Messages request bodies across on/off/on, including first-request attribution. These are
 protocol checks, not live workspace or Desktop UI proof. Cowork usage component checks cover
-workspace-selected cold rate requests, encoded model IDs and unrouted children. Native-host
-checks cover launch-time baselines, partial snapshot restoration, serialized saves, failed
-loads and interrupted responses. The macOS routing-on journey also exercises local off/on
+workspace-selected cold rate requests, encoded model IDs, unrouted children and Markdown
+tables with long model names. Native-host checks cover command text forwarding, launch-time
+baselines, partial snapshot restoration, serialized saves, failed loads and interrupted responses. The macOS routing-on journey also exercises local off/on
 commands in the same Desktop task, with checkpointed delegated inference and transcript/decision
 assertions; live usage and restart results must be checked per run.
 

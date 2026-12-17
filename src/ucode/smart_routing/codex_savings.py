@@ -158,8 +158,8 @@ def _report_cost(value: object) -> str:
     return f"{'-' if amount < 0 else ''}${abs(amount):,.{precision}f}"
 
 
-def render_usage_report(report: dict[str, object]) -> str:
-    """A literal, wrapped report for the skill to preserve in a text code block."""
+def render_usage_report(report: dict[str, object], *, markdown: bool = False) -> str:
+    """Render a usage report for the terminal or a Markdown chat."""
     from io import StringIO
 
     from rich.console import Console
@@ -171,6 +171,56 @@ def render_usage_report(report: dict[str, object]) -> str:
     usage, segment = _object(report.get("usage")), _object(report.get("savings"))
     if not usage or not segment:
         return USAGE_UNAVAILABLE
+    if markdown:
+        from ucode.smart_routing.session_log import _markdown_table
+
+        label = "saved" if segment["saved"] else "extra cost"
+        requests = [
+            (
+                _age(row["at"], time.time()),
+                row["model"],
+                row["baseline_model"],
+                _report_cost(row["baseline"]),
+                _report_cost(row["actual"]),
+                _report_cost(row["saved"]),
+            )
+            for row in usage["requests"]
+        ]
+        models = [
+            (
+                row["model"],
+                _report_cost(row["cost"]),
+                f"{row['tokens']['input']:,}",
+                f"{row['tokens']['output']:,}",
+                f"{row['tokens']['cache_read']:,}",
+                f"{row['tokens']['cache_write_5m'] + row['tokens']['cache_write_1h']:,}",
+            )
+            for row in usage["models"]
+        ]
+        sections = [
+            "Smart Routing usage",
+            "Completed turns; current command excluded.",
+            f"Actual estimated cost:   {_report_cost(usage['actual'])}",
+            f"Baseline estimated cost: {_report_cost(usage['baseline'])}",
+            f"Est. {label}: {segment['amount']} ({segment['percent']})",
+            "Requests (newest last)",
+            _markdown_table(
+                ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests
+            ),
+        ]
+        if not usage["request_history_complete"]:
+            sections.append(
+                "Older or unavailable requests are omitted; totals include retained usage."
+            )
+        sections.extend(
+            [
+                "Usage by model",
+                _markdown_table(
+                    ("MODEL", "COST", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE"), models
+                ),
+            ]
+        )
+        return "\n\n".join(sections)
     stream = StringIO()
     console = Console(file=stream, width=80, color_system=None)
     console.print("Smart Routing usage")
