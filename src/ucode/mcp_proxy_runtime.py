@@ -280,6 +280,27 @@ def load_proxy_state() -> dict:
     return current_workspace_state(read_state_file(Path.home() / ".ucode" / "state.json"))
 
 
+def _profile_workspace(profile: str) -> tuple[str, str | None]:
+    """Return the host and workspace id of a Databricks CLI profile."""
+    # Imported here so only `--profile` without `--host` pays for it; the usual start stays light.
+    from ucode.databricks import list_profile_entries
+
+    for entry in list_profile_entries(strict=True):
+        if entry.get("name") != profile:
+            continue
+        host = str(entry.get("host") or "").strip().rstrip("/")
+        if not host:
+            raise RuntimeError(
+                f"Databricks CLI profile '{profile}' has no host. Add one to ~/.databrickscfg "
+                "or pass --host."
+            )
+        return host, str(entry.get("workspace_id") or "").strip() or None
+    raise RuntimeError(
+        f"Databricks CLI profile '{profile}' was not found. Check `databricks auth profiles` "
+        "or pass --host."
+    )
+
+
 def run_proxy(
     url: str,
     host: str | None = None,
@@ -292,6 +313,14 @@ def run_proxy(
     for name in [name for name in os.environ if name.startswith(("OTEL_", "COPILOT_OTEL_"))]:
         del os.environ[name]
     state = load_proxy_state()
+    if not host and profile:
+        # The profile names its own workspace; the saved one may belong to another profile.
+        try:
+            host, profile_workspace_id = _profile_workspace(profile)
+        except RuntimeError as exc:
+            print(f"ug mcp-proxy: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        workspace_id = workspace_id or profile_workspace_id
     workspace = host or state.get("workspace")
     if not workspace:
         print("No workspace configured. Run `ug configure` first.", file=sys.stderr)
