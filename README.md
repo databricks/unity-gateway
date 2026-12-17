@@ -980,7 +980,7 @@ For validation and upgrade behavior, see
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
 Each version defines separate Claude Code and Codex flag mappings. The Replaces column
-names the opt-in predecessor a new revision succeeds; the managed default stays
+names the predecessor a new revision succeeds; the managed default stays
 `subagent_orch_savings_v1_blind_subagent_model`. The Claude-only
 versions disable routing for Codex:
 
@@ -1090,7 +1090,9 @@ version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
 launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
 or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
+selected, the version owns the flag, so a raw `ENABLE_SMART_ROUTING_EFFORT=0` has no
+effect — but a session's explicit `0` override, applied after the version, still turns
+effort off.
 `first_prompt_and_subagent_orch_v0_routed_effort_v0` and
 `subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
 otherwise preserving their respective base versions. Routed effort follows the
@@ -1099,16 +1101,19 @@ overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
 The orchestrator uses the selected revision's Per-prompt route. A prompt-time
 verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
-to that turn only and still honors an explicit request for a subagent, a named agent, or a
-named model. A failed route returns to the standing orchestration workflow. Existing V2
-first-prompt routing keeps its launch hold; routing and orchestration switches still gate
-all prompt-time decisions.
+to that turn only; on a revision with the per-prompt route it still honors an explicit
+request for a subagent, a named agent, or a named model, while a session routed only by
+the first-prompt hold — a `_v0` preset — keeps the no-spawning instruction. A failed route
+returns to the standing orchestration workflow. Existing V2 first-prompt routing keeps its
+launch hold; routing and orchestration switches still gate all prompt-time decisions.
 
 The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
 other per-prompt-route revisions carry the route with their selection. Existing no-selector
-orchestrated sessions retain `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's
-retirement. Select a revision without the per-prompt route to keep the standing workflow.
-Managed routing still selects savings v1 by default. Launch the shipped opt-in with
+orchestrated sessions — an unknown selector is a no-op — retain
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement, and a session's explicit
+`0` override still turns the route off, as with routed effort. Select a revision without
+the per-prompt route to keep the standing workflow. Managed routing still selects savings
+v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 

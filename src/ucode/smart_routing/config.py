@@ -534,6 +534,39 @@ def _validate_versions(versions: Mapping[str, Mapping[str, Mapping[str, str]]]) 
 
 _validate_versions(_VERSIONS)
 
+# The revisions whose selection routes each prompt at prompt time, derived
+# from the version table — every revision whose preset sets the prompt-route
+# flag — so a new revision cannot drift out of the set. A reader consults
+# the session's selected revision name (the launch's session record, the
+# not-yet-consumed selector, or the launch's scoped context).
+_PROMPT_ROUTE_REVISIONS = frozenset(
+    name
+    for name, per_agent in _VERSIONS.items()
+    if any(
+        preset.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1" for preset in per_agent.values()
+    )
+)
+
+
+def prompt_route_selected(revision: str, env: Mapping[str, str]) -> bool:
+    """Whether the session's selected revision routes each of its prompts.
+
+    A session's explicit off beats a capable revision — overrides apply after
+    the version resolution — so the launch gate, which still requires the
+    flag on, and the hook agree. A revision carrying the per-prompt route
+    decides over every other known revision; a launch that selected none —
+    an unknown selector is a no-op — keeps the legacy answer: the
+    prompt-route flag, exactly "1", as the launch gate reads it.
+    """
+    exported = env.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "").strip().lower()
+    if exported and exported not in TRUE_ENV_VALUES:
+        return False
+    if revision in _PROMPT_ROUTE_REVISIONS:
+        return True
+    if revision in _VERSIONS:
+        return False
+    return env.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+
 
 _selected_version: ContextVar[str] = ContextVar("smart_router_config_version", default="")
 
