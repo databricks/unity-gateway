@@ -2344,7 +2344,9 @@ def with_verbatim_brief(
         # that only quotes part of the request inside a longer line is still composed.
         carries_request = _carries_request(note, task)
     else:
-        carries_request = note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} ")
+        # A root that forwards the request verbatim may still normalize CRLF to LF.
+        same_text = note.replace("\r\n", "\n") == task.replace("\r\n", "\n")
+        carries_request = same_text or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} ")
     if not task or carries_request:
         return payload
     from ucode.smart_routing import routing

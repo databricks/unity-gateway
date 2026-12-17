@@ -1222,6 +1222,24 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     )
 
 
+def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    task = "Review the PR.\r\nDescription:\r\nFix metric names."
+    payload = {"session_id": "s1"}
+    orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CODEX)
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    forwarded = "Review the PR.\nDescription:\nFix metric names."
+    spawn = {**payload, "tool_input": {"agent_type": "worker", "message": forwarded}}
+
+    routed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)
+
+    assert routed["tool_input"]["message"] == forwarded
+    assert orchestrator._session_file(payload, "task").read_bytes() == task.encode("utf-8")
+
+
 def test_explicit_reviewer_family_alias_is_preserved(monkeypatch):
     def price(value):
         rate = Decimal(value)
