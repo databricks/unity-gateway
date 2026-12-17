@@ -441,10 +441,11 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
     [
         *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
         *orchestrator.PROMPT_FULL_BRIEF_CONTEXT.values(),
+        orchestrator.UNROUTED_DELEGATE_CONTEXT,
     ],
 )
-def test_every_routed_delegation_context_allows_inline_answers(instruction):
-    """Claude and Codex routed roots may answer a bounded task themselves, but still get an owner recipe."""
+def test_every_delegation_context_allows_inline_answers(instruction):
+    """Claude and Codex roots may answer bounded tasks with or without prompt routing."""
     assert orchestrator.INLINE_TASK_GUIDANCE in instruction
     assert "Otherwise, delegate this whole task now." in instruction
 
@@ -516,9 +517,8 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     # is chosen at spawn time, never "already picked" like the routed one.
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-    # The easy-task escape still lets the root answer a trivial prompt directly.
-    for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
-        assert case in additional
+    # The same bounded-task escape applies with or without prompt routing.
+    assert orchestrator.INLINE_TASK_GUIDANCE in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional
     # No route ran for this prompt, so the turn claims and pins nothing.

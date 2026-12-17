@@ -220,14 +220,14 @@ PROMPT_FULL_BRIEF_CONTEXT = {
 # is not already picked — Smart Router chooses it when the root spawns the owner — and
 # the skill's easy-task rule keeps a direct answer for prompts that need no owner.
 UNROUTED_DELEGATE_CONTEXT = (
-    "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+    f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
+    "Your first action for delegated work is one spawn_agent call "
     'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router chooses '
     "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
     "write the owner's message yourself in full, starting from the user's request "
     "preserved in your own prompt. Do not read files first. When it returns, confirm any "
     "required output file exists, then relay the owner's result to the user faithfully and "
-    "in full. Answer directly, without spawning, when the prompt is a greeting, a one-line "
-    "factual answer you already know, or an explicit no-subagent request."
+    "in full."
 )
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
