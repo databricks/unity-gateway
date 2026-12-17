@@ -89,7 +89,6 @@ from ucode.managed_files import (
     current_os,
     explicit_managed_writes,
     is_semantically_equal,
-    is_ug_user_agent,
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
@@ -109,6 +108,7 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_settings_passthrough,
     revert_managed_file,
+    ug_agent_token,
     warn_managed_write_skipped,
     withdraw_ug_managed_paths,
 )
@@ -295,6 +295,10 @@ def _apply_managed_headers(http_headers: dict[str, str], managed: dict[str, str]
         http_headers[name] = value
 
 
+def _codex_user_agent() -> str:
+    return ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}")
+
+
 def _provider_block(
     workspace: str,
     databricks_profile: str | None,
@@ -315,7 +319,7 @@ def _provider_block(
     # A relayed launch points base_url at its loopback proxy's bound port.
     base_url = f"http://{LOOPBACK_HOST}/v1" if relayed else build_tool_base_url("codex", workspace)
     http_headers = {
-        "User-Agent": ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}"),
+        "User-Agent": _codex_user_agent(),
     }
     if provider:
         http_headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
@@ -931,9 +935,7 @@ def set_requirements_headers(provider: dict, locked: dict) -> None:
     headers = provider.get("http_headers")
     key = _user_agent_key(headers) if isinstance(headers, dict) else None
     value = headers[key] if isinstance(headers, dict) and key is not None else None
-    own_user_agent = key is not None and value == ucode_user_agent(
-        ug_version(), f"codex/{agent_version('codex')}"
-    )
+    own_user_agent = key is not None and value == _codex_user_agent()
     if isinstance(headers, dict):
         routing = {name.casefold() for name in _LAUNCH_ROUTING_HEADER_ENV_VARS}
         for header in list(headers):
@@ -956,7 +958,7 @@ def set_requirements_headers(provider: dict, locked: dict) -> None:
     key = _user_agent_key(old_headers)
     if key is None or not isinstance(old_headers[key], str):
         return
-    if _user_agent_key(old_env) or not is_ug_user_agent(old_headers[key]):
+    if _user_agent_key(old_env) or ug_agent_token(old_headers[key], "codex") is None:
         return
     normalized = copy.deepcopy(old)
     del normalized["http_headers"][key]
@@ -2245,10 +2247,10 @@ def _export_launch_routing_headers(
     value = headers.get(key) if key is not None else None
     if (
         isinstance(value, str)
-        and is_ug_user_agent(value)
+        and ug_agent_token(value, "codex") is not None
         and _user_agent_key(managed_http_headers) is None
     ):
-        value = ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}")
+        value = _codex_user_agent()
         headers[key] = value
     if isinstance(value, str) and value:
         os.environ[_LAUNCH_USER_AGENT_ENV_VAR] = value
@@ -3074,9 +3076,6 @@ def launch(
             f"Codex {agent_version(binary)} is outdated. Upgrade Codex to "
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
-        )
-        _export_launch_routing_headers(
-            read_toml_safe(LEGACY_CODEX_CONFIG_PATH), state.get("codex_http_headers")
         )
         # The legacy layout has no profile document to layer, so report the settings
         # default as ordinary config overrides alongside `--profile`.

@@ -1359,22 +1359,6 @@ class TestCodexLaunch:
         assert headers["user-agent"] == admin_ua
         assert os.environ["UG_CODEX_USER_AGENT"] == admin_ua
 
-    def test_legacy_launch_keeps_admin_ug_shaped_user_agent(self, tmp_path, monkeypatch):
-        self._patch(tmp_path, monkeypatch)
-        admin_ua = "ucode/10.0 telemetry/1.0"
-        legacy_path = tmp_path / "legacy.toml"
-        legacy_path.write_text(
-            f'[model_providers.Databricks.http_headers]\n"user-agent" = "{admin_ua}"\n'
-        )
-        monkeypatch.setattr(codex, "LEGACY_CODEX_CONFIG_PATH", legacy_path)
-        monkeypatch.setattr(codex, "_use_legacy_layout", lambda: True)
-        codex.launch(
-            {"workspace": WS, "codex_http_headers": {"USER-Agent": admin_ua}},
-            [],
-            options=LaunchOptions(),
-        )
-        assert os.environ["UG_CODEX_USER_AGENT"] == admin_ua
-
     def test_smart_routing_keeps_admin_ug_shaped_user_agent(self, monkeypatch):
         admin_ua = "ucode/10.0 telemetry/1.0"
         overlay = codex._render_launch_overlay(WS, managed_http_headers={"USER-Agent": admin_ua})
@@ -1417,8 +1401,17 @@ class TestCodexLaunch:
         codex.launch({"workspace": WS}, [], options=LaunchOptions())
         assert os.environ["UG_CODEX_USER_AGENT"] == "user/1"
 
-    @pytest.mark.parametrize("user_agent", ["ucode/1.0 codex/0.1 (old; x86)", "admin/1", None, ""])
-    def test_exports_launch_user_agent(self, monkeypatch, user_agent):
+    @pytest.mark.parametrize(
+        ("user_agent", "expected"),
+        [
+            ("ucode/1.0 codex/0.1 (old; x86)", "ucode/2.0 codex/0.180.0 (linux new; arm64)"),
+            ("ucode/10.0 telemetry/1.0", "ucode/10.0 telemetry/1.0"),
+            ("admin/1", "admin/1"),
+            (None, None),
+            ("", None),
+        ],
+    )
+    def test_exports_launch_user_agent(self, monkeypatch, user_agent, expected):
         monkeypatch.setenv("UG_CODEX_USER_AGENT", "stale")
         monkeypatch.setattr(codex, "ug_version", lambda: "2.0")
         monkeypatch.setattr(codex, "agent_version", lambda _: "0.180.0")
@@ -1426,11 +1419,6 @@ class TestCodexLaunch:
         headers = {} if user_agent is None else {"user-agent": user_agent}
         config = {"model_providers": {"Databricks": {"http_headers": headers}}}
         codex._export_launch_routing_headers(config)
-        expected = (
-            "ucode/2.0 codex/0.180.0 (linux new; arm64)"
-            if user_agent and user_agent.startswith("ucode/")
-            else user_agent or None
-        )
         assert os.environ.get("UG_CODEX_USER_AGENT") == expected
         if expected:
             assert headers["user-agent"] == expected
@@ -4082,6 +4070,22 @@ class TestCodexManagedConfig:
         provider = read_toml_safe(path)["model_providers"]["Databricks"]
         assert provider["http_headers"]["user-agent"] == admin_ua
         assert "User-Agent" not in provider["env_http_headers"]
+
+    def test_windows_removed_admin_ug_shaped_user_agent_uses_environment(
+        self, tmp_path, monkeypatch
+    ):
+        self._patch(tmp_path, monkeypatch)
+        path = tmp_path / "ProgramData" / "requirements.toml"
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: path)
+        admin_ua = "ucode/10.0 telemetry/1.0"
+        codex.write_tool_config({"workspace": WS, "codex_http_headers": {"User-Agent": admin_ua}})
+        before = read_toml_safe(path)["model_providers"]["Databricks"]
+        assert before["http_headers"]["User-Agent"] == admin_ua
+        assert "User-Agent" not in before["env_http_headers"]
+        codex.write_tool_config({"workspace": WS})
+        provider = read_toml_safe(path)["model_providers"]["Databricks"]
+        assert "User-Agent" not in provider.get("http_headers", {})
+        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
 
     def test_windows_requirements_change_keeps_the_locked_provider(self, tmp_path, monkeypatch):
         # Codex blocks every open chat once the provider entry in requirements.toml changes.

@@ -107,8 +107,9 @@ def test_ug_codex_native_v2_plain_assignment_routing(
     selects the model used by completed native child work. The parent stays on its selected
     model, overriding the saved model when explicitly supplied. Requests use the configured
     Databricks provider through the recorder and preserve the user's config, without
-    user-supplied native feature flags. The observer sees the original task name; routed
-    children carry the enabled attribution suffix.
+    user-supplied native feature flags. On Windows each Codex inference request carries ug's
+    Codex User-Agent. The observer sees the original task name; routed children carry the enabled
+    attribution suffix.
     """
     session = live_session
     task = FileTask(session)
@@ -237,6 +238,17 @@ def test_ug_codex_native_v2_plain_assignment_routing(
                 native_assignment
             )
             assert contract.partition(":")[2].strip(), native_assignment
+
+        if os.name == "nt":
+            inference_requests = [
+                request
+                for request in recorder.requests_after(request_checkpoint)
+                if request.method == "POST" and request.path == "/ai-gateway/codex/v1/responses"
+            ]
+            assert inference_requests, "Codex made no inference request"
+            for request in inference_requests:
+                user_agent = request.headers.get("user-agent", "")
+                assert user_agent.startswith("ucode/") and " codex/" in user_agent, request.sequence
 
         routing_requests = [
             request

@@ -1865,7 +1865,8 @@ covered.
 `--enable-smart-routing -- --model VALUE`. The live journey correlates every
 `routes:select` request with its HTTP 200 response and routing decision; the request for
 the delegated assignment carries the complete text and selected model before the routed
-child task completes.
+child task completes. On Windows it also checks the User-Agent on each recorded Codex inference
+request; this assertion has not yet been validated in a live Windows run.
 The saved-model variant remains. Component tests cover equals and short `-m` syntax,
 launch policy for both agents, Isaac's config-only Codex arguments, and native
 utility-subcommand and remote-attachment exclusion; these are not live coverage.

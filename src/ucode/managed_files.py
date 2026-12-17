@@ -924,10 +924,6 @@ def ug_agent_token(user_agent: str, agent: str) -> str | None:
 _UG_USER_AGENT = re.compile(rf"ucode/{_VERSION} ([a-z][a-z0-9-]*)/{_VERSION}( \([^()]*\))?")
 
 
-def is_ug_user_agent(value: str) -> bool:
-    return _UG_USER_AGENT.fullmatch(value.strip()) is not None
-
-
 def mask_user_agent_versions(value: object, key: object = None) -> object:
     """Copy of a parsed managed document with the versions in ug's ``ucode/<v> <agent>/<v>``
     User-Agent masked. They change on every ug or agent upgrade, which alone must not rewrite (and

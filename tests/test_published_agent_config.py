@@ -838,22 +838,19 @@ class TestRun:
         _run(raw, agents=["codex"])
         if old_ua:
             _write_versioned_user_agent(req, old_ua)
+        else:
+            provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+            assert "User-Agent" not in provider.get("http_headers", {})
+            assert provider["env_http_headers"] == {
+                **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
+                "User-Agent": "UG_CODEX_USER_AGENT",
+            }
         before = req.read_bytes()
         monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
         monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.180.0")
         monkeypatch.setattr("ucode.telemetry.client_platform", lambda: "(new os; arm64)")
         _run(raw, agents=["codex"])
         assert req.read_bytes() == before
-
-    def test_new_codex_lock_user_agent_from_environment(self, writes):
-        _run(_raw_config(codex_config={}), agents=["codex"])
-        doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
-        provider = doc["model_providers"]["Databricks"]
-        assert "User-Agent" not in provider.get("http_headers", {})
-        assert provider["env_http_headers"] == {
-            **codex._LAUNCH_ROUTING_HEADER_ENV_VARS,
-            "User-Agent": "UG_CODEX_USER_AGENT",
-        }
 
     def test_other_requirement_change_keeps_the_locked_codex_provider(self, monkeypatch, writes):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
@@ -895,6 +892,16 @@ class TestRun:
         provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
         assert provider["http_headers"]["User-Agent"] == "team/2"
         assert "User-Agent" not in provider["env_http_headers"]
+
+    def test_removed_admin_ug_shaped_user_agent_uses_environment(self, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        admin_ua = "ucode/10.0 telemetry/1.0"
+        _run(_raw_config(codex_config={"http_headers": {"User-Agent": admin_ua}}), agents=["codex"])
+        _write_versioned_user_agent(req, admin_ua)
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        assert "User-Agent" not in provider.get("http_headers", {})
+        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
 
     @staticmethod
     def _expansions(
