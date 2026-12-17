@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import multiprocessing
+import ntpath
 import os
 import re
 import stat
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock
 
 import pytest
@@ -2321,7 +2322,7 @@ def test_selective_decline_preserves_codex_caller_role(
     (config_dir / "config.toml").write_text(f'[agents.{role}]\ndescription = "Custom role"\n')
     if scope == "project":
         (isolated_codex_config / "config.toml").write_text(
-            f'[projects."{project}"]\ntrust_level = "trusted"\n'
+            f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
         )
     cwd = project / "nested"
     cwd.mkdir()
@@ -2373,11 +2374,11 @@ def test_codex_project_roles_follow_root_and_trust(
     (role_dir / ".codex" / "config.toml").write_text('[agents.worker]\ndescription = "custom"\n')
     config = ""
     if case in ("trusted", "outside-root", "nested-untrusted", "custom-marker", "empty-markers"):
-        config += f'[projects."{project}"]\ntrust_level = "trusted"\n'
+        config += f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
     if case == "worktree-trusted":
-        config += f'[projects."{main}"]\ntrust_level = "trusted"\n'
+        config += f'[projects.{json.dumps(str(main))}]\ntrust_level = "trusted"\n'
     if case == "nested-untrusted":
-        config += f'[projects."{cwd}"]\ntrust_level = "untrusted"\n'
+        config += f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "untrusted"\n'
     if case in ("custom-marker", "empty-markers"):
         markers = '[".marker"]' if case == "custom-marker" else "[]"
         config = f"project_root_markers = {markers}\n" + config
@@ -2394,6 +2395,49 @@ def test_codex_project_roles_follow_root_and_trust(
     assert (
         orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is not None
     ) == expected
+
+
+@pytest.mark.parametrize(
+    "trusted_path,resolved_path",
+    [
+        (r"C:\WORK\project", r"\\?\c:\work\Project"),
+        (r"\\SERVER\share\project", r"\\?\UNC\server\Share\project"),
+    ],
+)
+def test_codex_trust_matches_windows_canonical_path(
+    monkeypatch, tmp_path, isolated_codex_config, trusted_path, resolved_path
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    (project / ".codex").mkdir()
+    (project / ".codex" / "config.toml").write_text('[agents.worker]\ndescription = "custom"\n')
+    (isolated_codex_config / "config.toml").write_text(
+        f'[projects.{json.dumps(trusted_path)}]\ntrust_level = "trusted"\n'
+    )
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    original_resolve = Path.resolve
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "normcase", ntpath.normcase)
+        patch.setattr(
+            Path,
+            "resolve",
+            lambda path, *args, **kwargs: (
+                PureWindowsPath(resolved_path)
+                if path == project
+                else original_resolve(path, *args, **kwargs)
+            ),
+        )
+        payload = {"cwd": str(project), "tool_input": {"agent_type": "worker"}}
+        result = orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX)
+    assert result is None
 
 
 def test_claude_role_does_not_exempt_codex(monkeypatch, tmp_path, isolated_codex_config):

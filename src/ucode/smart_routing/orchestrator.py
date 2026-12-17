@@ -655,6 +655,17 @@ def _caller_agent_defined(name: str, cwd: str) -> bool:
         return False
 
 
+def _codex_canonical_trust_path(directory: Path) -> str:
+    path = str(directory.resolve())
+    if path.startswith(("\\\\?\\", "\\\\.\\")):
+        device_path = path[4:]
+        if device_path.startswith("UNC\\"):
+            return "\\\\" + device_path[4:]
+        if re.match(r"[A-Za-z]:[\\/]", device_path):
+            return device_path
+    return path
+
+
 def _codex_caller_agent(name: str, cwd: str) -> bool:
     from ucode.codex_config import (
         DEFAULT_CODEX_CONFIG_PATH,
@@ -699,7 +710,7 @@ def _codex_caller_agent(name: str, cwd: str) -> bool:
             )
 
         def trust(directory: Path) -> str | None:
-            for key in (str(directory.resolve()), str(directory)):
+            for key in (_codex_canonical_trust_path(directory), str(directory)):
                 if (level := projects.get(os.path.normcase(key))) is not None:
                     return level
             return None
