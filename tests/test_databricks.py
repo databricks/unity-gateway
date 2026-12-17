@@ -2881,6 +2881,42 @@ class TestResolvePatToken:
     def test_returns_none_without_profile(self):
         assert db_mod.resolve_pat_token(None) is None
 
+    def test_reads_pat_profile_when_cli_omits_auth_type(self, monkeypatch, tmp_path):
+        # `databricks auth profiles` reports auth_type "" for a profile with a
+        # bare token and no explicit auth_type key, depending on CLI version.
+        cfg = tmp_path / "databrickscfg"
+        cfg.write_text(f"[lakebox]\nhost = {WS}\ntoken = dapi-from-cfg\n")
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+        monkeypatch.setattr(
+            db_mod,
+            "list_profile_entries",
+            lambda: [{"name": "lakebox", "host": WS, "auth_type": ""}],
+        )
+        assert db_mod.resolve_pat_token("lakebox") == "dapi-from-cfg"
+
+
+class TestGetDatabricksProfiles:
+    def test_filters_pat_profiles_without_explicit_auth_type(self, monkeypatch, tmp_path):
+        cfg = tmp_path / "databrickscfg"
+        cfg.write_text(
+            f"[implicit-pat]\nhost = {WS}\ntoken = dapi-implicit\n"
+            "[oauth]\nhost = https://oauth.databricks.com\nauth_type = databricks-cli\n"
+        )
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+        monkeypatch.setattr(
+            db_mod,
+            "list_profile_entries",
+            lambda: [
+                {"name": "implicit-pat", "host": WS, "auth_type": ""},
+                {
+                    "name": "oauth",
+                    "host": "https://oauth.databricks.com",
+                    "auth_type": "databricks-cli",
+                },
+            ],
+        )
+        assert db_mod.get_databricks_profiles() == [("https://oauth.databricks.com", "oauth")]
+
 
 @pytest.mark.usefixtures("isolated_databricks_bearer")
 class TestApplyPatEnvironment:

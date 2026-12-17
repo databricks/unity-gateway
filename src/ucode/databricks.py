@@ -1700,7 +1700,7 @@ def profile_choices(profiles: list[dict]) -> list[tuple[str, str]]:
         name = p.get("name")
         if not host or not name:
             continue
-        if p.get("auth_type") == "pat":
+        if _entry_auth_type(p) == "pat":
             pat += 1
             continue
         out.append((host, name))
@@ -1759,8 +1759,24 @@ def profile_auth_type(profile: str) -> str | None:
     """Return the auth_type of a Databricks CLI profile (e.g. "pat"), or None."""
     for p in list_profile_entries():
         if p.get("name") == profile:
-            auth_type = p.get("auth_type")
-            return auth_type if isinstance(auth_type, str) else None
+            return _entry_auth_type(p)
+    return None
+
+
+def _entry_auth_type(entry: dict) -> str | None:
+    """Return a profile's auth_type, falling back to the config file.
+
+    `databricks auth profiles` reports auth_type, but only for the strategies it
+    can settle without a network call; a profile with a bare `token` and no
+    explicit `auth_type` key has been reported both as "pat" and as "" across
+    CLI versions. Since we only ever ask "is this a PAT profile?", fall back to
+    the token in ~/.databrickscfg rather than trusting the CLI to infer it."""
+    auth_type = entry.get("auth_type")
+    if isinstance(auth_type, str) and auth_type:
+        return auth_type
+    name = entry.get("name")
+    if isinstance(name, str) and name and _read_databrickscfg_token(name):
+        return "pat"
     return None
 
 
