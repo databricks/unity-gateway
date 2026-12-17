@@ -54,13 +54,7 @@ if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
-ACCEPTANCE_RULE = (
-    "Before reporting done, read git diff for each file a helper changed and check key "
-    "claims against cited sources."
-)
-CLAUDE_AGENT_DESCRIPTION = f"""Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
-
-{ACCEPTANCE_RULE}
+CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
 research, and verification before gathering source evidence. Handle simple answers and
@@ -82,6 +76,11 @@ end the current turn and wait for that notification. A brief waiting status is e
 ending this turn lets the host deliver the result without ending the assignment.
 Do not launch another worker to wait for it, poll for results, or read its output
 file while it runs. Review the received result before answering the user."""
+ACCEPTANCE_RULE = (
+    "Before reporting done, read git diff for each file a helper changed and check key "
+    "claims against cited sources."
+)
+CLAUDE_AGENT_DESCRIPTION += f"\n\n{ACCEPTANCE_RULE}"
 DISABLED_CONTEXT = (
     "Smart Router Orchestrator is off for this session. This supersedes earlier "
     "Smart Router Orchestrator instructions. Continue in the root unless the user explicitly "
