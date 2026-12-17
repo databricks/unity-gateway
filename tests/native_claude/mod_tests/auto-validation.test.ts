@@ -5,7 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
-import { formComponents, formElement, registeredHandlers } from './support/registered-handlers.ts';
+import { formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
@@ -600,7 +600,7 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
 });
 
 function autoFeedbackSession(settings: {
-  placePane?: (id: string) => boolean; offError?: string; upload?: Promise<void>;
+  placePane?: (id: string) => boolean | Promise<boolean>; offError?: string; upload?: Promise<void>;
 } = {}) {
   const handlers = registeredHandlers();
   register(handlers.on, {...OPTIONS, startupValidation:'0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
@@ -613,6 +613,7 @@ function autoFeedbackSession(settings: {
   let controls = '{}';
   const targets: string[] = [];
   const logs: string[] = [];
+  const toasts: string[] = [];
   const panes = new Set<string>();
   const scheduled: (() => Promise<void>)[] = [];
   const emit = (event: string, input: any, bottom?: (input: any) => Promise<any>) =>
@@ -652,9 +653,9 @@ function autoFeedbackSession(settings: {
       return {exitCode:0, stdout:argv.includes('--inspect-target') ? '{"message_id":null}' : '', stderr:''};
     }},
     ui:{
-      invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:() => {},
+      invalidate:() => {}, log:(text: string) => { logs.push(text); }, toast:(text: string) => { toasts.push(text); },
       open:async ({id}: {id: string}) => {
-        const isPlaced = settings.placePane?.(id) ?? true;
+        const isPlaced = await settings.placePane?.(id) ?? true;
         if (isPlaced) panes.add(id);
         return {isPlaced};
       },
@@ -681,7 +682,7 @@ function autoFeedbackSession(settings: {
       return {ref:1, text:''};
     });
   return {
-    env, panes, targets, logs,
+    env, panes, targets, logs, toasts,
     openModelPicker:() => runModelCommand('model'),
     selected:() => selected, offAttempts:() => offAttempts, uploadStarted:() => uploadStarted,
     start:() => emit('session.start', START),
@@ -806,6 +807,63 @@ for (const [failure, args] of [['unplaced', ''], ['thrown', '--category smart-ro
     expect(session.selected()).toBe(AUTO_ALIAS);
     expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
   });
+}
+
+
+for (const failure of ['unplaced', 'thrown'] as const) {
+  test(`a superseded ${failure} Auto open leaves the replacement feedback usable`, async () => {
+    let beginOpen = () => {};
+    let finishOpen = () => {};
+    const started = new Promise<void>(resolve => { beginOpen = resolve; });
+    const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
+    let opens = 0;
+    const session = autoFeedbackSession({placePane:async id => {
+      if (id !== 'auto-main' || ++opens > 1) return true;
+      beginOpen();
+      await openingPane;
+      if (failure === 'thrown') throw new Error('Pane unavailable');
+      return false;
+    }});
+    await session.start();
+    await session.prompt('task-a');
+    const opening = session.leaveAuto();
+    try {
+      await waitForStart(started, 'Auto feedback pane open');
+      await session.prompt('task-b');
+      await session.leaveAuto(MAIN);
+      expect(session.panes.has('auto-main')).toBe(true);
+    } finally {
+      finishOpen();
+      await opening;
+    }
+    expect(session.toasts).toEqual([]);
+    await session.submit('auto-main');
+    expect(session.targets).toEqual(['task-b']);
+    expect(session.offAttempts()).toBe(1);
+    expect(session.selected()).toBe(MAIN);
+  });
+}
+
+for (const origin of ['manual', 'Auto'] as const) {
+  for (const [command, args] of [['auto', ''], ['model', ''], ['model', 'auto']] as const) {
+    test(`/${command}${args ? ' ' + args : ''} retains a placed manual report with a ${origin} target`, async () => {
+      const session = autoFeedbackSession({placePane:id => id !== 'auto-main'});
+      await session.start();
+      await session.prompt('task-a');
+      if (origin === 'Auto') await session.leaveAuto();
+      await session.manualFeedback('');
+      await session.chooseRouting();
+      expect(session.panes.has('smart-router-feedback')).toBe(true);
+      await session.prompt('task-b');
+      await session.reselectAuto(command, args);
+      expect(session.panes.has('smart-router-feedback')).toBe(true);
+      await session.submit('smart-router-feedback');
+      expect(session.targets).toEqual(['task-a']);
+      expect(session.offAttempts()).toBe(0);
+      expect(session.selected()).toBe(AUTO_ALIAS);
+      expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    });
+  }
 }
 
 for (const command of ['auto', 'model'] as const) {

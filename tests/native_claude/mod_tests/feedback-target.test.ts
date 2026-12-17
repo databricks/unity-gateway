@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
-import { formComponents, formElement, registeredHandlers } from './support/registered-handlers.ts';
+import { formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
 const LATER = '22222222-2222-4222-8222-222222222222';
@@ -56,19 +56,6 @@ function feedbackSession(on: On, settings: {
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
 
-async function waitForStart(started: Promise<void>, operation: string): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      started,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}`)), 10_000);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
 
 async function prompt($: any, uuid: string, text = 'A task'): Promise<void> {
   try {
@@ -344,6 +331,44 @@ test('a target lookup finishing after session end cannot restore the old report'
 });
 
 
+for (const replacement of ['form', 'submitted'] as const) {
+  test(`a delayed history lookup cannot replace a newer ${replacement} report`, { options }, async ($, on) => {
+    let lookupStarted = () => {};
+    let finishLookup = () => {};
+    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const inspection = new Promise<string>(resolve => { finishLookup = () => resolve(ORIGINAL); });
+    const panes = new Set<string>();
+    const targets = feedbackSession(on, {
+      historyTarget: () => { lookupStarted(); return inspection; },
+      open: async id => { panes.add(id); },
+      close: id => { panes.delete(id); },
+    });
+    const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    let result: any;
+    try {
+      await waitForStart(started, 'target lookup');
+      await prompt($, LATER);
+      await $.command.run({ command: 'isaac-feedback', args: replacement === 'form'
+        ? 'The later task selected the wrong model'
+        : '--category smart-routing The later task selected the wrong model' });
+    } finally {
+      finishLookup();
+      result = await opening;
+    }
+    expect(result.text ?? '').toBe('');
+    expect(panes.has(PANE.requestId)).toBe(replacement === 'form');
+    if (replacement === 'form') {
+      const form = await $.ui.mount(PANE);
+      await form.press({ key: 'routing' });
+      await form.unmount();
+    }
+    expect(targets()).toEqual([LATER]);
+    await prompt($, NEXT);
+    await submit($);
+    expect(targets()).toEqual([LATER, NEXT]);
+  });
+}
+
 test('an empty retry retains the direct-text target after environment preparation fails', { options }, async ($, on) => {
   let rejectPreparation = false;
   const targets = feedbackSession(on, { sessionId: async () => {
@@ -506,7 +531,7 @@ test('a stale opening form cannot close its replacement report', { options }, as
   expect(Array.from(panes)).toEqual([PANE.requestId]);
   finishOpen();
   const result = await opening;
-  expect(result.text).toContain('Could not open');
+  expect(result.text ?? '').toBe('');
   expect(Array.from(panes)).toEqual([PANE.requestId]);
   expect(targets()).toEqual([]);
   const form = await $.ui.mount(PANE);

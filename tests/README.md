@@ -2146,8 +2146,9 @@ from either form, external pane closure, and session clearing or resuming, inclu
 closing an already-open form and rejecting a target lookup, environment read or form
 placement that finishes after session end. A rejected pane close must still forward
 the session-end event and let a later report select the new task. A controlled
-opening overlap verifies that an old form cannot close its replacement or clear
-the replacement report's target.
+opening overlap verifies that an old form finishes silently without closing its
+replacement or clearing the replacement report's target. A delayed restored-history
+lookup cannot overwrite a newer same-session report or reopen a submitted one.
 Missing lookup, environment-read or pane-open events fail a bounded start wait.
 A failed history inspection can retry without caching an empty target. The
 native engine runs the production mod; pane placement and the outgoing Isaac process
@@ -2175,7 +2176,11 @@ Auto component cases use the same handler adapter for post-command continuations
 because the native runner cannot complete the transcript append that opens the
 Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
 retries through the same `/model` choice or `/isaac-feedback` without new text,
-and abandonment through `/auto`, the Auto picker, or `/model auto`.
+and abandonment of turn-off reports through `/auto`, the Auto picker, or `/model auto`.
+A placed manual report keeps its target through those Auto controls, including a
+report that reused a failed Auto target. Submission leaves routing enabled.
+Deferred Auto opens, including rejected opens, finish silently after replacement;
+the replacement form still submits its own target and selected model.
 Explicit Auto reselection also releases an unplaced empty-session report.
 The next manual-model choice captures its own task; opening `/model` and retrying
 that choice after later work retains it. Choosing a different manual model
@@ -2184,11 +2189,12 @@ on submission. Retrying through `/isaac-feedback` retains the target
 with either category entry and leaves routing enabled. One chained-retry case
 checks that an unplaced Auto form followed by a thrown empty category-picker retry
 preserves the original target when the person returns to Auto.
-The adapter simulates the plugin origin on internal closes and dispatches the
-registered close handlers; this does not establish native host dispatch behavior.
+The local `autoFeedbackSession` in `auto-validation.test.ts` supplies the plugin
+origin for simulated internal closes and dispatches the registered close handlers.
+This does not establish native host dispatch behavior.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
-It preserves each test's relative path and copies shared modules to `tests/support`.
+It preserves each test's relative path and copies `mod_tests/support/` to the temporary runner's `tests/support`.
 Import support relative to the test file: `./support/` from a top-level test and
 `../support/` from a test nested one directory deeper.
 Under quiet/narrow output, off must update persisted and live routing without

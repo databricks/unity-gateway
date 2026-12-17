@@ -994,7 +994,11 @@ leaves routing unchanged. A different manual-model choice must start a report fo
 the current task and select that model on submission. Also retry the original model
 choice after an empty feedback retry fails; it must retain the original Auto target
 even after later tasks.
-Reselecting Auto abandons a displayed or failed form. Also check a form refused in
+Reselecting Auto abandons a turn-off report or an unplaced report. A placed manual
+`/isaac-feedback` report must retain its original task through `/auto`, `/model auto`
+and native Auto reselection after later work, and submission must leave routing
+enabled. Include a manual report that reused a failed Auto target.
+Also check a form refused in
 an empty session: reselect Auto, start task A and refuse its manual-model report,
 then start B and retry the same model. The retry must still report A.
 Keep a feedback form open while completing another task, then narrow
@@ -2605,7 +2609,8 @@ journey configures only Claude under the injected config: it requires the best-e
 the admin's static models in the user settings, no OS-managed file or machine policy, and a
 launch under the saved user scope.
 
-The un-stubbed scope case in `../e2e_cuj/test_cuj10_overrides.py` checks SP2's published
+The un-stubbed `TestCujOverrides.test_scope_and_mdm_flag_parity` in
+`../e2e_cuj/test_cuj10_overrides.py` checks SP2's published
 user/group overrides under `--user`, including the saved user scope and per-user
 Claude/Codex settings, with no machine writes or unresolved override data.
 

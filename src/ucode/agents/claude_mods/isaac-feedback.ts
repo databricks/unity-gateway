@@ -9,6 +9,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
+type FeedbackFormResult = 'placed' | 'superseded' | 'failed';
 type FeedbackTarget = { promptId: string | null; manualModel?: string; promptPreview?: string };
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
@@ -180,9 +181,9 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, manualModel?: string,
-): Promise<FeedbackTarget> {
+): Promise<FeedbackTarget | undefined> {
   if (state.pendingTarget) return state.pendingTarget;
-  const sessionEpoch = state.sessionEpoch;
+  const { sessionEpoch, formRequest } = state;
   const target: FeedbackTarget = { promptId: state.lastPromptId ?? null,
     manualModel, promptPreview: state.lastPromptPreview };
   if (state.lastPromptId === undefined) {
@@ -192,6 +193,7 @@ async function prepareFeedbackTarget(
       { timeoutMs: 10000 },
     );
     if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
+    if (state.formRequest !== formRequest) return;
     if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
     target.promptId = JSON.parse(result.stdout).message_id ?? null;
     if (state.lastPromptId === undefined) state.lastPromptId = target.promptId;
@@ -232,21 +234,25 @@ async function submitFeedback(
   if (!state.category || !isaacExecutable || !isaacFeedbackDirectory) return 'Isaac feedback is unavailable.';
   state.submitted = true;
   const feedbackId = state.category === 'smart-routing' ? crypto.randomUUID() : '';
-  const { turnOff, disableRouting, sessionEpoch } = state;
+  const { turnOff, disableRouting, sessionEpoch, formRequest } = state;
   let env: Record<string, string> | undefined;
   let promptId: string | null | undefined;
   let args = ['--category', 'other'];
   try {
     if (feedbackId) {
-      promptId = (await prepareFeedbackTarget($, state, isaacExecutable)).promptId;
+      const target = await prepareFeedbackTarget($, state, isaacExecutable);
+      if (!target) return;
+      promptId = target.promptId;
       env = await feedbackEnvironment($);
       if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
+      if (state.formRequest !== formRequest) return;
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
         // An unmatched selector keeps an empty session from picking up the user's next task.
         '--turn-id', promptId ?? 'no-prior-task'];
     }
   } catch {
+    if (state.formRequest !== formRequest) return;
     state.submitted = false;
     return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
   }
@@ -279,32 +285,38 @@ async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Prom
 async function openFeedbackForm(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
   manualModel?: string,
-): Promise<boolean> {
-  if (!isaacExecutable || !isaacFeedbackDirectory) return false;
+): Promise<FeedbackFormResult> {
+  if (!isaacExecutable || !isaacFeedbackDirectory) return 'failed';
   const sessionEpoch = state.sessionEpoch;
   const id = state.paneId ?? FEEDBACK_PANE;
-  if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
-  if (state.sessionEpoch !== sessionEpoch) return false;
   const request = {};
   state.formRequest = request;
-  $.ui.invalidate('ui.render');
-  state.formPlaced = false;
-  const pane = await $.ui.open({
-    id, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
-    focus: true, closeOnEscape: true,
-    // Leave room for the notice if another task starts while the form is open.
-    rows: state.category === 'other' ? 6 : 9, columns: 56,
-  });
-  // A replacement report owns the pane even if this older open finishes last.
-  if (state.formRequest !== request) return false;
-  if (state.sessionEpoch !== sessionEpoch) {
+  try {
+    if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
+    if (state.formRequest !== request) return 'superseded';
+    if (state.sessionEpoch !== sessionEpoch) return 'failed';
+    $.ui.invalidate('ui.render');
+    state.formPlaced = false;
+    const pane = await $.ui.open({
+      id, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
+      focus: true, closeOnEscape: true,
+      // Leave room for the notice if another task starts while the form is open.
+      rows: state.category === 'other' ? 6 : 9, columns: 56,
+    });
+    // A replacement report owns the pane even if this older open finishes last.
+    if (state.formRequest !== request) return 'superseded';
+    if (state.sessionEpoch !== sessionEpoch) {
+      await $.ui.close({ id });
+      return 'failed';
+    }
+    state.formPlaced = pane.isPlaced;
+    if (pane.isPlaced) return 'placed';
     await $.ui.close({ id });
-    return false;
+    return 'failed';
+  } catch (error) {
+    if (state.formRequest !== request) return 'superseded';
+    throw error;
   }
-  state.formPlaced = pane.isPlaced;
-  if (pane.isPlaced) return true;
-  await $.ui.close({ id });
-  return false;
 }
 
 async function openAutoRoutingOff(
@@ -323,7 +335,7 @@ async function openAutoRoutingOff(
     state.reason = '';
     state.category = 'smart-routing';
     state.turnOff = true;
-    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel)) return;
+    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel) !== 'failed') return;
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
@@ -500,11 +512,12 @@ export function registerIsaacFeedback(
     state.reason = message;
     state.submitted = false;
     if (category && message.trim()) {
+      state.formRequest = {};
       const error = await submitFeedback($, state, isaacExecutable, isaacFeedbackDirectory, message);
       return error ? { text: error } : {};
     }
     try {
-      if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return {};
+      if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory) !== 'failed') return {};
     } catch {
       // An unavailable form must not submit feedback or leave a delayed question.
     }

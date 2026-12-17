@@ -29,3 +29,17 @@ export function formComponents() {
   return Object.fromEntries(['Box', 'Text', 'Input', 'Button', 'Select']
     .map(kind => [kind, (props: any) => ({ kind, ...props })]));
 }
+
+export async function waitForStart(started: Promise<void>, operation: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      started,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${operation}`)), 10_000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

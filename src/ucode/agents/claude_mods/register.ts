@@ -1343,7 +1343,7 @@ export function register(on: On, options: PluginOptions): void {
       reopenChooser = openChooser;
       if (e.command === 'auto') {
         if (manualOffRequest?.phase === 'committing') return {};
-        feedback.pendingTarget = undefined;
+        if (!feedback.formPlaced || feedback.turnOff) feedback.pendingTarget = undefined;
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -1443,8 +1443,10 @@ export function register(on: On, options: PluginOptions): void {
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
-        // Auto reselection also abandons reports whose form could not open.
-        if (auto.models.some(row => row.autoModel === selected)) feedback.pendingTarget = undefined;
+        // Placed manual reports keep their target when Auto controls are used.
+        if (auto.models.some(row => row.autoModel === selected) && (!feedback.formPlaced || feedback.turnOff)) {
+          feedback.pendingTarget = undefined;
+        }
         pendingManualOff?.cancel();
         pendingManualOff = undefined;
         routingSync.selectionGeneration++;
@@ -1594,13 +1596,15 @@ export function register(on: On, options: PluginOptions): void {
             feedback.paneId = 'auto-main';
             if (!feedback.openAutoRoutingOff) throw new Error('Feedback controls are unavailable.');
             const error = await feedback.openAutoRoutingOff(request.manualModel);
+            if (manualOffRequest !== request) return;
             if (error) {
               feedback.paneId = undefined;
-              if (manualOffRequest === request) manualOffRequest = undefined;
+              manualOffRequest = undefined;
               $.ui.toast(error);
             }
           } catch (error) {
-            if (manualOffRequest === request) manualOffRequest = undefined;
+            if (manualOffRequest !== request) return;
+            manualOffRequest = undefined;
             feedback.paneId = undefined;
             $.ui.toast(`Could not open the feedback form: ${String(error)}. Retry selecting a model in /model.`);
           }
