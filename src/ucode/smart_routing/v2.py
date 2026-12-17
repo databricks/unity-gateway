@@ -558,6 +558,9 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
     return sorted(services)
 
 
+savings_model_services = _savings_model_services
+
+
 def _savings_billing_models(
     workspace: str, token: str, model_services: list[str], *, timeout: float = 10
 ) -> tuple[dict[str, str], set[str]]:
@@ -751,6 +754,9 @@ def _refresh_savings_prices(
         )
         # Only an API failure should stop later launches from waiting.
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
+
+
+refresh_savings_prices = _refresh_savings_prices
 
 
 def _prompt_route_launch(agent: str) -> bool:

@@ -266,6 +266,73 @@ class TestHelperArgv:
         assert argv[argv.index("--host") + 1] == SHARED
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_cowork_usage_helper_pins_cold_rate_requests(self, selected, monkeypatch, tmp_path):
+        from ucode import config_io
+        from ucode.agents.desktop import cowork_routing
+
+        config = {
+            "version": 1,
+            "workspace": SHARED,
+            "workspace_id": WSID,
+            "profile": "p",
+            "use_pat": False,
+        }
+        cowork_routing.write_plugin(tmp_path, config, None)
+        native = json.loads((tmp_path / "hooks/cowork-display.json").read_text())
+        argv = native["usageCommand"]
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+        captured = []
+        model = "system.ai.claude-sonnet-4-6"
+        costs = [
+            {
+                "unit": "USD",
+                "token_costs": [
+                    {"token_type": "TOKEN_TYPE_INPUT", "cost": 3},
+                    {"token_type": "TOKEN_TYPE_OUTPUT", "cost": 15},
+                ],
+            }
+        ]
+
+        def fetch(request, timeout):
+            captured.append((request, timeout))
+            payload = {"endpoint_rates": [{"model_source": model, "costs": costs}]}
+            return _Response(json.dumps(payload).encode(), request.full_url, WSID)
+
+        monkeypatch.setattr(config_io, "APP_DIR", tmp_path / "state")
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *args: "synthetic")
+        monkeypatch.setattr(db_mod, "_http_open", fetch)
+        config_path = tmp_path / "cowork-routing.json"
+        snapshot = {
+            "version": 2,
+            "session_id": "session",
+            "entries": [
+                {
+                    "agent": "main",
+                    "served": model,
+                    "baseline": model,
+                    "usage": {"input_tokens": 100},
+                }
+            ],
+            "pending_steps": 0,
+        }
+        activate(SHARED, "222")
+        try:
+            result = CliRunner().invoke(
+                cli.app,
+                [*argv[3:], "--config", str(config_path), "--session", "session"],
+                input=json.dumps(snapshot),
+            )
+            assert result.exit_code == 0, result.output
+            assert "Actual estimated cost" in result.output
+            assert len(captured) == 1
+            request, timeout = captured[0]
+            assert request.get_header("X-databricks-org-id") == WSID
+            assert request.get_header("X-databricks-workspace-id") == WSID
+            assert 0 < timeout <= cowork_routing.USAGE_REFRESH_TIMEOUT_SECONDS
+        finally:
+            activate(None, None)
+
     def test_model_service_metadata_lookup(self, selected):
         url = f"{SHARED}/api/2.1/unity-catalog/model-services/main.team.opaque"
         with patch.object(

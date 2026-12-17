@@ -101,9 +101,15 @@ test('usage prices recorded parent and routed child usage through the local read
   }
   await host.tool.call({tool: 'Agent', tool_use_id: 'one', ...input});
   await host.agent.spawn(spawn('one'));
+  const switched = host.turn.step({turnId: 'switch', index: 0, model: 'system.ai.claude-opus-5-5', messageCount: 1} as any);
+  let switchedItem = await switched.next();
+  while (!switchedItem.done) switchedItem = await switched.next();
   const child = host.turn.step({turnId: 'child', index: 0, agentId: 'child-one', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any);
   let childItem = await child.next();
   while (!childItem.done) childItem = await child.next();
+  const unrouted = host.turn.step({turnId: 'unrouted', index: 0, agentId: 'child-unrouted', model: 'system.ai.claude-haiku-5-5', messageCount: 1} as any);
+  let unroutedItem = await unrouted.next();
+  while (!unroutedItem.done) unroutedItem = await unrouted.next();
   const report = await host.command.run({command: 'smart-router', args: 'usage'});
   expect(report.text).toBe('Smart Router usage\nEst. saved: <$0.01 (22%)');
   expect(runs.length).toBe(1);
@@ -114,17 +120,22 @@ test('usage prices recorded parent and routed child usage through the local read
   const snapshot = runs[0].snapshot;
   expect(snapshot.version).toBe(2);
   expect(snapshot.session_id).toBe('session-one');
-  expect(snapshot.main_model).toBe('system.ai.claude-sonnet-5-5');
+  expect(snapshot.main_model).toBe('system.ai.claude-opus-5-5');
   expect(snapshot.routed_agents).toEqual(['child-one']);
+  expect(snapshot.routed_baselines).toEqual({'child-one': 'system.ai.claude-sonnet-5-5'});
   expect(snapshot.pending_steps).toBe(0);
   expect(snapshot.incomplete_usage).toBe(false);
   expect(snapshot.entries).toEqual([
     {agent: 'main', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-sonnet-5-5',
       usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+    {agent: 'main', baseline: 'system.ai.claude-opus-5-5', served: 'system.ai.claude-opus-5-5',
+      usage: {input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
     {agent: 'child-one', baseline: 'system.ai.claude-sonnet-5-5', served: 'system.ai.claude-haiku-5-5', routed: true,
       usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
+    {agent: 'child-unrouted', baseline: 'system.ai.claude-haiku-5-5', served: 'system.ai.claude-haiku-5-5', routed: false,
+      usage: {input_tokens: 50, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0}},
   ]);
-  expect(snapshot.requests.map((request: any) => request.at)).toEqual([1700000000, 1700000000]);
+  expect(snapshot.requests.map((request: any) => request.at)).toEqual([1700000000, 1700000000, 1700000000, 1700000000]);
   response = new Error('Reader timed out');
   expect((await host.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Retry the command');
   // A step whose response reached the provider without usable usage hides the estimate.
@@ -136,6 +147,130 @@ test('usage prices recorded parent and routed child usage through the local read
   response = {exitCode: 0, stderr: '', stdout: 'Smart Routing usage\n'};
   await host.command.run({command: 'smart-router', args: 'usage'});
   expect(runs[0].snapshot.incomplete_usage).toBe(true);
+});
+
+test('restores partial usage and serializes saves before reporting', async ($, on) => {
+  const writes: any[] = [];
+  let releaseSave!: () => void;
+  let signalSave!: () => void;
+  const gate = new Promise<void>(resolve => { releaseSave = resolve; });
+  const started = new Promise<void>(resolve => { signalSave = resolve; });
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('turn.complete', (_c, e) => ({text: e.answer}));
+  on('command.register', () => ({value: undefined}));
+  on('env.get', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('clock.now', () => ({value: 1700000000000}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"],"usageCommand":["/runtime/python","smart-router-usage"]}'}));
+  on('process.run', async (_c, e) => {
+    if (!e.argv.includes('smart-router-usage')) return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({
+      version: 2, session_id: 'session-one', entries: [{agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 100, cache_creation: {ephemeral_5m_input_tokens: 4}}}],
+      requests: [], routed_agents: ['child-resumed'], routed_baselines: {'child-resumed': 'old-main'}, incomplete_usage: false, pending_steps: 0,
+    })}};
+    writes.push({save: e.argv.includes('--save'), snapshot: JSON.parse(e.init.stdin)});
+    if (writes.length === 1) { signalSave(); await gate; }
+    return {value: {exitCode: 0, stderr: '', stdout: e.argv.includes('--save') ? '' : 'Smart Routing usage'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 10, output_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  for (const turnId of ['first', 'second']) {
+    const stream = $.turn.step({turnId, index: 0, model: 'main-model', messageCount: 1} as any);
+    let item = await stream.next();
+    while (!item.done) item = await stream.next();
+    await $.turn.complete({answer: 'Done', isAborted: false});
+    if (turnId === 'first') await started;
+  }
+  const child = $.turn.step({turnId: 'child', index: 0, agentId: 'child-resumed', model: 'child-model', messageCount: 1} as any);
+  let childItem = await child.next();
+  while (!childItem.done) childItem = await child.next();
+  const reporting = $.command.run({command: 'smart-router', args: 'usage'});
+  expect(writes.length).toBe(1);
+  releaseSave();
+  expect((await reporting).text).toBe('Smart Routing usage');
+  expect(writes.map(write => write.save)).toEqual([true, true, false]);
+  expect(writes[0].snapshot.entries[0].usage.input_tokens).toBe(110);
+  expect(writes[2].snapshot.entries[0].usage).toEqual({input_tokens: 120, output_tokens: 2, cache_creation_input_tokens: 4, cache_read_input_tokens: 0, cache_creation: {ephemeral_5m_input_tokens: 4}});
+  expect(writes[2].snapshot.entries[1].baseline).toBe('old-main');
+  expect(writes[2].snapshot.entries[1].routed).toBe(true);
+});
+
+test('slow usage restore does not delay session start or inference', async ($, on) => {
+  let releaseLoad!: () => void;
+  let signalStep!: () => void;
+  const gate = new Promise<void>(resolve => { releaseLoad = resolve; });
+  const stepped = new Promise<void>(resolve => { signalStep = resolve; });
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('command.register', () => ({value: undefined}));
+  on('env.get', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('clock.now', () => ({value: 1700000000000}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"],"usageCommand":["/runtime/python","smart-router-usage"]}'}));
+  on('process.run', async (_c, e) => {
+    if (e.argv.includes('--load')) { await gate; return {value: {exitCode: 0, stderr: '', stdout: ''}}; }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    signalStep();
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  const stream = $.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any);
+  const result = stream.next();
+  await stepped;
+  releaseLoad();
+  expect((await result).done).toBe(true);
+});
+
+test('aborted forwarded usage remains incomplete', async ($, on) => {
+  let snapshot: any;
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('turn.complete', (_c, e) => ({text: e.answer}));
+  on('command.register', () => ({value: undefined}));
+  on('env.get', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"],"usageCommand":["/runtime/python","smart-router-usage"]}'}));
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: e.argv.includes('--save') ? '' : 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* () { throw new Error('interrupted'); });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  const stream = $.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any);
+  let failed = false;
+  try { await stream.next(); } catch { failed = true; }
+  expect(failed).toBe(true);
+  await $.turn.complete({answer: '', isAborted: true});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.incomplete_usage).toBe(true);
+});
+
+test('failed usage restore never overwrites saved accounting', async ($, on) => {
+  const calls: string[][] = [];
+  on('session.id', () => ({value: 'session-one'}));
+  on('session.start', (_c, e) => ({cwd: e.cwd}));
+  on('turn.complete', (_c, e) => ({text: e.answer}));
+  on('command.register', () => ({value: undefined}));
+  on('env.set', () => ({value: undefined}));
+  on('fs.read', () => ({value: '{"routeCommand":["/runtime/python"],"usageCommand":["/runtime/python","smart-router-usage"]}'}));
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('smart-router-usage')) { calls.push(e.argv); return {value: {exitCode: 1, stderr: 'failed', stdout: ''}}; }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  expect((await $.command.run({command: 'smart-router', args: 'usage'})).text).toContain('Could not read');
+  expect(calls.length).toBe(1);
+  expect(calls[0]).toContain('--load');
 });
 
 for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 'unavailable', 'denied', 'host-records-original', 'no-streamed-input', 'host-no-spawn']) {
