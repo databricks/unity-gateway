@@ -248,6 +248,21 @@ def test_a_foreground_pointer_to_another_agent_is_not_replaced():
     assert events[-1]["result"] == text["text"]
 
 
+def test_a_foreground_report_quoting_its_agent_id_is_not_replaced():
+    children = _foreground_hand_back_child()
+    report = 'Full report. The key "a" was renamed.'
+    children[-1]["tool_use_result"]["content"][0]["text"] = report
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and receipts[0]["source"] == "foreground_tool_result"
+    assert events[-1]["result"] == report
+
+
+def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer():
+    children = _hand_back_child()
+    children[-1]["summary"] = 'Full report. The key "a" was renamed.'
+    assert _deliver(_transcript(children))[2]
+
+
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False

@@ -211,7 +211,11 @@ def _resolve_child(
                         )
                     if summary == child_text:
                         answer, source = summary, "background_task_notification"
-                    elif hand_back is not None and f'"{agent_id}"' in summary:
+                    elif (
+                        hand_back is not None
+                        and "SubagentHandback" in summary
+                        and f'"{agent_id}"' in summary
+                    ):
                         # A child that reports through SubagentHandback gets a notice that
                         # points at the hand-back message instead of repeating it.
                         answer, source = hand_back, "background_subagent_handback"
@@ -261,7 +265,7 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
-            if hand_back is not None and f'"{agent_id}"' in answer:
+            if hand_back is not None and "SubagentHandback" in answer and f'"{agent_id}"' in answer:
                 # A foreground child that reports through SubagentHandback returns a pointer to
                 # the hand-back message instead of repeating it.
                 answer, source = hand_back, "foreground_subagent_handback"
