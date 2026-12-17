@@ -327,7 +327,7 @@ and exiting `0`:
   `%ProgramData%\OpenAI\Codex\requirements.toml`), `/etc/codex/managed_config.toml` (Linux/macOS),
   and in-place Codex binary upgrades/downgrades.
 - **Claude Code**: `managed-settings.json` (`/etc/claude-code/`,
-  `/Library/Application Support/ClaudeCode/`, `%ProgramFiles%\ClaudeCode\`), `ucode-plugins/` (10
+  `/Library/Application Support/ClaudeCode/`, `%ProgramFiles%\ClaudeCode\`), `ucode-plugins/` (the
   managed mod files beside `managed-settings.json`), `~/.claude/settings.json`, `~/.claude.json`,
   `~/.claude/skills/`, and in-place Claude binary upgrades/downgrades.
 

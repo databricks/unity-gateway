@@ -142,11 +142,15 @@ class TestPublishedGlobalPreserveSessions:
         assert marker["agents"]["claude"]["paths"] == []
         assert not managed_files_mod.preserve_sessions()
 
-    def test_couples_requirements_create_and_legacy_lock_removal(self, monkeypatch, published_env):
+    def test_couples_requirements_create_legacy_lock_and_referenced_catalog(
+        self, monkeypatch, published_env
+    ):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
         legacy = machine.CODEX_MANAGED_CONFIG_PATH
+        catalog = machine.codex_machine_catalog_path()
         legacy.parent.mkdir(parents=True)
-        legacy_text = 'model_provider = "Databricks"\n'
+        catalog.write_text('{"models": []}\n', encoding="utf-8")
+        legacy_text = f'model_provider = "Databricks"\nmodel_catalog_json = "{catalog}"\n'
         legacy.write_text(legacy_text, encoding="utf-8")
 
         raw = _raw_config(codex_config={})
@@ -157,12 +161,34 @@ class TestPublishedGlobalPreserveSessions:
         assert result.exit_code == 0, result.output
         assert not req.exists()
         assert legacy.read_text(encoding="utf-8") == legacy_text
-        assert "Removed " not in result.output
+        assert catalog.exists()
         assert str(req) in _flat(result.output)
         marker = json.loads(
             published_env[managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH] or "{}"
         )
         assert str(req) not in marker["agents"]["codex"]["paths"]
+
+    def test_workspace_switch_keeps_marker_and_saved_policy_when_deferred(
+        self, monkeypatch, published_env
+    ):
+        old_ws = "https://old.cloud.databricks.com"
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        req.parent.mkdir(parents=True)
+        req.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        previous = {"workspace": old_ws, "agents": {"codex": {"paths": [str(req)]}}}
+        monkeypatch.setattr(machine, "published_agent_config_marker", lambda: previous)
+        monkeypatch.setattr(
+            machine, "get_managed_config", lambda host, token: (_raw_config(codex_config={}), None)
+        )
+        saved: list[tuple] = []
+        monkeypatch.setattr(machine, "save_managed_state", lambda *a, **k: saved.append((a, k)))
+
+        result = _invoke_global("--agents", "codex", "--preserve-sessions")
+
+        assert result.exit_code == 0, result.output
+        assert saved == []
+        assert managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH not in published_env
+        assert old_ws in result.output
 
     def test_keeps_dropped_agent_paths_in_marker(self, monkeypatch, published_env):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
@@ -190,6 +216,8 @@ class TestPublishedGlobalPreserveSessions:
         # Populate files normally without --preserve-sessions.
         first = _invoke_global()
         assert first.exit_code == 0, first.output
+        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert claude.managed_settings_path().exists()
 
         # Re-run with --preserve-sessions when everything is already up to date -> silent.
         second = _invoke_global("--preserve-sessions")
@@ -206,16 +234,6 @@ class TestPublishedGlobalPreserveSessions:
         assert result.exit_code == 0, result.output
         assert published_env == {}
         assert "Would skip" in result.output
-
-    def test_default_mode_writes_normally(self, monkeypatch, published_env):
-        raw = _raw_config(claude_config={}, codex_config={})
-        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
-
-        result = _invoke_global()
-
-        assert result.exit_code == 0, result.output
-        assert managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
-        assert claude.managed_settings_path().exists()
 
 
 class TestMergeAndUserPreserveSessions:
@@ -317,33 +335,146 @@ class TestMergeAndUserPreserveSessions:
         assert codex._reconcile_managed_config(state, compose) is False
         assert "Skipped" not in capsys.readouterr().out
 
-    def test_claude_and_codex_managed_mcp_defer_without_user_fallback(
+    def test_claude_and_codex_managed_mcp_defer_without_deleting_user_mcps(
         self, tmp_path, monkeypatch, capsys
     ):
+        from ucode import mcp as mcp_mod
+
         claude_path = tmp_path / "claude" / "managed-settings.json"
         claude_path.parent.mkdir(parents=True)
         claude_path.write_text("{}", encoding="utf-8")
+        claude_json = tmp_path / "home" / ".claude.json"
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: claude_path)
+        monkeypatch.setattr(claude, "claude_code_config_path", lambda: claude_json)
         monkeypatch.setattr(claude, "managed_writes_allowed", lambda **kw: True)
         monkeypatch.setattr(claude, "managed_settings_skipped", lambda: False)
 
         codex_path = tmp_path / "codex" / "managed_config.toml"
         codex_path.parent.mkdir(parents=True)
         codex_path.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        user_codex = tmp_path / "user-codex.toml"
         monkeypatch.setattr(codex, "codex_managed_config_path", lambda: codex_path)
         monkeypatch.setattr(codex, "managed_writes_allowed", lambda **kw: True)
         monkeypatch.setattr(codex, "managed_settings_skipped", lambda: False)
-        monkeypatch.setattr(codex, "user_mcp_config_path", lambda: tmp_path / "user-codex.toml")
+        monkeypatch.setattr(codex, "user_mcp_config_path", lambda: user_codex)
 
         managed_files_mod.set_preserve_sessions(True)
 
-        assert claude.reconcile_managed_mcp({}, {"slack": {"type": "http", "url": WS}}) is True
+        assert claude.reconcile_managed_mcp({}, {"slack": {"type": "http", "url": WS}}) is False
         assert json.loads(claude_path.read_text(encoding="utf-8")) == {}
-        assert codex.reconcile_managed_mcp({}, {"slack": {"url": WS}}) is True
+        assert not claude_json.exists()
+        assert codex.reconcile_managed_mcp({}, {"slack": {"url": WS}}) is False
         assert "mcp_servers" not in codex_path.read_text(encoding="utf-8")
+        assert not user_codex.exists()
         out = _flat(capsys.readouterr().out)
         assert str(claude_path) in out
         assert str(codex_path) in out
+
+        # Orchestration keeps existing Codex user MCPs intact and retains pending delivery ledger.
+        user_codex.write_text('[mcp_servers.slack]\nurl = "https://old"\n', encoding="utf-8")
+        saved_states: list[dict] = []
+        pending_deliveries: list[tuple] = []
+        completed_deliveries: list[tuple] = []
+        server = {
+            "name": "slack",
+            "url": f"{WS}/api/2.0/mcp/external/slack",
+            "clients": ["codex"],
+        }
+        state: dict = {
+            "workspace": WS,
+            "available_tools": ["codex"],
+            "managed_mcp_servers": [server],
+        }
+        monkeypatch.setattr(mcp_mod, "load_state", lambda: state)
+        monkeypatch.setattr(mcp_mod, "save_state", lambda s: saved_states.append(dict(s)))
+        monkeypatch.setattr(mcp_mod, "available_mcp_clients", lambda: ["codex"])
+        monkeypatch.setattr(mcp_mod, "configured_mcp_clients", lambda _s, _a: ["codex"])
+        monkeypatch.setattr(mcp_mod, "setup_mcp_clients", lambda *a, **k: (WS, None, ["codex"]))
+        monkeypatch.setattr(mcp_mod, "_resolve_managed_mcp_servers", lambda *a, **k: [server])
+        monkeypatch.setattr(
+            mcp_mod, "_managed_connection_login_requirements", lambda *a, **k: set()
+        )
+        monkeypatch.setattr(mcp_mod, "load_user_mcp_delivery", lambda: (WS, [server]))
+        monkeypatch.setattr(mcp_mod, "user_mcp_delivery_pending", lambda: False)
+        monkeypatch.setattr(
+            mcp_mod,
+            "save_pending_user_mcp_delivery",
+            lambda *a, **k: pending_deliveries.append((a, k)),
+        )
+        monkeypatch.setattr(
+            mcp_mod,
+            "save_user_mcp_delivery",
+            lambda *a, **k: completed_deliveries.append((a, k)),
+        )
+        monkeypatch.setattr(codex, "managed_mcp_uses_managed_file", lambda: True)
+        monkeypatch.setattr(mcp_mod, "oauth_client_available", lambda *a, **k: False)
+        monkeypatch.setattr(mcp_mod, "workspace_supports_cimd", lambda *a, **k: False)
+        monkeypatch.setattr(
+            mcp_mod,
+            "_batch_remove_stale_servers",
+            lambda rem, **_k: (
+                rem["codex"] and pytest.fail("must not delete user MCP when managed write deferred")
+            ),
+        )
+
+        managed_files_mod.set_preserve_sessions(True)
+        mcp_mod.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"servers": ["system.ai.slack"]}},
+            {"codex"},
+        )
+        assert "slack" in user_codex.read_text(encoding="utf-8")
+        assert pending_deliveries
+        assert completed_deliveries == []
+
+    def test_claude_user_mcp_deferral_retains_pending_ledger(self, tmp_path, monkeypatch):
+        from ucode import mcp as mcp_mod
+
+        claude_json = tmp_path / ".claude.json"
+        claude_json.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        monkeypatch.setattr(claude, "claude_code_config_path", lambda: claude_json)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+
+        server = {
+            "name": "slack",
+            "url": f"{WS}/api/2.0/mcp/external/slack",
+            "clients": ["claude"],
+        }
+        state: dict = {
+            "workspace": WS,
+            "available_tools": ["claude"],
+            "managed_mcp_servers": [],
+        }
+        completed_deliveries: list[tuple] = []
+        monkeypatch.setattr(mcp_mod, "load_state", lambda: state)
+        monkeypatch.setattr(mcp_mod, "save_state", lambda s: state.update(s))
+        monkeypatch.setattr(mcp_mod, "available_mcp_clients", lambda: ["claude"])
+        monkeypatch.setattr(mcp_mod, "configured_mcp_clients", lambda _s, _a: ["claude"])
+        monkeypatch.setattr(mcp_mod, "setup_mcp_clients", lambda *a, **k: (WS, None, ["claude"]))
+        monkeypatch.setattr(mcp_mod, "_resolve_managed_mcp_servers", lambda *a, **k: [server])
+        monkeypatch.setattr(
+            mcp_mod, "_managed_connection_login_requirements", lambda *a, **k: set()
+        )
+        monkeypatch.setattr(mcp_mod, "load_user_mcp_delivery", lambda: (WS, []))
+        monkeypatch.setattr(mcp_mod, "user_mcp_delivery_pending", lambda: False)
+        monkeypatch.setattr(mcp_mod, "save_pending_user_mcp_delivery", lambda *a, **k: None)
+        monkeypatch.setattr(
+            mcp_mod,
+            "save_user_mcp_delivery",
+            lambda *a, **k: completed_deliveries.append((a, k)),
+        )
+        monkeypatch.setattr(claude, "managed_mcp_uses_managed_file", lambda *a, **k: False)
+        monkeypatch.setattr(mcp_mod, "oauth_client_available", lambda *a, **k: False)
+        monkeypatch.setattr(mcp_mod, "workspace_supports_cimd", lambda *a, **k: False)
+
+        managed_files_mod.set_preserve_sessions(True)
+        mcp_mod.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"servers": ["system.ai.slack"]}},
+            {"claude"},
+        )
+        # Ledger did not advance past the deferred write.
+        assert state["managed_mcp_servers"] == []
+        assert completed_deliveries == []
+        assert json.loads(claude_json.read_text(encoding="utf-8")) == {"mcpServers": {}}
 
     def test_claude_user_files_and_skills_defer_only_on_changes(
         self, tmp_path, monkeypatch, capsys
@@ -358,11 +489,13 @@ class TestMergeAndUserPreserveSessions:
             json.dumps({"model": "ug-auto-old", "modelOverrides": {"ug-auto-old": "sonnet"}}),
             encoding="utf-8",
         )
+        ucode_settings = home / ".claude" / "ucode-settings.json"
+        ucode_settings.write_text(
+            json.dumps({"modelOverrides": {"ug-auto-old": "sonnet"}}), encoding="utf-8"
+        )
         monkeypatch.setattr(claude, "claude_code_config_path", lambda: claude_json)
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
-        monkeypatch.setattr(
-            claude, "CLAUDE_SETTINGS_PATH", home / ".claude" / "ucode-settings.json"
-        )
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_settings)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
 
@@ -374,6 +507,8 @@ class TestMergeAndUserPreserveSessions:
 
         claude.cleanup_auto_configuration()
         assert "ug-auto-old" in user_settings.read_text(encoding="utf-8")
+        # ucode-settings.json is skipped together with settings.json so aliases stay consistent.
+        assert "ug-auto-old" in ucode_settings.read_text(encoding="utf-8")
 
         dest = skills_mod.install_skill(skills_mod.SMART_ROUTER_SKILL, "claude", home=home)
         assert not dest.exists()
@@ -412,10 +547,93 @@ class TestMergeAndUserPreserveSessions:
         assert str(user_settings) in out
         assert str(dest) in out
 
-        # No-op ~/.claude.json write stays silent.
+        # No-op ~/.claude.json write (including removing absent names when mcpServers is absent) stays silent.
+        claude_json.write_text("{}", encoding="utf-8")
         managed_files_mod.set_preserve_sessions(True)
-        claude.write_user_mcp_servers({}, set())
+        claude.write_user_mcp_servers({}, {"absent"})
         assert "Skipped" not in capsys.readouterr().out
+
+    def test_same_bundle_name_skill_fqn_replacement_reinstalls_in_normal_mode(
+        self, tmp_path, monkeypatch
+    ):
+        home = tmp_path / "home"
+        claude_dir = home / ".claude" / "skills" / "demo"
+        agents_dir = home / ".agents" / "skills" / "demo"
+        claude_dir.mkdir(parents=True)
+        agents_dir.mkdir(parents=True)
+        (claude_dir / "SKILL.md").write_text("old", encoding="utf-8")
+        (agents_dir / "SKILL.md").write_text("old", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+        new_ref = skills_download_mod.SkillRef(
+            catalog="main",
+            schema="new_schema",
+            securable_name="demo",
+            bundle_name="demo",
+        )
+        stale_record = {
+            "fqn": "main.old_schema.demo",
+            "bundle_name": "demo",
+            "dirs": [str(claude_dir), str(agents_dir)],
+        }
+        fetched: list[list[str]] = []
+
+        def fake_remove(records):
+            for rec in records:
+                for directory in rec["dirs"]:
+                    for child in Path(directory).iterdir():
+                        child.unlink()
+                    Path(directory).rmdir()
+
+        def fake_fetch(ws, tok, missing_refs, roots, *, label):
+            fetched.append([r.fqn for r in missing_refs])
+            return missing_refs
+
+        monkeypatch.setattr(skills_download_mod, "load_state", lambda: {"workspace": WS})
+        monkeypatch.setattr(skills_download_mod, "get_databricks_token", lambda *a, **k: "tok")
+        monkeypatch.setattr(
+            skills_download_mod,
+            "_resolve_managed_skills",
+            lambda *a, **k: ([new_ref], {"main.new_schema.demo"}),
+        )
+        monkeypatch.setattr(
+            skills_download_mod, "records_for_scope", lambda *a, **k: [stale_record]
+        )
+        monkeypatch.setattr(skills_download_mod, "remove_downloads", fake_remove)
+        monkeypatch.setattr(skills_download_mod, "_fetch_bundles_and_write", fake_fetch)
+        monkeypatch.setattr(skills_download_mod, "record_downloads", lambda *a, **k: None)
+        monkeypatch.setattr(
+            skills_download_mod, "report_skill_usage_in_background", lambda *a, **k: None
+        )
+        monkeypatch.setattr(
+            skills_download_mod,
+            "skill_dir_roots",
+            lambda _p: [home / ".claude" / "skills", home / ".agents" / "skills"],
+        )
+
+        written, removed = skills_download_mod.reconcile_managed_skills(
+            {"skills": {"names": ["main.new_schema.demo"]}}
+        )
+        assert removed == ["demo"]
+        assert written == ["demo"]
+        assert fetched == [["main.new_schema.demo"]]
+
+    def test_codex_relay_returns_blocker_when_lock_withdrawal_is_deferred(
+        self, tmp_path, monkeypatch
+    ):
+        managed_path = tmp_path / "managed_config.toml"
+        managed_path.write_text('model_provider = "Databricks"\n', encoding="utf-8")
+        monkeypatch.setattr(codex, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(codex, "_explicit_configure", True)
+        monkeypatch.setattr(codex, "managed_settings_skipped", lambda: False)
+        monkeypatch.setattr(codex, "withdraw_ug_managed_paths", lambda *a, **k: True)
+        monkeypatch.setattr(
+            managed_files_mod, "CODEX_SYSTEM_REQUIREMENTS_PATH", tmp_path / "missing-req.toml"
+        )
+        managed_files_mod.set_preserve_sessions(True)
+
+        blocker = codex._prepare_managed_relay(managed_path, {"workspace": WS})
+        assert blocker == (managed_path, ["model_provider"])
 
     def test_binary_upgrade_and_downgrade_defer_under_preserve_sessions(self, monkeypatch, capsys):
         monkeypatch.setattr(

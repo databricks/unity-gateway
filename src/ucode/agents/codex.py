@@ -1480,7 +1480,7 @@ def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | 
         if preserve_sessions():
             for policy, _tool in migrations:
                 record_preserve_sessions_skip("codex", str(policy))
-            return None
+            return migrations[0][0], ["model_provider"]
         from ucode.published_agent_config import reconcile_codex_native_config
 
         # Install native defaults before removing the machine-wide selection lock.
@@ -1628,12 +1628,13 @@ def _reconcile_managed_config(
         # Dropping a legacy lock without migrating it to system config.toml removes the shared
         # catalog as a companion so `ug revert` restores both in lockstep.
         companion = (named, None)
-    has_changes = managed_file_has_changes(current_text, managed_before, desired_doc) or (
-        companion is not None and privileged_files_have_changes({companion[0]: companion[1]})
-    )
-    if has_changes and preserve_sessions():
-        record_preserve_sessions_skip("codex", str(path))
-        return False
+    if preserve_sessions():
+        has_changes = managed_file_has_changes(current_text, managed_before, desired_doc) or (
+            companion is not None and privileged_files_have_changes({companion[0]: companion[1]})
+        )
+        if has_changes:
+            record_preserve_sessions_skip("codex", str(path))
+            return False
     try:
         with managed_companion_file("codex", path, companion, display="Codex"):
             outcome = reconcile_managed_file(
@@ -2026,7 +2027,7 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
         current_text is None or not is_semantically_equal(before, existing)
     ) and preserve_sessions():
         record_preserve_sessions_skip("codex", str(path))
-        return True
+        return False
     try:
         reconcile_managed_file(
             path,

@@ -229,6 +229,7 @@ def ensure_minimum_version(
     version_error = version_check()
     if version_error and allow_upgrade:
         if tool in (AGENT_CLAUDE, AGENT_CODEX) and preserve_sessions():
+            print_warning(version_error)
             record_preserve_sessions_skip(tool, f"{TOOL_SPECS[tool]['display']} binary upgrade")
             return
         print_warning(version_error)

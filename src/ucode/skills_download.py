@@ -528,20 +528,27 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
         if desired is not None
         else []
     )
-    missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
     claude_root = Path(base) / ".claude/skills"
-    if (stale or missing) and claude_root in roots:
+    if claude_root in roots:
         from ucode.managed_files import preserve_sessions, record_preserve_sessions_skip
 
         if preserve_sessions():
-            record_preserve_sessions_skip("claude", str(claude_root))
-            return [], []
+            stale_bundles = {str(r["bundle_name"]) for r in stale if r.get("bundle_name")}
+            has_pending = bool(stale) or any(
+                ref.bundle_name in stale_bundles
+                or not existing_skill_on_disk(roots, ref.bundle_name)
+                for ref in refs
+            )
+            if has_pending:
+                record_preserve_sessions_skip("claude", str(claude_root))
+                return [], []
 
     removed: list[str] = []
     if stale:
         remove_downloads(stale)
         removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
 
+    missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
     installed = _fetch_bundles_and_write(
         workspace, token, missing, roots, label="Fetching workspace skills"
     )

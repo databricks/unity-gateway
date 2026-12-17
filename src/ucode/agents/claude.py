@@ -690,11 +690,16 @@ def cleanup_auto_configuration(*, alias_targets: dict[str, str] | None = None) -
                 "Remove its Auto settings at the link target and retry."
             )
     ordered_paths = sorted(changed, key=lambda path: path != CLAUDE_USER_SETTINGS_PATH)
+    if preserve_sessions():
+        gated = [
+            path for path in ordered_paths if path in (managed_path, CLAUDE_USER_SETTINGS_PATH)
+        ]
+        if gated:
+            for path in gated:
+                record_preserve_sessions_skip("claude", str(path))
+            return
     for path in ordered_paths:
         document = changed[path]
-        if preserve_sessions() and path in (managed_path, CLAUDE_USER_SETTINGS_PATH):
-            record_preserve_sessions_skip("claude", str(path))
-            continue
         try:
             if path == managed_path:
                 reconcile_privileged_files(
@@ -1495,7 +1500,7 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
         for name in remove:
             servers.pop(name, None)
         servers.update(add)
-        if had_key and servers == before:
+        if servers == before and (had_key or not add):
             return False
         if preserve_sessions():
             record_preserve_sessions_skip("claude", str(path))
@@ -1614,7 +1619,7 @@ def reconcile_managed_mcp(
         return True
     if preserve_sessions():
         record_preserve_sessions_skip("claude", str(path))
-        return True
+        return False
     owned_paths = [[MANAGED_MCP_SETTINGS_KEY]]
     if admin_allowlist is not None:
         owned_paths.append([CLAUDE_ALLOWED_MCP_SERVERS_KEY])

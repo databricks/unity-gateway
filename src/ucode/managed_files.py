@@ -243,6 +243,23 @@ def _preserve_sessions_agent_display(agent: str) -> str:
     return _PRESERVE_SESSIONS_AGENT_DISPLAY.get(agent, agent)
 
 
+def preserve_sessions_skip_message(
+    agent: str, target: str, *, dry_run: bool = False, command: str = "ug configure"
+) -> str:
+    display = _preserve_sessions_agent_display(agent)
+    if dry_run:
+        return (
+            f"Would skip {target}: pending changes would not be written under "
+            f"--preserve-sessions. Re-run `{command}` without --preserve-sessions when no "
+            f"{display} sessions are running to apply."
+        )
+    return (
+        f"Skipped {target}: pending changes were not written under --preserve-sessions. "
+        f"Re-run `{command}` without --preserve-sessions when no {display} sessions are "
+        "running to apply."
+    )
+
+
 def record_preserve_sessions_skip(agent: str, target: str, *, warn: bool = True) -> None:
     """Record a pending write skipped by ``--preserve-sessions`` and warn once per ``(agent, target)``."""
     key = (agent, target)
@@ -252,19 +269,10 @@ def record_preserve_sessions_skip(agent: str, target: str, *, warn: bool = True)
     _preserve_sessions_skips.append((agent, target))
     if not warn:
         return
-    display = _preserve_sessions_agent_display(agent)
-    if is_dry_run():
-        print_warning(
-            f"[dry run] Would skip {target}: pending changes would not be written under "
-            f"--preserve-sessions. Re-run `ug configure` without --preserve-sessions when no "
-            f"{display} sessions are running to apply."
-        )
-        return
-    print_warning(
-        f"Skipped {target}: pending changes were not written under --preserve-sessions. "
-        f"Re-run `ug configure` without --preserve-sessions when no {display} sessions are "
-        "running to apply."
-    )
+    command = "ug configure --global" if machine_wide_only() else "ug configure"
+    dry_run = is_dry_run()
+    message = preserve_sessions_skip_message(agent, target, dry_run=dry_run, command=command)
+    print_warning(f"[dry run] {message}" if dry_run else message)
 
 
 def managed_file_has_changes(
