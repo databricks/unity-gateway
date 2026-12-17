@@ -929,22 +929,21 @@ def _user_agent_key(headers: dict | None) -> str | None:
 def set_requirements_headers(provider: dict, locked: dict) -> None:
     """Move launch-scoped headers to the environment, preserving an equivalent older lock."""
     headers = provider.get("http_headers")
+    key = _user_agent_key(headers) if isinstance(headers, dict) else None
+    value = headers[key] if isinstance(headers, dict) and key is not None else None
+    own_user_agent = key is not None and value == ucode_user_agent(
+        ug_version(), f"codex/{agent_version('codex')}"
+    )
     if isinstance(headers, dict):
         routing = {name.casefold() for name in _LAUNCH_ROUTING_HEADER_ENV_VARS}
-        for key in list(headers):
-            value = headers[key]
-            if key.casefold() in routing or (
-                key.casefold() == "user-agent"
-                and isinstance(value, str)
-                and is_ug_user_agent(value)
-            ):
-                del headers[key]
+        for header in list(headers):
+            if header.casefold() in routing or (header == key and own_user_agent):
+                del headers[header]
         if not headers:
             provider.pop("http_headers")
-    provider["env_http_headers"] = {
-        **_LAUNCH_ROUTING_HEADER_ENV_VARS,
-        "User-Agent": _LAUNCH_USER_AGENT_ENV_VAR,
-    }
+    provider["env_http_headers"] = dict(_LAUNCH_ROUTING_HEADER_ENV_VARS)
+    if key is None or own_user_agent:
+        provider["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
 
     providers = locked.get("model_providers")
     old = providers.get(CODEX_MODEL_PROVIDER_NAME) if isinstance(providers, dict) else None
@@ -957,13 +956,12 @@ def set_requirements_headers(provider: dict, locked: dict) -> None:
     key = _user_agent_key(old_headers)
     if key is None or not isinstance(old_headers[key], str):
         return
-    if _user_agent_key(old_env):
+    if _user_agent_key(old_env) or not is_ug_user_agent(old_headers[key]):
         return
     normalized = copy.deepcopy(old)
-    if is_ug_user_agent(old_headers[key]):
-        del normalized["http_headers"][key]
-        if not normalized["http_headers"]:
-            del normalized["http_headers"]
+    del normalized["http_headers"][key]
+    if not normalized["http_headers"]:
+        del normalized["http_headers"]
     normalized["env_http_headers"]["User-Agent"] = _LAUNCH_USER_AGENT_ENV_VAR
     if is_semantically_equal(provider, normalized):
         provider.clear()
@@ -2238,12 +2236,18 @@ def _set_parent_schema_header(config: dict, parent_schema: str | None) -> None:
     _set_routing_header(config, MODEL_SERVICE_PARENT_SCHEMA_HEADER, parent_schema)
 
 
-def _export_launch_routing_headers(config: dict) -> None:
+def _export_launch_routing_headers(
+    config: dict, managed_http_headers: dict[str, str] | None = None
+) -> None:
     """Export launch headers for the provider locked by ``requirements.toml``."""
     headers = _managed_provider_headers(config) or {}
     key = _user_agent_key(headers)
     value = headers.get(key) if key is not None else None
-    if isinstance(value, str) and is_ug_user_agent(value):
+    if (
+        isinstance(value, str)
+        and is_ug_user_agent(value)
+        and _user_agent_key(managed_http_headers) is None
+    ):
         value = ucode_user_agent(ug_version(), f"codex/{agent_version('codex')}")
         headers[key] = value
     if isinstance(value, str) and value:
@@ -2261,7 +2265,7 @@ def _export_launch_routing_headers(config: dict) -> None:
 def _render_launch_overlay(*args, **kwargs) -> dict:
     overlay = render_overlay(*args, **kwargs)
     _add_launch_headers(overlay)
-    _export_launch_routing_headers(overlay)
+    _export_launch_routing_headers(overlay, kwargs.get("managed_http_headers"))
     return overlay
 
 
@@ -2354,10 +2358,11 @@ def _set_routing_header(config: dict, header: str, value: str | None) -> None:
     if not isinstance(headers, dict):
         provider_block["http_headers"] = {}
         headers = provider_block["http_headers"]
+    for key in list(headers):
+        if key.casefold() == header.casefold():
+            del headers[key]
     if value:
         headers[header] = value
-    else:
-        headers.pop(header, None)
 
 
 _CATALOG_SCOPE_DIGEST_LENGTH = 16
@@ -3070,7 +3075,9 @@ def launch(
             f"{LEGACY_LAYOUT_CODEX_VERSION_TEXT} or newer, then run `codex --version` to verify "
             "the active installation."
         )
-        _export_launch_routing_headers(read_toml_safe(LEGACY_CODEX_CONFIG_PATH))
+        _export_launch_routing_headers(
+            read_toml_safe(LEGACY_CODEX_CONFIG_PATH), state.get("codex_http_headers")
+        )
         # The legacy layout has no profile document to layer, so report the settings
         # default as ordinary config overrides alongside `--profile`.
         legacy_doc: dict = {}
@@ -3097,7 +3104,7 @@ def launch(
     _set_provider_header(profile_doc, provider)
     _set_parent_schema_header(profile_doc, parent_schema if not provider else None)
     _add_launch_headers(profile_doc)
-    _export_launch_routing_headers(profile_doc)
+    _export_launch_routing_headers(profile_doc, state.get("codex_http_headers"))
     updating = tool_args[:1] == ["update"]
     launches_session_on_mps = bool(workspace and token and provider) and not (updating or relayed)
     if launches_session_on_mps:

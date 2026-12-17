@@ -92,7 +92,7 @@ def _write_versioned_user_agent(
     """Give a requirements file the static User-Agent an earlier ug wrote."""
     doc = tomlkit.parse(path.read_text())
     provider = doc["model_providers"]["Databricks"]
-    del provider["env_http_headers"]["User-Agent"]
+    provider["env_http_headers"].pop("User-Agent", None)
     provider.setdefault("http_headers", {})["User-Agent"] = value
     path.write_text(tomlkit.dumps(doc))
 
@@ -827,11 +827,13 @@ class TestRun:
             "ucode/1.0 codex/0.160.0 (old; x86)",
             "ucode/managed codex/managed (old; x86; mdm)",
             "admin/1",
+            "ucode/10.0 telemetry/1.0",
         ],
     )
     def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes, old_ua):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
-        config = {"http_headers": {"User-Agent": old_ua}} if old_ua == "admin/1" else {}
+        admin_values = {"admin/1", "ucode/10.0 telemetry/1.0"}
+        config = {"http_headers": {"User-Agent": old_ua}} if old_ua in admin_values else {}
         raw = _raw_config(codex_config=config)
         _run(raw, agents=["codex"])
         if old_ua:
@@ -874,12 +876,16 @@ class TestRun:
         assert provider["http_headers"] == {"X-Team": "eng"}
         assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
 
-    def test_admin_user_agent_stays_static(self, writes):
-        _run(_raw_config(codex_config={"http_headers": {"user-agent": "team/1"}}), agents=["codex"])
+    @pytest.mark.parametrize("user_agent", ["team/1", "ucode/10.0 telemetry/1.0"])
+    def test_admin_user_agent_stays_static(self, writes, user_agent):
+        _run(
+            _raw_config(codex_config={"http_headers": {"user-agent": user_agent}}), agents=["codex"]
+        )
         doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
         provider = doc["model_providers"]["Databricks"]
-        assert provider["http_headers"]["user-agent"] == "team/1"
-        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
+        assert provider["http_headers"]["user-agent"] == user_agent
+        assert "User-Agent" not in provider["env_http_headers"]
+        assert provider["env_http_headers"] == codex._LAUNCH_ROUTING_HEADER_ENV_VARS
 
     def test_changed_admin_user_agent_replaces_old_lock(self, writes):
         req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
@@ -888,7 +894,7 @@ class TestRun:
         _run(_raw_config(codex_config={"http_headers": {"User-Agent": "team/2"}}), agents=["codex"])
         provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
         assert provider["http_headers"]["User-Agent"] == "team/2"
-        assert provider["env_http_headers"]["User-Agent"] == "UG_CODEX_USER_AGENT"
+        assert "User-Agent" not in provider["env_http_headers"]
 
     @staticmethod
     def _expansions(

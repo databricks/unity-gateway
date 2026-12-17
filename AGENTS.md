@@ -621,9 +621,9 @@ Genie One through managed setup. Reconfigure removes unchanged UG-owned duplicat
 <details>
 <summary>Codex</summary>
 
-Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`. On Windows the managed file is `C:\ProgramData\OpenAI\Codex\requirements.toml`, which omits `model` and `mcp_servers` and adds `env_http_headers` for the launch-scoped headers and the User-Agent.
+Fields live in `~/.codex/ucode.config.toml` and `/etc/codex/managed_config.toml`. On Windows the managed file is `C:\ProgramData\OpenAI\Codex\requirements.toml`, which omits `model` and `mcp_servers` and adds `env_http_headers` for the launch-scoped headers and the ug-generated User-Agent.
 
-Codex 0.177+ re-reads `requirements.toml` on every turn and blocks every open chat with `modelProviderPolicyConflict` until Codex restarts if the `model_provider` pin or `[model_providers.Databricks]` entry changes. Codex replaces that entry wholesale, so `config.toml` cannot add fields. Only put rarely and deliberately changed values there (gateway URL, auth helper, workspace selector, admin policy). Never put per-launch or per-upgrade values there (versions, User-Agent, routing choices, request tags): map the header to a `UG_CODEX_*` variable in `env_http_headers` and set it in `ug codex`. Do not move settings to `/etc/codex/managed_config.toml`; Codex is deprecating it.
+Codex 0.177+ re-reads `requirements.toml` on every turn and blocks every open chat with `modelProviderPolicyConflict` until Codex restarts if the `model_provider` pin or `[model_providers.Databricks]` entry changes. Codex replaces that entry wholesale, so `config.toml` cannot add fields. Only put rarely and deliberately changed values there (gateway URL, auth helper, workspace selector, admin policy). Never put per-launch or per-upgrade values there (versions, ug-generated User-Agent, routing choices, request tags): map the header to a `UG_CODEX_*` variable in `env_http_headers` and set it in `ug codex`. Do not move settings to `/etc/codex/managed_config.toml`; Codex is deprecating it.
 
 | Field | Without managed config | With managed config | Notes |
 |-------|------------------------|---------------------|-------|

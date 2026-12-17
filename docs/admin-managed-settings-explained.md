@@ -71,9 +71,10 @@ Unity Gateway locks the gateway provider in `requirements.toml`. A locked provid
 anything a launch passes with `-c`, so the per-launch routing headers travel in environment
 variables that the provider names in `env_http_headers`. The lock first appears in Codex 0.156.0.
 Codex 0.177 and later also block every open chat once the locked entry changes, so it holds no
-values that change between launches or upgrades. Codex takes the `User-Agent` from
-`UG_CODEX_USER_AGENT`, which `ug codex` sets; Codex started another way sends its own User-Agent.
-A file an earlier Unity Gateway wrote keeps its User-Agent until something else in the entry changes.
+values that change between launches or upgrades. When Unity Gateway supplies the `User-Agent`,
+Codex takes it from `UG_CODEX_USER_AGENT`, which `ug codex` sets; Codex started another way sends
+its own User-Agent. An admin-set User-Agent stays fixed in the entry. A file an earlier Unity Gateway
+wrote keeps its User-Agent until something else in the entry changes.
 
 `/etc/codex/managed_config.toml` would also work, but Codex calls it legacy, and its values outrank
 every user's own settings and per-launch `-c` flags. So the run never writes `managed_config.toml`
