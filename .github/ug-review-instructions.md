@@ -59,6 +59,10 @@ the reviewed changes. The review is advisory and limited to findings on changed 
    configuration or degrade gracefully when possible, and reserve hard failures for cases where
    continuing would be unsafe or wrong.
    Prefer fallback, deprecation, or an explicit feature gate when rollout is not atomic.
+   Do not demand a new feature flag for a behavior that ships inside an already-gated
+   feature: when an existing flag (for example the Smart Router orchestrator flag)
+   already controls whether the code runs, that gate provides the rollout and rollback
+   control a new flag would only duplicate.
    Reuse available backend canonical identifiers to avoid duplicating parsing rules across
    installed client versions.
    For model discovery or catalog changes, check wildcard sources such as `system.ai.*` as well
