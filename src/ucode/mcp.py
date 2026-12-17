@@ -195,8 +195,8 @@ def _is_missing_mcp_server_output(output: str) -> bool:
 class AgentCliMissingError(RuntimeError):
     """An agent CLI's MCP command couldn't launch because the binary was missing.
 
-    A distinct type lets the MCP work runner warn and continue under ``--skip-installs``; any
-    other registration failure still stops the run.
+    A distinct type for callers that need to tell a missing install from a broken one; raised
+    only when PATH can't resolve the binary, so it stays distinguishable from a launch failure.
     """
 
 
