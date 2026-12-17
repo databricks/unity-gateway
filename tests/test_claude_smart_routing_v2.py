@@ -4552,7 +4552,7 @@ def test_recorded_and_launch_root_family_aliases_use_serving_model(tmp_path, mon
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == "system.ai.claude-opus-5"
 
 
-def test_explicit_expensive_reviewer_keeps_the_named_model(monkeypatch):
+def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
@@ -4573,7 +4573,8 @@ def test_explicit_expensive_reviewer_keeps_the_named_model(monkeypatch):
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["expensive"]
     )
-    assert result is None
+    assert "requested" in result["deny"].lower()
+    assert "picked" not in result["deny"].lower()
 
 
 def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monkeypatch):

@@ -251,8 +251,8 @@ SELECTIVE_DECLINE_REASON = (
     "this task yourself: do the whole task directly here and do not delegate it again."
 )
 REVIEW_ROUTER_FAILURE_REASON = (
-    "Smart Router could not select a model; the fallback would use this session's root model. "
-    "Handle the task in this session."
+    "Smart Router could not select a reviewer; the fallback would use this session's root model. "
+    "Review the task in this session."
 )
 REVIEW_NO_ROUTE_DECLINE_REASON = (
     "The requested reviewer would not be cheaper than this session's root model. "
@@ -2343,13 +2343,14 @@ _SCRIPT_TOKENS = re.compile(
 )
 
 
-def _script_spawn_roles(text: str) -> list[str]:
+def _script_spawn_fields(text: str) -> list[tuple[str, str]]:
+    """The ``agent_type``/``subagent_type``/``model`` string fields of each ``spawn_agent({...})``."""
     tokens = [
         (match.lastgroup, match.group())
         for match in _SCRIPT_TOKENS.finditer(text)
         if match.lastgroup != "comment"
     ]
-    roles = []
+    fields = []
     for index, token in enumerate(tokens):
         if token != ("name", "spawn_agent") or [
             value for _, value in tokens[index + 1 : index + 3]
@@ -2368,19 +2369,29 @@ def _script_spawn_roles(text: str) -> list[str]:
             elif (
                 len(stack) == 1
                 and kind in ("name", "string")
-                and value.strip("\"'") in ("agent_type", "subagent_type")
+                and value.strip("\"'") in ("agent_type", "subagent_type", "model")
             ):
                 if (
                     position
                     and tokens[position - 1][1] in ("{", ",")
                     and len(tokens) > position + 2
                 ):
-                    separator, role = tokens[position + 1], tokens[position + 2]
-                    if separator[1] == ":" and role[0] == "string":
-                        name = role[1][1:-1]
-                        if re.fullmatch(r"[\w:.-]+", name):
-                            roles.append(name.lower())
-    return roles
+                    separator, field_value = tokens[position + 1], tokens[position + 2]
+                    if separator[1] == ":" and field_value[0] == "string":
+                        fields.append((value.strip("\"'"), field_value[1][1:-1]))
+    return fields
+
+
+def _script_spawn_roles(text: str) -> list[str]:
+    return [
+        value.lower()
+        for key, value in _script_spawn_fields(text)
+        if key != "model" and re.fullmatch(r"[\w:.-]+", value)
+    ]
+
+
+def _script_spawn_models(text: str) -> list[str]:
+    return [value for key, value in _script_spawn_fields(text) if key == "model"]
 
 
 def _spawn_role_names(payload: dict) -> list[str]:
@@ -2558,26 +2569,36 @@ def _blended(prices: dict, model: str):
 def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     """Decline a routed UG role when its price is at least the root's rate.
 
-    Explicit model choices, caller agents, skills, and native turns keep their spawns.
+    Caller agents, skills and native turns keep their spawns. An explicit model keeps
+    every role's spawn except a reviewer's, which is declined when its named model is
+    not cheaper than the root.
     """
     from ucode.smart_routing import routing
 
     tool_input = payload.get("tool_input")
+    cwd = payload.get("cwd") or os.getcwd()
     if isinstance(tool_input, dict):
-        if routing.explicit_spawn_model(tool_input.get("model")):
-            return None
-        cwd = payload.get("cwd") or os.getcwd()
-        for field in ("subagent_type", "agent_type"):
-            role = tool_input.get(field)
-            if isinstance(role, str):
-                role = role.strip()
-                if not role.startswith(_OWN_PLUGIN_PREFIX) and (
-                    ":" in role or _caller_agent(role, cwd)
-                ):
-                    return None
+        explicit = routing.explicit_spawn_model(tool_input.get("model")) is not None
+        role_names = [
+            role.strip()
+            for field in ("subagent_type", "agent_type")
+            if isinstance(role := tool_input.get(field), str)
+        ]
+    else:
+        explicit = any(
+            routing.explicit_spawn_model(name) for name in _script_spawn_models(str(tool_input))
+        )
+        role_names = _script_spawn_roles(str(tool_input))
+    if any(
+        not role.startswith(_OWN_PLUGIN_PREFIX) and (":" in role or _caller_agent(role, cwd))
+        for role in role_names
+    ):
+        return None
     roles = spawn_roles(payload)
     owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
     if not roles or any(role not in owned for role in roles) or installed_skill_active(payload):
+        return None
+    if explicit and "reviewer" not in roles:
         return None
     if not _delegating_turn(payload, agent):
         return None
