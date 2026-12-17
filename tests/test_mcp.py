@@ -333,7 +333,9 @@ _MISSING_CLI_HELPERS = {
     "claude-add-json": _MCP_SERVER_CLI_HELPERS["claude-add-json"],
     "claude-http-add": _MCP_SERVER_CLI_HELPERS["claude-http"],
     "codex-add": _MCP_SERVER_CLI_HELPERS["codex"],
+    "codex-remove": _MCP_SERVER_CLI_HELPERS["codex-remove"],
     "gemini-add": _MCP_SERVER_CLI_HELPERS["gemini"],
+    "gemini-remove": _MCP_SERVER_CLI_HELPERS["gemini-remove"],
     **{
         f"claude-remove-{scope}": _MCP_SERVER_CLI_HELPERS[f"claude-remove-{scope}"]
         for scope in mcp.MCP_CLEANUP_SCOPES

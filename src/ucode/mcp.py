@@ -2307,10 +2307,7 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
     completed = _Counter()
 
     def run_client_ops(ops: list[Callable[[], object]]) -> None:
-        # A missing CLI never reaches this runner's subprocesses: the config-writable clients
-        # fall back to direct file writes, and a CLI that resolves but cannot launch raises a
-        # blocking RuntimeError. Should AgentCliMissingError surface anyway, it aborts the run
-        # before any state is saved, so the next run retries the registration.
+        # Serial within one client: every op mutates that client's single shared config.
         for op in ops:
             op()
             completed.increment()
