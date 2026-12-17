@@ -214,9 +214,13 @@ def route_pre_tool_use(
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = orchestrator.pinned_pick(
-            payload, agent=AGENT_CODEX
-        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+        explorer_root_fallback = False
+        if pinned is None:
+            pinned = orchestrator.explorer_root_pick(
+                payload, available_models, agent=AGENT_CODEX
+            )
+            explorer_root_fallback = pinned is not None
         if pinned is not None:
             decision, reason = pinned, None
         else:
@@ -242,7 +246,7 @@ def route_pre_tool_use(
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None
+            if decision is not None and not explorer_root_fallback
             else None
         )
         return decision, reason

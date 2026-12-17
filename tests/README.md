@@ -1274,7 +1274,9 @@ prompt-time pick with no second router call. `test_smart_router.py` and
 `test_claude_smart_routing_v2.py` cover the owner-pin contract for both agents: worker,
 reviewer and unnamed owners pin, a reviewer never inherits a pick a worker recorded at spawn
 time, only worker and unnamed owners record a pick, and explorers, children, other roles and
-other plugins' namespaces never pin.
+other plugins' namespaces never pin. They also cover equal-cost router picks being declined,
+an empty explorer menu preserving its session-root fallback, and explicit model choices remaining
+with their caller.
 The proxy tests exercise a local relay with a simulated upstream gateway;
 none of these component checks is a live Codex, gateway, or quality run.
 

@@ -1428,12 +1428,14 @@ def _route_claude_subagent(
     routing_attempted = False
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
+    explorer_root_fallback = False
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_failure, selected_decision
+        nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
+            explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
             return pinned, None
@@ -1509,7 +1511,11 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         return complete(None)
-    decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    decline = (
+        None
+        if explorer_root_fallback
+        else orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    )
     if not decline:
         candidate = replace(
             route.decision,

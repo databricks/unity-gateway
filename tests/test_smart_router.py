@@ -154,6 +154,58 @@ def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
     assert pick is not None and pick.model == "root"
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_explorer_root_fallback_is_not_declined(monkeypatch, tmp_path, agent):
+    from ucode.smart_routing import codex_routing, routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", {}))
+    monkeypatch.setattr(
+        orchestrator,
+        "_blended",
+        lambda _prices, model: Decimal(10 if model == "root" else 11),
+    )
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent" if agent == AGENT_CLAUDE else "spawn_agent",
+        "tool_input": (
+            {"subagent_type": "ug-smart-router:explorer", "prompt": "inspect"}
+            if agent == AGENT_CLAUDE
+            else {"agent_type": "explorer", "message": "inspect"}
+        ),
+    }
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(
+            v2,
+            "request_claude_routing_decision",
+            lambda *_args, **_kwargs: pytest.fail("empty explorer menu must use the root"),
+        )
+        output = v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["costly"],
+        )
+        assert output["model"] == "root"
+    else:
+        monkeypatch.setattr(
+            codex_routing,
+            "request_routing_decision",
+            lambda *_args, **_kwargs: pytest.fail("empty explorer menu must use the root"),
+        )
+        output = codex_routing.route_pre_tool_use(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["costly"],
+        )
+        assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+        assert output["hookSpecificOutput"]["updatedInput"]["model"] == "root"
+
+
 @pytest.mark.parametrize(
     ("frontmatter", "expected"),
     [
