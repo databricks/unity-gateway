@@ -7,7 +7,6 @@ import os
 import shutil
 import subprocess
 import tomllib
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +16,7 @@ import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.errors import DatabricksError, PermissionDenied
 
-from tests.integration.utils.evidence import FileTask, assert_completed_task_model
+from tests.integration.utils.evidence import FileTask, assert_completed_task_model, fresh_id
 
 from .base import BaseCujTest, bearer, make_workspace_client
 from .helpers.constants import (
@@ -449,7 +448,7 @@ class TestCujOverrides(BaseCujTest):
         assert sudo, "CUJ10 --global checks need sudo."
         assert uv, "CUJ10 --global checks need uv on PATH."
         repo_root = Path(__file__).resolve().parents[2]
-        root = Path("/opt") / f"ug-cuj10-{uuid.uuid4().hex[:12]}"
+        root = Path("/opt") / f"ug-cuj10-{fresh_id()}"
         subprocess.run(
             [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
             check=True,
@@ -765,7 +764,7 @@ class TestCujOverrides(BaseCujTest):
         _assert_sp2_stacked_policy(_read_workspace_policy(), contract)
 
     def test_scope_and_mdm_flag_parity(self, cuj, dev_client, contract):
-        """--global --mdm, --global --mdm --dry-run, --user, and UG_SKIP_OS_SETTINGS=1 all self-resolve SP2."""
+        """--global --mdm, --global --mdm --dry-run, and UG_SKIP_OS_SETTINGS=1 self-resolve SP2; --user is refused on managed workspaces."""
         session, _, _ = cuj
 
         # --global --mdm --dry-run resolves without writing machine files or persisting mdm_os.
@@ -785,10 +784,10 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # --user self-resolves SP2 into user cache without writing machine-wide files.
+        # --user is refused on a workspace that publishes a managed config, writing nothing.
         _clean_state(session)
         self._use_sp(session, dev_client)
-        session.run(
+        user_result = session.run(
             "configure",
             "--user",
             "--workspace",
@@ -796,13 +795,14 @@ class TestCujOverrides(BaseCujTest):
             "--skip-upgrade",
             "--disable-databricks-ai-tools",
             timeout=240,
+            ok=False,
         )
+        assert user_result.returncode != 0, (user_result.stdout, user_result.stderr)
+        assert "managed config" in (user_result.stdout + user_result.stderr).lower()
         assert not WORKSPACE_POLICY_PATH.exists()
         assert not CLAUDE_MANAGED_SETTINGS_PATH.exists()
-        _assert_no_overrides_persisted(session)
-        _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
 
-        # Bare configure under UG_SKIP_OS_SETTINGS=1 also self-resolves SP2 into user cache.
+        # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)
         self._use_sp(session, dev_client)
         with _session_env(session, UG_SKIP_OS_SETTINGS="1"):
@@ -815,6 +815,7 @@ class TestCujOverrides(BaseCujTest):
                 timeout=240,
             )
         assert not WORKSPACE_POLICY_PATH.exists()
+        assert not CLAUDE_MANAGED_SETTINGS_PATH.exists()
         _assert_no_overrides_persisted(session)
         _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
 
