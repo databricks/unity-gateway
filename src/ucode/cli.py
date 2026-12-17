@@ -2032,7 +2032,10 @@ def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """
     if not failed_tools or not machine_wide_only():
         return
-    names = ", ".join(TOOL_SPECS[tool]["display"] for tool in failed_tools)
+    # Kilo's machine-wide file covers every Kilo Code client, not just the `kilo` CLI.
+    names = ", ".join(
+        "Kilo Code" if tool == "kilo" else TOOL_SPECS[tool]["display"] for tool in failed_tools
+    )
     raise RuntimeError(
         f"`ug configure --global` could not configure {names}; see the warnings above."
     )

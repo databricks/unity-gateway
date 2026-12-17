@@ -7940,7 +7940,7 @@ class TestConfigureAgentsSelection:
         assert [tool for call in configure.call_args_list for tool in call.args[1]] == expected
         assert "Skipped Kilo" not in output
         if not kilo_ok:
-            assert "could not configure Kilo;" in output
+            assert "could not configure Kilo Code;" in output
 
     @pytest.mark.parametrize(
         "source_args",
