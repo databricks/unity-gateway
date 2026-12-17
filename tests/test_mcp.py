@@ -325,6 +325,8 @@ def test_missing_agent_cli_is_reported_as_an_error(monkeypatch, call):
         raise FileNotFoundError(args[0])
 
     monkeypatch.setattr(mcp.subprocess, "run", missing)
+    # The helper's own which() check must classify the binary as missing, whatever the host.
+    monkeypatch.setattr(mcp.shutil, "which", lambda _binary: None)
 
     with pytest.raises(RuntimeError, match="was not found") as raised:
         call()
@@ -697,6 +699,7 @@ class TestConfigureClientMcpServer:
 
     def test_gemini_keeps_proxy(self, monkeypatch):
         proxy_calls: list[tuple[str, list[str]]] = []
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: "/usr/bin/gemini")
         monkeypatch.setattr(
             mcp, "add_gemini_mcp_server", lambda name, argv: proxy_calls.append((name, argv))
         )
@@ -948,35 +951,58 @@ class TestApplyMcpServerChanges:
         assert changed is True
         assert removed == [("claude", "gone")]
 
-    def test_skip_installs_warns_and_continues_when_a_client_cli_is_missing(
-        self, monkeypatch, capsys
+    def test_a_missing_client_cli_writes_its_mcp_config_directly(
+        self, monkeypatch, tmp_path, capsys
     ):
-        # A provisioning run configures settings before the agents exist, so an MCP client
-        # whose CLI is missing warns and the registration continues instead of aborting.
-        import ucode.agents as agents_mod
+        # Gemini, like Claude and Codex, reads its user MCP file directly: a machine without
+        # the CLI — a provisioning run before the agents are installed — registers and removes
+        # servers through the file writer, with no CLI, no skip, and nothing left to retry.
+        from ucode.agents import gemini
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(gemini, "GEMINI_SETTINGS_PATH", settings)
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: None)
 
         def missing_cli(args, **kwargs):
             raise FileNotFoundError(args[0])
 
         monkeypatch.setattr(mcp.subprocess_cross_os, "run", missing_cli)
-        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
-        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
 
-        changed = mcp.apply_mcp_server_changes(
-            [], [self._server("slack", ["gemini"])], ["gemini"], WS
-        )
+        slack = self._server("slack", ["gemini"])
+        changed = mcp.apply_mcp_server_changes([], [slack], ["gemini"], WS)
 
         assert changed is True
+        entry = json.loads(settings.read_text(encoding="utf-8"))["mcpServers"]["slack"]
+        assert entry["command"].endswith("ug")
+        assert slack["url"] in entry["args"]
         out = " ".join(capsys.readouterr().out.split())
-        assert (
-            "Skipped an MCP registration step: Failed to remove MCP server 'slack' via gemini "
-            "CLI: `gemini` was not found" in out
-        )
+        assert "`gemini` was not found" not in out
 
-        # Without the flag the same missing CLI stops the registration with the shared error.
-        monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
-        with pytest.raises(mcp.AgentCliMissingError, match="`gemini` was not found"):
-            mcp.apply_mcp_server_changes([], [self._server("other", ["gemini"])], ["gemini"], WS)
+        # A later run removes it the same way, with the CLI still missing.
+        changed = mcp.apply_mcp_server_changes([slack], [], ["gemini"], WS)
+
+        assert changed is True
+        assert "slack" not in json.loads(settings.read_text(encoding="utf-8")).get("mcpServers", {})
+
+    def test_an_unlaunchable_client_cli_blocks_instead_of_skipping(self, monkeypatch, tmp_path):
+        # A CLI that resolves but cannot launch is a real failure: the run stops before any
+        # state is saved, so the next run retries the registration instead of recording it.
+        from ucode.agents import gemini
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(gemini, "GEMINI_SETTINGS_PATH", settings)
+        monkeypatch.setattr(mcp.shutil, "which", lambda _binary: "/usr/bin/gemini")
+
+        def broken_launch(args, **kwargs):
+            raise FileNotFoundError(args[0])
+
+        monkeypatch.setattr(mcp.subprocess_cross_os, "run", broken_launch)
+
+        with pytest.raises(RuntimeError, match="could not be launched") as raised:
+            mcp.apply_mcp_server_changes([], [self._server("slack", ["gemini"])], ["gemini"], WS)
+
+        assert "`gemini` was not found" not in str(raised.value)
+        assert not settings.exists()
 
     def test_same_name_client_change_only_updates_selected_clients(self, monkeypatch):
         writes = {"claude": [], "codex": []}

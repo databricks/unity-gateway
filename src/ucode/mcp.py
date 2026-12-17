@@ -19,17 +19,7 @@ import questionary
 from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import (
-    antigravity,
-    claude,
-    codex,
-    copilot,
-    cursor,
-    gemini,
-    kilo,
-    opencode,
-    skip_agent_installs,
-)
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -168,6 +158,7 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "gemini": lambda: gemini.GEMINI_SETTINGS_PATH,
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
@@ -218,6 +209,11 @@ def _run_agent_mcp_cli(
             command, check=check, capture_output=True, text=True, timeout=timeout, env=env
         )
     except FileNotFoundError as exc:
+        # Only a binary PATH can't resolve is "not installed". One that resolves but cannot
+        # launch (e.g. a shim whose shebang names a missing interpreter) is a real failure,
+        # which must block the run instead of being skipped.
+        if shutil.which(command[0]) is not None:
+            raise RuntimeError(f"{action}: `{command[0]}` could not be launched.") from exc
         raise AgentCliMissingError(f"{action}: `{command[0]}` was not found.") from exc
 
 
@@ -2283,19 +2279,12 @@ def _run_client_work(work: dict[str, list[Callable[[], object]]]) -> None:
     completed = _Counter()
 
     def run_client_ops(ops: list[Callable[[], object]]) -> None:
+        # A missing CLI never reaches this runner's subprocesses: the config-writable clients
+        # fall back to direct file writes, and a CLI that resolves but cannot launch raises a
+        # blocking RuntimeError. Should AgentCliMissingError surface anyway, it aborts the run
+        # before any state is saved, so the next run retries the registration.
         for op in ops:
-            try:
-                op()
-            except AgentCliMissingError as exc:
-                # --skip-installs provisions before the agents exist: a client whose CLI is
-                # missing warns and the rest of the registration continues. Every other
-                # failure still stops the run.
-                if not skip_agent_installs():
-                    raise
-                print_warning(
-                    f"Skipped an MCP registration step: {exc} Run `ug configure` again after "
-                    "the agent is installed."
-                )
+            op()
             completed.increment()
 
     def message() -> str:
@@ -2606,7 +2595,7 @@ def setup_mcp_clients(
     if not installed_clients and not explicit_direct:
         raise RuntimeError(
             "No supported MCP clients are available. Install a client CLI or select "
-            "Claude Code or Codex with `ug mcp add --agents`."
+            "Claude Code, Codex, or Gemini with `ug mcp add --agents`."
         )
     clients = configured_mcp_clients(state, installed_clients)
     clients.extend(
