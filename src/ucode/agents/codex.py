@@ -88,10 +88,12 @@ from ucode.managed_files import (
     codex_system_config_path,
     current_os,
     explicit_managed_writes,
+    gentle_mode,
     is_semantically_equal,
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
+    managed_file_has_changes,
     managed_file_is_verified,
     managed_file_scope,
     managed_file_snapshots,
@@ -101,11 +103,13 @@ from ucode.managed_files import (
     managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
+    privileged_files_have_changes,
     published_agent_config_agent_state,
     published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_privileged_files,
+    record_gentle_skip,
     record_settings_passthrough,
     revert_managed_file,
     same_ug_user_agent,
@@ -1473,6 +1477,10 @@ def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | 
             return policy, conflicts
         migrations.append((policy, tool))
     if migrations:
+        if gentle_mode():
+            for policy, _tool in migrations:
+                record_gentle_skip("codex", str(policy))
+            return None
         from ucode.published_agent_config import reconcile_codex_native_config
 
         # Install native defaults before removing the machine-wide selection lock.
@@ -1620,6 +1628,12 @@ def _reconcile_managed_config(
         # Dropping a legacy lock without migrating it to system config.toml removes the shared
         # catalog as a companion so `ug revert` restores both in lockstep.
         companion = (named, None)
+    has_changes = managed_file_has_changes(current_text, managed_before, desired_doc) or (
+        companion is not None and privileged_files_have_changes({companion[0]: companion[1]})
+    )
+    if has_changes and gentle_mode():
+        record_gentle_skip("codex", str(path))
+        return False
     try:
         with managed_companion_file("codex", path, companion, display="Codex"):
             outcome = reconcile_managed_file(
@@ -1998,6 +2012,7 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
     # Nothing managed to clear: never create or rewrite the file just to remove an absent key.
     if not servers and MANAGED_MCP_CONFIG_KEY not in existing:
         return True
+    before = copy.deepcopy(existing)
     if servers:
         table = tomlkit.table()
         for name, entry in servers.items():
@@ -2007,6 +2022,9 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
         existing[MANAGED_MCP_CONFIG_KEY] = table
     else:
         del existing[MANAGED_MCP_CONFIG_KEY]
+    if (current_text is None or not is_semantically_equal(before, existing)) and gentle_mode():
+        record_gentle_skip("codex", str(path))
+        return True
     try:
         reconcile_managed_file(
             path,

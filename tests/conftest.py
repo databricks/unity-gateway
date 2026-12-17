@@ -266,12 +266,16 @@ def query_rates_flag_off(monkeypatch):
 @pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
+    import ucode.managed_files as managed_files_mod
     import ucode.workspace as workspace_mod
 
     monkeypatch.setattr(workspace_mod, "_active_host", None)
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+    managed_files_mod.set_gentle_mode(False)
+    yield
+    managed_files_mod.set_gentle_mode(False)
 
 
 _MEASURED_PRICES = {

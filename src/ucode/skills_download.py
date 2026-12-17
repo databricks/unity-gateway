@@ -523,14 +523,25 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
         refs, desired = _resolve_managed_skills(workspace, token, selector)
     refs = _reject_bundle_name_collisions(refs)
 
-    removed: list[str] = []
-    if desired is not None:
-        stale = [r for r in records_for_scope("managed", base) if r.get("fqn") not in desired]
-        if stale:
-            remove_downloads(stale)
-            removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
-
+    stale = (
+        [r for r in records_for_scope("managed", base) if r.get("fqn") not in desired]
+        if desired is not None
+        else []
+    )
     missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
+    claude_root = Path(base) / ".claude/skills"
+    if (stale or missing) and claude_root in roots:
+        from ucode.managed_files import gentle_mode, record_gentle_skip
+
+        if gentle_mode():
+            record_gentle_skip("claude", str(claude_root))
+            return [], []
+
+    removed: list[str] = []
+    if stale:
+        remove_downloads(stale)
+        removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
+
     installed = _fetch_bundles_and_write(
         workspace, token, missing, roots, label="Fetching workspace skills"
     )

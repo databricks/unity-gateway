@@ -650,6 +650,13 @@ def reconcile_codex_native_config(
                 and snapshots.original_before_ug is None
                 and snapshots.last_applied_by_ug is not None
             ):
+                if (
+                    path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+                    and text is not None
+                    and managed_files.gentle_mode()
+                ):
+                    managed_files.record_gentle_skip("codex", str(path))
+                    continue
                 companion = catalog_companion if tool == CODEX_NATIVE_CONFIG_TOOL else None
                 managed_files.revert_managed_file(
                     tool,
@@ -658,6 +665,13 @@ def reconcile_codex_native_config(
                     dumper=tomlkit.dumps,
                     companion_reference=companion,
                 )
+                continue
+            if (
+                path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+                and managed_files.gentle_mode()
+                and managed_files.managed_file_has_changes(text, base, desired)
+            ):
+                managed_files.record_gentle_skip("codex", str(path))
                 continue
             outcome = managed_files._reconcile_managed_file(
                 path,
@@ -1114,6 +1128,7 @@ CREATE = "create"
 REPLACE = "replace"
 REMOVE = "remove"
 UNCHANGED = "unchanged"
+SKIPPED = "skipped"
 
 
 def file_action(path: Path, text: str | None) -> str:
@@ -1203,14 +1218,130 @@ def _write_files(plans: list[AgentPlan]) -> None:
                 raise FileChangedDuringWrite(path)
 
 
-def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -> dict:
+def _codex_gentle_gated_paths() -> set[Path]:
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        return {managed_files.windows_codex_managed_settings_path()}
+    return {managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, CODEX_MANAGED_CONFIG_PATH}
+
+
+def _gentle_warning_labels(agent: str, deferred_paths: list[Path]) -> list[str]:
+    if agent != "claude":
+        return [str(path) for path in deferred_paths]
+    mod_root = claude_agent.claude_header_mod_root()
+    labels: list[str] = []
+    mod_deferred = False
+    for path in deferred_paths:
+        if mod_root is not None and path.is_relative_to(mod_root):
+            mod_deferred = True
+        else:
+            labels.append(str(path))
+    if mod_deferred and mod_root is not None:
+        labels.append(str(mod_root))
+    return labels
+
+
+def _apply_gentle_deferrals(
+    plans: list[AgentPlan],
+    actions: dict[Path, str],
+    *,
+    dry_run: bool,
+) -> dict[str, dict[Path, str]]:
+    """Defer gated files with pending changes when ``--gentle`` is set."""
+    if not managed_files.gentle_mode():
+        return {}
+    deferred: dict[str, dict[Path, str]] = {}
+    codex_gated = _codex_gentle_gated_paths()
+    for plan in plans:
+        if plan.agent == "codex":
+            gated = [path for path in plan.files if path in codex_gated]
+        elif plan.agent == "claude":
+            gated = list(plan.files)
+        else:
+            continue
+        pending = [path for path in gated if actions.get(path) != UNCHANGED]
+        if not pending:
+            continue
+        agent_deferred: dict[Path, str] = {}
+        for path in pending:
+            agent_deferred[path] = actions[path]
+            actions[path] = SKIPPED
+            plan.files.pop(path, None)
+        deferred[plan.agent] = agent_deferred
+        if plan.agent == "codex" and CODEX_MANAGED_CONFIG_PATH in agent_deferred:
+            legacy_marker = str(CODEX_MANAGED_CONFIG_PATH)
+            plan.warnings = [
+                warning
+                for warning in plan.warnings
+                if not (
+                    legacy_marker in warning and warning.startswith(("Removed ", "Would remove "))
+                )
+            ]
+        labels = _gentle_warning_labels(plan.agent, pending)
+        for label in labels:
+            managed_files.record_gentle_skip(plan.agent, label, warn=False)
+        joined = ", ".join(labels)
+        if dry_run:
+            plan.warnings.append(
+                f"Would skip {joined}: pending changes would not be written under --gentle. "
+                f"Re-run `ug configure --global` without --gentle when no {plan.display} sessions are running to apply."
+            )
+        else:
+            plan.warnings.append(
+                f"Skipped {joined}: pending changes were not written under --gentle. "
+                f"Re-run `ug configure --global` without --gentle when no {plan.display} sessions are running to apply."
+            )
+    return deferred
+
+
+def _ordered_recorded_paths(agent: str, paths: list[Path]) -> list[Path]:
+    ordered = list(dict.fromkeys(paths))
+    if agent == "claude":
+        settings = next((path for path in agent_paths("claude") if path in ordered), None)
+        if settings is not None:
+            ordered.remove(settings)
+            ordered.insert(0, settings)
+    catalog = codex_machine_catalog_path()
+    if catalog in ordered:
+        ordered.remove(catalog)
+        ordered.append(catalog)
+    return ordered
+
+
+def _next_state(
+    workspace: str,
+    plans: list[AgentPlan],
+    previous: dict | None,
+    *,
+    deferred: dict[str, dict[Path, str]] | None = None,
+) -> dict:
     agents = dict((previous or {}).get("agents") or {})
     for plan in plans:
+        plan_deferred = (deferred or {}).get(plan.agent) or {}
+        previous_info = agents.get(plan.agent)
+        previous_paths = set(
+            previous_info.get("paths") or [] if isinstance(previous_info, dict) else []
+        )
         if plan.outcome == "written":
-            info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
+            recorded = list(_written_paths(plan))
+            for path, original_action in plan_deferred.items():
+                if original_action == REPLACE or (
+                    original_action == REMOVE and str(path) in previous_paths
+                ):
+                    recorded.append(path)
+            recorded = _ordered_recorded_paths(plan.agent, recorded)
+            info: dict[str, object] = {"paths": [str(path) for path in recorded]}
             if plan.mcp_servers:
                 info["mcp_servers"] = list(plan.mcp_servers)
             agents[plan.agent] = info
+        elif plan.outcome == "dropped":
+            still_present = _ordered_recorded_paths(
+                plan.agent,
+                [path for path, action in plan_deferred.items() if action == REMOVE],
+            )
+            if still_present:
+                agents[plan.agent] = {"paths": [str(path) for path in still_present]}
+            else:
+                agents.pop(plan.agent, None)
         else:
             agents.pop(plan.agent, None)
     return {
@@ -1309,8 +1440,12 @@ def run(
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
 
     marker_path = managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH
-    marker_text = json.dumps(_next_state(key, plans, previous), indent=2, sort_keys=True) + "\n"
     actions = {path: file_action(path, text) for plan in plans for path, text in plan.files.items()}
+    deferred = _apply_gentle_deferrals(plans, actions, dry_run=dry_run)
+    marker_text = (
+        json.dumps(_next_state(key, plans, previous, deferred=deferred), indent=2, sort_keys=True)
+        + "\n"
+    )
     actions[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = _saved_config_action(key, raw)
     actions[marker_path] = file_action(marker_path, marker_text)
 
@@ -1399,7 +1534,7 @@ def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:
     """The current contents of every file the run changes."""
     snapshot: dict[Path, str | None] = {}
     for path, action in actions.items():
-        if action == UNCHANGED:
+        if action in (UNCHANGED, SKIPPED):
             continue
         try:
             snapshot[path] = read_managed_file(path)

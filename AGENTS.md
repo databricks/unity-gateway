@@ -364,6 +364,15 @@ then `just lint`. These component checks do not establish live agent or gateway 
 
 ## Fields `ug` manages
 
+Before adding, moving, or rewriting files that `ug configure` or `ug <agent>` touch, read
+[docs/agent-config-file-risks.md](docs/agent-config-file-risks.md). Editing files that running
+agent sessions watch or re-validate (such as Codex's `requirements.toml`, Claude Code's
+`managed-settings.json` / `ucode-plugins/` / `~/.claude.json` / `~/.claude/settings.json` /
+`~/.claude/skills`) can block active turns, disconnect MCP servers mid-session, or lose concurrent
+writes. Keep volatile/versioned values out of Codex's locked `requirements.toml` provider entry,
+preserve coupled-file atomicity, and keep `ug configure --gentle` coverage up to date when adding
+writers for high-risk files.
+
 This is the allow list of fields `ug` owns. Every field not listed is left
 alone. For each listed field, `ug` does one of:
 

@@ -319,6 +319,21 @@ their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
 
+`ug configure --gentle` skips writing files (and in-place binary upgrades/downgrades) that break
+or disrupt running agent sessions, warning only when pending changes were not written and exiting
+`0`:
+
+- **Codex**: `/etc/codex/requirements.toml` (Windows:
+  `%ProgramData%\OpenAI\Codex\requirements.toml`), `/etc/codex/managed_config.toml` (Linux/macOS),
+  and in-place Codex binary upgrades/downgrades.
+- **Claude Code**: `managed-settings.json` (`/etc/claude-code/`,
+  `/Library/Application Support/ClaudeCode/`, `%ProgramFiles%\ClaudeCode\`), `ucode-plugins/` (10
+  managed mod files beside `managed-settings.json`), `~/.claude/settings.json`, `~/.claude.json`,
+  `~/.claude/skills/`, and in-place Claude binary upgrades/downgrades.
+
+See [docs/agent-config-file-risks.md](docs/agent-config-file-risks.md) for the live-session risk
+audit behind this list.
+
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave
 root files untouched. Explicit `--global` skips those user-level Desktop writers; machine
