@@ -254,10 +254,6 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."
 )
-REVIEW_NO_ROUTE_DECLINE_REASON = (
-    "The requested reviewer would not be cheaper than this session's root model. "
-    "Review the task in this session."
-)
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -2569,9 +2565,7 @@ def _blended(prices: dict, model: str):
 def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     """Decline a routed UG role when its price is at least the root's rate.
 
-    Caller agents, skills and native turns keep their spawns. An explicit model keeps
-    every role's spawn except a reviewer's, which is declined when its named model is
-    not cheaper than the root.
+    Caller agents, skills, native turns and explicit model choices keep their spawns.
     """
     from ucode.smart_routing import routing
 
@@ -2589,6 +2583,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
             routing.explicit_spawn_model(name) for name in _script_spawn_models(str(tool_input))
         )
         role_names = _script_spawn_roles(str(tool_input))
+    if explicit:
+        return None
     if any(
         not role.startswith(_OWN_PLUGIN_PREFIX) and (":" in role or _caller_agent(role, cwd))
         for role in role_names
@@ -2597,8 +2593,6 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     roles = spawn_roles(payload)
     owned = {"worker", "explorer", "researcher", "tester", "reviewer"}
     if not roles or any(role not in owned for role in roles) or installed_skill_active(payload):
-        return None
-    if explicit and "reviewer" not in roles:
         return None
     if not _delegating_turn(payload, agent):
         return None

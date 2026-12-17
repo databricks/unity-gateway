@@ -1166,7 +1166,7 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     )
 
 
-def test_explicit_reviewer_family_alias_is_priced_against_serving_model(monkeypatch):
+def test_explicit_reviewer_family_alias_is_preserved(monkeypatch):
     def price(value):
         rate = Decimal(value)
         return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
@@ -1193,9 +1193,7 @@ def test_explicit_reviewer_family_alias_is_priced_against_serving_model(monkeypa
 
     assert v2.route_claude_subagent(payload, **kwargs) is None
     expensive = {**payload, "tool_input": {**payload["tool_input"], "model": "opus"}}
-    assert v2.route_claude_subagent(expensive, **kwargs) == {
-        "deny": orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
-    }
+    assert v2.route_claude_subagent(expensive, **kwargs) is None
 
 
 def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatch, tmp_path):
@@ -2153,22 +2151,52 @@ def test_selective_decline_preserves_caller_agents_and_explicit_models(
     assert orchestrator.selective_decline(payload, "child", agent=agent) is None
 
 
-@pytest.mark.parametrize(
-    "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
-)
-def test_explicit_reviewer_model_is_still_priced(monkeypatch, agent, field):
-    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+def test_codex_explicit_reviewer_model_keeps_caller_choice_but_router_pick_is_priced(
+    monkeypatch, tmp_path
+):
+    from ucode.smart_routing import codex_routing, routing
+
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     monkeypatch.setattr(
         orchestrator,
         "_orchestrator_context",
-        lambda *_args: ("root", {"root": price, "child": price}),
+        lambda *_args: ("root", {"root": price(10), "child": price(20)}),
     )
-    payload = {"session_id": "s1", "tool_input": {field: "reviewer", "model": "child"}}
-    assert orchestrator.selective_decline(payload, "child", agent=agent) == (
-        orchestrator.SELECTIVE_DECLINE_REASON
+    monkeypatch.setattr(
+        orchestrator, "explorer_route_models", lambda _payload, models, **_kwargs: models
     )
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["child"]}
+    payload = {
+        "session_id": "s1",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "model": "child", "message": "review"},
+    }
+
+    def unexpected_route(*_args, **_kwargs):
+        pytest.fail("an explicit reviewer model must skip routing")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", unexpected_route)
+    assert codex_routing.route_pre_tool_use(payload, **kwargs) is None
+    assert payload["tool_input"]["model"] == "child"
+
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="child"), None),
+    )
+    routed = {
+        "session_id": "s1",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "review"},
+    }
+    output = codex_routing.route_pre_tool_use(routed, **kwargs)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize(
@@ -2309,7 +2337,7 @@ def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, ag
         ),
         (
             'spawn_agent({agent_type: "reviewer", model: "child", message: "m"})',
-            orchestrator.SELECTIVE_DECLINE_REASON,
+            None,
         ),
         (
             'spawn_agent({agent_type: "worker", model: "inherit", message: "m"})',

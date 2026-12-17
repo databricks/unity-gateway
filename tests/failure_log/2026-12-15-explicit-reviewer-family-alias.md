@@ -1,0 +1,6 @@
+- date: 2026-12-15
+- test: `tests/test_smart_router.py::test_explicit_reviewer_family_alias_is_preserved`
+- kind: change detector
+- PR: #2466
+
+The test expected an explicitly named expensive reviewer to be denied. Explicit model choices remain untouched, as required by the caller-choice contract. The test checks that both aliases are preserved.
