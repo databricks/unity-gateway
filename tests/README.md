@@ -2134,7 +2134,9 @@ because the native runner cannot complete the transcript append that opens the
 Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
 retries through `/model` or `/isaac-feedback` without new text, and abandonment
 through `/auto` or `/model`. Retrying through `/isaac-feedback` retains the target
-with either category entry and leaves routing enabled. Internal closes carry the
+with either category entry and leaves routing enabled. A further failed empty-form
+retry also preserves the original Auto target when the person returns to Auto.
+Internal closes carry the
 plugin origin and reach the registered close handlers.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.

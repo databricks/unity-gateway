@@ -8,6 +8,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
+type FeedbackTarget = { promptId: string | null; turnOff: boolean };
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
 
@@ -73,7 +74,7 @@ type FeedbackState = {
   submitted: boolean;
   reason: string;
   lastPromptId?: string | null;
-  pendingPromptId?: string | null;
+  pendingTarget?: FeedbackTarget;
   formPlaced?: boolean;
   category?: FeedbackCategory;
   turnOff?: boolean;
@@ -135,20 +136,21 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
-): Promise<void> {
-  if (state.pendingPromptId !== undefined) return;
-  if (state.lastPromptId !== undefined) {
-    state.pendingPromptId = state.lastPromptId;
-    return;
+): Promise<FeedbackTarget> {
+  if (state.pendingTarget) return state.pendingTarget;
+  const target = { promptId: state.lastPromptId ?? null, turnOff: state.turnOff === true };
+  if (state.lastPromptId === undefined) {
+    // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
+    const result = await $.process.run(
+      [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
+      { timeoutMs: 10000 },
+    );
+    if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
+    target.promptId = JSON.parse(result.stdout).message_id ?? null;
+    if (state.lastPromptId === undefined) state.lastPromptId = target.promptId;
   }
-  // Resumed sessions may not have emitted a prompt during this plugin's lifetime.
-  const result = await $.process.run(
-    [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
-    { timeoutMs: 10000 },
-  );
-  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-  state.pendingPromptId = JSON.parse(result.stdout).message_id ?? null;
-  if (state.lastPromptId === undefined) state.lastPromptId = state.pendingPromptId;
+  state.pendingTarget = target;
+  return target;
 }
 
 async function uploadFeedback(
@@ -189,8 +191,7 @@ async function submitFeedback(
   let args = ['--category', 'other'];
   try {
     if (feedbackId) {
-      await prepareFeedbackTarget($, state, isaacExecutable);
-      promptId = state.pendingPromptId;
+      promptId = (await prepareFeedbackTarget($, state, isaacExecutable)).promptId;
       env = await feedbackEnvironment($);
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
@@ -221,7 +222,7 @@ async function submitFeedback(
 
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
   const id = state.paneId ?? FEEDBACK_PANE;
-  state.pendingPromptId = undefined;
+  state.pendingTarget = undefined;
   state.formPlaced = false;
   state.paneId = undefined;
   await $.ui.close({ id });
@@ -254,7 +255,7 @@ async function openAutoRoutingOff(
     }
     if (!await state.readRoutingEnabled() && !state.routingOffPending?.()) return SMART_ROUTER_OFF_REPLY;
     // A manual report and an Auto turn-off are separate feedback attempts.
-    if (!state.turnOff) state.pendingPromptId = undefined;
+    if (state.pendingTarget && !state.pendingTarget.turnOff) state.pendingTarget = undefined;
     state.submitted = false;
     state.reason = '';
     state.category = 'smart-routing';
@@ -354,7 +355,7 @@ export function registerIsaacFeedback(
   on('ui.close', ($, e, next) => {
     if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
       // Closing an unplaced form must keep its target available for retry.
-      if (state.formPlaced) state.pendingPromptId = undefined;
+      if (state.formPlaced) state.pendingTarget = undefined;
       state.formPlaced = false;
       state.paneId = undefined;
     }
@@ -366,7 +367,7 @@ export function registerIsaacFeedback(
   });
   on('session.end', ($, e, next) => {
     state.lastPromptId = undefined;
-    state.pendingPromptId = undefined;
+    state.pendingTarget = undefined;
     state.formPlaced = false;
     state.paneId = undefined;
     state.openAutoRoutingOff = undefined;
@@ -407,7 +408,7 @@ export function registerIsaacFeedback(
       }
     }
     // New feedback text starts a report; reopening an empty form retries its target.
-    if (message.trim()) state.pendingPromptId = undefined;
+    if (message.trim()) state.pendingTarget = undefined;
     state.paneId = undefined;
     state.turnOff = false;
     state.category = category;

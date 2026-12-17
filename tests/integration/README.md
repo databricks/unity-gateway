@@ -979,7 +979,8 @@ first opened in an empty session must retain the empty target. Resumed sessions
 must select from their own history. Leaving Auto after failed manual feedback
 must select the current task. Retrying a failed Auto form through `/model` or
 `/isaac-feedback` without new text retains its target; `/isaac-feedback` leaves
-routing unchanged.
+routing unchanged. Also retry Auto after an empty feedback retry fails; it must
+retain the original Auto target even after later tasks.
 Reselecting Auto abandons a displayed form; the next form-based report must select
 the latest task. Native component cases cover these transitions with pane placement
 and Isaac process boundaries replaced. Live target attribution still requires
