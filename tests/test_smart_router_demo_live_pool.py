@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from typer.testing import CliRunner
 
 from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway
-from ucode.smart_routing.demo import delegation
+from ucode.smart_routing.demo import cli, delegation
 from ucode.smart_routing.demo.accounting import StreamAccounting, transcript_lines
 from ucode.smart_routing.demo.content import DemoSource, load_manifest
 from ucode.smart_routing.demo.doctor import diagnose
@@ -211,3 +212,24 @@ def test_pinned_messages_adapter_single_write_tariff_and_deployment_suffix(model
 
 def test_watch_omits_reasoning_items():
     assert not transcript_lines({"item": {"type": "reasoning", "text": "private"}})
+
+
+@pytest.mark.parametrize("flags, agent", [([], "Claude Code"), (["--codex"], "Codex")])
+def test_declining_demo_after_preview_preserves_budget_and_task_choice(
+    monkeypatch, manifest, flags, agent
+):
+    gateway = RecipeGateway()
+    monkeypatch.setattr(cli, "WorkspaceGateway", lambda: gateway)
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
+    monkeypatch.setattr(cli, "_open_source", lambda *a, **kw: DemoSource(FIXTURE, None, False))
+    monkeypatch.setattr(cli, "load_manifest", lambda root: manifest)
+    result = CliRunner().invoke(
+        cli.app,
+        ["demo", *flags, "--tasks", "trace", "--max-cost-per-arm", "1.75", "--model", OTHER],
+        input="n\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert agent in result.output and "off-family" in result.output
+    assert "$1.75" in result.output
+    assert manifest.tasks[1].title in result.output and manifest.tasks[0].title not in result.output
+    assert not gateway.probes

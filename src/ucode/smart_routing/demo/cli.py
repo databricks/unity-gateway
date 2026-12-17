@@ -134,7 +134,7 @@ def _show_preflight(
             if not result.blocked:
                 c.print(
                     Text(
-                        f"  ✓ {len(pool)} eligible models · access and pricing checked",
+                        f"  ✓ {len(pool)} models ready · access and prices confirmed",
                         style="green",
                     )
                 )
@@ -159,12 +159,24 @@ def _show_preflight(
 
 
 def _begin_workspace(
-    client: WorkspaceGateway, harnesses: tuple[str, ...], *, yes: bool, machine: bool, title: str
+    client: WorkspaceGateway,
+    harnesses: tuple[str, ...],
+    *,
+    yes: bool,
+    machine: bool,
+    title: str,
+    demo_intro: bool = False,
+    verbose: bool = False,
 ) -> PreflightResult | None:
     console = _console()
     if not machine:
-        console.print(title, style="bold")
-        console.print()
+        if demo_intro:
+            from ucode.smart_routing.demo.presentation import print_demo_intro
+
+            print_demo_intro(console, harnesses[0])
+        else:
+            console.print(title, style="bold")
+            console.print()
     try:
         info = client.prepare_workspace(
             interactive=sys.stdin.isatty() and not machine,
@@ -183,7 +195,14 @@ def _begin_workspace(
         }
         client.workspace_info = info
     if not machine:
-        print_workspace(console, info)
+        if demo_intro and not verbose and info.get("signed_in"):
+            if yes or not sys.stdin.isatty():
+                console.print(Text(f"✓ Signed in to {info['workspace']}", style="green"))
+            else:
+                console.print("✓ Signed in", style="green")
+            console.print()
+        else:
+            print_workspace(console, info)
     else:
         typer.echo(
             f"Workspace: {info.get('workspace') or 'not configured'}; profile: {info.get('profile') or 'automatic'}; auth: {info.get('auth_type') or 'unknown'}; source: {info.get('resolution') or 'installed state'}",
@@ -205,8 +224,8 @@ def _diagnostic_notices(verbose: bool, machine: bool):
         return None
 
     def notice(text: str) -> None:
-        if text.startswith("Planned billable model probes:"):
-            typer.echo(text, err=True)
+        if text.startswith(("Planned billable model probes:", "Checking access to ")):
+            typer.echo(text if machine else "  " + text, err=True)
 
     return notice
 
@@ -215,7 +234,7 @@ def _confirm_probes(count: int) -> bool:
     if not sys.stdin.isatty():
         return False
     return typer.confirm(
-        f"Send {count} billable model probes (above the unconfirmed limit of 25)?",
+        f"Check access with {count} small, paid requests?",
         default=False,
         err=True,
     )
@@ -299,7 +318,13 @@ def demo(
         _check_target(client, workspace, profile)
         if (
             _begin_workspace(
-                client, (harness,), yes=yes, machine=machine, title="Smart Router demo"
+                client,
+                (harness,),
+                yes=yes,
+                machine=machine,
+                title="Smart Router demo",
+                demo_intro=True,
+                verbose=verbose,
             )
             is not None
         ):
@@ -316,19 +341,17 @@ def demo(
         selected = manifest.select(tasks, all_tasks=all_tasks)
         if not manifest.controlled_delegation:
             require_demo_harness(harness)
-        if manifest.controlled_delegation and not machine:
-            main = model or manifest.main_models[harness]
-            _console().print(
-                f"  {harness.title()} · Main {main} · Live recipe discovery",
-                markup=False,
-            )
-            for task in selected:
-                _console().print(Text(f"    {task.id.partition('-')[0]:<4} {task.title}"))
         if not machine:
-            _console().print(
-                f"  {manifest.name} · {len(selected)} tasks × 2 · observed limit ${max_cost_per_arm:.2f} per side"
-                + (" · dev content" if source.development else ""),
-                markup=False,
+            from ucode.smart_routing.demo.presentation import print_demo_plan
+
+            print_demo_plan(
+                _console(),
+                selected,
+                (model or manifest.main_models[harness])
+                if manifest.controlled_delegation
+                else None,
+                max_cost_per_arm,
+                open_browser=open_browser,
             )
         if verbose:
             typer.echo(
@@ -340,12 +363,7 @@ def demo(
                 "Noninteractive demos require --yes after reviewing the execution/cost notice."
             )
         if not yes and not typer.confirm(
-            textwrap.fill(
-                "Run the demo and small billable access probes? Agents and tests run locally with your permissions. In-flight calls can exceed the cost limit.",
-                width=max(_console().width - 7, 20),
-            ),
-            default=False,
-            err=True,
+            "Check model access and start both runs?", default=False, err=True
         ):
             raise typer.Exit(0)
         workdirs = prepare_run_projects(directory, source, manifest, selected)
@@ -363,7 +381,7 @@ def demo(
             )
         )
         if not machine:
-            _console().print("  Checking recipe eligibility, pricing and access…", style="dim")
+            _console().print("  Finding models and checking prices…", style="dim")
         checks = preflight(
             manifest,
             client,

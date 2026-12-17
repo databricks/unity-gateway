@@ -207,7 +207,7 @@ def preflight(
                 return str(exc)
 
         plan = [(h, m) for h, models in result.probe_plan.items() for m in models]
-        notify(f"Planned billable model probes: {len(plan)}.")
+        notify(f"Checking access to {len(plan)} models with one small paid request each…")
         if (
             len(plan) > max_unconfirmed_probes
             and not yes

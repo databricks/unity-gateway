@@ -17,7 +17,56 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from ucode.smart_routing.demo.content import DemoTask
 from ucode.smart_routing.demo.report import label, live_html, open_view, write_view
+
+
+def print_demo_intro(console: Console, harness: str) -> None:
+    agent = "Claude Code" if harness == "claude" else "Codex"
+    console.print(Text(f"Smart Routing demo  ·  {agent}", style="bold"))
+    console.print()
+    console.print("Can Smart Routing cut costs and still pass the same tests?", style="bold cyan")
+    console.print("We’ll run the same tasks side by side on two copies of a sample billing app.")
+    console.print("You’ll see the model choices, test results, time and estimated cost.")
+    console.print()
+
+
+def print_demo_plan(
+    console: Console, tasks: list[DemoTask], main: str | None, limit: float, *, open_browser: bool
+) -> None:
+    if main:
+        model = label(main)
+        comparison = Table.grid(padding=(0, 2))
+        comparison.add_column(no_wrap=True)
+        comparison.add_column()
+        comparison.add_row(
+            Text("Routing OFF", style="bold bright_blue"), Text(f"{model} handles every task.")
+        )
+        comparison.add_row(
+            Text("Routing ON", style="bold bright_cyan"),
+            "Smart Routing picks a model for each task.",
+        )
+        comparison.add_row(
+            Text("Both runs", style="bold"),
+            Text(f"{model} reviews the work before we run the tests."),
+        )
+        console.print(comparison)
+        console.print()
+    console.print(f"{len(tasks)} {'task' if len(tasks) == 1 else 'tasks'} per run", style="bold")
+    for task in tasks:
+        line = Text(f"  {task.id.partition('-')[0]:<4}", style="dim")
+        line.append(task.title, style="default")
+        console.print(line)
+    if open_browser:
+        console.print("The live comparison will open in your browser.", style="cyan")
+    console.print()
+    amount = f"{limit:.2f}" if limit == round(limit, 2) else f"{limit:.6f}".rstrip("0")
+    budget = Text(f"Budget  ${amount} per run", style="bold")
+    budget.append("  ·  You pay for model usage plus access checks.", style="default")
+    console.print(budget)
+    console.print("Requests already in progress can take a run over budget.")
+    console.print("Agents and tests run locally with your permissions.")
+    console.print()
 
 
 def make_report(
