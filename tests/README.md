@@ -252,7 +252,7 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_agent_claude.py` and `test_databricks.py` cover Claude gateway cache refresh scope, client-identity header exclusion, a bounded stalled request, invalid UTF-8 recovery, and refresh-specific telemetry. Routed launch tests verify the refreshed catalog is reused. These component checks do not measure a live launch.
 
-`test_claude_prompt_budget.py` checks that Claude falls back when authentication or model selection stalls, that the hook sends its ten-second deadline to the PTY, and that an expired request cannot block or replay a prompt. It also covers a fast refresh within the shorter budget.
+`test_claude_prompt_budget.py` checks that Claude falls back when authentication or model selection stalls, that the hook sends its ten-second deadline to the PTY, and that an expired request or a pick inside the reply margin cannot block or replay a prompt. It also covers a fast refresh within the shorter budget.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks

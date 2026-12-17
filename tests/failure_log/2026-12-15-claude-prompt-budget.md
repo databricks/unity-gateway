@@ -1,5 +1,5 @@
 - date: 2026-12-15
-- test: `tests/test_claude_prompt_budget.py::test_auth_and_noncooperative_router_share_budget`
+- test: `tests/test_claude_prompt_budget.py::test_stalled_auth_or_router_is_abandoned_at_the_budget`
 - kind: caught regression
 - PR: #2467
 

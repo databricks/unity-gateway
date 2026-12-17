@@ -44,6 +44,7 @@ MODEL_PERSIST_TIMEOUT_S = 2.0
 READY_QUIET_S = 0.75
 SELECT_TIMEOUT_S = 0.2
 PASTE_SUBMIT_DELAY_S = 0.3
+FIRST_PROMPT_REPLY_MARGIN_S = 0.1
 # Covers the hook CLI cold start (~1.4s measured) before it reports the submit.
 SUBMIT_VERIFY_S = 4.0
 MAX_SUBMIT_ATTEMPTS = 3
@@ -276,11 +277,7 @@ def _route_within_deadline(
     session_id: str | None,
     deadline: float | None,
 ) -> FirstPromptRoute | None:
-    """Run the router no later than the hook's deadline; a late pick is discarded.
-
-    The hook has already left at its deadline, so the serve thread must not keep
-    holding the claim or block the next connection on a pick nobody can use.
-    """
+    """Discard picks that arrive too late to reply before the hook's deadline."""
     if deadline is None:
         return route_prompt(prompt, session_id)
     outcome: list[FirstPromptRoute] = []
@@ -299,7 +296,7 @@ def _route_within_deadline(
     if not done.wait(max(0.0, deadline - time.monotonic())) or time.monotonic() >= deadline:
         metrics.failure(
             metrics.ROUTING_DECISION_OPERATION,
-            "first-prompt routing timed out at the hook deadline",
+            "first-prompt routing timed out before the hook deadline",
             continued_with_fallback=True,
         )
         return None
@@ -401,7 +398,9 @@ def serve_first_prompt_socket(
                                     route_prompt,
                                     prompt,
                                     session_id if isinstance(session_id, str) else None,
-                                    deadline,
+                                    deadline - FIRST_PROMPT_REPLY_MARGIN_S
+                                    if deadline is not None
+                                    else None,
                                 )
                                 if routed is not None and valid_model_name(routed.model):
                                     claimed = True

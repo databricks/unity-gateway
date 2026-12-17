@@ -140,6 +140,34 @@ def test_socket_never_blocks_or_replays_after_deadline(
         thread.join(2)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
+def test_socket_discards_pick_inside_reply_margin(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    now = [99.0]
+    monkeypatch.setattr(claude_pty, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    path = tmp_path / "hold.sock"
+    ready, stop = threading.Event(), threading.Event()
+    blocked = []
+
+    def route(*args):
+        now[0] = 99.95
+        return claude_pty.FirstPromptRoute(model="sonnet", display_model="sonnet", rationale="")
+
+    thread = claude_pty.serve_first_prompt_socket(
+        path, route, lambda *args: blocked.append(args), stop, ready=ready
+    )
+    assert ready.wait(2)
+    try:
+        assert _ask(path, 100.0)["action"] == "allow"
+        assert _ask(path, 101.0)["action"] == "allow"
+        assert claude_hooks.held_prompt_record(path).read_text() == claude_hooks.HOLD_FAILED
+        assert not blocked
+    finally:
+        stop.set()
+        thread.join(2)
+
+
 def test_short_budget_still_allows_fast_credential_refresh(monkeypatch):
     monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
     monkeypatch.delenv("OAUTH_TOKEN", raising=False)
