@@ -925,9 +925,7 @@ def _codex_savings_launch(
     """Prepare rates for orchestration and optional native savings accounting."""
     show_savings = savings_enabled(agent=AGENT_CODEX)
     orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
-    if not (show_savings or orchestration_enabled) or (
-        not interactive and not orchestration_enabled
-    ):
+    if not (show_savings or orchestration_enabled):
         yield
         return
     workspace = state_workspace_key(state) or state["workspace"]
@@ -938,11 +936,12 @@ def _codex_savings_launch(
     try:
         if not interactive:
             price_cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if interactive and show_savings:
+        if show_savings:
             (controls.parent / "savings-spawns").mkdir(exist_ok=True)
             config_io.atomic_write_json(
                 codex_savings.config_path(controls),
                 {
+                    "workspace": workspace,
                     "usage_directory": str(
                         savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
                     ),

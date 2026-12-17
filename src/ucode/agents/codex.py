@@ -50,6 +50,7 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CODEX,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     LOOPBACK_HOST,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -2920,6 +2921,12 @@ def _run_codex(
             relay=relay,
         )
     else:
+        if os.environ.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1" and any(
+            arg == "--remote" or arg.startswith("--remote=") for arg in tool_args
+        ):
+            from ucode.smart_routing import codex_remote
+
+            codex_remote.launch(state, base_argv, tool_args)
         exec_or_spawn([*base_argv, *tool_args])
 
 

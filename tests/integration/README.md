@@ -3151,9 +3151,10 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex savings component coverage is described in the
+Codex local app-server attachment and savings component coverage is described in the
 [detailed test index](../README.md#smart-routing-savings).
-These component tests use controlled native events. CUJ7 separately requires a
+These component tests use controlled native events; they do not establish live
+external app-server attachment. CUJ7 separately requires a
 completed native task with a custom main model, hosted children, correlated gateway
 responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).
 Custom-child billing remains component-only. A passing current-revision native run

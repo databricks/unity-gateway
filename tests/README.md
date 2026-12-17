@@ -3159,6 +3159,16 @@ CUJ4 and CUJ7 share decision, routing-response and served-child correlation. Off
 checks reject missing routes and bad later responses or selections after an earlier success.
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
+`test_codex_remote_savings.py` covers opted-in external app-server preparation and
+local terminal attachment across bare, global and user scopes. It checks native
+argument preservation, authentication, workspace and private-directory validation,
+disabled or unavailable discovery, bounded startup and app-server survival after
+terminal exit. The CLI boundary retains the remote savings opt-in while suppressing
+local routing, including resume and savings-off launches. These are component checks;
+live native attachment needs a separate
+recording. POSIX filesystem checks are excluded on Windows, which retains native
+attachment behavior.
+
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
 suppression, missing served models with positive cache writes, reasoning output,

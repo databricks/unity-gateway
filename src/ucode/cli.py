@@ -75,6 +75,7 @@ from ucode.constants import (
     AGENT_GENIE,
     CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
     COWORK_HARNESS,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ISAAC_LAUNCH_MODE_ENV_VAR,
     ISAAC_OMNI_LAUNCH_MODE,
     MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
@@ -4546,6 +4547,15 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
         return
     previous = smart_routing_v2.disable_smart_routing()
     try:
+        # A remote Codex terminal may observe its app-server's savings without
+        # enabling any routing in this CLI process.
+        native_args = ctx.args[: ctx.args.index("--")] if "--" in ctx.args else ctx.args
+        if (
+            tool == AGENT_CODEX
+            and previous.get(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR) == "1"
+            and any(arg == "--remote" or arg.startswith("--remote=") for arg in native_args)
+        ):
+            os.environ[ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR] = "1"
         yield
     finally:
         smart_routing_v2.restore_smart_routing_env(previous)

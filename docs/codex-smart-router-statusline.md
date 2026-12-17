@@ -93,9 +93,16 @@ estimate: Codex 0.171.0 cannot enable exact response events on cold resume or pr
 that no unobserved work happened between launches. Start a new conversation to get a
 fresh estimate. Context-window token counters are never used as billed usage.
 
-This display is limited to UG's interactive Codex terminal. Direct app-server consumers
-own their presentation and do not run this adapter. Native Windows savings rendering
-has not been validated.
+On POSIX, a terminal launched with `ug codex --remote ws://127.0.0.1:PORT`
+can also collect savings from a local app-server launched through UG. Both launches
+must enable savings and select the same workspace. The terminal reuses the existing
+accounting adapter and leaves the caller's app-server running when it exits.
+Loopback IPv6 is also supported. Other hosts, transports and Windows keep native
+attachment behavior. Discovery reads only the live app-server's private UG files
+and has a bounded startup wait; unavailable discovery leaves native attachment intact.
+Cold resume retains the accounting limits described above. Direct app-server clients
+without a UG terminal do not collect savings. Native Windows savings rendering has
+not been validated.
 
 ## Validation
 
