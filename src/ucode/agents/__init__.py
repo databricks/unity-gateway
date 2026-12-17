@@ -31,7 +31,7 @@ from ucode.databricks import (
     resolve_provider_service,
 )
 from ucode.env import env_bool
-from ucode.managed_config import AGENT_NATIVE_CONFIG_VARIANTS, refresh_managed_config
+from ucode.managed_config import refresh_managed_config
 from ucode.managed_files import (
     config_scope,
     machine_wide_only,
@@ -602,35 +602,39 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
 
 
 def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
-    """Whether ``tool``'s published config carries admin native settings, machine-wide only."""
+    """Whether ``tool``'s published config carries admin native settings, machine-wide only.
+
+    Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
+    ``claude_code`` variant) and Codex's ``codex`` variant; no other agent has any.
+    """
     entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
-    settings = entry.get("agent_native_settings")
-    if isinstance(settings, dict) and settings:
-        return True
-    return any(
-        isinstance(entry.get(variant), dict) and entry[variant]
-        for variant in AGENT_NATIVE_CONFIG_VARIANTS
-    )
+    if tool == AGENT_CLAUDE:
+        from ucode.managed_resolve import claude_native_settings
+
+        settings = claude_native_settings(entry)
+        return isinstance(settings, dict) and bool(settings)
+    if tool == AGENT_CODEX:
+        codex = entry.get("codex")
+        return isinstance(codex, dict) and bool(codex)
+    return False
 
 
 def note_user_scope_over_managed_config(
-    workspace: str | None, managed: dict | None, tools: list[str] | None = None
+    workspace: str | None, managed: dict | None, tools: list[str]
 ) -> None:
-    """Run by ``ug configure`` right after its forced managed-config read, before any agent is set up.
+    """Run by ``ug configure`` after every check that can still refuse the run, before user settings are written.
 
     A workspace that publishes a managed config is still applied by ``--user``, best effort: the
     enabled agents' model choices, MCP servers and skills land in this user's settings, and every
     machine-wide-only key is skipped. ``managed`` is the manifest from that read; None means no
-    managed config is present. ``tools`` limits the skipped-native-settings list to the agents this
-    run configures; None means every agent the config enables.
+    managed config is present. ``tools`` are the agents this run configures, so the
+    skipped-native-settings list names only them.
     """
     if config_scope() != "user" or managed is None or published_agent_config_used():
         return
-    from ucode.managed_resolve import managed_enabled_tools
-
     native = [
         TOOL_SPECS[tool]["display"]
-        for tool in (managed_enabled_tools(managed) if tools is None else tools)
+        for tool in tools
         if _carries_admin_native_settings(managed, tool)
     ]
     skipped = (

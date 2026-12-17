@@ -1518,7 +1518,9 @@ class TestConfigureToolUserScope:
 
     def test_managed_config_warns_in_user_scope(self, capsys):
         managed_files.set_config_scope("user")
-        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", {"x": 1}, tools=["claude"]
+        )
         out = " ".join(capsys.readouterr().out.split())
         assert "managed config published by https://ws.example.com" in out
         assert "user's settings only" in out
@@ -1530,17 +1532,26 @@ class TestConfigureToolUserScope:
         managed = {
             "enabled_agents": {
                 "claude": {"agent_native_settings": {"permissions": {"deny": ["WebSearch"]}}},
-                "codex": {"claude_code": {"managed_settings": {"env": {"X": "1"}}}},
-                "gemini": {},
+                "codex": {"codex": {"model_reasoning_effort": "high"}},
+                "gemini": {"agent_native_settings": {"env": {"X": "1"}}},
             }
         }
-        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", managed)
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["claude", "codex", "gemini"]
+        )
         out = " ".join(capsys.readouterr().out.split())
+        # Only the writers' native carriers count: Claude's settings, Codex's codex variant —
+        # never another agent's `agent_native_settings` or Codex's `claude_code` variant.
         assert "Skipped its admin native settings for Claude Code, Codex" in out
 
     def test_user_scope_note_names_only_configured_agents(self, capsys):
         managed_files.set_config_scope("user")
-        managed = {"enabled_agents": {"claude": {"agent_native_settings": {"x": 1}}, "codex": {}}}
+        managed = {
+            "enabled_agents": {
+                "claude": {"agent_native_settings": {"x": 1}},
+                "codex": {"claude_code": {"managed_settings": {"x": 1}}},
+            }
+        }
         agents_mod.note_user_scope_over_managed_config(
             "https://ws.example.com", managed, tools=["codex"]
         )
@@ -1551,18 +1562,18 @@ class TestConfigureToolUserScope:
     def test_user_scope_note_is_silent_under_published_marker(self, monkeypatch, capsys):
         monkeypatch.setattr(agents_mod, "published_agent_config_used", lambda: True)
         managed_files.set_config_scope("user")
-        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1}, tools=[])
         assert capsys.readouterr().out == ""
 
     @pytest.mark.parametrize("scope", ["user", "global"])
     def test_no_managed_config_stays_silent(self, scope, capsys):
         managed_files.set_config_scope(scope)
-        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", None)
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", None, tools=[])
         assert capsys.readouterr().out == ""
 
     def test_global_scope_does_not_note_managed_config(self, capsys):
         managed_files.set_config_scope("global")
-        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1})
+        agents_mod.note_user_scope_over_managed_config("https://ws.example.com", {"x": 1}, tools=[])
         assert capsys.readouterr().out == ""
 
     def test_no_managed_path_is_not_checked(self, monkeypatch):

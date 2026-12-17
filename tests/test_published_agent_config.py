@@ -1797,7 +1797,7 @@ class TestAfterPublishedAgentConfig:
         path.write_text("{}")
         monkeypatch.setattr(claude, "managed_settings_path", lambda: path)
         agents.refuse_user_scope_over_managed_files(["claude"])
-        agents.note_user_scope_over_managed_config(WS, {"enabled_agents": {}})
+        agents.note_user_scope_over_managed_config(WS, {"enabled_agents": {}}, tools=[])
 
     def test_root_revert_removes_everything_then_runs_the_ordinary_restores(
         self, monkeypatch, writes, tmp_path
