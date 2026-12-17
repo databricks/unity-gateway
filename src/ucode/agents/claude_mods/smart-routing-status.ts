@@ -5,7 +5,7 @@ import {
   VALIDATION_FAILED_WARNING,
 } from './constants.ts'
 import { isRoutingEnabled } from './routing-state.ts'
-import { routedModels, safeText, shortModel } from './subagent-routing.ts'
+import { launchedName, routedModels, safeText } from './subagent-routing.ts'
 
 const BANNER = 'unity gateway smart router'
 
@@ -160,7 +160,8 @@ async function describeRunning($: any, showModel: boolean): Promise<string> {
       name: record?.name ?? safeText(agent.description, HELPER_NAME_LIMIT) ?? 'helper',
       // The receipt's model, not the routing accessor: that one keeps the selected model for
       // child inference when the launch differs, and this row reports what actually runs.
-      model: showModel && record?.spawned?.model ? shortModel(record.spawned.model) : undefined,
+      model: showModel && record?.spawned?.model
+        ? launchedName(record.model, record.spawned.model, record.exactLaunch, record.canonicalModel) : undefined,
       seconds: now !== undefined && started !== undefined ? (now - started) / 1000 : undefined,
     }
   })

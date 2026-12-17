@@ -23,8 +23,14 @@ def log_dir(tmp_path, monkeypatch):
     return directory
 
 
-def decision(model="selected"):
-    return routing.RoutingDecision(model, "reason", ((model, "claude"), ("other", None)), "stable")
+def decision(model="selected", canonical_model=None):
+    return routing.RoutingDecision(
+        model,
+        "reason",
+        ((model, "claude"), ("other", None)),
+        "stable",
+        canonical_model=canonical_model,
+    )
 
 
 def write(payload, task="inspect parser"):
@@ -103,10 +109,19 @@ def test_overview_shape_and_order(log_dir):
 @pytest.mark.parametrize(
     ("model", "display_name"),
     [
-        ("anthropic-aigw-115121115116101109.097105.103108109045053045051", "glm-5-3"),
-        ("anthropic-aigw-115121115116101109.097105.103108109045053045051[1m]", "glm-5-3[1m]"),
-        ("anthropic-aigw-1234567-system.ai.databricks-gpt-5-6-sol", "gpt-5-6-sol"),
-        ("anthropic-aigw-12345678-system.ai.claude-sonnet[200k]", "claude-sonnet[200k]"),
+        ("anthropic-aigw-115121115116101109.097105.103108109045053045051", "system.ai.glm-5-3"),
+        (
+            "anthropic-aigw-115121115116101109.097105.103108109045053045051[1m]",
+            "system.ai.glm-5-3[1m]",
+        ),
+        (
+            "anthropic-aigw-1234567-system.ai.databricks-gpt-5-6-sol",
+            "system.ai.databricks-gpt-5-6-sol",
+        ),
+        (
+            "anthropic-aigw-12345678-system.ai.claude-sonnet[200k]",
+            "system.ai.claude-sonnet[200k]",
+        ),
         (
             "anthropic-aigw-109097105110.100101102097117108116.109121095109111100101108",
             "main.default.my_model",
@@ -281,9 +296,19 @@ def lines_of(output):
     return lines
 
 
-def write_codex(session_id="c1", task="inspect parser", model="system.ai.databricks-gpt-5-6-sol"):
+def write_codex(
+    session_id="c1",
+    task="inspect parser",
+    model="system.ai.databricks-gpt-5-6-sol",
+    canonical_model=None,
+):
     session_log.append_decision(
-        "codex", payload(session_id), task, decision(model), "requested", routing_ms=1234
+        "codex",
+        payload(session_id),
+        task,
+        decision(model, canonical_model),
+        "requested",
+        routing_ms=1234,
     )
 
 
@@ -306,8 +331,8 @@ def test_codex_harness_reads_codex_log_as_json(log_dir):
     assert [o["preview"] for o in json.loads(result.output)["decisions"]] == ["inspect parser"]
 
 
-def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
-    write_codex()
+def test_table_shows_header_and_row_with_the_canonical_model(log_dir):
+    write_codex(canonical_model="gpt-5-6-sol")
     result = table()
     assert result.exit_code == 0
     lines = lines_of(result.output)
@@ -322,6 +347,11 @@ def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     assert "1234 ms" in lines[3]
 
 
+def test_table_without_a_canonical_model_shows_the_recorded_model_unmodified(log_dir):
+    write_codex(model="system.ai.gpt-5-6-sol")
+    assert "system.ai.gpt-5-6-sol" in lines_of(table().output)[3]
+
+
 def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
     alias = "anthropic-aigw-115121115116101109.097105.103108109045053045051"
     session_log.append_decision(
@@ -332,10 +362,10 @@ def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
     listed = table()
     detail_output = detail(record["decision_id"])
 
-    assert "glm-5-3" in listed.output
+    assert "system.ai.glm-5-3" in listed.output
     assert "anthropic-aigw-115121" not in listed.output
-    assert "Selected:        glm-5-3" in detail_output.output
-    assert "● glm-5-3  (selected)" in detail_output.output
+    assert "Selected:        system.ai.glm-5-3" in detail_output.output
+    assert "● system.ai.glm-5-3  (selected)" in detail_output.output
 
 
 def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
@@ -361,15 +391,21 @@ def test_cowork_markdown_list_and_detail_show_numeric_desktop_aliases(log_dir):
     ("harness", "session"),
     [pytest.param("claude", "s1", id="claude-code"), pytest.param("codex", "c1", id="codex")],
 )
-def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_labels(
-    log_dir, harness, session
+@pytest.mark.parametrize(
+    ("canonical_model", "shown"),
+    [("claude-sonnet-5", "claude-sonnet-5"), (None, "system.ai.claude-sonnet-5")],
+)
+def test_non_cowork_cli_names_the_canonical_model_not_the_catalog_display_label(
+    log_dir, harness, session, canonical_model, shown
 ):
     model = "system.ai.claude-sonnet-5"
     session_log.append_decision(
         harness,
         payload(session),
         "inspect parser",
-        routing.RoutingDecision(model, "reason", ((model, harness),), "stable"),
+        routing.RoutingDecision(
+            model, "reason", ((model, harness),), "stable", canonical_model=canonical_model
+        ),
         "requested",
         routing_ms=840,
         display_model="Claude Sonnet 5",
@@ -390,11 +426,11 @@ def test_non_cowork_cli_uses_decoded_names_when_record_has_catalog_display_label
     detail_output = runner.invoke(cli.app, [*args, "--decision", record["decision_id"]])
 
     assert overview.exit_code == 0, overview.output
-    assert "claude-sonnet-5" in overview.output
+    assert shown in overview.output
     assert "Claude Sonnet 5" not in overview.output
     assert detail_output.exit_code == 0, detail_output.output
-    assert "Selected:        claude-sonnet-5" in detail_output.output
-    assert "  ● claude-sonnet-5  (selected)" in detail_output.output
+    assert f"Selected:        {shown}" in detail_output.output
+    assert f"  ● {shown}  (selected)" in detail_output.output
     assert "Claude Sonnet 5" not in detail_output.output
 
 
@@ -456,6 +492,7 @@ def test_detail_renders_all_fields_and_marks_selected(log_dir):
             "Needs depth. " * 20,
             (("system.ai.databricks-gpt-5-6-sol", "codex"), ("system.ai.gpt-5-6-luna", "codex")),
             "stable",
+            canonical_model="gpt-5-6-sol",
         ),
         "requested",
         routing_ms=1234,
@@ -476,7 +513,7 @@ def test_detail_renders_all_fields_and_marks_selected(log_dir):
         "",
         "Candidates",
         "  ● gpt-5-6-sol  (selected)",
-        "  ○ gpt-5-6-luna",
+        "  ○ system.ai.gpt-5-6-luna",
         "Back to the list: $smart-router logs",
     ]
 
@@ -582,7 +619,7 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     assert "| ID | WHEN | TASK | MODEL | ROUTING |" in listed.output
     preview = r"Read [plan](https://example.test) | <note> `x` and \path"
     assert preview in html.unescape(listed.output)
-    assert "m|_special_" in html.unescape(listed.output)
+    assert "system.ai.m|_special_" in html.unescape(listed.output)
     assert "Show one: `/smart-router logs --id <ID>`" in listed.output
 
     detail = runner.invoke(cli.app, [*args, "--decision", "abcd"])
@@ -590,9 +627,9 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     assert "### Routing decision abcd1234" in detail.output
     assert f"| Prompt preview | {preview} |" in html.unescape(detail.output)
     assert "| Agent type | general-purpose |" in detail.output
-    assert "| Selected | m|_special_ |" in html.unescape(detail.output)
+    assert "| Selected | system.ai.m|_special_ |" in html.unescape(detail.output)
     assert "Compare | <cost> & reliability. Keep [literal] text." in html.unescape(detail.output)
-    assert "- m|_special_  (selected)" in html.unescape(detail.output)
+    assert "- system.ai.m|_special_  (selected)" in html.unescape(detail.output)
     assert "- other" in detail.output
     missing = runner.invoke(cli.app, [*args, "--decision", "ffff"])
     assert missing.exit_code == 1
@@ -641,9 +678,9 @@ def test_markdown_validation_keeps_model_reasons_and_omits_internal_diagnostics(
     assert detail.exit_code == 0, detail.output
     assert "| Reason | At least two supported models are required." in detail.output
     assert "| Validation Time | 0.1s |" in detail.output
-    assert "- allowed (eligible)" in detail.output
+    assert "- system.ai.allowed (eligible)" in detail.output
     assert "- m|blocked (ineligible): Excluded by routing policy" in html.unescape(detail.output)
-    assert "**Supported models**\n\n- available" in detail.output
+    assert "**Supported models**\n\n- system.ai.available" in detail.output
     assert "internal-request-details" not in listed.output + detail.output
 
 
@@ -950,8 +987,8 @@ def test_codex_validation_detail_shows_models_and_reason(log_dir, reason, expect
     assert expected_reason in result.output
     for line in (
         "Validation Time: 0.1s",
-        "✓ claude-sonnet",
-        "✗ claude-haiku  Not available in Smart Router",
+        "✓ system.ai.claude-sonnet",
+        "✗ system.ai.claude-haiku  Not available in Smart Router",
         "✗ custom  Not eligible for routing",
         "Supported models",
         "gpt-5",

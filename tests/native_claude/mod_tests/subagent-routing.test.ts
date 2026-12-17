@@ -186,25 +186,28 @@ for (const show of ['1', '0'] as const) {
   });
 }
 
-test('selected model displays the model name without a gateway alias', async ($, on) => {
-  const models = [
-    ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', 'glm-5-3-flash'],
-    ['anthropic-aigw-c442a48-system.ai.gpt-6-1-sol[1m]', 'gpt-6-1-sol'],
-    ['main.default.bedrock-mps.us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-sonnet-5-5'],
-    ['model.version', 'model.version'],
-    ['plain-model[1m]', 'plain-model'],
-    ['databricks-claude-sonnet', 'claude-sonnet'],
-    ['anthropic-aigw-invalid-custom-model', 'anthropic-aigw-invalid-custom-model'],
+test('selected model displays the canonical id, else the model as routed without a gateway alias', async ($, on) => {
+  // [routed model, canonical id from the router, expected display]
+  const models: [string, string | undefined, string][] = [
+    ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', 'glm-5-3-flash', 'glm-5-3-flash'],
+    ['anthropic-aigw-c442a48-system.ai.gpt-6-1-sol[1m]', 'gpt-6-1-sol', 'gpt-6-1-sol'],
+    ['main.default.bedrock-mps.us.anthropic.claude-sonnet-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5'],
+    // An older server sends no canonical id: only the gateway alias wrapper is removed.
+    ['anthropic-aigw-77df06ea-system.ai.glm-5-3-flash', undefined, 'system.ai.glm-5-3-flash'],
+    ['model.version', undefined, 'model.version'],
+    ['plain-model[1m]', undefined, 'plain-model[1m]'],
+    ['databricks-claude-sonnet', undefined, 'databricks-claude-sonnet'],
+    ['anthropic-aigw-invalid-custom-model', undefined, 'anthropic-aigw-invalid-custom-model'],
   ];
-  let model = '';
+  let route: { model: string; canonical_model?: string } = { model: '' };
   on('session.id', () => ({ value: 'session-1' }));
   on('clock.every', () => ({ value: { cancel: () => {} } }));
-  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ model, rationale: '' }) } }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ ...route, rationale: '' }) } }));
   on('tool.call', () => ({ result: 'ok' }));
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['original Agent row'] }));
 
-  for (const [index, [input, expected]] of models.entries()) {
-    model = input;
+  for (const [index, [model, canonical, expected]] of models.entries()) {
+    route = { model, ...(canonical ? { canonical_model: canonical } : {}) };
     const id = `model-${index}`;
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
     const mounted = await $.ui.mount(row(id));
@@ -222,7 +225,7 @@ test('animal names stay distinct and stable without changing routed calls or row
   on('process.run', ($, event) => {
     expect(JSON.parse(event.init.stdin).tool_input).toEqual(input);
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-haiku-5-5', rationale: 'Selected for the task',
+      model: 'system.ai.claude-haiku-5-5', canonical_model: 'claude-haiku-5-5', rationale: 'Selected for the task',
     }) } };
   });
   on('tool.call', ($, event) => { forwarded.push(event); return { result: 'ok' }; });
@@ -277,7 +280,7 @@ test('routing changes the matching spawn model while preserving the task and its
   on('env.get', ($, e) => ({ value: e.name === 'UCODE_AGENT_LABELS_DIR' ? '/plugin-data' : undefined }));
   on('process.run', () => {
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: routedModel, rationale: 'Selected for the task',
+      model: routedModel, canonical_model: 'gpt-5-6-sol', rationale: 'Selected for the task',
     }) } };
   });
   on('tool.call', () => ({ result: 'ok' }));
@@ -337,7 +340,7 @@ test('routing changes the matching spawn model while preserving the task and its
     expect(JSON.parse(visibleWrites[index].text)).toEqual({
       session_id: 'session-1', agent_id: `child-${id}`, name: `${shown.get(id)} — claude-sonnet-5 ⚠ selected gpt-5-6-sol`,
       description: originalInput.description, animal: shown.get(id), title: 'inspect the parser',
-      selected: routedModel, launched: 'claude-sonnet-5',
+      selected: routedModel, launched: 'claude-sonnet-5', canonical: 'gpt-5-6-sol',
     });
   }
   const resumed = { ...forwarded[0], description: originalInput.description,
@@ -350,6 +353,35 @@ test('routing changes the matching spawn model while preserving the task and its
   expect(result).toEqual({ model: 'claude-sonnet-5', agentId: 'child-call-b' });
   expect(writes.length).toBe(4);
   expect(logs).toEqual(['Could not persist the subagent display label; native labels remain where unavailable.']);
+});
+
+test('the canonical id names a launch that is the selection, never one that differs', async ($, on) => {
+  const routed = 'main.default.team-opus';
+  on('session.id', () => ({ value: 'session-1' }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: routed, canonical_model: 'claude-opus-4-8', rationale: 'Selected for the task',
+  }) } }));
+  on('tool.call', () => ({ result: 'ok' }));
+  on('agent.spawn', ($, e) => ({
+    agentId: `child-${e.tool_use_id}`, model: e.tool_use_id === 'same' ? routed : 'system.ai.glm-5-3-flash',
+  }));
+  on('fs.write', () => ({ value: undefined }));
+  on('ui.render', () => ({ type: 'Text', props: {}, children: ['original Agent row'] }));
+  for (const id of ['same', 'other']) {
+    await $.tool.call({ tool: 'Agent', tool_use_id: id, ...originalInput });
+    await $.agent.spawn({
+      tool_use_id: id, prompt: originalInput.prompt, description: originalInput.description,
+      subagentType: originalInput.subagent_type, parentModel: 'parent', provider: { plugin: 'engine', tier: 'core' as const },
+      background: false, fork: false, name: id, permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace',
+    });
+  }
+  const same = await $.ui.mount(row('same'));
+  expect(await same.find({ type: 'Text', text: 'Launched Model: claude-opus-4-8' })).toBeDefined();
+  expect(await same.find({ type: 'Text', text: 'claude-opus-4-8' })).toBeDefined();
+  await same.unmount();
+  const other = await $.ui.mount(row('other'));
+  expect(await other.find({ type: 'Text', text: '⚠ Launched Model: system.ai.glm-5-3-flash (differs from the selected model)' })).toBeDefined();
+  await other.unmount();
 });
 
 test('a bare catalog launch matches its [1m] selection unless that route requires an exact launch', async ($, on) => {
@@ -625,7 +657,7 @@ test('the router hears which subagent made the call, and nothing for the main lo
     const payload = JSON.parse(e.init.stdin);
     payloads.push(payload);
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      model: 'system.ai.claude-sonnet-5', canonical_model: 'claude-sonnet-5', rationale: 'Small task',
     }) } };
   });
   on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
@@ -1008,7 +1040,7 @@ test('routed joke titles use the selected model without rewriting reviewed argum
   on('process.run', async () => {
     await new Promise<void>(resolve => { gates.push(resolve); if (gates.length === 3) ready(); });
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-      model: 'catalog.schema.routed-model', rationale: 'Selected for this task.',
+      model: 'catalog.schema.routed-model', canonical_model: 'routed-model', rationale: 'Selected for this task.',
     }) } };
   });
   on('tool.call', ($, e) => { forwarded.push(e); return { result: 'launched' }; });
@@ -1156,7 +1188,7 @@ test('completed notification labels restore per child and render without storage
   });
   on('ui.log', ($, e) => { warnings.push(e.text); return { value: undefined }; });
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-    model: 'catalog.schema.selected-model', rationale: 'Selected for this task.',
+    model: 'catalog.schema.selected-model', canonical_model: 'selected-model', rationale: 'Selected for this task.',
   }) } }));
   on('tool.call', () => ({ result: 'launched' }));
   on('agent.spawn', ($, e) => {
@@ -1185,7 +1217,7 @@ test('completed notification labels restore per child and render without storage
   const saved = JSON.parse(files.get(key)!);
   expect(writes.length).toBe(2);
   expect(writes[0].text).toBe(writes[1].text);
-  expect(saved.name).toMatch(/ — launched-model ⚠ selected selected-model$/);
+  expect(saved.name).toMatch(/ — catalog\.schema\.launched-model ⚠ selected selected-model$/);
   expect(saved.description).toBe(input.description);
   expect(saved.agent_id).toBe('child-1');
   const notice = {
@@ -1196,7 +1228,7 @@ test('completed notification labels restore per child and render without storage
   const { plugin: _plugin, ...expected } = notice;
   const counts = [idReads, fileReads, environmentReads];
   // The notice quotes the routed label; the description's requested model is not printed.
-  const flagged = /^Agent "[A-Z][a-z]+(?: 2)? · launched-model · inspect the parser ⚠ selected selected-model" finished$/;
+  const flagged = /^Agent "[A-Z][a-z]+(?: 2)? · catalog.schema.launched-model · inspect the parser ⚠ selected selected-model" finished$/;
   let quoted = '';
   for (let index = 0; index < 3; index++) {
     const ui = await $.ui.mount(notice);
@@ -1221,7 +1253,7 @@ test('completed notification labels restore per child and render without storage
   }
   const unmatched = await $.ui.mount({ ...notice, props: { ...notice.props,
     text: 'Agent "other task" finished\nSummary: "Joke from Sonnet"' } });
-  expect(renders[renders.length - 1].props.text).toBe('Agent "other task" finished\nSummary: "Joke from Sonnet"\n⚠ Launched on launched-model, not the selected selected-model');
+  expect(renders[renders.length - 1].props.text).toBe('Agent "other task" finished\nSummary: "Joke from Sonnet"\n⚠ Launched on catalog.schema.launched-model, not the selected selected-model');
   await unmatched.unmount();
   // A notice quoting the spawn-time heading matches through the routed label, not the
   // written description, and is rewritten to the receipt's label with one warning.
@@ -1229,12 +1261,12 @@ test('completed notification labels restore per child and render without storage
   const headed = await $.ui.mount({ ...notice, props: { ...notice.props,
     text: `Agent "${animal} · selected-model · inspect the parser" finished` } });
   expect(renders[renders.length - 1].props.text)
-    .toBe(`Agent "${animal} · launched-model · inspect the parser ⚠ selected selected-model" finished`);
+    .toBe(`Agent "${animal} · catalog.schema.launched-model · inspect the parser ⚠ selected selected-model" finished`);
   await headed.unmount();
   for (const isExpanded of [false, true]) {
     const ui = await $.ui.mount({ ...notice, props: { ...notice.props, isExpanded,
       text: 'Original task summary\nFull child output stays visible.' } });
-    expect(await ui.find({ type: 'Text', text: 'Original task summary\nFull child output stays visible.\n⚠ Launched on launched-model, not the selected selected-model' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: 'Original task summary\nFull child output stays visible.\n⚠ Launched on catalog.schema.launched-model, not the selected selected-model' })).toBeDefined();
     await ui.unmount();
   }
   files.clear();
@@ -1293,7 +1325,7 @@ test('completed notification labels restore per child and render without storage
   const failed = await $.ui.mount({ ...notice, props: { ...notice.props,
     task: { ...notice.props.task, id: 'after-clear', status: 'failed' },
   } });
-  expect(renders[renders.length - 1].props.text).toMatch(/^Agent "[A-Z][a-z]+(?: 2)? · launched-model · inspect the parser ⚠ selected selected-model" finished$/);
+  expect(renders[renders.length - 1].props.text).toMatch(/^Agent "[A-Z][a-z]+(?: 2)? · catalog.schema.launched-model · inspect the parser ⚠ selected selected-model" finished$/);
   await failed.unmount();
   await $.session.end({ reason: 'resume' });
   const retained = await $.ui.mount({ ...notice, props: { ...notice.props,
@@ -1331,7 +1363,8 @@ for (const [show, envName, envValue, rewrites] of [
       const request = JSON.parse(event.init.stdin);
       routerCalls.push(request);
       return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
-        model: request.tool_use_id === 'head-1' ? 'system.ai.model-b' : 'system.ai.glm-5-3-flash', rationale: 'Selected.',
+        model: request.tool_use_id === 'head-1' ? 'system.ai.model-b' : 'system.ai.glm-5-3-flash',
+        canonical_model: request.tool_use_id === 'head-1' ? 'model-b' : 'glm-5-3-flash', rationale: 'Selected.',
       }) } };
     });
     on('tool.call', () => ({ result: 'launched' }));
@@ -1417,7 +1450,7 @@ for (const [show, envName, envValue, rewrites] of [
       else expect(rows.get('child-head-0').label).toBeUndefined();
       await match.unmount();
       const mismatch = await agentRow('child-head-1');
-      if (show === '1') expect(rows.get('child-head-1').label).toMatch(/ · model-c · Tell me a short joke ⚠ selected model-b$/);
+      if (show === '1') expect(rows.get('child-head-1').label).toMatch(/ · system\.ai\.model-c · Tell me a short joke ⚠ selected model-b$/);
       else expect(rows.get('child-head-1').label).toBeUndefined();
       await mismatch!.unmount();
     }
@@ -1429,7 +1462,7 @@ for (const [show, envName, envValue, rewrites] of [
     });
     const flagged = await $.ui.mount(notice('child-head-1'));
     expect(rows.get('notice-child-head-1').text).toBe(show === '1'
-      ? 'Agent finished\n⚠ Launched on model-c, not the selected model-b' : 'Agent finished');
+      ? 'Agent finished\n⚠ Launched on system.ai.model-c, not the selected model-b' : 'Agent finished');
     await flagged.unmount();
     const clean = await $.ui.mount(notice('child-head-0'));
     expect(rows.get('notice-child-head-0').text).toBe('Agent finished');

@@ -90,7 +90,10 @@ for (const mode of ['normal', 'server-review', 'gateway-alias', 'fallback-off', 
       // The router's reason may repeat the model; the truncated Desktop header drops that sentence.
       const repeat = mode === 'server-review' ? `Selected ${model.replace('system.ai.', '')}. ` : '';
       return {value: {exitCode: 0, stderr: '', stdout: mode === 'unavailable' ? '{}' : JSON.stringify({
-        model, ...(mode === 'gateway-alias' ? {display_model: `Team ${payload.tool_use_id}`} : {}),
+        model,
+        // The hook names the selection by its canonical id when the router returns one.
+        ...(mode === 'gateway-alias' ? {display_model: `Team ${payload.tool_use_id}`}
+          : mode === 'server-review' ? {display_model: model.replace('system.ai.', '')} : {}),
         rationale: `${repeat}Clear target for ${payload.tool_use_id}.`,
       })}};
     });

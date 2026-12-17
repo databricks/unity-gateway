@@ -1030,9 +1030,15 @@ Python supplies `selected_model_display_name` for overview/detail selections and
 for detail candidates and validation options through additive response fields. Component cases cover numeric and
 legacy aliases, context hints, custom names and malformed aliases without changing stored
 JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
-retain raw candidate/explanation identity even when labels collide, and fall back to prefix
-stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
-recorded profile labels; these checks do not establish a live Desktop UI pass.
+retain raw candidate/explanation identity even when labels collide, and fall back to the
+recorded model, with only its gateway alias decoded, when optional display fields are absent or
+invalid. The selected model shows its recorded `canonical_model`; other candidates and route
+validation options have none and show as offered. Desktop Markdown prefers the canonical id,
+then recorded profile labels; these checks do not establish a live Desktop UI pass.
+`test_smart_routing_canonical_model.py` covers reading `params.canonical_model` from the
+`routes:select` response, and carrying it to the Claude mod's route output, the subagent routing
+box, the Codex first-prompt notice, the Claude print-mode notice and the owner pin. A server that
+omits the field gets the model as offered.
 Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,

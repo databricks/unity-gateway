@@ -1273,7 +1273,9 @@ def _route_print_mode_prompt(
             "Smart routing couldn't pick a model (%s); using Claude's default", exc
         )
         return None
-    display = catalog.model_id_to_display_name.get(decision.model, decision.model)
+    display = decision.canonical_model or catalog.model_id_to_display_name.get(
+        decision.model, decision.model
+    )
     print_note(format_routing_notice(display, decision.rationale))
     return model_name(_unwrapped_claude_model_id(decision.model))
 
@@ -1602,6 +1604,11 @@ def _route_claude_subagent(
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
+        **(
+            {"canonical_model": route.decision.canonical_model}
+            if route.decision.canonical_model
+            else {}
+        ),
     }
     # The mod then reports the bare launch as differing from the selection.
     offered = [model for model, _ in route.decision.route_options]
@@ -1917,7 +1924,8 @@ def launch_claude(
         decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
-            display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
+            display_model=decision.canonical_model
+            or catalog.model_id_to_display_name.get(decision.model, decision.model),
             rationale=decision.rationale,
         )
 

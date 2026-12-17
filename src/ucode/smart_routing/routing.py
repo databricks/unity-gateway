@@ -275,6 +275,9 @@ class RoutingDecision:
     # Effort the router asked to apply to this spawn or turn; None everywhere
     # until a server that sends reasoning_effort returns one.
     reasoning_effort: str | None = None
+    # The router's canonical model id for the pick (routes:select `params.canonical_model`);
+    # None from a server that does not send it, so displays fall back to ``model``.
+    canonical_model: str | None = None
 
     def display_message(
         self,
@@ -345,7 +348,8 @@ class SubagentNoticeConfig:
         if self.name_suffix:
             subagent_name = f"{subagent_name or 'subagent'}{self.name_suffix}"
         message = decision.display_message(
-            model_label=self.display_model(decision.model, routed_model),
+            model_label=decision.canonical_model
+            or self.display_model(decision.model, routed_model),
             is_subagent=True,
             subagent_name=subagent_name,
             prompt=self.prompt(tool_input),
@@ -889,6 +893,11 @@ def select_route(
             "Discarded routing explanation: invalid schema or offered-model identities"
         )
     reasoning_effort = _router_reasoning_effort(params) if accept_reasoning_effort else None
+    canonical_model = (
+        _safe_explanation_text(params.get("canonical_model"), 160)
+        if isinstance(params, dict)
+        else None
+    )
     return (
         RoutingDecision(
             model=model,
@@ -898,6 +907,7 @@ def select_route(
             raw_rationale=raw_rationale if rationale != raw_rationale else None,
             explanation=explanation,
             reasoning_effort=reasoning_effort,
+            canonical_model=canonical_model,
         ),
         None,
     )

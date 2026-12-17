@@ -11,8 +11,8 @@ const pane = {
 const command = { command: 'smart-router', args: 'logs' };
 const now = Date.now() / 1000;
 const records = [
-  { decision_id: 'd1', at: now - 2 * 3600, preview: 'older task', selected_model: 'system.ai.claude-sonnet', routing_ms: 1400 },
-  { decision_id: 'd2', at: now - 5, preview: null, selected_model: 'databricks-fast', routing_ms: 250 },
+  { decision_id: 'd1', at: now - 2 * 3600, preview: 'older task', selected_model: 'system.ai.claude-sonnet', selected_model_display_name: 'claude-sonnet', routing_ms: 1400 },
+  { decision_id: 'd2', at: now - 5, preview: null, selected_model: 'databricks-fast', selected_model_display_name: 'fast', routing_ms: 250 },
 ];
 const decision = {
   v: 1,
@@ -21,10 +21,12 @@ const decision = {
     session_id: 'session-one', tool_use_id: 't1',
     prompt: { preview: 'Recorded prompt preview', sha256: 'a'.repeat(64), length: 23 },
     original: { model: null, subagent_type: 'Explore' },
-    selected_model: 'system.ai.claude-sonnet', requested_model: 'system.ai.claude-opus',
+    selected_model: 'system.ai.claude-sonnet', canonical_model: 'claude-sonnet',
+    selected_model_display_name: 'claude-sonnet', requested_model: 'system.ai.claude-opus',
+    // The reader names the selection by its canonical id; other candidates have none.
     candidates: [
-      { model: 'system.ai.claude-sonnet', harness: 'claude' },
-      { model: 'system.ai.glm-5', harness: 'claude' },
+      { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'claude-sonnet' },
+      { model: 'system.ai.glm-5', harness: 'claude', display_name: 'system.ai.glm-5' },
     ],
     router_name: 'router', routing_ms: 840, rationale: 'Because it is a search.', raw_rationale: null,
   },
@@ -131,7 +133,7 @@ test('uses reader display names while matching candidates by raw identity', { op
   await ui.unmount();
 });
 
-test('invalid optional display fields retain prefix-only compatibility', { options }, async ($, on) => {
+test('invalid optional display fields fall back to the recorded model unmodified', { options }, async ($, on) => {
   const alias = 'anthropic-aigw-12345678-system.ai.original';
   const detailRecord = {
     ...decision,
@@ -154,13 +156,13 @@ test('invalid optional display fields retain prefix-only compatibility', { optio
   } }));
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
-  expect(JSON.stringify(await ui.drawn())).toContain('claude-sonnet');
+  expect(JSON.stringify(await ui.drawn())).toContain('system.ai.claude-sonnet');
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('● claude-sonnet');
+  expect(tree).toContain('● system.ai.claude-sonnet');
   expect(tree).toContain(`○ ${alias}`);
-  expect(tree).toContain('○ plain');
-  expect(tree).toContain('○ blank');
+  expect(tree).toContain('○ databricks-plain');
+  expect(tree).toContain('○ system.ai.blank');
   expect(tree).not.toContain('Could not load');
   await ui.unmount();
 });
@@ -202,11 +204,11 @@ test('a route validation row opens its detail without another read', { options }
   expect(tree).toContain('At least two supported models are required. Please reach out to your workspace admin');
   expect(tree).toContain('"children":["Validation Time: "]');
   expect(tree).toContain('1.2s');
-  expect(tree).toContain('✓ claude-sonnet');
-  expect(tree).toContain('✗ claude-haiku-4-5  Not available in Smart Router');
+  expect(tree).toContain('✓ system.ai.claude-sonnet');
+  expect(tree).toContain('✗ system.ai.claude-haiku-4-5  Not available in Smart Router');
   expect(tree).toContain('"✗ gpt-x"');
   expect(tree).toContain('✗ main.custom  Not eligible for routing');
-  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  glm-5'));
+  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  databricks-glm-5'));
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('"key":"c1"');
   await ui.unmount();
@@ -235,8 +237,8 @@ test('validation options use reader names and tolerate missing or invalid names'
   expect(tree).toContain('✓ reader-eligible');
   expect(tree).toContain('✗ reader-ineligible  Not available in Smart Router');
   expect(tree).toContain('  reader-available');
-  expect(tree).toContain('  old');
-  expect(tree).toContain('  invalid');
+  expect(tree).toContain('  system.ai.old');
+  expect(tree).toContain('  databricks-invalid');
   expect(tree).not.toContain('encoded-');
   await ui.unmount();
 });
@@ -346,7 +348,7 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   expect(tree).not.toContain('Requested:');
   expect(tree).toContain('Because it is a search.');
   expect(tree).toContain('● claude-sonnet');
-  expect(tree).toContain('○ glm-5');
+  expect(tree).toContain('○ system.ai.glm-5');
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('2 routed prompts this session');
   await ui.press({ key: 'd1' });

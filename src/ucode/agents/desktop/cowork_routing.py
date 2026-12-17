@@ -472,8 +472,11 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         # Cowork rewrites only the spawn model, never the effort, so the record
         # must not claim one the child never ran with.
         route = replace(route, decision=replace(route.decision, reasoning_effort=None))
-    display_model = (config.get("model_display_names") or {}).get(route.routed_model)
-    display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
+    display_model = (
+        route.decision.canonical_model
+        or (config.get("model_display_names") or {}).get(route.routed_model)
+        or routing.unwrap_anthropic_gateway_model(route.routed_model)
+    )
     session_log.append_decision(
         COWORK_HARNESS,
         payload,

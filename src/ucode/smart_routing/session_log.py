@@ -54,7 +54,6 @@ MAX_EPOCH_SECONDS = 8.64e12  # largest time a JavaScript Date accepts
 PROMPT_PLACEHOLDER = "(prompt not recorded)"
 MIN_ID_PREFIX_CHARS = 4
 DETAIL_LABEL_WIDTH = 17
-MODEL_PREFIXES = ("system.ai.", "databricks-")
 ROUTE_VALIDATION_REASONS = {
     "insufficient_eligible_options": "At least two supported models are required. Please reach out to your workspace admin",
     "missing_required_tier_option": "Required models are missing from this list",
@@ -135,6 +134,7 @@ def append_decision(
                 "subagent_type": original.get("subagent_type"),
             },
             "selected_model": decision.model,
+            **({"canonical_model": decision.canonical_model} if decision.canonical_model else {}),
             "requested_model": requested_model,
             **({"effort": decision.reasoning_effort} if decision.reasoning_effort else {}),
             "candidates": candidates,
@@ -294,7 +294,9 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
         "kind": record.get("kind"),
         "preview": preview,
         "selected_model": record.get("selected_model"),
-        "selected_model_display_name": _short_model(record.get("selected_model")),
+        "selected_model_display_name": _display_model(
+            record.get("selected_model"), canonical=record.get("canonical_model")
+        ),
         **({"effort": record.get("effort")} if record.get("effort") else {}),
         "routing_ms": record.get("routing_ms"),
     }
@@ -303,8 +305,11 @@ def overview(record: dict[str, Any]) -> dict[str, Any]:
 def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
     """Project decoded CLI names without changing stored IDs or Desktop profile labels."""
     projected = dict(record)
+    canonical = record.get("canonical_model")
     if record.get("type") == DECISION_TYPE:
-        projected["selected_model_display_name"] = _short_model(record.get("selected_model"))
+        projected["selected_model_display_name"] = _display_model(
+            record.get("selected_model"), canonical=canonical
+        )
     for key in (
         "candidates",
         "eligible_route_options",
@@ -314,7 +319,15 @@ def with_display_names(record: dict[str, Any]) -> dict[str, Any]:
         options = record.get(key)
         if isinstance(options, list):
             projected[key] = [
-                {**option, "display_name": _short_model(option.get("model"))}
+                {
+                    **option,
+                    "display_name": _display_model(
+                        option.get("model"),
+                        canonical=canonical
+                        if option.get("model") == record.get("selected_model")
+                        else None,
+                    ),
+                }
                 if isinstance(option, dict)
                 else option
                 for option in options
@@ -351,19 +364,25 @@ def _truncate(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def _short_model(model: object) -> str:
+def _model_name(model: object) -> str:
     if not isinstance(model, str):
         return "?"
-    model = unwrap_anthropic_gateway_model(model, hosted_only=False)
-    for prefix in MODEL_PREFIXES:
-        model = model.removeprefix(prefix)
-    return _clean(model)
+    return _clean(unwrap_anthropic_gateway_model(model, hosted_only=False))
 
 
-def _display_model(model: object, display_name: object = None, *, harness: object = None) -> str:
+def _display_model(
+    model: object,
+    display_name: object = None,
+    *,
+    harness: object = None,
+    canonical: object = None,
+) -> str:
+    """The router's canonical id when the record has one, else the model as recorded."""
+    if isinstance(canonical, str) and canonical.strip():
+        return _clean(canonical)
     if harness == COWORK_HARNESS and isinstance(display_name, str) and display_name.strip():
-        return _clean(display_name.removeprefix("system.ai."))
-    return _short_model(model)
+        return _clean(display_name)
+    return _model_name(model)
 
 
 def _is_number(value: object) -> bool:
@@ -429,7 +448,10 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _age(summary["at"], now),
         _clean(" ".join((summary["preview"] or PROMPT_PLACEHOLDER).split())),
         _display_model(
-            summary["selected_model"], record.get("display_model"), harness=record.get("harness")
+            summary["selected_model"],
+            record.get("display_model"),
+            harness=record.get("harness"),
+            canonical=record.get("canonical_model"),
         ),
         f"{round(summary['routing_ms'])} ms",
     )
@@ -585,7 +607,12 @@ def render_detail(
     fields += [
         (
             "Selected:",
-            _display_model(selected, record.get("display_model"), harness=record.get("harness")),
+            _display_model(
+                selected,
+                record.get("display_model"),
+                harness=record.get("harness"),
+                canonical=record.get("canonical_model"),
+            ),
         ),
         ("Routing time:", f"{record['routing_ms'] / 1000:.1f}s"),
     ]
@@ -610,7 +637,10 @@ def render_detail(
             is_selected = candidate["model"] == selected
             suffix = "  (selected)" if is_selected else ""
             display_model = _display_model(
-                candidate["model"], candidate.get("display_model"), harness=record.get("harness")
+                candidate["model"],
+                candidate.get("display_model"),
+                harness=record.get("harness"),
+                canonical=record.get("canonical_model") if is_selected else None,
             )
             if markdown:
                 lines.append(f"- {_markdown_text(display_model)}{suffix}")
@@ -676,9 +706,9 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
     if eligible or ineligible:
         lines += ["", "**Models**", ""] if markdown else ["", "Models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))} (eligible)"
+            f"- {_markdown_text(_model_name(option['model']))} (eligible)"
             if markdown
-            else f"✓ {_short_model(option['model'])}"
+            else f"✓ {_model_name(option['model'])}"
             for option in eligible
         ]
         for option in ineligible:
@@ -686,16 +716,16 @@ def render_validation_detail(record: dict[str, Any], *, markdown: bool = False) 
             suffix = f"  {reason}" if reason else ""
             markdown_suffix = f": {_markdown_text(reason)}" if reason else ""
             lines.append(
-                f"- {_markdown_text(_short_model(option['model']))} (ineligible){markdown_suffix}"
+                f"- {_markdown_text(_model_name(option['model']))} (ineligible){markdown_suffix}"
                 if markdown
-                else f"✗ {_short_model(option['model'])}{suffix}"
+                else f"✗ {_model_name(option['model'])}{suffix}"
             )
     if record["available_route_options"]:
         lines += ["", "**Supported models**", ""] if markdown else ["", "Supported models"]
         lines += [
-            f"- {_markdown_text(_short_model(option['model']))}"
+            f"- {_markdown_text(_model_name(option['model']))}"
             if markdown
-            else f"  {_short_model(option['model'])}"
+            else f"  {_model_name(option['model'])}"
             for option in record["available_route_options"]
         ]
     if markdown:
