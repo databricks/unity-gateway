@@ -2138,6 +2138,9 @@ input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops, and the `subagent_orch_v2` selector expands to the V1 flag set
 for both agents; CLI checks cover auth, revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
+The routed-effort revisions of `subagent_orch_v0_router_policies_v1` and
+`first_prompt_and_subagent_orch_v0` are checked against their base versions for both
+agents, including inherited effort values, selector precedence, and restoration.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
 `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
 subagent-routing activation, orchestration, and preservation of the chosen router name.

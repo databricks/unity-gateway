@@ -1154,11 +1154,16 @@ def _remember_user_task(payload: dict, *, agent: str) -> bool:
 
 
 # Claude Code delivers a background agent's completion as a UserPromptSubmit event: a complete
-# <task-notification> envelope naming the tool_use_id of the spawn that finished. It continues the
-# current turn rather than starting a new user request.
+# <task-notification> envelope naming the tool_use_id of the spawn that finished, or a complete
+# <agent-message> hand-back naming the finished subagent's agent_id. Either continues the current
+# turn rather than starting a new user request.
 _TASK_NOTIFICATION = re.compile(
     r"\s*<task-notification>\s*<task-id>[^<]+</task-id>\s*"
-    r"<tool-use-id>(?P<tool_use_id>[A-Za-z0-9_-]+)</tool-use-id>.*</task-notification>\s*",
+    r"<tool-use-id>(?P<spawn_id>[A-Za-z0-9_-]+)</tool-use-id>.*</task-notification>\s*",
+    re.DOTALL,
+)
+_AGENT_HAND_BACK = re.compile(
+    r'\s*<agent-message from="(?P<spawn_id>[A-Za-z0-9_-]+)">.*</agent-message>\s*',
     re.DOTALL,
 )
 # Recognition only needs recent ids; the tail read bounds a long session's cost.
@@ -1184,9 +1189,18 @@ def note_spawn(payload: object, *, agent: str) -> None:
                 atomic_write_json(marker, {"delegate": True}, create_parent=False)
             except (OSError, RuntimeError) as error:
                 _log_state_failure("delegation marker write", error)
-    tool_use_id = payload.get("tool_use_id")
+    _record_spawn_id(payload, payload.get("tool_use_id"))
+
+
+def note_subagent_start(payload: object, *, agent: str) -> None:
+    """Remember a started subagent's agent_id so its <agent-message> hand-back is recognised."""
+    if isinstance(payload, dict) and _orchestrating(agent):
+        _record_spawn_id(payload, payload.get("agent_id"))
+
+
+def _record_spawn_id(payload: dict, spawn_id: object) -> None:
     path = _session_file(payload, "spawned-tool-uses")
-    if not isinstance(tool_use_id, str) or not tool_use_id or path is None:
+    if not isinstance(spawn_id, str) or not spawn_id or path is None:
         return
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
@@ -1196,7 +1210,7 @@ def note_spawn(payload: object, *, agent: str) -> None:
                     entries = path.read_text(encoding="utf-8").splitlines()
                 except FileNotFoundError:
                     entries = []
-                entries.append(tool_use_id)
+                entries.append(spawn_id)
                 _write_private_text(
                     path, "\n".join(entries[-_SPAWNED_TOOL_USES_MAX_ENTRIES:]) + "\n"
                 )
@@ -1210,7 +1224,8 @@ def note_spawn(payload: object, *, agent: str) -> None:
 def synthetic_prompt(payload: dict) -> bool:
     """Recognize authenticated watchdog inspections and routed-spawn completion notices.
 
-    A completion notice must name a spawn from this session; user text stays a new request.
+    A completion notice must name a spawn or subagent from this session; user text stays a new
+    request.
     """
     prompt = payload.get("prompt")
     if not isinstance(prompt, str):
@@ -1218,7 +1233,7 @@ def synthetic_prompt(payload: dict) -> bool:
     inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
     if payload.get("source") == "system" and inspection and inspection in prompt:
         return True
-    match = _TASK_NOTIFICATION.fullmatch(prompt)
+    match = _TASK_NOTIFICATION.fullmatch(prompt) or _AGENT_HAND_BACK.fullmatch(prompt)
     path = _session_file(payload, "spawned-tool-uses")
     if match is None or path is None:
         return False
@@ -1232,7 +1247,7 @@ def synthetic_prompt(payload: dict) -> bool:
             spawned = set(handle.read().decode("utf-8", errors="replace").split())
     except OSError:
         return False
-    return match.group("tool_use_id") in spawned
+    return match.group("spawn_id") in spawned
 
 
 def _answer_delivery_context() -> str:
