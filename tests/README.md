@@ -451,7 +451,13 @@ traffic default.
 Region- and provider-prefixed GPT targets reuse native metadata and deduplicate with unprefixed destinations;
 component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
 Selected-credential lookup uses controlled time; the separate deadline case advances it
-to verify that exhausted lookups do not run.
+to verify that exhausted lookups do not run. Single explicit `system.ai.*` destinations
+also get hidden catalog aliases, including native GPT IDs, with copied tool metadata.
+Component tests cover ambiguous/non-system exclusions, explicit visible-model precedence,
+first-selected-service precedence, independent alias metadata, and duplicate-free retention
+of bundled menu entries in unscoped catalogs. This catalog-content behavior is
+scope-independent; configure-scope write behavior is unchanged. Alias-based
+tool-search behavior has not been validated through live Codex inference.
 Manual live validation on 2026-11-18 used a separate arclet, the `eng-ml-inference` profile,
 Codex 0.169.0, and an opaque pay-per-token service targeting GPT-6 Luna. Public `ug configure`
 generated native metadata with a `medium` default; `ug codex exec` completed a shell file read

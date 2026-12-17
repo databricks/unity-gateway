@@ -166,6 +166,82 @@ def test_legacy_gpt_alias_uses_native_metadata(bundled):
     assert models[1]["visibility"] == "hide"
 
 
+@pytest.mark.parametrize(
+    "target,alias_slugs",
+    [
+        ("system.ai.gpt-6-astra", ["system.ai.gpt-6-astra", "gpt-6-astra"]),
+        ("system.ai.kimi-k3", ["system.ai.kimi-k3"]),
+    ],
+)
+def test_custom_service_gets_hidden_system_destination_aliases(bundled, target, alias_slugs):
+    name = "main.team.opaque"
+    bundled[2]["experimental_supported_tools"] = ["tool_search"]
+    original = copy.deepcopy(bundled)
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"]
+
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == [name]
+    aliases = {model["slug"]: model for model in models if model["visibility"] == "hide"}
+    assert set(aliases) == set(alias_slugs)
+    for slug, alias in aliases.items():
+        assert alias == {**models[0], "slug": slug, "visibility": "hide"}
+        alias["future_field"]["nested"].append(2)
+    assert models[0]["future_field"]["nested"] == [1]
+    assert bundled == original
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        [],
+        ["gpt-6-astra"],
+        ["another.team.opaque"],
+        ["system.ai.gpt-6-astra", "system.ai.gpt-5-6-sol"],
+        ["system.ai.gpt-6-astra", "gpt-6-astra"],
+    ],
+)
+def test_custom_service_without_unambiguous_system_destination_gets_no_aliases(bundled, targets):
+    name = "main.team.opaque"
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"]
+
+    assert [(model["slug"], model["visibility"]) for model in models] == [(name, "list")]
+
+
+@pytest.mark.parametrize("visible_slug", ["system.ai.gpt-6-astra", "gpt-6-astra"])
+@pytest.mark.parametrize("custom_first", [True, False])
+def test_destination_alias_does_not_replace_explicit_model(bundled, visible_slug, custom_first):
+    name = "main.team.opaque"
+    names = [name, visible_slug] if custom_first else [visible_slug, name]
+
+    models = catalog.build_codex_catalog(
+        bundled, names, model_ids={name: ["system.ai.gpt-6-astra"]}
+    )["models"]
+
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == names
+    matches = [model for model in models if model["slug"] == visible_slug]
+    assert len(matches) == 1
+    assert matches[0]["visibility"] == "list"
+    assert matches[0]["display_name"] == bundled[2]["display_name"]
+    assert matches[0]["priority"] == names.index(visible_slug)
+
+
+@pytest.mark.parametrize(
+    "names", [["main.team.first", "main.team.second"], ["main.team.second", "main.team.first"]]
+)
+def test_shared_destination_alias_keeps_first_selected_service_metadata(bundled, names):
+    target = "system.ai.gpt-6-astra"
+
+    models = catalog.build_codex_catalog(
+        bundled, names, model_ids={name: [target] for name in names}
+    )["models"]
+
+    aliases = [model for model in models if model["visibility"] == "hide"]
+    assert {alias["slug"] for alias in aliases} == {target, "gpt-6-astra"}
+    for alias in aliases:
+        assert alias == {**models[0], "slug": alias["slug"], "visibility": "hide"}
+
+
 def test_custom_services_use_destination_metadata_and_keep_request_identity(bundled):
     names = [
         "mlops_ont.models.codegen-gpt-6-luna",
@@ -184,7 +260,7 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
 
     models = catalog.build_codex_catalog(bundled, names, model_ids=targets)["models"]
 
-    assert [model["slug"] for model in models] == names
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == names
     for key, value in bundled[2].items():
         if key not in {"slug", "display_name", "priority", "visibility", "supported_in_api"}:
             assert models[0][key] == value
@@ -219,7 +295,7 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
     models = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"]
 
-    assert [model["slug"] for model in models] == [name]
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == [name]
     assert models[0]["base_instructions"] == bundled[2]["base_instructions"]
     assert models[0]["supported_reasoning_levels"] == bundled[2]["supported_reasoning_levels"]
     assert models[0]["context_window"] == bundled[2]["context_window"]
@@ -487,7 +563,11 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     assert all(0 < timeout <= 5 for _url, _token, timeout in requests)
     assert auth_calls == [True]
     assert validated == [result]
-    assert [model["slug"] for model in result["models"]] == names
+    assert [model["slug"] for model in result["models"] if model["visibility"] == "list"] == names
+    assert {model["slug"] for model in result["models"] if model["visibility"] == "hide"} == {
+        "system.ai.databricks-gpt-6-1-sol",
+        "system.ai.databricks-kimi-k3",
+    }
     assert result["models"][0]["default_reasoning_level"] == "high"
     assert result["models"][0]["base_instructions"] == native["base_instructions"]
     assert result["models"][1]["default_reasoning_level"] == "medium"
@@ -741,6 +821,49 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     assert [m["slug"] for m in result[len(bundled) :]] == ["system.ai.glm-5-3-flash"]
     assert result[-1]["visibility"] == "list"
     assert result[-1]["priority"] > max(m["priority"] for m in bundled)
+    assert bundled == original
+
+
+@pytest.mark.parametrize("native_slug", ["gpt-6-astra", "system.ai.gpt-6-astra"])
+def test_unscoped_destination_alias_preserves_bundled_entry(monkeypatch, bundled, native_slug):
+    name = "main.team.opaque"
+    target = "system.ai.gpt-6-astra"
+    bundled[2]["slug"] = native_slug
+    bundled[2]["visibility"] = "list"
+    original = copy.deepcopy(bundled)
+    service = {
+        "config": {
+            "routing": {"destinations": [{"pay_per_token_config": {"model": f"models/{target}"}}]}
+        }
+    }
+    monkeypatch.setattr(catalog, "get_model_service", lambda *a, **kw: (service, None))
+    monkeypatch.setattr(
+        catalog,
+        "_run_catalog_command",
+        lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
+    )
+
+    models = catalog.prepare_codex_catalog(
+        "/selected/codex",
+        [name],
+        workspace="https://selected",
+        get_token=lambda: "token",
+        include_bundled=True,
+    )["models"]
+
+    assert models[: len(bundled)] == original
+    slugs = [model["slug"] for model in models]
+    assert len(slugs) == len(set(slugs))
+    assert {model["slug"] for model in models[len(bundled) :] if model["visibility"] == "list"} == {
+        name
+    }
+    alias = next(
+        model
+        for model in models
+        if model["visibility"] == "hide" and model["slug"] in {target, "gpt-6-astra"}
+    )
+    custom = next(model for model in models if model["slug"] == name)
+    assert alias["base_instructions"] == custom["base_instructions"]
     assert bundled == original
 
 

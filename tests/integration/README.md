@@ -349,6 +349,11 @@ catalog passed native validation and completed the same task with recorded `medi
 External services and provisioned endpoints have no new live coverage.
 Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
 the prefix normalization has not been validated through live inference.
+Single explicit system-service destination aliases (and native GPT aliases), copied tool
+metadata, ambiguous/non-system exclusions, visible/first-service precedence, and preservation
+of bundled menu entries without duplicate aliases have offline catalog coverage in
+`../test_codex_catalog.py`. Alias-based tool search has no new live
+Codex inference coverage; configure-scope write behavior is unchanged.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,

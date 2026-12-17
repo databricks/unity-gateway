@@ -209,7 +209,8 @@ def build_codex_catalog(
     Preserve all native metadata (including unknown future fields), except picker
     slug/visibility/order and custom-service labels. Custom services and models without native
     metadata use their unqualified name, or the full id when labels collide. Only requested slugs are visible.
-    Hidden aliases for selected GPTs support the smart router's native-ID translation.
+    Hidden aliases cover unambiguous system-service destinations and the smart router's
+    native GPT-ID translation.
     """
     by_slug = {model["slug"]: model for model in bundled_models}
     by_key = {_model_key(slug): model for slug, model in by_slug.items()}
@@ -250,11 +251,17 @@ def build_codex_catalog(
     requested = set(names)
     aliases = {}
     for model in models:
-        native_slug = codex_model_id(model["slug"])
-        if native_slug != model["slug"] and native_slug not in requested:
+        candidates = [codex_model_id(model["slug"])]
+        targets = (model_ids or {}).get(model["slug"], [])
+        # Only a single explicit system-service destination establishes an alias.
+        if len(targets) == 1 and targets[0].startswith("system.ai."):
+            candidates.extend([targets[0], codex_model_id(targets[0])])
+        for alias_slug in candidates:
+            if alias_slug == model["slug"] or alias_slug in requested:
+                continue
             alias = copy.deepcopy(model)
-            alias.update(slug=native_slug, visibility=ModelVisibility.HIDE)
-            aliases.setdefault(native_slug, alias)
+            alias.update(slug=alias_slug, visibility=ModelVisibility.HIDE)
+            aliases.setdefault(alias_slug, alias)
     models.extend(aliases.values())
     return {"models": models}
 
@@ -376,6 +383,10 @@ def prepare_codex_catalog(
                 bundled, names, warn=fallback_warnings.append, model_ids=model_ids
             )
             if include_bundled:
+                native_slugs = {model["slug"] for model in bundled}
+                catalog["models"] = [
+                    model for model in catalog["models"] if model["slug"] not in native_slugs
+                ]
                 priority = max(model.get("priority", 0) for model in bundled) + 1
                 for offset, model in enumerate(catalog["models"]):
                     model["priority"] = priority + offset
