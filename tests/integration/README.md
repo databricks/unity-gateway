@@ -15,7 +15,7 @@ validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
 Headless inactivity-policy and savings-accounting component coverage is described in
 [the test index](../README.md).
 That index also covers noninteractive authentication during Codex attachment price refresh.
-Attachment authorization, configuration scope and POSIX interrupt checks are component
+Attachment authorization and POSIX interrupt checks are component
 coverage in the same index; they do not establish native integration coverage.
 The component checks also cover attachment price-refresh wiring, recoverable startup-failure
 metrics, tracing-enabled resume and local rejection of upstream credentials.
@@ -3157,10 +3157,11 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex local app-server attachment does not depend on configuration scope. Its
-tracing-enabled launch, asynchronous pricing, connected accounting, handoff failure and disconnect
-component coverage is described in the
-[detailed test index](../README.md#smart-routing-savings).
+Component coverage for Codex local app-server attachment includes tracing-enabled
+launch, asynchronous pricing, connected accounting, handoff failure and disconnect;
+see the [detailed test index](../README.md#smart-routing-savings).
+Attachment after bare `ug configure`, `ug configure --global`, or
+`ug configure --user` has not been verified.
 These component tests use controlled native events; they do not establish live
 external app-server attachment. CUJ7 separately requires a
 completed native task with a custom main model, hosted children, correlated gateway

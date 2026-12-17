@@ -3163,9 +3163,7 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_remote_savings.py` covers opted-in external app-server preparation and
-local terminal attachment.
-`test_cli.py::TestConfigureScopeFlags` checks that bare configure and `--global`
-select global scope, while `--user` selects user scope. The attachment tests check native
+local terminal attachment. The attachment tests check native
 argument preservation, authentication, workspace and private-directory validation,
 disabled or unavailable discovery, recoverable interposer-startup failure metrics, bounded startup and
 app-server survival after terminal exit. Discovery consumes the real launch writer's
@@ -3184,8 +3182,9 @@ receives inherited and explicit environments without UG's quiet-startup flag and
 receives only one interrupt when its POSIX foreground process group is interrupted.
 These are component checks;
 live native attachment needs a separate
-recording. POSIX filesystem checks are excluded on Windows. Native Windows
-attachment fallback has not been validated.
+recording. Attachment after bare `ug configure`, `ug configure --global`, or
+`ug configure --user` has not been verified. POSIX filesystem checks are excluded on
+Windows. Native Windows attachment fallback has not been validated.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
