@@ -2155,6 +2155,12 @@ Windows cases cover the ConPTY replacement selection marker and both the `-not`
 and `IsNullOrWhiteSpace` checks of the two session environment variables. Extra
 commands, substitutions, other variables, and different conditions remain rejected.
 
+`test_orchestrator_acceptance.py` runs the Claude orchestrator hooks on helper-completion payloads and
+checks the delivered output: edit evidence from a finished helper reaches the root once, ahead of
+the standing context and inside Claude's 10,000-character cap (evidence that cannot share the cap
+is delivered alone and none is dropped), is bounded for large transcripts, ignores other sessions
+and child-agent hooks, and is cleaned up at session end. Codex gets no receipts.
+
 `test_skills.py` checks agent-specific instruction installation, bundle updates,
 and matching prompt/compaction hook content for Claude and Codex. It also checks the
 installed Codex discovery instruction requires both coverage and validation, and covers
