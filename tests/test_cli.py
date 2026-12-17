@@ -2541,6 +2541,28 @@ class TestSubcommandRouting:
         else:
             assert result.output == ""
 
+    def test_record_subagent_hook_registers_agent_id_for_hand_back(self, monkeypatch, tmp_path):
+        from ucode.smart_routing import orchestrator
+
+        monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+        monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+        hand_back = {
+            "session_id": "s1",
+            "prompt": '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>',
+        }
+        assert not orchestrator.synthetic_prompt(hand_back)
+
+        with patch("ucode.smart_routing.claude_routing.record_subagent_start", return_value={}):
+            result = runner.invoke(
+                app,
+                ["claude-router-hook", "record-subagent"],
+                input='{"session_id":"s1","agent_id":"agent-1"}',
+                env={"SMART_ROUTER_CONFIG_VERSION": smart_routing_config.SUBAGENT_ORCH_V0},
+            )
+
+        assert result.exit_code == 0, result.output
+        assert orchestrator.synthetic_prompt(hand_back)
+
     def test_codex_subagent_hook_reuses_fresh_oauth_token(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         token = _jwt(time.time() + 300)
