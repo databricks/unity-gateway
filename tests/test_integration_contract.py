@@ -4884,6 +4884,8 @@ def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
         "GOOGLE_API_KEY",
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
         "UG_BENCH_CLIENT_SECRET",
         "SLACK_WEBHOOK",
         "UG_COWORK_PAT",
