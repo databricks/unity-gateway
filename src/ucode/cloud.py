@@ -29,7 +29,7 @@ import typer
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
-from ucode import cloud_compat, cloud_probe, cloud_version, ui
+from ucode import cloud_activity, cloud_compat, cloud_probe, cloud_version, ui
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
 from ucode.custom_oauth import state_cli_profile
@@ -1000,7 +1000,7 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
         return [*tmux, "attach-session", "-d", "-t", "=agent"]
     # A tmux client normally exits with zero. Report the agent's status to whichever
     # client is attached when it finishes, without writing session output to disk.
-    pane = f'{launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    pane = f'{cloud_activity.LAUNCH}=1 {launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
     return [
         *tmux,
         "new-session",

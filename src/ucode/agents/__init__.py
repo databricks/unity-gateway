@@ -17,7 +17,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from ucode import metrics
+from ucode import cloud_activity, metrics
 from ucode.config_io import ToolSpec, is_dry_run
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, AGENT_COPILOT
 from ucode.custom_oauth import state_cli_profile
@@ -710,6 +710,7 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
+    cloud_activity.start()
     _MODULES[tool].launch(state, tool_args, options=options)
 
 

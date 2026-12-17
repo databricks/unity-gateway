@@ -125,6 +125,23 @@ resume command uses `--continue` in that Sandbox.
 If Claude exits before writing a conversation, resume stops and suggests a new
 conversation in the same Sandbox.
 
+### Working while disconnected
+
+Where Sandbox workload activity is enabled, the remote ug reports active Claude Code
+and Codex turns every 15 seconds, even after you close your laptop. When the agent
+finishes or asks for permission, it stops reporting. With no other activity, the
+Sandbox can stop after its configured idle timeout. Other open connections can
+still count as activity.
+
+This requires a compatible ug inside the Sandbox. Use `ug cloud --ug-version local`
+if your image has an older ug. Codex may ask you to review the activity hooks the
+first time. If you skip them or your policy disables hooks, a disconnected task
+can still time out.
+
+After 15 minutes without another turn or tool event, ug stops reporting until the
+next event. A single long, silent tool call can therefore still time out. Explicit
+stops, runtime limits and cleanup of one-off tasks are unchanged.
+
 ## ug version in the Sandbox
 
 A Sandbox image ships its own `ug`, which may be older than yours and unable to report or apply the

@@ -3407,6 +3407,10 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+`tests/test_cloud_activity.py` covers per-terminal activity reporting, existing hook
+settings, disabled and missing endpoints, idle transitions, lost completion events
+and owner exit. Linux also runs the Claude Code and Codex hook commands over real
+local datagram sockets.
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit and refusing to relaunch on a failed terminal probe.
