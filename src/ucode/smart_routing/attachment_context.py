@@ -164,6 +164,10 @@ def _resolver_enabled(agent: str, revision: str | None = None) -> bool:
     )
     from ucode.smart_routing.session_env import effective_environment, session_revision
 
+    # The process opt-out is checked on its own: a session control set to a true
+    # value overlays the environment and must not hide an exported off value.
+    if attachment_context_opted_out():
+        return False
     # Strict: controls that cannot be read may hold the opt-out, so send nothing.
     try:
         environment = effective_environment(agent=agent, strict=True)

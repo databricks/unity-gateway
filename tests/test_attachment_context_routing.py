@@ -788,6 +788,47 @@ class TestPayloadPrivacy:
         assert "attachment_context" not in smart_router_config(captured[0])
         assert recorded_calls(tmp_path) == []
 
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+    def test_session_on_never_overrides_an_exported_opt_out(self, monkeypatch, tmp_path, agent):
+        """A stored true value cannot hide the exported off value."""
+        controls = tmp_path / "env.json"
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "1"}))
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude" if agent == AGENT_CLAUDE else "codex")
+
+        if agent == AGENT_CLAUDE:
+            output = v2.route_claude_subagent(
+                {
+                    "session_id": "parent-sess",
+                    "tool_name": "Agent",
+                    "tool_input": {
+                        "subagent_type": "general-purpose",
+                        "prompt": "Inspect the parser",
+                    },
+                },
+                workspace=WS,
+                token="token",
+                available_models=CLAUDE_MODELS,
+            )
+        else:
+            output = codex_routing.route_pre_tool_use(
+                {
+                    "session_id": "codex-sess",
+                    "tool_name": "spawn_agent",
+                    "tool_input": {"task_name": "worker", "message": "do the thing"},
+                },
+                workspace=WS,
+                token="token",
+                available_models=CODEX_MODELS,
+            )
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
     def test_unreadable_session_controls_fail_closed(self, monkeypatch, tmp_path):
         """Controls that cannot be read may hold the opt-out, so no prompt reaches the resolver."""
         controls = tmp_path / "env.json"

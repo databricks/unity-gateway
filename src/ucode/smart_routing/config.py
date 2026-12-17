@@ -177,11 +177,7 @@ def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
     )
 
 
-# The revisions whose routing selects may carry the attachment-context
-# payload: the full-capability successors, and subagent_only_v2, which pairs
-# a resolver with subagent-only routing. Savings v2 stays out — sending
-# prompt text to a resolver the user merely installed stays behind one of
-# these explicit selections.
+# Revisions allowed to carry attachment context; savings v2 is excluded.
 _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
     {
         SUBAGENT_ORCH_V3,

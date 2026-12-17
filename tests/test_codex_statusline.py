@@ -15,6 +15,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    SMART_ROUTING_ENV_KEYS,
 )
 from ucode.smart_routing import codex_savings
 from ucode.smart_routing import codex_statusline as statusline
@@ -296,6 +297,11 @@ def test_unknown_control_keys_read_as_empty(tmp_path, monkeypatch):
     monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
     controls.write_text('{"ENABLE_SMART_ROUTING_EFFORT": "0", "unrecognized": "1"}')
     assert "smart router ON" in _labels(statusline.render({}))
+    # Dropping the unknown key keeps the overrides beside it.
+    controls.write_text(
+        json.dumps({**dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), "unrecognized": "1"})
+    )
+    assert "smart router OFF" in _labels(statusline.render({}))
 
 
 UNSUPPORTED = {"routing_disabled": True, "validation_ms": 120}
