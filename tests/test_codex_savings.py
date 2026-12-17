@@ -1317,31 +1317,9 @@ def test_unknown_and_expired_rates_hide_saved_totals(events):
     assert events.display()["savings"] is None
 
 
-def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monkeypatch):
-    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
-    monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
-    monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
-    calls = []
-    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
-    monkeypatch.setattr(
-        v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
-    )
-    controls = tmp_path / "env.json"
-    controls.write_text("{}")
-    with v2._codex_savings_launch(
-        {"workspace": WORKSPACE},
-        controls,
-        "token",
-        [MAIN],
-        interactive=False,
-        file_writes=SessionFileWrites(),
-    ):
-        assert not codex_savings.config_path(controls).exists()
-    assert calls == []
-
-
+@pytest.mark.parametrize("selector", ["subagent_orch_v0", None], ids=["orchestration", "savings"])
 @pytest.mark.parametrize("model", ["system.ai.gpt-6-luna", "team.models.worker"])
-def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, model):
+def test_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, model, selector):
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     started = threading.Event()
     stop = threading.Event()
@@ -1369,7 +1347,12 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     server_thread.start()
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
-    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
+    if selector:
+        monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
+    else:
+        monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+        monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
     monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
@@ -1834,9 +1817,9 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
         ("subagent_orch_v0", False, False, True),
         ("subagent_auto_savings_v0_claude_only", True, False, False),
         ("subagent_auto_savings_v0", True, True, True),
-        ("subagent_auto_savings_v0", False, False, True),
+        ("subagent_auto_savings_v0", False, True, True),
         ("subagent_orch_savings_v0_blind_subagent_model", True, True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True),
+        ("subagent_orch_savings_v0_blind_subagent_model", False, True, True),
     ],
 )
 def test_launch_refreshes_prices_for_savings_or_orchestration(
@@ -1893,7 +1876,9 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
         assert codex_savings.config_path(controls).exists() is expected
         if expected:
             config = json.loads(codex_savings.config_path(controls).read_text())
-            cache = price_cache_path(controls.parent, WORKSPACE)
+            cache = price_cache_path(
+                controls.parent if interactive else v2.APP_DIR / "price-cache", WORKSPACE
+            )
             assert config["price_cache"] == str(cache)
             assert config["usage_directory"] == str(
                 savings.usage_directory(tmp_path / "app", WORKSPACE, agent="codex")

@@ -3188,7 +3188,9 @@ make progress on missing prices before revalidating warm entries, within the sam
 `test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
 waiting still populate both price caches and clear the temporary failure stamp.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
-keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
+keeps the app-server wait bounded, including savings-only launches without orchestration.
+External app-server configuration points attached collectors at the persistent workspace
+price cache. Failed lookups and rate requests remain retryable.
 Cache-copy and prompt-route launch tests verify that a changed custom billing model
 invalidates its persistent price during a rates outage. Older cache copies cannot restore
 that price, and later successful refreshes can replace the retryable invalidation.

@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_codex_remote_savings.py::test_cli_remote_attachment_keeps_savings_opt_in`
 - kind: caught regression
-- PR: pending
+- PR: #2477
 
 The native remote-terminal preflight reached Codex's prompt without starting the
 savings collector. CLI subcommand suppression cleared the savings opt-in before

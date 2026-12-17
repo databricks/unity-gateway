@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_codex_smart_routing_v2.py::test_codex_session_routing_under_default_and_auto_versions[None-fresh]`
 - kind: test bug
-- PR: pending
+- PR: #2477
 
 The version preset writes `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` directly. The
 shared fixture deleted the flag without recording its initial absence, so the
