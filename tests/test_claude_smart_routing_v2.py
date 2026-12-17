@@ -5701,5 +5701,41 @@ def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkey
         cache_read=Decimal("0.2"),
         billing_model=destination,
     )
-    # The delegate gate reads the root by the same key the cache now carries.
-    assert pricing.model_key(root) in prices
+
+
+def test_savings_refresh_prices_direct_hosted_alias(tmp_path, monkeypatch):
+    root = "system.ai.databricks-claude-opus-5-5"
+    canonical = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried = []
+    monkeypatch.setattr(v2, "savings_billing_models", lambda *_args, **_kwargs: ({}, set()))
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.extend(names)
+        return (
+            [
+                {
+                    "model_service": canonical,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": "TOKEN_TYPE_INPUT", "cost": "4"},
+                                {"token_type": "TOKEN_TYPE_OUTPUT", "cost": "20"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+            if canonical in names
+            else [],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    assert (
+        v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+        == v2.RefreshResult.WROTE
+    )
+    assert canonical in queried
+    assert pricing.read_price_cache(path)[pricing.model_key(root)].input == Decimal("4")

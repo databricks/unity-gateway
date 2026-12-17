@@ -7502,9 +7502,17 @@ class TestModelServiceDestinationModels:
                             external("gpt-4o", provider="zero.team.provider", traffic_percentage=0)
                         ]
                     },
+                    "budget_fallbacks": [
+                        {
+                            "destination": external(
+                                "gpt-4o", provider="zero.budget", traffic_percentage=0
+                            )
+                        }
+                    ],
                 }
             }
         }
+        assert db_mod._model_service_providers(pay_per_token) == []
         # The zeroed external fallback is dropped before the pay-per-token
         # check, so it no longer forces the whole resolution to None.
         assert db_mod.model_service_destination_models(pay_per_token, pay_per_token_only=True) == [
