@@ -37,7 +37,7 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
     subagent_argv = _routing_hook_argv(state, "record-subagent")
     return {
-        "PreToolUse": [_pre_tool_use_hook_group(state)],
+        "PreToolUse": [_pre_tool_use_hook_group(state), _wait_hook_group(state)],
         "SessionStart": [
             {
                 "matcher": "startup|resume|clear",
@@ -60,7 +60,12 @@ def merge_pre_tool_use_hooks(
     hooks.sync_managed_hooks(
         doc,
         ROUTING_HOOK_COMMAND_MARKER,
-        {"PreToolUse": [_pre_tool_use_hook_group(state, available_models=available_models)]},
+        {
+            "PreToolUse": [
+                _pre_tool_use_hook_group(state, available_models=available_models),
+                _wait_hook_group(state),
+            ]
+        },
     )
     return doc["hooks"]["PreToolUse"]
 
@@ -74,6 +79,13 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
     return {
         "matcher": "Agent|.*spawn_agent$",
         "hooks": [_routing_command_hook(route_argv, status="Routing subagent model")],
+    }
+
+
+def _wait_hook_group(state: dict) -> dict:
+    return {
+        "matcher": ".*wait_agent$",
+        "hooks": [_routing_command_hook(_routing_hook_argv(state, "wait-agent"))],
     }
 
 

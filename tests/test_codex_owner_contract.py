@@ -2269,3 +2269,8 @@ def test_first_prompt_explanation_reaches_codex_owner(monkeypatch, tmp_path):
     assert record["explanation"] == explanation
     assert explanation["summary"] in output["hookSpecificOutput"]["additionalContext"]
     assert record["decision_id"] in output["hookSpecificOutput"]["additionalContext"]
+def test_codex_wait_guidance_caps_time_and_reports_timeout():
+    assert "600000" in SHIPPED_SKILL
+    assert "status line" in SHIPPED_SKILL
+    assert "elapsed" in SHIPPED_SKILL
+    assert "Use the maximum documented wait duration" not in SHIPPED_SKILL

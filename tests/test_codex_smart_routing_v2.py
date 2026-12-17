@@ -901,8 +901,9 @@ class TestLaunchCodex:
         assert config.get("model") == managed_model
         assert config["model_provider"] == "Databricks"
         assert config["features"]["hooks"] is True
-        [spawn_hook] = config["hooks"]["PreToolUse"]
+        spawn_hook, wait_hook = config["hooks"]["PreToolUse"]
         assert "codex-router-hook route-subagent" in spawn_hook["hooks"][0]["command"]
+        assert "codex-router-hook wait-agent" in wait_hook["hooks"][0]["command"]
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
@@ -1766,8 +1767,9 @@ class TestLaunchCodex:
             ["system.ai.gpt-5-6-sol"],
         )["PreToolUse"]
 
-        assert len(configured) == 1
+        assert len(configured) == 2
         assert configured[0]["matcher"] == "Agent|.*spawn_agent$"
+        assert configured[1]["matcher"] == ".*wait_agent$"
         assert "--model system.ai.gpt-5-6-sol" in configured[0]["hooks"][0]["command"]
         assert (codex_home / "config.toml").read_bytes() == before
 
@@ -1794,7 +1796,7 @@ class TestLaunchCodex:
             hook["command"]
             for group in configured
             for hook in group["hooks"]
-            if "codex-router-hook" in hook["command"]
+            if "codex-router-hook route-subagent" in hook["command"]
         ]
         assert len(routing_commands) == 1
         assert routing_commands[0].startswith("/bin/ug codex-router-hook route-subagent ")

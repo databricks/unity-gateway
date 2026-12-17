@@ -3991,6 +3991,23 @@ def codex_router_hook_cmd(
         return
     if not isinstance(payload, dict):
         return
+    if event == "wait-agent":
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict):
+            timeout_ms = tool_input.get("timeout_ms")
+            if isinstance(timeout_ms, int) and timeout_ms > 600000:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "allow",
+                                "updatedInput": {**tool_input, "timeout_ms": 600000},
+                            }
+                        }
+                    )
+                )
+        return
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
