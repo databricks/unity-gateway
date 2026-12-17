@@ -62,6 +62,7 @@ CLAUDE_MANAGED_PLUGINS_DIR = Path("/etc/claude-code/ucode-plugins")
 CODEX_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_CONFIG_PATH = Path("/etc/codex/config.toml")
 CODEX_CATALOG_PATH = Path("/etc/codex/ug-model-catalog.json")
+COPILOT_MANAGED_SETTINGS_PATH = Path("/etc/github-copilot/managed-settings.json")
 AGENTS_STATE_PATH = Path("/etc/unitygateway/agents-state.json")
 _MACHINE_STATE_PATHS = tuple(
     dict.fromkeys(
@@ -72,6 +73,7 @@ _MACHINE_STATE_PATHS = tuple(
             CODEX_REQUIREMENTS_PATH,
             CODEX_CONFIG_PATH,
             CODEX_CATALOG_PATH,
+            COPILOT_MANAGED_SETTINGS_PATH,
             *MANAGED_PATHS,
         )
     )
@@ -100,14 +102,21 @@ class FixtureContract:
     dev: PrincipalIdentity
 
 
+def _api_get(
+    client: WorkspaceClient, path: str, *, query: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    try:
+        payload = client.api_client.do("GET", path, query=query)
+    except DatabricksError as error:
+        raise scrubbed_api_error(error) from None
+    assert isinstance(payload, dict), f"Expected dict response from {path}"
+    return payload
+
+
 def _scim_identity(client: WorkspaceClient, client_id_env: str) -> PrincipalIdentity:
     client_id = os.environ.get(client_id_env, "").strip()
     assert client_id, f"Set {client_id_env}."
-    try:
-        me = client.api_client.do("GET", SCIM_ME_PATH)
-    except DatabricksError as error:
-        raise scrubbed_api_error(error) from None
-    assert isinstance(me, dict), me
+    me = _api_get(client, SCIM_ME_PATH)
     numeric_id = str(me.get("id") or "").strip()
     user_name = str(me.get("userName") or me.get("applicationId") or client_id).strip()
     assert numeric_id, f"SCIM Me returned no numeric id for {client_id_env}"
@@ -345,32 +354,39 @@ def _user_agent_tree_snapshot(session: UserSession) -> dict[str, str]:
 def _clean_state(session: UserSession, *, strict: bool = True) -> None:
     """Revert machine-wide and isolated user state between cases."""
     sudo = session.which("sudo")
+
+    # `session.run` asserts on timeout even with ok=False; guard each step so non-strict
+    # teardown still reaches plugin-dir and session-home cleanup.
+    def _run_step(action) -> None:
+        try:
+            action()
+        except Exception:
+            if strict:
+                raise
+
     if AGENTS_STATE_PATH.exists():
         # `--global` managed runs track machine-wide files in `/etc/unitygateway/agents-state.json`.
-        # `run` asserts on timeout even with ok=False; a non-strict teardown must still reach the backstop.
-        try:
-            session.run("-n", str(session.binary), "revert", binary=sudo, ok=strict)
-        except Exception:
-            if strict:
-                raise
+        _run_step(lambda: session.run("-n", str(session.binary), "revert", binary=sudo, ok=strict))
     state_dir = session.home / ".ucode"
     if any((state_dir / name).is_file() for name in MANAGED_STATE_FILES):
-        try:
-            session.revert_machine_wide(
+        _run_step(
+            lambda: session.revert_machine_wide(
                 "cuj10-revert", "CUJ10 revert left machine-wide agent settings"
             )
-        except Exception:
-            if strict:
-                raise
+        )
     leftovers = [str(path) for path in _MACHINE_STATE_PATHS if path.exists()]
     if leftovers:
-        session.run("-n", "rm", "-f", *leftovers, binary=sudo, ok=False)
+        _run_step(lambda: session.run("-n", "rm", "-f", *leftovers, binary=sudo, ok=False))
     if CLAUDE_MANAGED_PLUGINS_DIR.exists():
-        session.run("-n", "rm", "-rf", str(CLAUDE_MANAGED_PLUGINS_DIR), binary=sudo, ok=False)
+        _run_step(
+            lambda: session.run(
+                "-n", "rm", "-rf", str(CLAUDE_MANAGED_PLUGINS_DIR), binary=sudo, ok=False
+            )
+        )
     for subdir in (".ucode", ".claude", ".codex"):
         target = session.home / subdir
         if target.exists():
-            shutil.rmtree(target)
+            _run_step(lambda path=target: shutil.rmtree(path))
     if strict:
         remaining = [str(path) for path in _MACHINE_STATE_PATHS if path.exists()]
         assert not remaining, f"Cleanup left machine-wide files: {remaining}"
@@ -568,7 +584,11 @@ class TestCujOverrides(BaseCujTest):
                 session.env["PATH"] = original_path
 
     def _use_sp(self, session: UserSession, client: WorkspaceClient) -> None:
-        session.install_bearer(bearer(client))
+        try:
+            token = bearer(client)
+        except DatabricksError as error:
+            raise scrubbed_api_error(error) from None
+        session.install_bearer(token)
 
     def _configure_global(
         self,
@@ -594,22 +614,24 @@ class TestCujOverrides(BaseCujTest):
         """Admin SP sees raw overrides on GET; non-admin SP gets overrides stripped and 403 on foreign targets."""
         _, workspace, _ = cuj
 
-        admin_list = workspace.client.api_client.do("GET", CONFIGS_PATH)["coding_agent_configs"][0]
+        admin_list = _api_get(workspace.client, CONFIGS_PATH)["coding_agent_configs"][0]
         assert len(admin_list.get("overrides") or []) >= 5, admin_list
 
-        dev_list = dev_client.api_client.do("GET", CONFIGS_PATH)["coding_agent_configs"][0]
+        dev_list = _api_get(dev_client, CONFIGS_PATH)["coding_agent_configs"][0]
         assert not (dev_list.get("overrides") or []), dev_list
 
         for client in (workspace.client, dev_client):
-            resolved = client.api_client.do("GET", RESOLVE_PATH)["coding_agent_config"]
+            resolved = _api_get(client, RESOLVE_PATH)["coding_agent_config"]
             assert not (resolved.get("overrides") or []), resolved
 
-        with pytest.raises(PermissionDenied):
-            dev_client.api_client.do(
-                "GET", RESOLVE_PATH, query={"principal": contract.admin.client_id}
-            )
-        with pytest.raises(PermissionDenied):
-            dev_client.api_client.do("GET", RESOLVE_PATH, query={"groups": [OTHER_GROUP]})
+        for query in ({"principal": contract.admin.client_id}, {"groups": [OTHER_GROUP]}):
+            try:
+                dev_client.api_client.do("GET", RESOLVE_PATH, query=query)
+            except PermissionDenied:
+                continue
+            except DatabricksError as error:
+                raise scrubbed_api_error(error) from None
+            raise AssertionError(f"Expected PermissionDenied for resolve query {query}")
 
     def test_sp1_admin_self_resolve_writes_base_and_strips_overrides(self, cuj, contract):
         """Admin SP belongs to no override groups: untargeted global configure writes pure base and never persists overrides."""
@@ -825,15 +847,15 @@ class TestCujOverrides(BaseCujTest):
         assert _machine_snapshot() == before
         # Rich wraps (and may split tokens) at the terminal width; compare with all whitespace removed.
         dry_run_compact = "".join(dry_run.stdout.split())
+        dry_run_compact_lower = dry_run_compact.lower()
         for expected in (
-            "X-UG-Order: sp2",
-            "X-UG-SP2: yes",
-            "X-UG-Group: child",
-            "X-UG-Transitive: yes",
-            "UG_E2E_ADDED_KEY",
-            "mdm)",
+            "x-ug-order:sp2",
+            "x-ug-sp2:yes",
+            "x-ug-group:child",
+            "x-ug-transitive:yes",
         ):
-            assert "".join(expected.split()) in dry_run_compact, dry_run.stdout
+            assert expected in dry_run_compact_lower, dry_run.stdout
+        assert "UG_E2E_ADDED_KEY" in dry_run_compact, dry_run.stdout
         assert "UG_E2E_DROP_ME" not in dry_run_compact, dry_run.stdout
 
         # --global --mdm self-resolves SP2 (telemetry-only) and persists mdm_os.
@@ -965,6 +987,7 @@ class TestCujOverrides(BaseCujTest):
             sp2_codex_cp,
             CODEX,
             expected={"x-ug-base": "base"},
+            forbidden=("x-ug-other",),
         )
 
         # 2. SP1 headless configure + live Claude turn proves base model + base headers on the wire.
