@@ -388,6 +388,9 @@ def test_generated_codex_result_hook_records_native_identity(tmp_path, monkeypat
         for hook in group["hooks"]
         if "record-subagent-result" in hook["command"]
     )
+    assert command in {
+        hook["command"] for group in doc["hooks"]["PostToolUse"] for hook in group["hooks"]
+    }
     codex_routing.record_subagent_start(
         {"session_id": "child", "agent_id": "child", "model": "wrong-model"}
     )
