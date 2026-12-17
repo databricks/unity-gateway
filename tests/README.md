@@ -2131,8 +2131,8 @@ native engine runs the production mod; pane placement and the outgoing Isaac pro
 are replaced at their boundaries.
 External pane closure and rejected close promises use the shared registered-handler
 adapter to exercise those host boundaries directly.
-A retained form identifies the earlier task with a readable, abbreviated prompt
-preview, including large prompts containing newline, NUL and zero-width space. A form kept open
+A retained form identifies the earlier task with a readable prompt preview capped
+at 120 Unicode code points, including large prompts containing newline, NUL and zero-width space. A form kept open
 across a new prompt updates this preview before any further input. Submitting
 text-only Other feedback releases that pending report before a later smart-routing report.
 The component renderer returns a semantic tree, so it does not check terminal
@@ -2147,8 +2147,9 @@ because the native runner cannot complete the transcript append that opens the
 Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
 retries through `/model` or `/isaac-feedback` without new text, and abandonment
 through `/auto` or `/model`. Retrying through `/isaac-feedback` retains the target
-with either category entry and leaves routing enabled. A further failed empty-form
-retry also preserves the original Auto target when the person returns to Auto.
+with either category entry and leaves routing enabled. One chained-retry case
+checks that an unplaced Auto form followed by a thrown empty category-picker retry
+preserves the original target when the person returns to Auto.
 The adapter simulates the plugin origin on internal closes and dispatches the
 registered close handlers; this does not establish native host dispatch behavior.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python

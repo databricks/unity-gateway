@@ -269,10 +269,15 @@ test('a retained feedback form identifies its earlier task', { options }, async 
   await prompt($, LATER, 'Explain the new cache entry');
   await $.command.run({ command: 'isaac-feedback', args: '' });
   const form = await $.ui.mount(PANE);
-  const rendered = JSON.stringify(await form.drawn());
+  const drawn: any = await form.drawn();
+  const rendered = JSON.stringify(drawn);
+  const preview = drawn.children.find((node: any) => node.type === 'Text'
+    && node.children?.some((text: unknown) => typeof text === 'string'
+      && text.startsWith('Summarize the parser error')))?.children.join('');
   expect(rendered).toContain('earlier task');
   expect(rendered).not.toContain(longContext);
-  expect(rendered).toContain('Summarize the parser error');
+  expect(preview).toContain('Summarize the parser error');
+  expect(Array.from(preview).length).toBeLessThanOrEqual(120);
   expect(rendered).not.toContain('Explain the new cache entry');
   await form.press({ key: 'routing' });
   await form.redraw();

@@ -416,7 +416,7 @@ After you submit or dismiss a report, the next one selects the latest task.
 Changing sessions ends the report; retry in the current session.
 
 Choosing a non-Auto model in `/model` starts a new Smart Router turn-off report.
-An empty retry of that form keeps its original task and leaves routing unchanged.
+Retrying that form with an empty `/isaac-feedback` keeps its original task and leaves routing unchanged.
 Empty sessions report that no earlier task was found.
 The native flow does not generate an agent note. Other reports retain their text-only
 transport and do not receive an evidence feedback ID. `/isaac-feedback retry <id>` uploads the saved
