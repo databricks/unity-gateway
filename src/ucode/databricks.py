@@ -352,7 +352,7 @@ def _network_error_reason(error: object) -> str:
     )
 
 
-def _http_get_retry_delay(retry_after: str | None, retry_index: int) -> float:
+def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
     if retry_after is not None:
         try:
             retry_after_seconds = float(retry_after)
@@ -713,7 +713,7 @@ def _http_get_bytes(
             )
             metrics.annotate(http_status_code=status)
 
-        delay = _http_get_retry_delay(retry_after, attempt)
+        delay = http_retry_delay(retry_after, attempt)
         _debug(
             f"GET {url}",
             f"attempt {attempt + 1} failed: {reason}; retrying in {delay:.2f}s",

@@ -51,6 +51,7 @@ REQUEST_TIMEOUT_S = 30.0
 # briefly throttled; a short retry inside the same timeout usually routes the task instead of
 # falling back to native.
 ROUTE_MAX_RETRIES = 2
+ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
 # Effort levels the router may ask the client to apply. Anything else — including the
 # "provider_default" sentinel the server sends when a policy sets no effort — leaves the
@@ -809,8 +810,6 @@ def _post_route(
             status = getattr(response, "status", None)
             return json.loads(response.read().decode("utf-8")), None, None
     except urllib.error.HTTPError as exc:
-        from ucode.databricks import _HTTP_GET_RETRYABLE_STATUS_CODES
-
         status = exc.code
         detail = ""
         try:
@@ -821,7 +820,7 @@ def _post_route(
         if detail:
             reason = f"{reason}: {detail[:300]}"
         retry_after = None
-        if exc.code in _HTTP_GET_RETRYABLE_STATUS_CODES:
+        if exc.code in ROUTE_RETRYABLE_STATUS_CODES:
             retry_after = (exc.headers.get("Retry-After") if exc.headers else None) or ""
         return None, reason, retry_after
     except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
@@ -902,9 +901,9 @@ def select_route(
         )
         if retry_after is None or attempt > ROUTE_MAX_RETRIES:
             break
-        from ucode.databricks import _http_get_retry_delay
+        from ucode.databricks import http_retry_delay
 
-        delay = _http_get_retry_delay(retry_after or None, attempt - 1)
+        delay = http_retry_delay(retry_after or None, attempt - 1)
         # A retry only runs while it still has time for a full answer within the caller's bound.
         if time.perf_counter() + delay + ROUTE_RETRY_MIN_ATTEMPT_S > deadline:
             break
