@@ -37,7 +37,8 @@ APP_LABEL_SUFFIX = " (Databricks)"
 STEP_TIMEOUT_S = 60
 POLL_S = 1.0
 SIGN_IN_WALL = r"^Sign in to GitHub"
-PICKER = r"model and reasoning$"
+USER_MENU = re.compile(r"^(.+)(, open user menu)$")
+PICKER = r"model and reasoning(, [^,]+)?$"
 
 # The roles each OS's accessibility API gives the app's web controls: WebKit's AX roles on macOS,
 # and on Windows the MSAA roles UIA sees, because the app turns WebView2's UIA provider off.
@@ -372,6 +373,8 @@ class AppDesktop:
         self.signed_in = False
         self.shots = 0
         self.keychain: Path | None = None
+        self.private: set[str] = set()
+        self.raw_labels: dict[str, str] = {}
         self.credential: str | None = None
         self._uia: tuple[int, WindowsUIAProcess] | None = None
         self.client = session.home.parent / "macos-ax"
@@ -403,6 +406,13 @@ class AppDesktop:
             self.session.record("copilot-app-actions.json", self.actions)
             self._stop()
 
+    def redact(self, text: str) -> str:
+        """``text`` without the suite's secrets or the signed-in account's names."""
+        text = self.session.redact(text)
+        for value in sorted(self.private, key=len, reverse=True):
+            text = text.replace(value, "<redacted>")
+        return text
+
     def _stop(self) -> None:
         with contextlib.suppress(Exception):
             self.quit()
@@ -417,7 +427,7 @@ class AppDesktop:
                 self._restore_keychains()
         if log := getattr(self, "log", None):
             log.close()
-            text = self.session.redact(self.log_path.read_text(errors="replace"))
+            text = self.redact(self.log_path.read_text(errors="replace"))
             self.session.record("copilot-app-log.json", {"log": text[-20000:]})
 
     # The macOS keychain
@@ -633,7 +643,18 @@ class AppDesktop:
                 text=True,
                 timeout=60,
             ).stdout
-        return [line.split("\t") for line in output.splitlines() if line]
+        rows = [line.split("\t") for line in output.splitlines() if line]
+        # The user menu is named after the account's display name, which evidence must not show.
+        for row in rows:
+            for label in row[1:]:
+                if (match := USER_MENU.match(label)) and match.group(1) != "<redacted>":
+                    self.private.add(match.group(1))
+        redacted = []
+        for row in rows:
+            labels = [self.redact(label) for label in row[1:]]
+            self.raw_labels.update(zip(labels, row[1:], strict=True))
+            redacted.append([row[0], *labels])
+        return redacted
 
     def find(self, kind: str, name: str) -> list[dict]:
         roles = self.roles[kind]
@@ -653,7 +674,7 @@ class AppDesktop:
     def fail(self, message: str):
         """Record the accessibility tree (and a screenshot while signed out), then fail."""
         # Element names can carry the signed-in account, and the failure text reaches the job log.
-        message = self.session.redact(message)
+        message = self.redact(message)
         try:
             tree = self.tree()
         except Exception as error:  # noqa: BLE001 (the tree is evidence for the real failure)
@@ -674,19 +695,20 @@ class AppDesktop:
         """Click the first matching element: a mouse click on its frame on macOS, UIA Invoke (or
         focus, for a text box) on Windows."""
         target = self.wait(kind, name, timeout)[0]
+        label = self.raw_labels.get(target["name"], target["name"])
         try:
             if self.platform == "win32":
-                self._uia_request("click", target["role"], target["name"], "10")
+                self._uia_request("click", target["role"], label, "10")
             else:
-                self.session.run(
-                    "click",
-                    str(self.ui_pid()),
-                    target["role"],
-                    target["name"],
-                    "10",
-                    binary=self.client,
+                # Not session.run: a failed click prints the whole tree, account names included.
+                clicked = subprocess.run(
+                    [str(self.client), "click", str(self.ui_pid()), target["role"], label, "10"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
                     timeout=60,
                 )
+                assert clicked.returncode == 0, clicked.stderr[-4000:]
         except AssertionError as error:
             self.fail(f"Clicking the {kind} {target['name']!r} failed: {error}")
         self.actions.append(f"press {kind} {target['name']!r}")
@@ -762,6 +784,20 @@ def open_signed_out(desktop: AppDesktop) -> None:
     desktop.quit()
 
 
+def _account_name(login: dict[str, str]) -> str | None:
+    """The account's display name, which the app shows and evidence must not."""
+    request = urllib.request.Request(
+        f"https://api.{login['host']}/user",
+        headers={"Authorization": f"Bearer {login['token']}", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            name = json.loads(response.read()).get("name")
+    except (OSError, ValueError):
+        return None
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
 def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
     """Sign the app in with a captured login: its stored token and its account row.
 
@@ -771,6 +807,8 @@ def restore_login(desktop: AppDesktop, login: dict[str, str]) -> None:
     assert database.is_file(), "The signed-out app created no data.db"
     account = login["account_id"]
     desktop.signed_in = True
+    if name := _account_name(login):
+        desktop.private.add(name)
     desktop.store_token(account, login["token"])
     settings = {"tokenType": "bearer", "scope": login["scope"], "clientId": login["client_id"]}
     with contextlib.closing(sqlite3.connect(database, timeout=30)) as connection, connection:
@@ -816,7 +854,17 @@ def wait_for_restart(desktop: AppDesktop, reopened: int, timeout: float = 240) -
 
     pid = _wait_until(relaunched, timeout)
     restart_log = log.read_text() if log.is_file() else None
-    desktop.session.record("copilot-app-restart.json", {"log": restart_log, "pid": pid})
+    debug = log.with_name("seat-relay-debug.log")
+    extension = debug.read_text(errors="replace")[-20000:] if debug.is_file() else None
+    desktop.session.record(
+        "copilot-app-restart.json",
+        {
+            "log": restart_log,
+            "pid": pid,
+            "files": sorted(path.name for path in log.parent.iterdir()),
+            "extension_log": desktop.redact(extension) if extension else None,
+        },
+    )
     if not pid:
         desktop.fail(f"ug's plugin did not restart the app within {timeout}s: {restart_log!r}")
     desktop.actions.append(f"ug restarted the app ({reopened} -> {pid})")
