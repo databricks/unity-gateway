@@ -752,10 +752,18 @@ pointer and an unchanged repeat configure with no restart notice; a second case 
 catalog pointer through configure and revert. Revert of ug's pointer is covered by
 `test_ug_codex_managed_model_discovery.py`. It does not cover desktop tracing (its systemd/launchd
 service needs a user session), the GUI, or inference.
-`test_ug_codex_desktop_macos.py` covers the GUI and inference on macOS only: after the same managed
-configure it opens the pinned ChatGPT desktop app, answers onboarding and sends a prompt through
-Accessibility clicks and real keystrokes, and requires the exact answer on screen and in the
-app's rollout, with `system.ai.gpt-5-6-sol` as the completed turn's model. The harness launches
+For static model lists, `test_ug_configure_managed_mcp.py` exercises MDM setup with
+`ug configure --global`; a fresh home reads the machine's list before any personal configure.
+`test_ug_configure_managed_lifecycle.py` changes the model list with ordinary `ug configure`.
+Both check the visible `model/list` from Desktop's bare app-server first, then from `ug codex`.
+
+`test_ug_codex_desktop_macos.py` covers the GUI, inference, and child routing on macOS only: after
+a managed configure it opens the pinned ChatGPT desktop app, answers onboarding and sends prompts
+through Accessibility clicks and real keystrokes, and requires the exact answer on screen and in
+the app's rollout. In the GPT v2 journey, ordinary `ug configure` installs and trusts the hook
+from workspace policy alone. The decision must match the fresh child's assignment and native
+spawn, and that child must read the file on the selected model. The GLM v1 journey opts in
+with `ug chatgpt-desktop-smart-routing on` and also checks explicit-model bypass and off. The harness launches
 the app with its Sparkle updater off through the app's own `CODEX_SPARKLE_ENABLED` gate, so it
 cannot replace the SHA-pinned build mid-job, and every launch asserts the installed version is
 the job's pin. Each click is one native command that activates the app, waits for the element
@@ -3303,3 +3311,29 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
 precedence have component regressions in `../test_cloud.py` and
 `../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.
+
+## Codex Desktop routing component boundary
+
+The managed-hook component test exercises both known Desktop originators (`Codex Desktop`
+and `codex_work_desktop`); the GUI journeys accept either when verifying Databricks turns.
+
+Local component tests cover configure/on/shared-router/off, v1/v2 payloads, native catalog
+metadata, workspace isolation, user edits, and graceful fallback. Configure owns catalog
+preparation; routing controls only own their hook. Managed and foreign references are preserved.
+The Windows shell component module requires a Windows runner. These tests do not prove native
+hook admission or GUI rendering.
+
+Configure journeys compare the shared model lists that CLI and Desktop actually expose.
+Automatic native approval has controlled API component coverage in
+`test_codex_hook_approval.py`; it is not a native Desktop UI pass.
+
+The macOS journeys check native automatic trust for UG's handler, complete child file reads,
+and correlate each matching native spawn and child with exactly one routing decision and its
+selected model while preserving the parent. The default journey covers the native GPT v2 parent;
+the GLM journey covers v1, explicit-model bypass, and off. Both retain native delegation when
+routing is bypassed or disabled.
+If an approval appears, the driver requires a matching pending `exec_command` and exact `cat`
+of the task file in the same native accessibility subtree; other requests fail closed.
+Its on/off commands are inherently user-only and do not take configure's `--user` flag.
+Its native execution still needs verification. Child-header rendering is deferred.
+See `../docs/codex-desktop-smart-routing.md` for user controls and supported configuration.

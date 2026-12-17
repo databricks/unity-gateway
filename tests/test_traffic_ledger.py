@@ -473,9 +473,10 @@ def test_model_sets_follow_current_desktop_and_smart_fixtures(tmp_path):
         )
 
     write_fixture("managed_workspace_default", "system.ai.new-desktop")
+    write_fixture("codex_desktop_v1", "system.ai.new-desktop-v1")
     write_fixture("codex_smart_routing", "system.ai.new-smart")
     desktop, smart = ledger.model_sets(tmp_path)
-    assert desktop == {"system.ai.new-desktop"}
+    assert desktop == {"system.ai.new-desktop", "system.ai.new-desktop-v1"}
     assert smart == {"system.ai.new-smart"}
     with pytest.raises(ValueError, match="Overlapping model"):
         ledger.check_model_separation(

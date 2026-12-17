@@ -53,10 +53,14 @@ def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True
     """
     if create_parent:
         ensure_parent_dir(path)
+    atomic_write_text(path, json.dumps(payload, indent=2))
+
+
+def atomic_write_text(path: Path, content: str, *, newline: str | None = None) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2))
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
+            handle.write(content)
         replace_file(tmp_name, path)
     except OSError as exc:
         Path(tmp_name).unlink(missing_ok=True)

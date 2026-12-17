@@ -5,21 +5,30 @@ import time
 from pathlib import Path
 
 import pytest
+from utils.agents.codex import completed_task_models as completed_native_task_models
 from utils.codex_desktop import (
     MCP_SERVICE,
     SKILL_NAME,
+    assert_desktop_gateway_origin,
+    assert_desktop_routing_hook_trusted,
     assert_desktop_skill_mcp_session,
     configure_databricks_token_profile,
+    wait_for_desktop_file_task,
     wait_for_skill_answer,
     wait_for_submitted_prompt,
     write_search_skill,
 )
 from utils.evidence import (
+    FileTask,
     agent_sessions,
     assert_completed_task_model,
+    assert_subagent_routed,
     assistant_answers,
     completed_task_models,
+    correlate_codex_spawns,
     fresh_id,
+    is_child_session,
+    read_jsonl,
 )
 from utils.macos_app import OSASCRIPT, MacApp, matches
 from utils.managed import use_managed_config_fixture
@@ -30,9 +39,11 @@ pytestmark = [pytest.mark.managed_fixture, pytest.mark.macos_desktop, pytest.mar
 # off, so every launch must run exactly that build. Harness-latest installs the newest appcast
 # build instead and leaves this unset.
 CHATGPT_APP = Path("/Applications/ChatGPT.app")
+CHATGPT_CODEX_CLI = CHATGPT_APP / "Contents/Resources/codex-cli/bin/codex"
 PINNED_APP_VERSION = os.environ.get("CHATGPT_APP_VERSION") or None
 # The managed_workspace_default fixture's Codex default model.
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
+DESKTOP_V1_PARENT_MODEL = "system.ai.glm-5-3-flash"
 
 
 def select_engineering_onboarding(app: MacApp) -> None:
@@ -62,6 +73,29 @@ def dismiss_skip_setup_dialog(app: MacApp) -> None:
     app.click_until_gone("AXButton", "Go to ChatGPT", 120)
 
 
+def start_desktop(app: MacApp) -> None:
+    select_engineering_onboarding(app)
+    app.click("AXButton", "Continue")
+    app.click("AXButton", "Skip")
+    dismiss_skip_setup_dialog(app)
+
+
+def complete_desktop_prompt(app, session, marker: str, expected_model: str) -> None:
+    prompt = f"Reply with exactly {marker} and nothing else."
+    type_prompt(app, prompt)
+    app.click("AXButton", "Send")
+    try:
+        wait_for_submitted_prompt(session, prompt)
+        app.wait_for("AXStaticText", marker, 300)
+    finally:
+        session.record("agent-sessions.json", agent_sessions(session, "codex"))
+    deadline = time.monotonic() + 60
+    while not completed_task_models(session, "codex", marker):
+        assert time.monotonic() < deadline, "The app never recorded the completed turn"
+        time.sleep(1)
+    assert_completed_task_model(session, "codex", marker, expected_model)
+
+
 def type_prompt(app: MacApp, prompt: str) -> None:
     deadline = time.monotonic() + 180
     while True:
@@ -85,55 +119,142 @@ def type_prompt(app: MacApp, prompt: str) -> None:
                 raise
 
 
-def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
-    """Scenario: configure managed Codex, open the ChatGPT desktop app, and ask Codex for a value.
+def desktop_child_prompt(task: FileTask, model: str | None = None) -> str:
+    model_clause = (
+        f"Set the child's model to {model}. " if model else ("Do not specify the child's model. ")
+    )
+    return (
+        "Keep your own model unchanged. Delegate to one fresh native child. "
+        f"{model_clause}"
+        f"Ask the child: {task.prompt_with_path} Do not read the file yourself. Wait for the "
+        "child, then reply only with its result."
+    )
 
-    Expected: the app shows the answer, and its own Codex Desktop rollout, using ug's Databricks
-    provider, records exactly that answer in a completed turn whose model is the managed system.ai
-    GPT default. Onboarding is skipped through its visible buttons with one native click at each
-    button's current frame, repeated on the Skip setup? confirmation while it stays, and the prompt
-    is typed with real keystrokes, then submitted with Send; nothing is seeded. GUI rendering of other screens, MCP, tracing
-    and revert while the app runs are not covered. A subsequent click on an absent label fails
-    with the native accessibility tree before the fatal error, captured in command evidence.
+
+def run_desktop_child_task(app, session, task: FileTask, prompt: str) -> None:
+    type_prompt(app, prompt)
+    app.click("AXButton", "Send")
+    wait_for_submitted_prompt(session, prompt)
+    wait_for_desktop_file_task(app, session, task)
+    task.assert_completed(session, "codex", child=True)
+    task.assert_completed(session, "codex")
+
+
+def routing_decisions(session) -> list[dict]:
+    return read_jsonl(session.home / ".ucode/codex-smart-routing-decisions.jsonl")
+
+
+def assert_child_task_model(session, task: FileTask, expected: str) -> None:
+    models = {
+        model
+        for path, records in agent_sessions(session, "codex").items()
+        if is_child_session("codex", path, records)
+        for model in completed_native_task_models(records, task.value)
+    }
+    session.record(
+        "desktop-child-task-models.json", {"task": task.filename, "models": sorted(models)}
+    )
+    assert models == {expected}, models
+
+
+def assert_desktop_parent_version(session, version: str) -> None:
+    contexts = [
+        row["payload"]
+        for path, records in agent_sessions(session, "codex").items()
+        if not is_child_session("codex", path, records)
+        for row in records
+        if row.get("type") == "turn_context"
+    ]
+    session.record(f"desktop-{version}-parent-contexts.json", contexts)
+    assert contexts and all(
+        context.get("multi_agent_version") == version for context in contexts
+    ), contexts
+
+
+def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace):
+    """Scenario: configure Codex, explicitly turn on Desktop routing, then delegate to children.
+
+    Expected: the app completes a gateway turn, automatically trusts UG's owned PreToolUse handler,
+    routes fresh children without an explicit model, and keeps the
+    parent on the v1 GLM model. Each routed child completes a real file read, and its native
+    transcript model matches its recorded decision.
+    An explicit child model bypasses routing, and turning Desktop routing off preserves another
+    native child without a new decision. Onboarding, prompts, Send, and any read-only
+    file permission use visible native controls; nothing is seeded. GUI rendering of unrelated
+    screens, MCP, tracing, and revert while the app runs are not covered. A subsequent click on an
+    absent label fails with the native accessibility tree before the fatal error, captured in
+    command evidence.
     """
     session = live_session
     marker = fresh_id()
-    use_managed_config_fixture(session, "managed_workspace_default")
+    use_managed_config_fixture(session, "codex_desktop_v1")
+    profile = configure_databricks_token_profile(session, workspace)
     session.run(
-        "configure", "--agents", "codex", "--workspace", workspace, "--skip-upgrade", timeout=240
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
     )
+    session.run("chatgpt-desktop-smart-routing", "on")
+    assert_desktop_routing_hook_trusted(session, CHATGPT_CODEX_CLI)
 
     with MacApp(session, CHATGPT_APP, "chatgpt") as app:
         assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
-        select_engineering_onboarding(app)
-        app.click("AXButton", "Continue")
-        app.click("AXButton", "Skip")
-        dismiss_skip_setup_dialog(app)
-        prompt = f"Reply with exactly {marker} and nothing else."
-        type_prompt(app, prompt)
-        app.click("AXButton", "Send")
-        try:
-            wait_for_submitted_prompt(session, prompt)
-            app.wait_for("AXStaticText", marker, 300)
-        finally:
-            session.record("agent-sessions.json", agent_sessions(session, "codex"))
-        # The answer can render before the rollout records the completed turn; keep the app open.
-        deadline = time.monotonic() + 60
-        while not completed_task_models(session, "codex", marker):
-            assert time.monotonic() < deadline, "The app never recorded the completed turn"
-            time.sleep(1)
-
+        start_desktop(app)
+        complete_desktop_prompt(app, session, marker, DESKTOP_V1_PARENT_MODEL)
         sessions = agent_sessions(session, "codex").values()
-        origins = [
-            (record["payload"]["originator"], record["payload"]["model_provider"])
-            for records in sessions
-            for record in records
-            if record.get("type") == "session_meta"
-        ]
-        assert origins == [("Codex Desktop", "Databricks")], origins
+        assert_desktop_gateway_origin(record for records in sessions for record in records)
         answers = [answer for records in sessions for answer in assistant_answers("codex", records)]
         assert [answer.strip() for answer in answers] == [marker], answers
-        assert_completed_task_model(session, "codex", marker, MANAGED_CODEX_MODEL)
+        assert_completed_task_model(session, "codex", marker, DESKTOP_V1_PARENT_MODEL)
+        assert_desktop_parent_version(session, "v1")
+
+        routed_task = FileTask(session)
+        decisions_before = routing_decisions(session)
+        try:
+            run_desktop_child_task(app, session, routed_task, desktop_child_prompt(routed_task))
+        finally:
+            decisions_after = routing_decisions(session)
+            session.record(
+                f"desktop-routing-{routed_task.filename}.json",
+                {"decisions": decisions_after, "sessions": agent_sessions(session, "codex")},
+            )
+        new_decisions = decisions_after[len(decisions_before) :]
+        pairs = correlate_codex_spawns(
+            agent_sessions(session, "codex"), new_decisions, routed_task.filename
+        )
+        assert_completed_task_model(session, "codex", routed_task.value, DESKTOP_V1_PARENT_MODEL)
+        for decision, child_id in pairs:
+            assert_subagent_routed(
+                session,
+                "codex",
+                routed_task,
+                decision_ids={decision["decision_id"]},
+                child_ids={child_id},
+                file_read_evidence=True,
+            )
+
+        explicit_task = FileTask(session)
+        decisions_before = routing_decisions(session)
+        run_desktop_child_task(
+            app,
+            session,
+            explicit_task,
+            desktop_child_prompt(explicit_task, DESKTOP_V1_PARENT_MODEL),
+        )
+        assert_child_task_model(session, explicit_task, DESKTOP_V1_PARENT_MODEL)
+        assert routing_decisions(session)[len(decisions_before) :] == []
+
+        session.run("chatgpt-desktop-smart-routing", "off")
+        off_task = FileTask(session)
+        decisions_before = routing_decisions(session)
+        run_desktop_child_task(app, session, off_task, desktop_child_prompt(off_task))
+        assert_child_task_model(session, off_task, DESKTOP_V1_PARENT_MODEL)
+        assert routing_decisions(session)[len(decisions_before) :] == []
 
         missing_click = session.run(
             "click",
@@ -165,6 +286,74 @@ def test_ug_codex_desktop_macos_completes_a_gateway_turn(live_session, workspace
         assert tree_rows, lines
         assert all(len(row.split("\t")) == 4 for row in tree_rows), tree_rows
         assert any(row.split("\t")[0].startswith("AX") for row in tree_rows), tree_rows
+
+
+def test_ug_codex_desktop_macos_routes_default_v2_children(live_session, workspace):
+    """Scenario: run ordinary configure with workspace routing enabled, then open Desktop.
+
+    Expected: configure alone installs a trusted hook without a separate opt-in or approval.
+    The app completes a gateway turn on the managed GPT default and spawns a native v2 child
+    that reads the file on the router-selected model.
+    """
+    session = live_session
+    marker = fresh_id()
+    use_managed_config_fixture(session, "codex_desktop_v2")
+    profile = configure_databricks_token_profile(session, workspace)
+    session.run(
+        "configure",
+        "--agents",
+        "codex",
+        "--profile",
+        profile,
+        "--use-pat",
+        "--skip-upgrade",
+        timeout=240,
+    )
+    assert_desktop_routing_hook_trusted(session, CHATGPT_CODEX_CLI)
+
+    with MacApp(session, CHATGPT_APP, "chatgpt") as app:
+        assert not PINNED_APP_VERSION or app.version == PINNED_APP_VERSION, app.version
+        start_desktop(app)
+        complete_desktop_prompt(app, session, marker, MANAGED_CODEX_MODEL)
+        assert_desktop_parent_version(session, "v2")
+
+        routed_task = FileTask(session)
+        assignment = routed_task.prompt_with_path
+        prompt = (
+            "Use the native collaboration spawn tool in code mode to start a fresh child. "
+            "Set fork_turns to none and omit the model. Give the child this exact message: "
+            f'"{assignment}" Wait for the child and reply only with its result.'
+        )
+        decisions_before = routing_decisions(session)
+        try:
+            run_desktop_child_task(app, session, routed_task, prompt)
+        finally:
+            decisions_after = routing_decisions(session)
+            session.record(
+                f"desktop-routing-{routed_task.filename}.json",
+                {"decisions": decisions_after, "sessions": agent_sessions(session, "codex")},
+            )
+        new_decisions = decisions_after[len(decisions_before) :]
+        pairs = correlate_codex_spawns(
+            agent_sessions(session, "codex"),
+            new_decisions,
+            routed_task.filename,
+            v2_assignment=assignment,
+        )
+        assert_completed_task_model(session, "codex", routed_task.value, MANAGED_CODEX_MODEL)
+        for decision, child_id in pairs:
+            assert {option["model"] for option in decision["route_options"]} == {
+                MANAGED_CODEX_MODEL,
+                DESKTOP_V1_PARENT_MODEL,
+            }
+            assert_subagent_routed(
+                session,
+                "codex",
+                routed_task,
+                decision_ids={decision["decision_id"]},
+                child_ids={child_id},
+                file_read_evidence=True,
+            )
 
 
 def test_ug_codex_desktop_macos_skill_calls_mcp(live_session, workspace):

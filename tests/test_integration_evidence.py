@@ -30,6 +30,79 @@ from tests.integration.utils.terminal import (
 )
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_codex_spawn_decisions_correlate_one_to_one(version):
+    message = "Read input-unique.txt"
+    digest = hashlib.sha256(message.encode()).hexdigest()
+    records = [{"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}}]
+    decisions = []
+    for number in (1, 2):
+        call = f"call-{number}"
+        records.extend(
+            [
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "name": "spawn_agent",
+                        "call_id": call,
+                        "arguments": json.dumps({"message": message}),
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "call_id": call,
+                        "output": json.dumps({"agent_id": f"child-{number}"}),
+                    },
+                },
+            ]
+        )
+        if version == "v2":
+            records.append(
+                {
+                    "type": "event_msg",
+                    "payload": {
+                        "type": "item_completed",
+                        "item": {
+                            "type": "SubAgentActivity",
+                            "kind": "started",
+                            "id": call,
+                            "agent_thread_id": f"v2-child-{number}",
+                        },
+                    },
+                }
+            )
+        decisions.append(
+            {
+                "decision_id": str(number),
+                "session_id": "parent",
+                "tool_use_id": call,
+                "task_sha256": digest,
+                "router_model": "router",
+                "requested_model": "model",
+                "route_options": [{"model": "router", "harness": "codex"}],
+            }
+        )
+    sessions = {"parent": records}
+
+    def correlate(rows):
+        return evidence.correlate_codex_spawns(
+            sessions, rows, "input-unique.txt", v2_assignment=message if version == "v2" else None
+        )
+
+    prefix = "v2-child" if version == "v2" else "child"
+    assert [child for _, child in correlate(decisions)] == [f"{prefix}-1", f"{prefix}-2"]
+    with pytest.raises(AssertionError):
+        correlate([decisions[0], decisions[0]])
+    with pytest.raises(AssertionError):
+        correlate(decisions[:1])
+    decisions[1]["task_sha256"] = "wrong"
+    with pytest.raises(AssertionError):
+        correlate(decisions)
+
+
 def test_claude_telemetry_debug_summary_records_only_bounded_signals(tmp_path):
     debug_file = tmp_path / "debug.log"
     debug_file.write_text(

@@ -69,6 +69,11 @@ path = "mcp_servers"
 class = "shared_table"
 note = "When you set an allowlist, Unity Gateway adds its MCP servers to it."
 
+[[requirements]]
+path = "hooks.PreToolUse"
+class = "shared_list"
+note = "With Smart Routing enabled and a shared UG runtime, Unity Gateway adds its managed Desktop routing hook. Other handlers are preserved."
+
 [[config]]
 path = "model_provider"
 class = "reserved"

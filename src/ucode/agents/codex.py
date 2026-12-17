@@ -147,7 +147,11 @@ from ucode.workspace import (
 from ucode.workspace_key import workspace_key
 
 from .args import CodexConfigCatalog, LaunchOptions
-from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
+from .codex_catalog import (
+    enable_native_v2_collaboration,
+    prepare_codex_catalog,
+    validate_codex_catalog,
+)
 from .request_tags import request_tags_header_value
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
@@ -666,6 +670,8 @@ def write_tool_config(
         models = (static_models or []) + ([chosen_model] if chosen_model else [])
         relay_compatible = bool(models and relay_model_services(state, models, configuring=False))
 
+    if catalog is not None and not (provider or parent_schema or relay_compatible):
+        enable_native_v2_collaboration(catalog)
     desktop_catalog = catalog
     desktop_model_service_relay = relayed and provider is None
     desktop_schema = (
@@ -816,7 +822,9 @@ def write_tool_config(
     ):
         from ucode.published_agent_config import codex_windows_requirements_passthrough
 
-        requirements_passthrough = codex_windows_requirements_passthrough(state)
+        requirements_passthrough = codex_windows_requirements_passthrough(
+            state, include_provider=include_provider
+        )
 
     with managed_write_session():
         system_catalog = catalog if managed_catalog_path is not None else None
@@ -876,6 +884,12 @@ def write_tool_config(
             model_service_relay=desktop_model_service_relay,
             skip_catalog_build=skip_catalog_build,
         )
+        from ucode.agents.desktop import codex_routing
+
+        try:
+            codex_routing.configure_from_policy(state, explicit=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print_warning_err(f"Codex Desktop routing was not enabled: {exc}")
     _sync_desktop_tracing(workspace if tracing else None)
     return state
 
@@ -1569,6 +1583,7 @@ def _reconcile_managed_config(
             requirements_passthrough,
             previous_leaves=previous_leaves,
             snapshots=snapshots,
+            is_shared_list=lambda path: path == ["hooks", "PreToolUse"],
             restore_baseline=False,
         )
     conflict_paths: list[list[str]] = [*MANAGED_KEYS]

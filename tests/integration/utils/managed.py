@@ -45,6 +45,15 @@ def use_managed_config_fixture(session, name: str) -> Path:
     return path
 
 
+def assert_codex_picker_models(session, expected: list[str], label: str) -> None:
+    # Desktop first: starting ug codex can populate user settings on an MDM-configured machine.
+    args = ["app-server", "--listen", "stdio://"]
+    desktop = session.codex_model_ids(args, f"{label}-desktop", binary=session.which("codex"))
+    assert desktop == expected, (desktop, expected)
+    cli = session.codex_model_ids(args, f"{label}-cli")
+    assert cli == expected, (cli, expected)
+
+
 def assert_no_managed_config(payload: object) -> None:
     """Validate the real List response before claiming unmanaged-workspace coverage."""
     configs = payload.get("coding_agent_configs", []) if isinstance(payload, dict) else payload

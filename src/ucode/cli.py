@@ -2370,7 +2370,6 @@ def revert() -> int:
     }
     if auto_targets:
         set_claude_auto_revert_targets(auto_targets)
-    desktop_result = revert_desktop()
     managed_configs = state.get("managed_configs") or {}
     mcp_results = revert_mcp_configs(state)
     try:
@@ -2405,6 +2404,7 @@ def revert() -> int:
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
         workspace_policy_result = revert_machine_policy()
+    desktop_result = revert_desktop(state)
     from ucode.agents import vscode
 
     try:
@@ -2445,7 +2445,7 @@ def revert() -> int:
     _print_managed_revert_result(
         "Claude Code", claude_managed_result, claude_agent.managed_settings_path()
     )
-    print_kv("Claude Desktop profile", desktop_result)
+    print_kv("Desktop integrations", desktop_result)
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
@@ -2461,7 +2461,9 @@ def revert() -> int:
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
     if desktop_result == "failed":
-        print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
+        print_warning(
+            "ug state retained. Fix the Desktop integration error and run ug revert again."
+        )
         return 1
     if genie_revert_failed:
         print_warning("ug state retained. Fix the Genie configuration and run `ug revert` again.")
@@ -2544,10 +2546,10 @@ class _HelpOrderedGroup(TyperGroup):
             signature = ", ".join(option.opts)
             if option.secondary_opts:
                 signature += f" / {', '.join(option.secondary_opts)}"
-            display_type = getattr(option, "display_type_rich", None)
-            metavar = (
-                display_type(ctx=ctx) if display_type is not None else option.make_metavar(ctx=ctx)
+            display_type = getattr(option, "display_type_rich", None) or getattr(
+                option, "make_metavar", None
             )
+            metavar = display_type(ctx=ctx) if display_type is not None else None
             if metavar and "boolean" not in metavar.lower():
                 signature += f" {metavar}"
             help_record = option.get_help_record(ctx)
@@ -3489,6 +3491,58 @@ def cowork_smart_routing_cmd(
     print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
 
 
+@app.command("chatgpt-desktop-smart-routing")
+def chatgpt_desktop_smart_routing_cmd(
+    action: Annotated[str, typer.Argument(help="on, off, or status.")],
+    ctx: typer.Context,
+) -> None:
+    """Control opt-in native plaintext subagent routing in Codex Desktop."""
+    from ucode.agents.desktop import codex_routing
+
+    if action not in {"on", "off", "status"}:
+        print_err("Use on, off, or status.")
+        raise typer.Exit(2)
+    root_dry_run = ctx.find_root().params.get("dry_run", False)
+    if action != "status" and (root_dry_run or is_dry_run() or machine_wide_only()):
+        print_note("Codex Desktop routing unchanged: user hooks are not written in this scope.")
+        return
+    try:
+        if action == "status":
+            status = codex_routing.status(load_state())
+            print_note(
+                f"Codex Desktop routing preference: {'on' if status.enabled else 'off'}. "
+                f"Binding: {'current' if status.current else 'absent, edited, or stale; run on again'}. "
+                + (
+                    "Hook is trusted by managed policy."
+                    if codex_routing.managed_binding() is not None
+                    else "Native approval is not checked."
+                )
+            )
+        elif action == "on":
+            codex_routing.configure(load_state())
+            if codex_routing.managed_binding() is not None:
+                print_success("Codex Desktop routing enabled. Hook is trusted by managed policy.")
+            else:
+                from ucode.agents.desktop.codex_hook_approval import (
+                    MANUAL_APPROVAL_GUIDANCE,
+                    approve_hook,
+                )
+
+                if approve_hook():
+                    print_success("Codex Desktop routing hook installed and trusted.")
+                else:
+                    print_note(MANUAL_APPROVAL_GUIDANCE)
+            print_note("Restart Desktop and start a fresh conversation.")
+        else:
+            if codex_routing.remove(load_state()):
+                print_success("Codex Desktop routing disabled. Quit and reopen Desktop.")
+            else:
+                print_note("Codex Desktop routing is already off.")
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+
+
 @app.command("cowork-router-hook", hidden=True)
 def cowork_router_hook_cmd(
     config: Annotated[Path, typer.Option("--config")],
@@ -3876,12 +3930,29 @@ def codex_router_hook_cmd(
     model: Annotated[list[str] | None, typer.Option("--model")] = None,
     provider: Annotated[str | None, typer.Option("--provider", hidden=True)] = None,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    desktop_routing_v1: Annotated[bool, typer.Option("--desktop-routing-v1", hidden=True)] = False,
+    desktop_binding: Annotated[str | None, typer.Option("--desktop-binding", hidden=True)] = None,
 ) -> None:
     """Run a Codex smart-routing lifecycle hook."""
-    if host and workspace_id:
+    if host and workspace_id and not desktop_routing_v1:
         pin(host, workspace_id)
     import json
     import sys
+
+    if desktop_routing_v1:
+        from ucode.agents.desktop import codex_routing as desktop
+
+        if event != "route-subagent":
+            return
+        output = desktop.route_hook(
+            sys.stdin.buffer,
+            binding=desktop_binding,
+            state_loader=load_state,
+            token_loader=_router_hook_token,
+        )
+        if output is not None:
+            sys.stdout.write(json.dumps(output))
+        return
 
     try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
@@ -7691,7 +7762,10 @@ def _configure_tls_trust_store(requested: str) -> None:
 def main() -> None:
     # `python -m ucode.cli` wrappers (Desktop MDM, the smart-router skill) skip the entry point.
     tls.apply()
-    app()
+    if sys.argv[1:2] == ["codex-router-hook"]:
+        app(windows_expand_args=False)
+    else:
+        app()
 
 
 if __name__ == "__main__":

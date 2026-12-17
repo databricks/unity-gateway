@@ -330,6 +330,16 @@ unchanged. If Desktop has not initialized a Cowork account directory, ordinary c
 skips plugin setup until that directory exists. See
 [Desktop plugin installation](docs/claude-desktop.md#cowork-workspace-skills-and-mcp-servers).
 
+Codex Desktop supports native v1 and v2 plaintext subagent routing. Run
+`ug chatgpt-desktop-smart-routing on` after configuring Codex, or enable it in workspace policy.
+Routing uses the existing shared model list; UG installs and automatically trusts its own user hook. Restart
+and start a fresh conversation. Plaintext v1/v2 child assignments use the existing router;
+explicit models and failures preserve native behavior. Parent selection and task text stay
+unchanged. On/off never manage catalogs or replace foreign configuration. Other hooks and
+user edits are preserved. Reconfigure guidance covers incompatible catalogs; configuration
+changes are refreshed on reconfigure. Native trust and inference are not implied by status.
+See [Codex Desktop subagent routing](docs/codex-desktop-smart-routing.md).
+
 For macOS and Windows MDM deployment, run `ug configure --agents claude --global --workspace <url>`
 with a preinstalled shared runtime (on macOS, machine writes request `sudo` when needed; on
 Windows, run from an elevated terminal or SYSTEM deployment script). On macOS this publishes
@@ -633,6 +643,7 @@ ug skills remove --location main.default --via mcp
 |---------|-------------|
 | `ug status` | Show workspace, generated files, models, and skill MCP scope |
 | `ug configure` | Configure workspace, models, agent files, and optional Databricks AI tools |
+| `ug chatgpt-desktop-smart-routing on\|off\|status` | Explicitly control user-only Codex Desktop subagent routing |
 | `ug configure --dry-run` | Preview config changes without writing files |
 | `ug mcp add` | Add MCP servers without removing existing registrations |
 | `ug mcp remove` | Unregister configured MCP servers |

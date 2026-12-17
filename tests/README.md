@@ -2338,7 +2338,8 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_managed_claude_mps_defaults_accompany_discovery`, `test_managed_claude_parent_schema_defaults_accompany_discovery` | Configure from a stubbed config and launch Claude with MPS discovery (`main.ucode.dont_delete_ci_company_anthropic_mps`) and with `system.ai` Unity Catalog discovery, respectively, on the staging MPS workspace and managed workspace | Both generated settings files retain every admin-authored default alongside the source header and every independently fetched catalog model with its label; MPS pickers keep family shortcut rows separate from catalog entries; only UC Opus/Sonnet family ids gain `[1m]` |
 | `test_launcher_sessions_prompt_at_most_once` (CUJ8) | Three launcher sessions: a second writer applies a launcher's OS-managed field set on drift, then a real smart-routed `ug claude` TUI with the launcher's args and env opens `/model` and runs a task | At most two privileged writes in the first session and none after; no ug password notice after the first session, warnings, or errors; writer's picker shown; every writer field unchanged except ug-owned ones; no discovered defaults in either settings file; orchestrator on; inference served on the writer's Haiku default; `ug revert` restores the writer's file exactly |
 | `test_unmanaged_claude_preserves_preexisting_family_defaults` | Seed Claude's OS-managed family defaults, then configure against one real workspace verified to have no managed config | Every pre-existing Claude family default remains unchanged in the OS-managed settings file |
-| `test_managed_fixture_claude_model_lifecycle`, `test_managed_fixture_codex_model_lifecycle` | Configure across no config -> static A -> static B -> MPS -> no config (stub-injected, `null` for no-config; MPS via a real provider service) | Each agent's model files reconcile to each static config (removed models pruned); switching to an MPS and a workspace with no managed config clears ug's static picker/catalog so no stale list is enforced |
+| `test_managed_fixture_claude_model_lifecycle`, `test_managed_fixture_codex_model_lifecycle` | Configure across no config -> static A -> static B -> MPS -> no config (stub-injected, `null` for no-config; MPS via a real provider service) | Each agent's model files reconcile to each static config. Both `ug codex` and Desktop's bare app-server list exactly A, then exactly B. Switching to an MPS and a workspace with no managed config clears ug's static picker/catalog. |
+| `test_managed_fixture_codex_global_mcp_in_system_config` | MDM installs a published Codex config with `ug configure --global`; an employee starts from a fresh home without running configure | Desktop's bare app-server and `ug codex` both list the machine's configured model. The configured MCP server is also enabled. No Desktop GUI or inference claim. |
 | `test_case_01_managed_claude_uses_admin_discovery_after_configure` | Restart managed Claude in the same home | Cache timestamp advances past restart time and the real model picker reopens; no inference |
 | `test_ug_installed_wheel_exposes_help_and_version` | Invoke freshly installed console command | Package version matches; public help works |
 | `test_ug_status_in_fresh_home_is_unconfigured` | Request status before configure | Unconfigured status |
@@ -2856,6 +2857,49 @@ launch flags; it makes no gateway request.
 Subagent-routing failures have shared warning coverage in `test_codex_routing.py`;
 the live hook journeys retain their routing assertions and include stderr when no
 decision is returned. This diagnostic coverage does not prove routing service health.
+
+The macOS Desktop v2 case enables routing solely through workspace policy and ordinary configure.
+It keeps the managed GPT parent, offers GPT and GLM, and checks the native child's file read on
+the selected model. The v1 case covers explicit terminal opt-in without workspace routing enabled.
+
+Managed Desktop hook tests route both `Codex Desktop` and `codex_work_desktop` transcripts
+while leaving CLI spawns unchanged.
+Codex Desktop component coverage in `test_codex_desktop_routing.py` follows the real Codex
+configuration writer through catalog preparation, hook installation, shared-router selection,
+and removal. A loopback HTTP journey verifies actual serialization and routing logs without
+workspace calls. Both v1/v2 payloads preserve task text and parent selection. Tests cover the
+shared model list, unchanged managed model restrictions, foreign-reference preservation,
+user/global/dry-run scopes, source-based hook ownership, stale sessions/configuration,
+workspace selectors, explicit/encrypted calls, and in-flight invalidation. Catalog preparation
+uses an isolated native-command seam; on/off never repair catalogs. The Windows-only module
+executes generated hooks through real cmd.exe with spaces and shell metacharacters in paths,
+including an enabled selection against a loopback router. Fresh MDM employees route only to
+configured, visible models; hidden aliases do not expand that set. Generated user hooks
+ignore a project-local `ucode` import collision. Revert removes unedited older UG handlers,
+preserves sibling handlers and allows fresh opt-in.
+Native macOS/Windows inference and rendering remain separate live checks; the required macOS job
+covers default GPT v2 and GLM v1 child routing, while no local pass establishes those outcomes.
+
+The macOS file-approval guard requires one pending `exec_command` for an exact `cat` of the
+requested file and rechecks the native subtree before clicking. Component coverage rejects unrelated and ambiguous approvals;
+other read tools fail closed until their approval presentation is verified.
+
+Managed Desktop coverage adds policy-trusted requirements for MDM and local shared
+administrator configure, per-user profile resolution, workspace binding, on/off without
+policy removal, removal of an unchanged user hook when MDM takes over, and duplicate-route suppression. User sources
+cannot claim managed status. Published-config tests retain foreign admin hooks and check
+repeat setup, shared-runtime and version eligibility, and machine revert with pre-existing
+and edited hooks. A native Codex 0.177.4 check in an isolated Linux container loaded generated
+requirements as one enabled, managed, policy-trusted handler without a trust hash or
+approval; its generated command executed successfully. This is configuration/native-hook
+evidence, not macOS MDM enrollment, Desktop UI or inference evidence.
+
+`test_codex_hook_approval.py` covers automatic exact native handler/key/hash approval,
+verification, changed/foreign/disabled handlers, and unavailable fallbacks with controlled
+native API responses. It never
+changes real hook trust. Configure journeys verify that both clients see the same managed list.
+Both component modules use the shared temporary-home `device` fixture. Approval metadata
+matches the platform's command, and cleanup-timeout coverage retains manual fallback.
 
 Smart-routing scenarios use checked-in model menus assigned to the explicit CI
 workspace. Codex uses one fixture (GPT-6 Sol / Luna) in both CI workspaces. Claude uses DeepSeek V4.1 Flash / Sonnet 5.5 / GLM 5.3 Flash / Sonnet 4.6.
@@ -3402,6 +3446,9 @@ Native-settings coverage also checks that a Desktop schema relay keeps configure
 without adding a provider lock that would override subscription authentication.
 Reconfigure replaces the earlier credential-export setting; the separate exporter and its
 capability probe have been removed. No live Desktop inference is claimed by these checks.
+
+Codex catalog component checks cover changes to explicit model lists on Linux/Windows machine
+paths. They check visible catalog membership; they do not establish a Windows UI pass.
 
 macOS Cowork local-command component cases cover window loss after a validated receipt during
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task

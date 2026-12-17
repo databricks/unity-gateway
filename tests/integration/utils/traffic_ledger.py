@@ -20,8 +20,14 @@ TOKEN_FIELDS = {
 
 
 def model_sets(fixtures):
-    result = []
-    for name in ("managed_workspace_default", "codex_smart_routing"):
+    desktop_models = set()
+    smart_models = set()
+    fixture_lanes = (
+        ("managed_workspace_default", desktop_models),
+        ("codex_desktop_v1", desktop_models),
+        ("codex_smart_routing", smart_models),
+    )
+    for name, target in fixture_lanes:
         payload = json.loads((fixtures / f"{name}.json").read_text(encoding="utf-8"))
         entries = [
             item for item in payload["enabled_agents"] if item.get("agent") == "CODING_AGENT_CODEX"
@@ -35,8 +41,8 @@ def model_sets(fixtures):
             or not all(isinstance(model, str) and model for model in models)
         ):
             raise ValueError(f"Expected nonempty model services in {name}")
-        result.append(set(models))
-    return tuple(result)
+        target.update(models)
+    return desktop_models, smart_models
 
 
 def reported_model(model):

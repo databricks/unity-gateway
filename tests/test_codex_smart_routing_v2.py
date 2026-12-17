@@ -41,6 +41,9 @@ def native_catalog(monkeypatch, tmp_path):
     prepare = codex_catalog.prepare_codex_catalog
     monkeypatch.setattr(v2, "codex_managed_config_path", lambda: tmp_path / "managed.toml")
     monkeypatch.setattr(
+        codex_config, "codex_managed_config_path", lambda: tmp_path / "managed.toml"
+    )
+    monkeypatch.setattr(
         codex_catalog,
         "prepare_codex_catalog",
         lambda binary, names, *, workspace, get_token, include_bundled: {
@@ -3193,6 +3196,8 @@ def test_codex_session_routing_under_default_and_auto_versions(
     the default, resumed and model-pinned launches keep subagent routing on."""
     from ucode.smart_routing import codex_interposer, config, session_env
 
+    for key in config.SMART_ROUTING_CONFIG_KEYS:
+        monkeypatch.setenv(key, os.environ.get(key, ""))
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     monkeypatch.setenv(config.ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     if version:

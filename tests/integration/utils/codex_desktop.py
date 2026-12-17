@@ -1,7 +1,13 @@
 """User-authored skill input and native rollout evidence for the desktop journeys."""
 
+import json
+import queue
+import shlex
+import subprocess
+import threading
 import time
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 
 from .agents.codex import completed_task_models
@@ -11,6 +17,199 @@ MCP_SERVICE = "system.ai.web_search"
 MCP_SERVER = "system-ai-web_search"
 SKILL_NAME = "ug-desktop-search"
 SEARCH_APPROVAL = f'Allow the {MCP_SERVER} MCP server to run tool "web_search"?'
+
+
+def _desktop_row_text(row: list[str]) -> str:
+    return "\n".join(str(value) for value in row[1:] if value is not None)
+
+
+def _is_requested_file_read(value: str, session, task) -> bool:
+    try:
+        args = shlex.split(value)
+    except ValueError:
+        return False
+    if len(args) != 2 or args[0] not in {"cat", "/bin/cat", "/usr/bin/cat"}:
+        return False
+    path = Path(args[1])
+    return (session.cwd / path).resolve() == (session.cwd / task.filename).resolve()
+
+
+def _pending_file_read(session, task) -> str | None:
+    pending = []
+    for records in agent_sessions(session, "codex").values():
+        payloads = [record.get("payload", {}) for record in records]
+        completed = {
+            item.get("call_id") for item in payloads if item.get("type") == "function_call_output"
+        }
+        for item in payloads:
+            if (
+                item.get("type") != "function_call"
+                or item.get("name") != "exec_command"
+                or not item.get("call_id")
+                or item["call_id"] in completed
+            ):
+                continue
+            try:
+                args = json.loads(item.get("arguments", ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(args, dict) or not set(args) <= {
+                "cmd",
+                "workdir",
+                "yield_time_ms",
+                "max_output_tokens",
+            }:
+                continue
+            command = args.get("cmd")
+            workdir = args.get("workdir", str(session.cwd))
+            if (
+                isinstance(command, str)
+                and isinstance(workdir, str)
+                and Path(workdir).resolve() == session.cwd.resolve()
+                and _is_requested_file_read(command, session, task)
+            ):
+                pending.append(command)
+    return pending[0] if len(pending) == 1 else None
+
+
+def _file_approval_scope(tree, button_index: int, command: str):
+    depth = tree[button_index][0]
+    for index in range(button_index - 1, -1, -1):
+        parent_depth, parent = tree[index]
+        if parent_depth >= depth:
+            continue
+        depth = parent_depth
+        if parent[0] in {"AXWebArea", "AXWindow", "AXApplication"}:
+            break
+        end = index + 1
+        while end < len(tree) and tree[end][0] > parent_depth:
+            end += 1
+        rows = [row for _, row in tree[index:end]]
+        content = [str(value) for row in rows if row[0] != "AXButton" for value in row[1:] if value]
+        if content and all(value == command for value in content):
+            return index, rows
+    return None
+
+
+def wait_for_desktop_file_task(app, session, task, timeout: float = 300) -> None:
+    """Complete a Desktop file task, approving only its read-only tool if asked."""
+    deadline = time.monotonic() + timeout
+    approved = False
+    while True:
+        scoped = app.read_scoped_tree()
+        tree = [row for _, row in scoped]
+        allow_buttons = [
+            (index, row)
+            for index, row in enumerate(tree)
+            if row[0] == "AXButton" and any(label in row[1:] for label in {"Allow once", "Allow"})
+        ]
+        if allow_buttons and not approved:
+            assert len(allow_buttons) == 1, {
+                "buttons": allow_buttons,
+                "task": task.filename,
+                "tree": tree,
+            }
+            index, button = allow_buttons[0]
+            label = next(value for value in button[1:] if value in {"Allow once", "Allow"})
+            command = _pending_file_read(session, task)
+            assert command is not None, "Approval did not identify a pending file-read tool call"
+            scope = _file_approval_scope(scoped, index, command)
+            assert scope is not None, "Approval did not identify the requested file read"
+            assert _pending_file_read(session, task) == command, "File-read tool call changed"
+            app.click_scoped(scope[0], label, scope[1])
+            approved = True
+        if task.completed(session, "codex", child=True) and task.completed(
+            session, "codex", child=False
+        ):
+            return
+        if time.monotonic() >= deadline:
+            app.session.record(
+                f"{app.name}-tree.json", {"waiting_for": task.filename, "tree": tree}
+            )
+            raise AssertionError(f"The desktop app never completed {task.filename}")
+        time.sleep(2)
+
+
+def assert_desktop_routing_hook_trusted(session, codex_binary: Path) -> None:
+    """Verify the installed user handler through the real native app-server."""
+    process = subprocess.Popen(
+        [str(codex_binary), "app-server", "--stdio"],
+        cwd=session.cwd,
+        env=session.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    responses = queue.Queue()
+
+    def read_responses():
+        for line in process.stdout:
+            responses.put(json.loads(line))
+
+    reader = threading.Thread(target=read_responses, daemon=True)
+    reader.start()
+
+    def request(identifier, method, params):
+        process.stdin.write(
+            json.dumps({"id": identifier, "method": method, "params": params}) + "\n"
+        )
+        process.stdin.flush()
+        deadline = time.monotonic() + 30
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"Native {method} timed out"
+            try:
+                response = responses.get(timeout=remaining)
+            except queue.Empty:
+                raise AssertionError(f"Native {method} timed out") from None
+            if response.get("id") == identifier:
+                assert "error" not in response, response
+                return response["result"]
+
+    try:
+        request(
+            1,
+            "initialize",
+            {
+                "clientInfo": {"name": "ug_test", "version": "1"},
+                "capabilities": {"experimentalApi": True},
+            },
+        )
+        process.stdin.write('{"method":"initialized","params":{}}\n')
+        process.stdin.flush()
+        inventory = request(2, "hooks/list", {"cwds": [str(session.cwd)]})
+        hooks = [
+            hook
+            for entry in inventory["data"]
+            for hook in entry.get("hooks", [])
+            if "--desktop-routing-v1" in hook.get("command", "")
+        ]
+        assert len(hooks) == 1, hooks
+        hook = hooks[0]
+        assert hook["source"] == "user" and hook["isManaged"] is False, hook
+        assert hook["sourcePath"] == str(Path(session.env["CODEX_HOME"]) / "hooks.json"), hook
+        assert hook["eventName"] == "preToolUse", hook
+        assert hook["enabled"] is True and hook["trustStatus"] == "trusted", hook
+        session.record(
+            "codex-desktop-hook-trust.json",
+            {
+                "source": hook["source"],
+                "enabled": hook["enabled"],
+                "trustStatus": hook["trustStatus"],
+            },
+        )
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        reader.join(timeout=5)
+        process.stdin.close()
+        process.stdout.close()
 
 
 def configure_databricks_token_profile(session, workspace: str) -> str:
@@ -187,14 +386,22 @@ def write_search_skill(home: Path, query: str, marker: str) -> Path:
     return skill
 
 
-def assert_skill_mcp_turn(records: list[dict], query: str, marker: str, model: str) -> None:
-    """Tie the hidden skill values and successful MCP receipts to the app's completed turn."""
+def assert_desktop_gateway_origin(records: Iterable[dict]) -> None:
     origins = [
         (row["payload"].get("originator"), row["payload"].get("model_provider"))
         for row in records
         if row.get("type") == "session_meta"
     ]
-    assert origins == [("Codex Desktop", "Databricks")], origins
+    assert len(origins) == 1, origins
+    originator, provider = origins[0]
+    assert originator in ("Codex Desktop", "codex_work_desktop") and provider == "Databricks", (
+        origins
+    )
+
+
+def assert_skill_mcp_turn(records: list[dict], query: str, marker: str, model: str) -> None:
+    """Tie the hidden skill values and successful MCP receipts to the app's completed turn."""
+    assert_desktop_gateway_origin(records)
     assert completed_task_models(records, marker) == {model}
     turns = [
         row["payload"]["turn_id"]

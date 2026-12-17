@@ -373,6 +373,44 @@ class TestClaudeFile:
 
 
 class TestCodexFiles:
+    @pytest.mark.parametrize(
+        "shared,enabled,version",
+        [
+            (True, True, "0.177.4"),
+            (False, True, "0.177.4"),
+            (True, False, "0.177.4"),
+            (True, True, "0.177.3"),
+        ],
+    )
+    def test_managed_desktop_hook_preserves_admin_handlers_and_avoids_user_runtime(
+        self, monkeypatch, shared, enabled, version
+    ):
+        from ucode.agents.desktop import codex_routing
+
+        monkeypatch.setattr(machine, "agent_version", lambda tool: version)
+        monkeypatch.setattr(
+            managed_files_mod, "per_user_paths", lambda paths: [] if shared else paths
+        )
+        foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo admin"}]}
+        manifest = _manifest(
+            _raw_config(
+                codex_config={
+                    "smart_routing": {"enabled": enabled},
+                    "codex": {"requirements": {"hooks": {"PreToolUse": [foreign]}}},
+                }
+            )
+        )
+        requirements, _ = machine.build_codex(manifest, WS)
+        groups = requirements.doc["hooks"]["PreToolUse"]
+        assert foreign in groups
+        managed = [group for group in groups if codex_routing.HOOK_MARKER in json.dumps(group)]
+        assert len(managed) == int(shared and enabled and version == "0.177.4")
+        if managed:
+            binding = codex_routing._owned_binding(managed[0])
+            assert binding is not None and binding["managed"] is True
+            assert "profile" not in binding and "home" not in binding
+            assert "digest" not in binding
+
     def test_requirements_lock_and_settings_defaults(self):
         manifest = _manifest(
             _raw_config(
@@ -776,6 +814,21 @@ def writes(monkeypatch):
     monkeypatch.setattr(machine, "save_managed_state", lambda *a, **k: saved.append((a, k)))
     monkeypatch.setattr(machine, "has_machine_privileges", lambda: True)
     monkeypatch.setattr(machine, "get_databricks_token", lambda host, profile: "token")
+    monkeypatch.setattr(
+        machine,
+        "prepare_codex_catalog",
+        lambda binary, names, **kwargs: {
+            "models": [
+                {
+                    "slug": name,
+                    "visibility": "list",
+                    "tool_mode": "code_mode_only",
+                    "multi_agent_version": "v2",
+                }
+                for name in names
+            ]
+        },
+    )
     return written, saved
 
 
@@ -802,6 +855,53 @@ def _draft(tmp_path) -> Path:
 
 
 class TestRun:
+    @pytest.mark.parametrize("platform", [managed_files_mod.OS.LINUX, managed_files_mod.OS.WINDOWS])
+    def test_codex_catalog_revert_reconfigure_uses_current_inventory(
+        self, device, monkeypatch, writes, platform
+    ):
+        from ucode.agents import codex_catalog
+
+        first = ["system.ai.gpt-6-1-sol", "system.ai.kimi-k3-1-pro"]
+        second = ["system.ai.kimi-k3-1-pro", "system.ai.glm-5-3-flash"]
+        models = first
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: platform)
+        monkeypatch.setattr(managed_files_mod, "per_user_paths", lambda paths: [])
+        monkeypatch.setattr(
+            managed_files_mod,
+            "windows_codex_managed_settings_path",
+            lambda: device.root / "windows-requirements.toml",
+        )
+        monkeypatch.setattr(
+            managed_files_mod,
+            "windows_codex_system_config_path",
+            lambda: device.root / "windows-config.toml",
+        )
+        catalog = device.root / "machine-catalog.json"
+        monkeypatch.setattr(machine, "codex_machine_catalog_path", lambda: catalog)
+        monkeypatch.setattr(machine, "prepare_codex_catalog", codex_catalog.prepare_codex_catalog)
+        monkeypatch.setattr(machine, "check_privileges", lambda: None)
+        marker = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        monkeypatch.setattr(
+            machine,
+            "published_agent_config_marker",
+            lambda: json.loads(marker.read_text()) if marker.exists() else None,
+        )
+
+        def run():
+            config = {"smart_routing": {"enabled": True}, "models": {"model_services": models}}
+            _run(_raw_config(codex_config=config), agents=["codex"], token="token")
+            return {
+                row["slug"]
+                for row in json.loads(catalog.read_text())["models"]
+                if row["visibility"] == "list"
+            }
+
+        assert run() == set(first)
+        assert str(catalog) in machine.revert_machine()
+        assert not catalog.exists()
+        models = second
+        assert run() == set(second)
+
     def test_writes_files_policy_copy_and_marker(self, writes):
         written, saved = writes
         raw = _raw_config(claude_config={}, codex_config={})
@@ -1285,6 +1385,62 @@ def _configure(*args: str):
 
 
 class TestGlobalCli:
+    @pytest.mark.parametrize("mdm", [False, True])
+    def test_shared_configure_installs_policy_trusted_desktop_hook(
+        self, monkeypatch, writes, global_cli, mdm
+    ):
+        from ucode.agents.desktop import codex_routing
+
+        monkeypatch.setattr(machine, "agent_version", lambda tool: "0.177.4")
+        monkeypatch.setattr(managed_files_mod, "per_user_paths", lambda paths: [])
+        raw = _raw_config(
+            codex_config={
+                "smart_routing": {"enabled": True},
+                "models": {"model_services": ["system.ai.gpt-6-1-sol"]},
+            }
+        )
+        raw["default_agent"] = "CODING_AGENT_CODEX"
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda *args, **kwargs: {
+                "models": [
+                    {
+                        "slug": "gpt-6.1-sol",
+                        "tool_mode": "code_mode_only",
+                        "multi_agent_version": "v2",
+                    }
+                ]
+            },
+        )
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo admin"}]}
+        marker = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        monkeypatch.setattr(
+            machine,
+            "published_agent_config_marker",
+            lambda: json.loads(marker.read_text()) if marker.exists() else None,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [foreign]}}))
+        for _ in range(2):
+            result = _configure("--agents", "codex", *(["--mdm"] if mdm else []))
+            assert result.exit_code == 0, result.output
+        written, _ = writes
+        requirements = tomllib.loads(written[managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH])
+        baseline, group = requirements["hooks"]["PreToolUse"]
+        assert baseline == foreign
+        assert codex_routing._owned_binding(group)["managed"] is True
+        assert "-I" in group["hooks"][0]["command"]
+        catalog = json.loads(written[machine.codex_machine_catalog_path()])
+        assert catalog["models"][0]["multi_agent_tools_in_code_mode"] is True
+        edited = {**group, "matcher": "custom"}
+        requirements["hooks"]["PreToolUse"].append(edited)
+        path.write_text(tomlkit.dumps(requirements))
+        machine.revert_machine()
+        assert tomllib.loads(path.read_text()) == {"hooks": {"PreToolUse": [foreign, edited]}}
+
     @pytest.mark.parametrize("dry_run", [False, True])
     def test_codex_only_configure_cleans_existing_claude_auto(
         self, monkeypatch, writes, global_cli, dry_run
@@ -2150,7 +2306,7 @@ class TestAfterPublishedAgentConfig:
         monkeypatch.setattr(claude, "revert_managed_settings", restore("claude"))
         monkeypatch.setattr(codex, "revert_managed_config", restore("codex"))
         monkeypatch.setattr(cli_mod, "revert_machine_policy", restore("policy"))
-        monkeypatch.setattr(desktop_setup, "revert_desktop", lambda: "unchanged")
+        monkeypatch.setattr(desktop_setup, "revert_desktop", lambda state: "unchanged")
         monkeypatch.setattr(cli_mod, "revert_mcp_configs", lambda state: McpRevertResult({}, False))
         monkeypatch.setattr(cli_mod, "restore_file", lambda *args: False)
         monkeypatch.setattr(cli_mod, "revert_legacy_shared_config", lambda: False)

@@ -35,6 +35,92 @@ collect_ignore = [
 ]
 
 
+@pytest.fixture
+def device(tmp_path, monkeypatch):
+    import copy
+    import subprocess
+
+    import tomlkit
+
+    from ucode import cli, config_io
+    from ucode.agents import codex, codex_catalog
+    from ucode.agents.desktop import codex_routing as desktop
+    from ucode.smart_routing import codex_routing as routing
+
+    WS = "https://workspace.example"
+    PARENT = "system.ai.gpt-6-1-sol"
+    CHILD = "system.ai.kimi-k3-1-pro"
+    home = tmp_path / ".codex"
+    home.mkdir(exist_ok=True)
+    work = tmp_path / "project"
+    work.mkdir()
+    state = {
+        "workspace": WS,
+        "workspace_id": "123",
+        "profile": "eng",
+        "codex_models": [PARENT, CHILD],
+        "codex_static_models": [PARENT, CHILD],
+    }
+    settings = {
+        "model": "gpt-6.1-sol",
+        "model_provider": "Databricks",
+        "user_setting": "preserved",
+        "model_providers": {
+            "Databricks": {
+                "base_url": WS + "/ai-gateway/codex/v1",
+                "http_headers": {"X-Databricks-Workspace-Id": "123"},
+            }
+        },
+    }
+    (home / "config.toml").write_text(tomlkit.dumps(settings))
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path / "ug-user")
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", home / "ucode.config.toml")
+    monkeypatch.setattr(codex, "_explicit_configure", True)
+    monkeypatch.setattr(codex, "agent_version", lambda *args, **kwargs: "0.177.4")
+    monkeypatch.setitem(codex.SPEC, "binary", sys.executable)
+    monkeypatch.setattr(desktop, "codex_system_config_path", lambda: None)
+    monkeypatch.setattr(desktop, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(cli, "load_state", lambda: copy.deepcopy(state))
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *args: "synthetic-token")
+    monkeypatch.setattr(routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+
+    def native(binary, args, home):
+        return subprocess.CompletedProcess(
+            [binary, *args],
+            0,
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-6.1-sol",
+                            "display_name": "GPT",
+                            "visibility": "list",
+                            "tool_mode": "code_mode_only",
+                            "multi_agent_version": "v2",
+                            "priority": 0,
+                        },
+                        {
+                            "slug": "gpt-6.3-astra",
+                            "display_name": "Other",
+                            "visibility": "list",
+                            "tool_mode": None,
+                            "priority": 1,
+                        },
+                    ]
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(codex_catalog, "_run_catalog_command", native)
+    monkeypatch.setattr(
+        codex, "launch_token", lambda *args: pytest.fail("hosted catalog authenticated")
+    )
+    codex.write_tool_config(copy.deepcopy(state))
+    return SimpleNamespace(home=home, work=work, state=state, root=tmp_path)
+
+
 def pytest_collection_modifyitems(config, items):
     """Under UG_TEST_SHARD=<index>/<total>, keep only this CI shard's files and chunks."""
     spec = os.environ.get("UG_TEST_SHARD")

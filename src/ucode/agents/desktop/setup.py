@@ -391,10 +391,18 @@ def revert_claude_desktop_mdm() -> str:
         return "failed"
 
 
-def revert_desktop() -> str:
+def revert_desktop(state: dict | None = None) -> str:
     if sys.platform not in ("darwin", "win32", "linux") or is_dry_run():
         return "unchanged"
+    from ucode.agents.desktop import codex_routing
+
     results = [revert_claude_code_plugin(), revert_claude_cowork(), revert_claude_desktop_mdm()]
+    try:
+        if codex_routing.remove(state, reverting=True):
+            results.append("removed")
+    except Exception as exc:  # noqa: BLE001 -- Preserve other cleanup operations on failure
+        print_warning(f"Could not revert Codex Desktop routing: {exc}. Run ug revert again.")
+        results.append("failed")
     if claude_desktop_directory() is None:
         if "failed" in results:
             return "failed"

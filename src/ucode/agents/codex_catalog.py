@@ -72,6 +72,16 @@ _HOSTED_DEFAULTS = {
 }
 
 
+def uses_native_v2_code_mode(model: dict) -> bool:
+    return model.get("multi_agent_version") == "v2" and model.get("tool_mode") == "code_mode_only"
+
+
+def enable_native_v2_collaboration(catalog: dict) -> None:
+    for row in catalog["models"]:
+        if uses_native_v2_code_mode(row):
+            row["multi_agent_tools_in_code_mode"] = True
+
+
 def _model_key(slug: str) -> str:
     if "/" in slug:
         bare = bare_model_name(slug)

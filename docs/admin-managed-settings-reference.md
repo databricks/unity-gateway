@@ -240,6 +240,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
+| `hooks.PreToolUse` | Shared list |  | Yes |  | With Smart Routing enabled and a shared UG runtime, Unity Gateway adds its managed Desktop routing hook. Other handlers are preserved. |
 
 ### Codex: `codex.config`
 

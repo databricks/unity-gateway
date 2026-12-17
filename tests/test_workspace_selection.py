@@ -234,6 +234,32 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_managed_codex_desktop_hook_pins_workspace_without_a_user_profile(self, selected):
+        import shlex
+
+        from ucode.agents.desktop.codex_routing import managed_group
+
+        group = managed_group(SHARED)
+        argv = shlex.split(group["hooks"][0]["command"])
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+        assert "--profile" not in argv
+        binding = json.loads(argv[argv.index("--desktop-binding") + 1])
+        assert binding["workspace_id"] == WSID
+
+    def test_codex_desktop_router_hook_forwards_workspace_id(self, selected):
+        from ucode.agents.desktop.codex_routing import _hook_group
+
+        group = _hook_group(
+            {
+                "workspace": SHARED,
+                "workspace_id": WSID,
+                "profile": "p",
+                "python": "/python",
+                "tools": ["spawn_agent"],
+            }
+        )
+        assert "--workspace-id " + WSID in group["hooks"][0]["command"]
+
     def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
         from ucode import managed_claude_relay
 
