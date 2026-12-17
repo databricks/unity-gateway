@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from pathlib import Path
 from typing import Any
 
 from rich.console import Console
@@ -15,6 +16,8 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
+
+from ucode.smart_routing.demo.report import label, live_html, open_view, write_view
 
 
 def make_report(
@@ -198,8 +201,8 @@ def render_report(report: dict) -> str:
         "",
         "## Per-task results",
         "",
-        "| Task | Arm | Result | Tests | Seconds | USD |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Task | Arm | Worker model | Result | Tests | Seconds | USD |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in report["sessions"]:
         checks = row.get("verification", {}).get("checks", [])
@@ -212,7 +215,7 @@ def render_report(report: dict) -> str:
             else "fail"
         )
         lines.append(
-            f"| {_cell(row['task'])} | {row['arm'].upper()} | {_cell(outcome)} | {tests} | {row.get('elapsed_seconds', 0):.1f} | {_dollars(row['accounting'])} |"
+            f"| {_cell(row['task'])} | {row['arm'].upper()} | {_cell(row.get('worker', '—'))} | {_cell(outcome)} | {tests} | {row.get('elapsed_seconds', 0):.1f} | {_dollars(row['accounting'])} |"
         )
     if report["skipped_models"]:
         lines += ["", "Waived model checks: " + ", ".join(map(_cell, report["skipped_models"]))]
@@ -244,6 +247,11 @@ class Dashboard(AbstractContextManager):
         machine: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self.view: Path | None = None
+        self.last_view = float("-inf")
+        self.agent = ""
+        self.model = ""
+        self.start = clock()
         self.run_id = run_id
         self.rows: dict[tuple[str, str], dict[str, Any]] = {
             (arm, task): {"status": "queued", "activity": "", "tokens": 0, "known_cost_usd": 0.0}
@@ -259,6 +267,28 @@ class Dashboard(AbstractContextManager):
             if self.console.is_terminal and not machine
             else None
         )
+
+    def present(
+        self, path: Path, harness: str, main: str, titles: dict[str, str], *, launch: bool
+    ) -> None:
+        self.view, self.agent, self.model = path, harness, main
+        for (_, task), row in self.rows.items():
+            row["title"] = titles[task]
+        self._save_view()
+        if launch and self.view:
+            open_view(path)
+
+    def _save_view(self) -> None:
+        if not self.view or self.clock() - self.last_view < 0.75:
+            return
+        self.last_view = self.clock()
+        try:
+            write_view(
+                self.view, live_html(self.rows, self.agent, self.model, self.clock() - self.start)
+            )
+        except (OSError, RuntimeError):
+            self.view = None
+            print("Could not update browser preview. Continuing in the terminal.", file=sys.stderr)
 
     def __enter__(self) -> Dashboard:
         if self.live:
@@ -281,11 +311,23 @@ class Dashboard(AbstractContextManager):
             }
             previous = self.rows[arm, task].get("activity")
             self.rows[arm, task].update(values)
+            self._save_view()
             if self.live:
                 now = self.clock()
                 if now - self.last_refresh >= 0.25:
                     self.last_refresh = now
                     self.live.update(self._table(), refresh=True)
+            elif self.view:
+                if "worker" in values:
+                    print(
+                        f"[{arm.upper()}/{task}] Worker · {label(str(values['worker']))}",
+                        file=sys.stderr,
+                    )
+                elif "status" in values and values["status"] not in ("running", "routing"):
+                    print(
+                        f"[{arm.upper()}/{task}] {values['status']} · ${self.rows[arm, task]['known_cost_usd']:.3f}",
+                        file=sys.stderr,
+                    )
             elif (
                 isinstance(values.get("activity"), str)
                 and values["activity"]
@@ -297,23 +339,70 @@ class Dashboard(AbstractContextManager):
                 )
 
     def _table(self) -> Table:
+        from rich import box
+
         table = Table.grid(expand=True)
-        for _ in ("off", "on"):
-            table.add_column(ratio=1)
+        table.add_column(ratio=1)
+        table.add_column(ratio=1)
         columns = []
+        compact = len(self.rows) > 8
+        width = max(14, self.console.width // 2 - 7)
         for arm in ("off", "on"):
             text = Text()
-            cost, tokens = 0.0, 0
-            for (row_arm, task), row in self.rows.items():
-                if row_arm == arm:
-                    text.append(f"{task}: {row['status']}\n{row['activity']}\n")
-                    cost += row["known_cost_usd"]
-                    tokens += row["tokens"]
-            text.append(f"\nCaptured: {tokens:,} tokens · known ${cost:.6f}")
-            columns.append(Panel(text, title=f"Smart Routing {arm.upper()}"))
+            color = "bright_cyan" if arm == "on" else "bright_blue"
+            cost = tokens = 0
+            for (key, task), row in self.rows.items():
+                if key != arm:
+                    continue
+                cost += row["known_cost_usd"]
+                tokens += row["tokens"]
+                status = row["status"]
+                live = status in ("running", "routing")
+                complete = status == "completed"
+                marker = "✓" if complete else "◉" if live else "·" if status == "queued" else "×"
+                worker = label(row.get("worker", ""))
+                title = row.get("title", task)
+                if compact:
+                    title = task.split("-")[0] + " " + (worker or status)
+                text.append(
+                    marker + " ",
+                    style=color
+                    if live
+                    else "green"
+                    if complete
+                    else "dim"
+                    if status == "queued"
+                    else "yellow",
+                )
+                text.append(
+                    title[: width - 10] + ("…" if len(title) > width - 10 else ""),
+                    style="bold" if live else "",
+                )
+                text.append(f"  ${row['known_cost_usd']:.3f}\n", style="dim")
+                if compact:
+                    continue
+                phase = "Review" if row.get("phase") else "Worker"
+                text.append(
+                    "  " + (worker or status.title()) + ("  ·  " + phase if live else "") + "\n",
+                    style=color,
+                )
+                msg = row.get("activity", "")
+                if "/workdir/" in msg:
+                    msg = msg.partition(":")[0] + "  " + msg.split("/workdir/")[-1]
+                msg = " ".join(msg.split())
+                if not live:
+                    msg = "Awaiting checks" if complete else status.replace("_", " ").title()
+                text.append(
+                    "  " + msg[: width - 4] + ("…" if len(msg) > width - 4 else "") + "\n\n",
+                    style="dim",
+                )
+            text.append(f"{tokens:,} tokens   ${cost:.3f}", style="bold")
+            columns.append(
+                Panel(text, title=f" Routing {arm.upper()} ", border_style=color, box=box.ROUNDED)
+            )
         table.add_row(*columns)
         table.add_row(
-            Text(f"ug smart-router demo watch {self.run_id} --arm off"),
-            Text(f"ug smart-router demo watch {self.run_id} --arm on"),
+            Text("  ug smart-router demo watch", style="dim"),
+            Text(f"  {self.clock() - self.start:.0f}s  ·  live usage", style="dim"),
         )
         return table

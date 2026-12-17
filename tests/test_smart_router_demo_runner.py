@@ -22,7 +22,8 @@ from ucode.smart_routing.demo.runner import DemoRunner, verify
 
 
 @pytest.fixture(autouse=True)
-def fixture_development_content(monkeypatch):
+def fixture_development_content(monkeypatch, tmp_path):
+    monkeypatch.setattr(demo_cli, "demo_root", lambda: tmp_path / "demo")
     monkeypatch.setattr(content, "development_source", lambda: FIXTURE)
 
 
@@ -243,13 +244,13 @@ def test_cli_requires_cost_confirmation_before_model_access(monkeypatch):
     assert "--yes" in json.loads(result.stdout)["error"]
 
 
-def test_cli_preflight_uses_both_harnesses_and_no_verifiers(monkeypatch):
+def test_preflight_checks_only_selected_agent(monkeypatch):
     gateway = FakeGateway()
     monkeypatch.setattr(demo_cli, "WorkspaceGateway", lambda **kwargs: gateway)
     result = CliRunner().invoke(demo_cli.app, ["demo", "preflight", "--json"])
     assert result.exit_code == 0, result.output
     assert not json.loads(result.stdout)["blocked"]
-    assert gateway.harnesses == ["claude", "codex"]
+    assert gateway.harnesses == ["claude"]
 
 
 def test_cli_saved_report_and_readable_watch(tmp_path, monkeypatch):
@@ -413,7 +414,7 @@ def test_startup_is_serialized_until_init_but_execution_overlaps(tmp_path):
     assert second["started_at"] < first["finished_at"]
 
 
-def test_cli_doctor_does_not_read_demo_content(monkeypatch):
+def test_doctor_reports_both_agents_without_content(monkeypatch):
     monkeypatch.setattr(
         content,
         "development_source",
@@ -423,8 +424,8 @@ def test_cli_doctor_does_not_read_demo_content(monkeypatch):
     result = CliRunner().invoke(demo_cli.app, ["doctor", "--all-harnesses", "--json"])
     assert result.exit_code == 0, result.output
     document = json.loads(result.stdout)
-    assert not any(row["check"] == "demo repository" for row in document["checks"])
-    assert set(document["main_models"]) == {"claude", "codex"}
+    assert set(document["agents"]) == {"claude", "codex"}
+    assert all(a["ready"] for a in document["agents"].values())
 
 
 def test_yes_never_authorizes_source_reconfiguration(monkeypatch):

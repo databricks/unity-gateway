@@ -511,7 +511,7 @@ def test_synthetic_recipe_payload_partitions_union_without_claiming_missing_mode
     assert "unknowable" in table["caveat"]
 
 
-def test_preflight_validates_session_workspace_expected_union_once():
+def test_demo_validates_only_offered_models():
     from dataclasses import replace
 
     from tests.test_smart_router_demo import FIXTURE, FakeGateway
@@ -539,8 +539,6 @@ def test_preflight_validates_session_workspace_expected_union_once():
     assert set(client.calls[0][1]) == {
         "system.ai.main",
         "system.ai.cheap",
-        "system.ai.extra",
-        "system.ai.expected",
     }
 
 

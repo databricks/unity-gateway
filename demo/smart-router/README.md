@@ -63,19 +63,24 @@ needs TOML features beyond its documented subset.
 
 | ID | Kind | Expected work |
 | --- | --- | --- |
-| `t1-trace-setting` | Read-only | Trace a layered configuration setting into `ANSWER.json`. |
-| `t3-fix-pagination` | Fix | Repair a source bug introduced by its setup patch; preserve tests. |
-| `t5-add-dry-run` | Feature | Add an export preview option and regression tests. |
+| `t1-trace-setting` | Quick | Trace layered settings into `ANSWER.json`. |
+| `t2-coupon-boundaries` | Quick | Write tests that catch four coupon boundary mutations. |
+| `t3-fix-pagination` | Quick | Diagnose a failing test and repair invoice pagination. |
+| `t4-refund-totals` | Full | Reconcile two reports after partial refunds. |
+| `t5-add-dry-run` | Quick | Add an export preview and regression tests. |
+| `t6-date-export` | Full | Compose inclusive date ranges with export filters. |
+| `t7-rounding` | Full | Fix signed rounding and large integer precision. |
+| `t8-report-queries` | Full | Eliminate repeated queries while preserving invoices and refunds. |
+| `t9-atomic-refunds` | Full | Implement atomic refunds with safe retries across connections. |
+| `t10-customer-statement` | Full | Add a statement command with date filtering and balance calculations. |
 
-The base project is healthy: the pagination bug exists **only** in its setup
-patch, and export dry-run does not exist until an agent implements it. Tasks run
-independently on fresh project copies, never cumulatively. `customer_id` remains
-the domain field name. Coupon rules have sparse direct coverage, and report rows
-use a simple per-invoice query pattern, leaving room for later tasks.
-
-`estimate_usd` values are rough **per-arm planning estimates**, not measured
-results or promises of savings. Both harness model expectation lists are
-intentionally empty. The runner supplies the interpreter for `{python}`.
+The quick run uses four tickets. `--all` includes all ten. For a custom set,
+use `--tasks t1,t3,t9`. Every ticket starts from a fresh, independent copy.
+The pagination regression is introduced by its setup patch. The manifest
+declares the main models. The worker options come from the workspace recipe
+at runtime. Each arm pays for one worker and one main-model review per ticket.
+The `estimate_usd` values are rough per-arm planning estimates. The comparison
+uses observed token usage. The runner supplies the interpreter for `{python}`.
 
 ## Verifier contract
 

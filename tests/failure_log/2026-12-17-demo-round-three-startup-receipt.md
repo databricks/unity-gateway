@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_smart_router_demo_runner.py::test_startup_is_serialized_until_init_but_execution_overlaps`
 - kind: change detector
-- PR: pending
+- PR: #0
 
 The stricter diagnostic contract intentionally rejects inferred callability,
 plugin-only routing proof and missing child completion. Synthetic successful

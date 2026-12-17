@@ -320,7 +320,7 @@ def test_more_than_25_probes_require_approval_before_any_model_call(approval):
     assert prompted == ([26] if approval in {"decline", "confirm"} else [])
 
 
-def test_doctor_yes_accepts_displayed_large_plan_without_configuring(monkeypatch):
+def test_doctor_never_bills_for_large_catalog(monkeypatch):
     clients = []
 
     def factory():
@@ -329,12 +329,12 @@ def test_doctor_yes_accepts_displayed_large_plan_without_configuring(monkeypatch
         return client
 
     monkeypatch.setattr(demo_cli, "WorkspaceGateway", factory)
-    denied = CliRunner().invoke(demo_cli.app, ["doctor", "--json"])
-    assert denied.exit_code == 1 and not clients[-1].probes
-    approved = CliRunner().invoke(demo_cli.app, ["doctor", "--yes", "--json"])
-    assert approved.exit_code == 0, approved.output
-    assert len(clients[-1].probes) == 26
-    assert "26" in approved.stderr and json.loads(approved.stdout)["billable_probes_planned"] == 26
+    for flags in ([], ["--yes"]):
+        result = CliRunner().invoke(demo_cli.app, ["doctor", "--json", *flags])
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.stdout)
+        assert set(report["agents"]["claude"]["eligible"]) == set(clients[-1].routes)
+        assert not clients[-1].probes and report["billable_probes_planned"] == 0
 
 
 def test_exactly_25_probes_do_not_require_extra_confirmation():

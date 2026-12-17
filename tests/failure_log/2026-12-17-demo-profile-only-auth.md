@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_smart_router_demo_review.py::test_normal_and_custom_cli_auth_never_call_login_backends`
 - kind: caught regression
-- PR: pending
+- PR: #0
 
 The shared dispatcher refactor initially required setup-only client metadata for
 a profile-only saved CLI auth configuration. A generated CLI-profile auth helper

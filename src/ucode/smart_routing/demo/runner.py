@@ -1,4 +1,4 @@
-"""Bounded parallel comparison using the same ug entrypoint as customer launches."""
+"""Run paired coding tasks with the installed UG profiles and independent verification."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +40,11 @@ from ucode.smart_routing.demo.content import (
     inside,
     project_check,
 )
-from ucode.smart_routing.demo.preflight import PreflightResult
+from ucode.smart_routing.demo.delegation import agent_command, combine_usage
+from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway
 from ucode.smart_routing.demo.presentation import Dashboard, make_report, render_report
 from ucode.smart_routing.demo.routing_evidence import RoutingEvidence
-from ucode.smart_routing.pricing import price_cache_path, write_price_cache
+from ucode.smart_routing.pricing import model_key, price_cache_path, write_price_cache
 
 REMOVE_ENV = frozenset(
     (
@@ -333,11 +335,15 @@ class DemoRunner:
         model: str | None = None,
         concurrency: int = 3,
         max_cost_per_arm: float = 5,
+        gateway: WorkspaceGateway | None = None,
+        open_browser: bool = False,
         launcher: Callable[..., Any] = popen,
         machine: bool = False,
     ) -> None:
         self.directory, self.source, self.manifest, self.tasks = directory, source, manifest, tasks
         self.preflight, self.harness = preflight, harness
+        self.gateway = gateway
+        self.open_browser = open_browser
         # Pin the resolved native default identically so the arms share one main baseline.
         self.model = model or preflight.main_models.get(harness)
         self.concurrency, self.max_cost_per_arm, self.launcher = (
@@ -348,6 +354,7 @@ class DemoRunner:
         self.cancelled = threading.Event()
         self.lock = threading.Lock()
         self.startup_lock = threading.Lock()
+        self.route_lock = threading.Lock()
         self.arm_stops: dict[str, str] = {}
         self.usage: dict[tuple[str, str], dict] = {}
         self.semaphores = {arm: threading.Semaphore(concurrency) for arm in ("off", "on")}
@@ -370,6 +377,8 @@ class DemoRunner:
             if summary["unpriced"]:
                 # Continuing with unpriced usage would make the observed-cost cap meaningless.
                 self.arm_stops[arm] = "unpriced_usage"
+                if self.manifest.controlled_delegation:
+                    self.arm_stops.setdefault("on" if arm == "off" else "off", "comparison_stopped")
         return summary
 
     def _decisions(
@@ -401,8 +410,132 @@ class DemoRunner:
         return None
 
     def _session(self, arm: str, task: DemoTask) -> dict:
+        if not self.manifest.controlled_delegation:
+            return self._stage(arm, task)
+        with self.semaphores[arm]:
+            return self._ticket(arm, task)
+
+    def _select_worker(self, task: DemoTask, ticket: str, deadline: float):
+        assert self.gateway
+        # Serialize only the short classifier calls. A rejection pauses the
+        # shared queue so other tickets cannot immediately exhaust it again.
+        with self.route_lock:
+            for delay in (2, 5, 10, 20, 0):
+                if self._stopped("on") or time.time() >= deadline:
+                    raise RuntimeError("Routing stopped before selection.")
+                try:
+                    return self.gateway.select_worker(
+                        self.harness, ticket, self.preflight.pools[self.harness]
+                    )
+                except RuntimeError as exc:
+                    if not (
+                        str(exc).startswith("router returned HTTP 429")
+                        and delay
+                        and time.time() + delay < deadline
+                    ):
+                        raise
+                    self.dashboard.update(
+                        "on", task.id, activity=f"Router busy · retry in {delay}s", status="routing"
+                    )
+                    self.cancelled.wait(delay)
+        raise RuntimeError("Router unavailable.")
+
+    def _ticket(self, arm: str, task: DemoTask) -> dict:
+        assert self.gateway and self.model
+        directory = self.directory / "arms" / arm / task.id
+        start = time.time()
+        ticket = inside(self.source.root, f"tasks/{task.id}/prompt.md").read_text(encoding="utf-8")
+        worker = self.model
+        routing: dict = {"state": "off", "enabled_proven": False, "decision_count": 0}
+        if arm == "on" and not self._stopped(arm):
+            self.dashboard.update(arm, task.id, status="routing", activity="Selecting worker")
+            try:
+                choice = self._select_worker(task, ticket, start + task.timeout_seconds)
+                worker = choice.model
+                routing = {
+                    "state": "selected",
+                    "enabled_proven": False,
+                    "decision_count": 1,
+                    "selected_model": worker,
+                    "rationale": choice.rationale,
+                }
+                (directory / "routing.jsonl").write_text(
+                    json.dumps({"type": "decision", **routing}) + "\n", encoding="utf-8"
+                )
+            except (RuntimeError, ValueError, OSError) as exc:
+                with self.lock:
+                    self.arm_stops.setdefault(arm, "routing_failed")
+                    self.arm_stops.setdefault("off", "comparison_stopped")
+                routing.update(state="failed", reason=str(exc))
+        # An interrupted or rejected route has no selected worker.
+        selected = worker if arm == "off" else routing.get("selected_model", "")
+        self.dashboard.update(
+            arm,
+            task.id,
+            worker=selected,
+            reason=routing.get("rationale", ""),
+            activity="Starting worker",
+        )
+        result = self._stage(arm, task, worker=worker, deadline=start + task.timeout_seconds)
+        result.update(
+            worker=selected,
+            main_model=self.model,
+            routing=routing,
+            started_at=start,
+            title=task.title,
+            size=task.size,
+        )
+        if routing.get("reason"):
+            result["error"] = routing["reason"]
+        stages = [result["accounting"]]
+        if arm == "on" and routing["decision_count"]:
+            routing["enabled_proven"] = (
+                set(stages[0]["models"]) == {model_key(worker)} and result["status"] == "completed"
+            )
+            if not routing["enabled_proven"]:
+                routing["reason"] = (
+                    "Could not confirm the routed worker completed on the selected model."
+                )
+        if result["status"] == "completed":
+            self.dashboard.update(arm, task.id, activity="Reviewing changes", phase="review")
+            review = self._stage(
+                arm, task, worker=self.model, review=True, deadline=start + task.timeout_seconds
+            )
+            stages.append(review["accounting"])
+            result.update(
+                status=review["status"],
+                exit_code=review["exit_code"],
+                finished_at=review["finished_at"],
+                accounting=combine_usage(*stages),
+            )
+            if review.get("error"):
+                result["error"] = review["error"]
+        result["stages"] = stages
+        result["elapsed_seconds"] = (result["finished_at"] or time.time()) - start
+        self.dashboard.update(
+            arm,
+            task.id,
+            status=result["status"],
+            tokens=result["accounting"]["tokens"],
+            known_cost_usd=result["accounting"]["known_cost_usd"],
+        )
+        atomic_write_json(directory / "session.json", result)
+        return result
+
+    def _stage(
+        self,
+        arm: str,
+        task: DemoTask,
+        *,
+        worker: str | None = None,
+        review: bool = False,
+        deadline: float | None = None,
+    ) -> dict:
         accounting = StreamAccounting(
-            self.preflight.prices, self.harness, self.preflight.main_models.get(self.harness)
+            self.preflight.prices,
+            self.harness,
+            worker or self.preflight.main_models.get(self.harness),
+            pinned_worker=worker is not None,
         )
         result = {
             "arm": arm,
@@ -419,7 +552,7 @@ class DemoRunner:
         proc = None
         startup_locked = False
         evidence = RoutingEvidence(directory / "workdir", time.time())
-        with self.semaphores[arm]:
+        with nullcontext() if worker else self.semaphores[arm]:
             reason = self._stopped(arm)
             if reason:
                 result["status"] = reason
@@ -430,17 +563,23 @@ class DemoRunner:
                 try:
                     # ug rewrites shared native config files before handing off. They are not
                     # atomic read-modify-write operations; native init proves that phase is past.
-                    while not self.startup_lock.acquire(timeout=0.1):
+                    while not worker and not self.startup_lock.acquire(timeout=0.1):
                         if reason := self._stopped(arm):
                             raise SessionStopped(reason)
-                    startup_locked = True
+                    startup_locked = not worker
                     if reason := self._stopped(arm):
                         raise SessionStopped(reason)
                     started = time.monotonic()
                     result["started_at"] = time.time()
                     evidence.started_at = result["started_at"]
-                    argv = launch_argv(self.harness, arm, task, self.model)
-                    atomic_write_json(directory / "launch.json", {"argv": argv})
+                    argv = (
+                        agent_command(self.harness, worker, task, review=review)
+                        if worker
+                        else launch_argv(self.harness, arm, task, self.model)
+                    )
+                    atomic_write_json(
+                        directory / ("review.json" if review else "launch.json"), {"argv": argv}
+                    )
                     env = child_environment(
                         os.environ,
                         self.directory.name,
@@ -451,7 +590,20 @@ class DemoRunner:
                     prompt = inside(self.source.root, f"tasks/{task.id}/prompt.md").read_text(
                         encoding="utf-8"
                     )
-                    prompt += f"\n\nThe project Python interpreter is {sys.executable}. Work only in the current project."
+                    if not worker:
+                        prompt += f"\n\nThe project Python interpreter is {sys.executable}. Work only in the current project."
+                    else:
+                        prompt += """
+Use python from PATH. Work only in this project. No network, subagents or commits. Keep output concise."""
+                        if review:
+                            prompt = (
+                                """You are the lead developer reviewing a worker's completed ticket. Check the work in this directory against the ticket below. Inspect only the relevant changes, including any new files. Correct concrete defects if necessary. Avoid unrelated work. Respond with a one-sentence finding. The evaluation runs independently afterwards.
+
+"""
+                                + prompt
+                            )
+                        else:
+                            prompt = "Complete this delegated coding ticket.\n\n" + prompt
                     proc = self.launcher(
                         argv,
                         cwd=directory / "workdir",
@@ -466,7 +618,9 @@ class DemoRunner:
 
                     def read_stream() -> None:
                         try:
-                            with (directory / "stream.jsonl").open("w", encoding="utf-8") as output:
+                            with (directory / "stream.jsonl").open(
+                                "a" if review else "w", encoding="utf-8"
+                            ) as output:
                                 for line in proc.stdout:
                                     output.write(line)
                                     output.flush()
@@ -486,7 +640,11 @@ class DemoRunner:
                     last_evidence_read = 0.0
                     while not ended or proc.poll() is None:
                         reason = self._stopped(arm)
-                        if reason or time.monotonic() - started >= task.timeout_seconds:
+                        if (
+                            reason
+                            or time.monotonic() - started >= task.timeout_seconds
+                            or (deadline is not None and time.time() >= deadline)
+                        ):
                             result["status"] = reason or "timeout"
                             stop_process_tree(proc)
                             break
@@ -498,7 +656,7 @@ class DemoRunner:
                             ended = True
                         elif line:
                             event = event_from_line(line)
-                            if arm == "on":
+                            if not worker and arm == "on":
                                 evidence.observe_init(event)
                             initialized = (
                                 (event.get("type") == "system" and event.get("subtype") == "init")
@@ -509,17 +667,25 @@ class DemoRunner:
                                 result["startup_completed_at"] = time.time()
                                 self.startup_lock.release()
                                 startup_locked = False
-                            summary = self._consume(accounting, arm, task.id, event)
+                            summary = self._consume(
+                                accounting, arm, task.id + ("/review" if review else ""), event
+                            )
+                            prior = self.usage.get((arm, task.id), {}) if review else {}
                             update = {
-                                "tokens": summary["tokens"],
-                                "known_cost_usd": summary["known_cost_usd"],
+                                "tokens": summary["tokens"] + prior.get("tokens", 0),
+                                "known_cost_usd": summary["known_cost_usd"]
+                                + prior.get("known_cost_usd", 0),
                             }
                             current = activity(event)
                             if current:
                                 update["activity"] = current
                             if current or usage_bearing_event(event):
                                 self.dashboard.update(arm, task.id, **update)
-                        if arm == "on" and time.monotonic() - last_evidence_read >= 0.25:
+                        if (
+                            not worker
+                            and arm == "on"
+                            and time.monotonic() - last_evidence_read >= 0.25
+                        ):
                             last_evidence_read = time.monotonic()
                             current_decision = self._decisions(
                                 accounting.session_id, directory, evidence
@@ -537,9 +703,11 @@ class DemoRunner:
                         line = lines.get_nowait()
                         if line:
                             event = event_from_line(line)
-                            if arm == "on":
+                            if not worker and arm == "on":
                                 evidence.observe_init(event)
-                            self._consume(accounting, arm, task.id, event)
+                            self._consume(
+                                accounting, arm, task.id + ("/review" if review else ""), event
+                            )
                     result["exit_code"] = proc.returncode
                     if result["status"] == "running" and self._stopped(arm):
                         result["status"] = self._stopped(arm)
@@ -551,7 +719,7 @@ class DemoRunner:
                             and accounting.succeeded
                             else "agent_failed"
                         )
-                    if arm == "on":
+                    if not worker and arm == "on":
                         decision_activity = self._decisions(
                             accounting.session_id, directory, evidence
                         )
@@ -571,7 +739,16 @@ class DemoRunner:
                         elapsed_seconds=time.monotonic() - started, finished_at=time.time()
                     )
         result["accounting"] = accounting.summary()
-        if arm == "on":
+        if worker:
+            if result["status"] == "completed" and set(result["accounting"]["models"]) != {
+                model_key(worker)
+            }:
+                result.update(
+                    status="model_mismatch",
+                    error=f"Expected {worker}, observed {list(result['accounting']['models'])}",
+                )
+            return result
+        if not worker and arm == "on":
             result["routing"] = evidence.document(spawn_count=accounting.spawn_count)
             if (
                 not result["routing"]["enabled_proven"]
@@ -633,7 +810,14 @@ class DemoRunner:
             result["savings_crosscheck"] = {"available": False, "reason": str(exc)}
 
     def run(self) -> dict:
-        require_demo_harness(self.harness)
+        if not self.manifest.controlled_delegation:
+            require_demo_harness(self.harness)
+        elif (
+            not self.gateway
+            or not self.model
+            or self.model not in self.preflight.pools.get(self.harness, [])
+        ):
+            raise ValueError("Missing validated demo pool.")
         if self.preflight.blocked:
             raise ValueError("Preflight failed; no agent sessions launched.")
         if (
@@ -666,6 +850,14 @@ class DemoRunner:
             },
         )
         results = []
+        if self.manifest.controlled_delegation:
+            self.dashboard.present(
+                self.directory / "report.html",
+                self.harness,
+                self.model or "",
+                {t.id: t.title for t in self.tasks},
+                launch=self.open_browser,
+            )
         with (
             self.dashboard,
             ThreadPoolExecutor(max_workers=self.concurrency) as off_pool,
@@ -733,7 +925,8 @@ class DemoRunner:
             atomic_write_json(directory / "verify.json", verification)
             result["verification"] = verification
             result["passed"] = verification["passed"] and result["status"] == "completed"
-            self._savings_crosscheck(result, workspace)
+            if not self.manifest.controlled_delegation:
+                self._savings_crosscheck(result, workspace)
         report = make_report(
             self.directory.name,
             self.harness,
@@ -741,12 +934,20 @@ class DemoRunner:
             self.preflight.document(),
             {
                 "name": self.manifest.name,
+                "controlled_delegation": self.manifest.controlled_delegation,
                 "commit": self.source.commit,
                 "ref": self.source.ref,
                 "development": self.source.development,
             },
         )
         atomic_write_json(self.directory / "report.json", report)
+        if self.manifest.controlled_delegation:
+            from ucode.smart_routing.demo.report import report_html, write_view
+
+            try:
+                write_view(self.directory / "report.html", report_html(report))
+            except (RuntimeError, OSError) as exc:
+                print(f"Could not save HTML report: {exc}", file=sys.stderr)
         (self.directory / "report.md").write_text(render_report(report), encoding="utf-8")
         atomic_write_json(
             self.directory / "run.json",

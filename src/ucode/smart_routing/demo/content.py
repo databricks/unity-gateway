@@ -8,7 +8,7 @@ import re
 import shutil
 import sys
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,8 @@ class Manifest:
     default_tasks: list[str]
     expected_route_models: dict[str, list[str]]
     tasks: list[DemoTask]
+    controlled_delegation: bool = False
+    main_models: dict[str, str] = field(default_factory=dict)
 
     def select(self, tasks: str | None = None, *, all_tasks: bool = False) -> list[DemoTask]:
         if tasks is not None and all_tasks:
@@ -46,7 +48,8 @@ class Manifest:
         ids = tasks.split(",") if tasks is not None else self.default_tasks
         if all_tasks:
             ids = [task.id for task in self.tasks]
-        ids = list(dict.fromkeys(value.strip() for value in ids))
+        aliases = {task.id.split("-")[0]: task.id for task in self.tasks}
+        ids = list(dict.fromkeys(aliases.get(value.strip(), value.strip()) for value in ids))
         unknown = set(ids) - {task.id for task in self.tasks}
         if unknown or not ids:
             raise ValueError(f"Unknown or empty task selection: {', '.join(sorted(unknown))}")
@@ -83,7 +86,7 @@ def load_manifest(root: Path) -> Manifest:
         check = _strings(raw["project_check"], "project_check", nonempty=True)
         defaults = _strings(raw["default_tasks"], "default_tasks", nonempty=True)
         expected = {
-            harness: _strings(raw["harness"][harness]["expected_route_models"], harness)
+            harness: _strings(raw["harness"][harness].get("expected_route_models", []), harness)
             for harness in ("claude", "codex")
         }
         tasks = []
@@ -116,6 +119,16 @@ def load_manifest(root: Path) -> Manifest:
             raise ValueError("The manifest needs distinct tasks.")
         if not inside(root, project).is_dir():
             raise ValueError("Demo project/ directory is missing.")
+        controlled = raw.get("controlled_delegation", False)
+        mains = {h: raw["harness"][h].get("main_model", "") for h in expected}
+        if type(controlled) is not bool or (
+            controlled
+            and any(
+                not isinstance(m, str) or not re.fullmatch(r"system[.]ai[.][a-zA-Z0-9_-]+", m)
+                for m in mains.values()
+            )
+        ):
+            raise ValueError("Set a system.ai main model for each agent.")
         manifest = Manifest(
             name,
             project,
@@ -124,6 +137,8 @@ def load_manifest(root: Path) -> Manifest:
             defaults,
             expected,
             tasks,
+            controlled,
+            mains,
         )
         manifest.select()
         return manifest

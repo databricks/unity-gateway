@@ -1,15 +1,16 @@
 schema_version = 1
+controlled_delegation = true
 name = "tinyledger"
 project_dir = "project"
 python_min = "3.10"
 project_check = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
-default_tasks = ["t1-trace-setting", "t3-fix-pagination", "t5-add-dry-run"]
+default_tasks = ["t1-trace-setting", "t2-coupon-boundaries", "t3-fix-pagination", "t5-add-dry-run"]
 
 [harness.claude]
-expected_route_models = []
+main_model = "system.ai.claude-opus-5-5"
 
 [harness.codex]
-expected_route_models = []
+main_model = "system.ai.gpt-6-2-astra"
 
 [[tasks]]
 id = "t1-trace-setting"
@@ -21,6 +22,15 @@ max_turns = 40
 estimate_usd = 0.50
 
 [[tasks]]
+id = "t2-coupon-boundaries"
+title = "Test coupon boundaries"
+size = "S"
+kind = "feature"
+timeout_seconds = 300
+max_turns = 30
+estimate_usd = 0.5
+
+[[tasks]]
 id = "t3-fix-pagination"
 title = "Fix invoice pagination"
 size = "S"
@@ -30,10 +40,64 @@ max_turns = 40
 estimate_usd = 0.65
 
 [[tasks]]
+id = "t4-refund-totals"
+title = "Reconcile refunds and revenue"
+size = "M"
+kind = "fix"
+timeout_seconds = 300
+max_turns = 30
+estimate_usd = 0.9
+
+[[tasks]]
 id = "t5-add-dry-run"
-title = "Preview an export without writing it"
+title = "Preview an export"
 size = "M"
 kind = "feature"
 timeout_seconds = 600
 max_turns = 60
 estimate_usd = 1.20
+
+[[tasks]]
+id = "t6-date-export"
+title = "Filter exports by issue date"
+size = "M"
+kind = "feature"
+timeout_seconds = 300
+max_turns = 30
+estimate_usd = 0.9
+
+[[tasks]]
+id = "t7-rounding"
+title = "Fix fractional-cent rounding"
+size = "M"
+kind = "fix"
+timeout_seconds = 300
+max_turns = 30
+estimate_usd = 0.9
+
+[[tasks]]
+id = "t8-report-queries"
+title = "Remove N+1 invoice queries"
+size = "L"
+kind = "fix"
+timeout_seconds = 600
+max_turns = 50
+estimate_usd = 1.5
+
+[[tasks]]
+id = "t9-atomic-refunds"
+title = "Make refund batches atomic"
+size = "L"
+kind = "feature"
+timeout_seconds = 600
+max_turns = 50
+estimate_usd = 1.5
+
+[[tasks]]
+id = "t10-customer-statement"
+title = "Build customer statements"
+size = "L"
+kind = "feature"
+timeout_seconds = 600
+max_turns = 50
+estimate_usd = 1.5

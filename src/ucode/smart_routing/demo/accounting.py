@@ -53,6 +53,14 @@ def activity(event: dict) -> str | None:
                 return block["text"].replace("\n", " ")[:200]
     item = event.get("item")
     if isinstance(item, dict):
+        if item.get("type") == "reasoning":
+            return None
+        if item.get("type") == "error":
+            return (
+                None
+                if item.get("severity") == "warning"
+                else str(item.get("message", "Agent error"))[:170]
+            )
         return str(item.get("command") or item.get("text") or item.get("type", ""))[:200]
     if event.get("type") == "result":
         return f"Result: {event.get('subtype', 'completed')}"
@@ -110,9 +118,22 @@ class StreamAccounting:
     background_agents: dict[str, str] = field(default_factory=dict)
     completed: bool = False
     succeeded: bool = False
+    pinned_worker: bool = False
     _codex_turn: int = 0
     _active_streams: dict[str, dict] = field(default_factory=dict)
     _final_output_ids: set[str] = field(default_factory=set)
+
+    def _observed_key(self, model: str) -> str:
+        # Messages can report the serving deployment instead of the requested
+        # service. Only match observed spellings to their exact pinned service.
+        key = model_key(model)
+        service = {
+            "glm-5-3-flash-on-sp-v1": "system.ai.glm-5-3-flash",
+            "kimi-k3-1-pro-highspeed-on-sp-v1": "system.ai.kimi-k3-1-pro",
+        }.get(key)
+        if self.pinned_worker and service and self.main_model == service:
+            return model_key(service)
+        return key
 
     def add(self, event: dict[str, Any]) -> None:
         self._track_children(event)
@@ -190,6 +211,18 @@ class StreamAccounting:
         )
         total_creation = usage.get("cache_creation_input_tokens", 0)
         uncovered = max(0, total_creation - covered) if type(total_creation) is int else 0
+        # The Messages adapter can emit a single cache-write counter for
+        # non-Claude services with one creation tariff. TokenUsage already puts
+        # these in the default creation bucket. Never infer a Claude TTL split.
+        if (
+            uncovered
+            and self.pinned_worker
+            and self.main_model
+            and not self.main_model.startswith("system.ai.claude-")
+        ):
+            price = self.prices.get(self._observed_key(model))
+            if price and price.cache_write_5m is not None and price.cache_write_1h is None:
+                uncovered = 0
         if uncovered:
             # A stream without the TTL breakdown cannot establish a 5m vs 1h write rate.
             unknown["cache_write_unknown_ttl"] = uncovered
@@ -197,7 +230,7 @@ class StreamAccounting:
         previous = self.messages.get(identifier)
         if previous is not None:
             old_model, old_tokens, old_unknown = previous
-            if model_key(old_model) != model_key(model):
+            if self._observed_key(old_model) != self._observed_key(model):
                 self.warnings.add(f"Conflicting models for message {identifier}.")
             tokens = TokenUsage(*(max(a, b) for a, b in zip(tokens, old_tokens, strict=True)))
             # Later snapshots may add counters or resolve a previously unknown cache TTL.
@@ -333,9 +366,16 @@ class StreamAccounting:
             self._active_streams.pop(key, None)
 
     def _add_codex(self, event: dict) -> None:
-        self.warnings.add(
-            "Codex exec JSON does not guarantee complete subagent usage/model attribution; accounting is partial."
-        )
+        if not self.pinned_worker:
+            self.warnings.add(
+                "Codex exec JSON does not guarantee complete subagent usage/model attribution; accounting is partial."
+            )
+        item = event.get("item")
+        if isinstance(item, dict) and item.get("type") in {
+            "collab_tool_call",
+            "collab_agent_tool_call",
+        }:
+            self.warnings.add("Unexpected Codex delegation; usage may exclude children.")
         if event.get("type") == "turn.failed":
             self.completed = True
         if event.get("type") != "turn.completed":
@@ -352,10 +392,16 @@ class StreamAccounting:
             return value if type(value) is int and value > 0 else 0
 
         model = event.get("model") or self.main_model or "unknown"
-        if not event.get("model"):
+        if not event.get("model") and not self.pinned_worker:
             self.warnings.add(
                 "Codex usage has no model; attributed to the preflight main model (not verified)."
             )
+        if any(
+            type(usage.get(k)) is not int or usage[k] < 0
+            for k in ("input_tokens", "cached_input_tokens", "output_tokens")
+        ) or count("input_tokens") < count("cached_input_tokens"):
+            self.warnings.add("Invalid Codex usage counters.")
+        # Codex reports cache writes within input and reasoning within output.
         tokens = TokenUsage(
             input=max(0, count("input_tokens") - count("cached_input_tokens")),
             cache_read=count("cached_input_tokens"),
@@ -364,7 +410,14 @@ class StreamAccounting:
         unknown = {
             key: value
             for key, value in usage.items()
-            if key not in {"input_tokens", "cached_input_tokens", "output_tokens"}
+            if key
+            not in {
+                "input_tokens",
+                "cached_input_tokens",
+                "output_tokens",
+                "reasoning_output_tokens",
+                "cache_write_input_tokens",
+            }
             and key.endswith("_tokens")
             and type(value) is int
             and value > 0
@@ -378,7 +431,7 @@ class StreamAccounting:
         stream: dict[str, tuple[TokenUsage, dict[str, int]]] = {}
         final_output_by_model: dict[str, bool] = {}
         for identifier, (model, tokens, unknown) in self.messages.items():
-            key = model_key(model)
+            key = self._observed_key(model)
             final_output_by_model[key] = (
                 final_output_by_model.get(key, True) and identifier in self._final_output_ids
             )
@@ -417,17 +470,34 @@ class StreamAccounting:
                     warnings,
                     {"matches": False, "reason": "invalid terminal modelUsage"},
                 )
-            row = totals.setdefault(model_key(model), dict.fromkeys(fields, 0))
+            row = totals.setdefault(self._observed_key(model), dict.fromkeys(fields, 0))
             for name in fields:
                 row[name] += usage[name]
             if usage.get("webSearchRequests", 0):
                 warnings.append(
                     "modelUsage includes web search requests; non-token fees are not priced."
                 )
+            if (
+                (self.main_model or "").startswith("system.ai.claude-")
+                and "cacheCreationEphemeral5mInputTokens" in usage
+                and "cacheCreationEphemeral1hInputTokens" in usage
+                and usage["cacheCreationEphemeral5mInputTokens"]
+                + usage["cacheCreationEphemeral1hInputTokens"]
+                != usage["cacheCreationInputTokens"]
+            ):
+                warnings.append("Cache write duration counters disagree with total.")
             for name, value in usage.items():
                 if (
                     name.endswith("Tokens")
-                    and name not in (*fields, "maxOutputTokens")
+                    # These are breakdowns of output and cache creation already charged above.
+                    and name
+                    not in (
+                        *fields,
+                        "maxOutputTokens",
+                        "thinkingTokens",
+                        "cacheCreationEphemeral5mInputTokens",
+                        "cacheCreationEphemeral1hInputTokens",
+                    )
                     and type(value) is int
                     and value > 0
                 ):
@@ -510,7 +580,7 @@ class StreamAccounting:
         unpriced: list[dict[str, Any]] = []
         known_cost = Decimal(0)
         for model, tokens, unknown in records:
-            key = model_key(model)
+            key = self._observed_key(model)
             price = self.prices.get(key, ModelPrice())
             row = models.setdefault(
                 key, {"tokens": dict.fromkeys(TokenUsage._fields, 0), "known_cost_usd": 0.0}

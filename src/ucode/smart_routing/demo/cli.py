@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -30,7 +31,7 @@ from ucode.smart_routing.demo.content import (
 )
 from ucode.smart_routing.demo.diagnostics import print_diagnostics, print_workspace
 from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway, preflight
-from ucode.smart_routing.demo.presentation import render_report
+from ucode.smart_routing.demo.report import open_view, print_results, report_html, write_view
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 demo_app = typer.Typer(add_completion=False, invoke_without_command=True, no_args_is_help=False)
@@ -126,6 +127,34 @@ def _show_preflight(
 ) -> None:
     if verbose:
         _show_preflight_verbose(result)
+    if result.pools:
+        c = _console()
+        for h, pool in result.pools.items():
+            total = len(result.probes_executed.get(h, []))
+            if not result.blocked:
+                c.print(
+                    Text(
+                        f"  ✓ {len(pool)} eligible models · access and pricing checked",
+                        style="green",
+                    )
+                )
+            if verbose or title.endswith("preflight"):
+                c.print(Text("    " + ", ".join(m.removeprefix("system.ai.") for m in pool)))
+            if result.skipped_models:
+                c.print(
+                    Text(
+                        f"  {len(result.skipped_models)} of {total} probes excluded · see --verbose",
+                        style="dim",
+                    )
+                )
+                if verbose:
+                    for msg in result.skipped_models:
+                        c.print(Text(msg))
+        for row in result.checks:
+            if row["blocking"] and not row["ok"]:
+                c.print(Text(f"  ✗ {row['check']} · {row['detail']}", "red"))
+                c.print(Text(f"    {row['hint']}"))
+        return
     print_diagnostics(result, _console(), title=title, header=not started, workspace=not started)
 
 
@@ -176,7 +205,7 @@ def _diagnostic_notices(verbose: bool, machine: bool):
         return None
 
     def notice(text: str) -> None:
-        if machine and text.startswith("Planned billable model probes:"):
+        if text.startswith("Planned billable model probes:"):
             typer.echo(text, err=True)
 
     return notice
@@ -202,20 +231,42 @@ def _fail(exc: Exception, *, machine: bool = False) -> None:
     raise typer.Exit(1) from exc
 
 
+def _check_target(client: WorkspaceGateway, workspace: str | None, profile: str | None) -> None:
+    from ucode.workspace import resolve_workspace
+
+    if not workspace and not profile:
+        return
+    from ucode.smart_routing.demo.workspace_setup import workspace_details
+
+    _, info = workspace_details(client.state)
+    if (workspace and resolve_workspace(workspace) != info["workspace"]) or (
+        profile and profile != info.get("profile")
+    ):
+        raise ValueError(
+            "This target differs from the installed agent. Run ug configure for the requested workspace and profile first."
+        )
+
+
 @demo_app.callback()
 def demo(
     ctx: typer.Context,
+    open_browser: Annotated[
+        bool,
+        typer.Option(
+            "--open", help="Open a live local browser view that becomes a shareable report."
+        ),
+    ] = False,
+    workspace: Annotated[
+        str | None, typer.Option(help="Require this configured UG workspace URL.")
+    ] = None,
+    profile: Annotated[str | None, typer.Option(help="Require this configured UG profile.")] = None,
     tasks: Annotated[str | None, typer.Option(help="Comma-separated task ids.")] = None,
     all_tasks: Annotated[bool, typer.Option("--all", help="Run all manifest tasks.")] = False,
     codex: Annotated[
         bool,
-        typer.Option(
-            "--codex", help="Reserved; capped headless Codex demos are not supported yet."
-        ),
+        typer.Option("--codex", help="Run the comparison with Codex."),
     ] = False,
-    model: Annotated[
-        str | None, typer.Option(help="Main model; default is the installed harness default.")
-    ] = None,
+    model: Annotated[str | None, typer.Option(help="Main model from the demo pool.")] = None,
     max_cost_per_arm: Annotated[
         float,
         typer.Option(min=0.000001, help="Stop an arm once observed usage reaches this USD cap."),
@@ -228,7 +279,10 @@ def demo(
         typer.Option("--yes", "-y", help="Confirm demo code execution and tiny preflight probes."),
     ] = False,
     skip_missing: Annotated[
-        bool, typer.Option(help="Waive missing/unpriced optional route-model checks.")
+        bool,
+        typer.Option(
+            help="Exclude failed worker probes if the remaining pool still passes validation."
+        ),
     ] = False,
     machine: Annotated[
         bool, typer.Option("--json", help="Print machine-readable output to stdout.")
@@ -242,6 +296,7 @@ def demo(
     try:
         harness = "codex" if codex else "claude"
         client = WorkspaceGateway()
+        _check_target(client, workspace, profile)
         if (
             _begin_workspace(
                 client, (harness,), yes=yes, machine=machine, title="Smart Router demo"
@@ -249,21 +304,29 @@ def demo(
             is not None
         ):
             raise typer.Exit(1)
-        require_demo_harness(harness)
         if not math.isfinite(max_cost_per_arm):
             raise ValueError("--max-cost-per-arm must be finite.")
         from ucode.smart_routing.demo.runner import DemoRunner, prepare_run_projects
 
         run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         directory = demo_root() / run_id
-        # Source resolution and content validation happen before any gateway calls.
+        # Validate content before sending inference requests.
         source = _open_source(directory / "repo", announce=verbose)
         manifest = load_manifest(source.root)
         selected = manifest.select(tasks, all_tasks=all_tasks)
-        estimate = 2 * sum(task.estimate_usd for task in selected)
+        if not manifest.controlled_delegation:
+            require_demo_harness(harness)
+        if manifest.controlled_delegation and not machine:
+            main = model or manifest.main_models[harness]
+            _console().print(
+                f"  {harness.title()} · Main {main} · Live recipe discovery",
+                markup=False,
+            )
+            for task in selected:
+                _console().print(Text(f"    {task.id.partition('-')[0]:<4} {task.title}"))
         if not machine:
             _console().print(
-                f"  Run: {manifest.name} · {len(selected)} tasks × 2 · est ${estimate:.2f} · cap ${max_cost_per_arm:.2f}/arm"
+                f"  {manifest.name} · {len(selected)} tasks × 2 · observed limit ${max_cost_per_arm:.2f} per side"
                 + (" · dev content" if source.development else ""),
                 markup=False,
             )
@@ -278,7 +341,7 @@ def demo(
             )
         if not yes and not typer.confirm(
             textwrap.fill(
-                "Run this demo and its probes? Agents and external verifier code run with your permissions and no sandbox.",
+                "Run the demo and small billable access probes? Agents and tests run locally with your permissions. In-flight calls can exceed the cost limit.",
                 width=max(_console().width - 7, 20),
             ),
             default=False,
@@ -287,14 +350,20 @@ def demo(
             raise typer.Exit(0)
         workdirs = prepare_run_projects(directory, source, manifest, selected)
         client.workdirs = workdirs
-        changes = ensure_hosted_sources(
-            client,
-            (harness,),
-            model=model,
-            interactive=sys.stdin.isatty() and not yes and not machine,
-            confirm=lambda question: typer.confirm(question, default=False, err=True),
-            reconfigure=client.reconfigure,
+        changes = (
+            []
+            if manifest.controlled_delegation
+            else ensure_hosted_sources(
+                client,
+                (harness,),
+                model=model,
+                interactive=sys.stdin.isatty() and not yes and not machine,
+                confirm=lambda question: typer.confirm(question, default=False, err=True),
+                reconfigure=client.reconfigure,
+            )
         )
+        if not machine:
+            _console().print("  Checking recipe eligibility, pricing and access…", style="dim")
         checks = preflight(
             manifest,
             client,
@@ -304,6 +373,7 @@ def demo(
             yes=yes,
             confirm_probes=None if machine else _confirm_probes,
             announce=_diagnostic_notices(verbose, machine),
+            show_progress=not machine,
         )
         checks.configuration_changes = changes
         if not machine:
@@ -319,16 +389,26 @@ def demo(
             selected,
             checks,
             harness=harness,
+            gateway=client,
+            open_browser=open_browser,
             model=model,
             concurrency=concurrency,
             max_cost_per_arm=max_cost_per_arm,
             machine=machine,
         ).run()
-        typer.echo(json.dumps(report, indent=2) if machine else render_report(report))
-        typer.echo(f"Saved: {directory / 'report.json'}", err=True)
+        if machine:
+            typer.echo(json.dumps(report, indent=2))
+            typer.echo(f"Saved: {directory / 'report.json'}", err=True)
+        else:
+            print_results(report, Console())
+            typer.echo(
+                f"  Report   {directory / ('report.html' if (directory / 'report.html').is_file() else 'report.md')}"
+            )
+            typer.echo(f"  Replay   ug smart-router demo report {run_id} --open")
+
         if any(row["status"] == "interrupted" for row in report["sessions"]):
             raise typer.Exit(130)
-        if any(not row["passed"] for row in report["sessions"]):
+        if not report["comparison_valid"] or any(not row["passed"] for row in report["sessions"]):
             raise typer.Exit(1)
     except typer.Exit:
         raise
@@ -338,10 +418,20 @@ def demo(
 
 @demo_app.command("preflight")
 def preflight_command(
-    model: Annotated[
-        str | None, typer.Option(help="Override the main model for both harness checks.")
+    workspace: Annotated[
+        str | None, typer.Option(help="Require this configured UG workspace URL.")
     ] = None,
-    skip_missing: Annotated[bool, typer.Option()] = False,
+    profile: Annotated[str | None, typer.Option(help="Require this configured UG profile.")] = None,
+    codex: Annotated[bool, typer.Option("--codex", help="Check Codex instead of Claude.")] = False,
+    model: Annotated[
+        str | None, typer.Option(help="Override the main model for the selected agent.")
+    ] = None,
+    skip_missing: Annotated[
+        bool,
+        typer.Option(
+            help="Exclude failed worker probes if the remaining pool still passes validation."
+        ),
+    ] = False,
     machine: Annotated[bool, typer.Option("--json")] = False,
     verbose: Annotated[bool, typer.Option("--verbose")] = False,
     yes: Annotated[
@@ -352,13 +442,14 @@ def preflight_command(
         ),
     ] = False,
 ) -> None:
-    """Check both harnesses; tiny billable probes, no coding sessions."""
+    """Check the selected demo pool with tiny billable model probes."""
     try:
         client = WorkspaceGateway()
+        _check_target(client, workspace, profile)
         if (
             _begin_workspace(
                 client,
-                ("claude", "codex"),
+                ("codex",) if codex else ("claude",),
                 yes=yes,
                 machine=machine,
                 title="Smart Router demo preflight",
@@ -380,11 +471,13 @@ def preflight_command(
             result = preflight(
                 manifest,
                 client,
+                harnesses=("codex",) if codex else ("claude",),
                 model=model,
                 skip_missing=skip_missing,
                 yes=yes,
                 confirm_probes=None if machine else _confirm_probes,
                 announce=_diagnostic_notices(verbose, machine),
+                show_progress=not machine,
             )
         if machine:
             typer.echo(json.dumps(result.document(), indent=2))
@@ -404,12 +497,12 @@ def preflight_command(
 def tasks_command(
     machine: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """List task descriptions and estimates without contacting the gateway."""
+    """List the quick and full task sets without contacting the gateway."""
     from dataclasses import asdict
 
     try:
         with tempfile.TemporaryDirectory(prefix="ug-demo-tasks-") as temporary:
-            source = _open_source(Path(temporary) / "repo")
+            source = _open_source(Path(temporary) / "repo", announce=False)
             manifest = load_manifest(source.root)
             rows = [
                 asdict(task) | {"default": task.id in manifest.default_tasks}
@@ -418,25 +511,38 @@ def tasks_command(
         if machine:
             typer.echo(json.dumps(rows, indent=2))
         else:
-            table = Table(title=manifest.name)
-            for column in ("Task", "Title", "Size", "Kind", "Estimate / arm", "Default"):
-                table.add_column(column)
+            table = Table(
+                title=manifest.name.title() + " · Smart Routing", box=box.SIMPLE, expand=True
+            )
+            table.add_column("ID", style="bold cyan", no_wrap=True)
+            table.add_column("Task", ratio=1)
+            table.add_column("Size", justify="center")
+            table.add_column("Kind")
+            table.add_column("Quick", justify="center")
             for row in rows:
                 table.add_row(
-                    str(row["id"]),
-                    str(row["title"]),
+                    str(row["id"]).partition("-")[0],
+                    Text(str(row["title"])),
                     str(row["size"]),
                     str(row["kind"]),
-                    f"${row['estimate_usd']:.2f}",
-                    "yes" if row["default"] else "",
+                    Text("✓", style="green") if row["default"] else "",
                 )
             Console().print(table)
+            Console().print(
+                Text(
+                    "  Choose tickets with --tasks t1,t3  ·  Run the full set with --all",
+                    style="dim",
+                )
+            )
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         _fail(exc, machine=machine)
 
 
 @demo_app.command("report")
 def report_command(
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the saved HTML summary.")
+    ] = False,
     run_id: Annotated[
         str | None, typer.Argument(help="Run id; defaults to the latest run.")
     ] = None,
@@ -448,7 +554,15 @@ def report_command(
         if not (directory / "report.json").is_file():
             raise ValueError("This run has no final report yet; use demo watch.")
         document = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-        typer.echo(json.dumps(document, indent=2) if machine else render_report(document))
+        if open_browser:
+            path = directory / "report.html"
+            write_view(path, report_html(document))
+            open_view(path)
+        if machine:
+            typer.echo(json.dumps(document, indent=2))
+        else:
+            print_results(document, Console())
+
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         _fail(exc, machine=machine)
 
@@ -467,6 +581,8 @@ def watch_command(
             raise ValueError("Use --arm on|off and a manifest task id.")
         directory = _run_directory(run_id)
         run_info = json.loads((directory / "run.json").read_text(encoding="utf-8"))
+        if task:
+            task = next((v for v in run_info["tasks"] if v.partition("-")[0] == task), task)
         if task and task not in run_info["tasks"]:
             raise ValueError(f"Unknown task: {task}")
         candidates = [
@@ -483,7 +599,7 @@ def watch_command(
             candidates[0],
         )
         typer.echo(f"Watching {directory.name}/{session.parent.name}/{session.name}")
-        offsets = {"stream.jsonl": 0, "routing.jsonl": 0}
+        offsets = {"routing.jsonl": 0, "stream.jsonl": 0}
         pending = dict.fromkeys(offsets, "")
         while True:
             for name in offsets:
@@ -528,22 +644,19 @@ def doctor_command(
     verbose: Annotated[
         bool, typer.Option("--verbose", help="Show the full diagnostic table and notes.")
     ] = False,
-    skip_missing: Annotated[
-        bool, typer.Option(help="Waive UNKNOWN model callability without claiming it passed.")
-    ] = False,
-    yes: Annotated[
-        bool,
-        typer.Option(
-            "--yes", help="Approve the displayed plan when it exceeds 25 billable probes."
-        ),
-    ] = False,
+    workspace: Annotated[
+        str | None, typer.Option(help="Require this installed workspace URL.")
+    ] = None,
+    profile: Annotated[str | None, typer.Option(help="Require this installed profile.")] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Skip workspace confirmation.")] = False,
 ) -> None:
-    """Check model readiness; may sign in interactively, never reconfigure ug or agents."""
+    """Validate the installed agent's model list. No inference or pricing calls."""
     try:
         if codex and all_harnesses:
             raise ValueError("Use --codex or --all-harnesses, not both.")
         harnesses = ("claude", "codex") if all_harnesses else ("codex",) if codex else ("claude",)
         client = WorkspaceGateway()
+        _check_target(client, workspace, profile)
         if (
             _begin_workspace(
                 client, harnesses, yes=yes, machine=machine, title="Smart Router doctor"
@@ -551,20 +664,14 @@ def doctor_command(
             is not None
         ):
             raise typer.Exit(1)
-        result = preflight(
-            None,
-            client,
-            harnesses=harnesses,
-            skip_missing=skip_missing,
-            yes=yes,
-            confirm_probes=None if machine else _confirm_probes,
-            announce=_diagnostic_notices(verbose, machine),
-        )
+        from ucode.smart_routing.demo.doctor import diagnose, show_diagnosis
+
+        report = diagnose(client, harnesses)
         if machine:
-            typer.echo(json.dumps(result.document(), indent=2))
+            typer.echo(json.dumps(report, indent=2))
         else:
-            _show_preflight(result, verbose=verbose, title="Smart Router doctor", started=True)
-        if result.blocked:
+            show_diagnosis(report, _console(), verbose)
+        if report["blocked"]:
             raise typer.Exit(1)
     except typer.Exit:
         raise

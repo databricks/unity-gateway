@@ -13,15 +13,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from typer.testing import CliRunner
 
 from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway, message, result_event
 from tests.test_smart_router_demo_runner import build_runner
 from ucode import cli, custom_oauth, databricks
 from ucode.agents import claude
-from ucode.smart_routing.demo import cli as demo_cli
 from ucode.smart_routing.demo.accounting import StreamAccounting
-from ucode.smart_routing.demo.capabilities import CODEX_DEMO_UNSUPPORTED
 from ucode.smart_routing.demo.configuration import source_configuration
 from ucode.smart_routing.demo.content import DemoSource, load_manifest
 from ucode.smart_routing.demo.credentials import SIGN_IN_HINT, noninteractive_token
@@ -70,17 +67,7 @@ def test_app_server_and_single_word_exec_exception_do_not_supply_routed_json_tas
     assert not cli._smart_routing_launch_shape("codex", ["exec", "--json", "-"], False)
 
 
-def test_codex_demo_fails_before_content_auth_or_launcher(tmp_path, monkeypatch):
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Unsupported demo must fail before any side effects.")
-
-    client = FakeGateway()
-    monkeypatch.setattr(demo_cli, "WorkspaceGateway", lambda: client)
-    monkeypatch.setattr(demo_cli, "_open_source", forbidden)
-    output = CliRunner().invoke(demo_cli.app, ["demo", "--codex", "--yes", "--json"])
-    assert output.exit_code == 1
-    assert json.loads(output.stdout)["error"] == CODEX_DEMO_UNSUPPORTED
-    assert client.workspace_info["signed_in"]
+def test_codex_refuses_uncontrolled_manifest(tmp_path, monkeypatch):
     client = FakeGateway()
     result = preflight(load_manifest(FIXTURE), client, harnesses=("codex",))
     assert result.blocked and not client.harnesses and not client.probes

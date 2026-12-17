@@ -19,9 +19,10 @@ also cover native predicate gating, terminal whole-tree usage, positive ON proof
 cached and interactive-auth flows with fake providers, context resolution, probe
 counts and verifier process groups. Human diagnostics have deterministic snapshots;
 no real browser/keychain/device sign-in is performed by these component checks.
-No live demo,
-workspace recipe inventory, or complete Codex accounting is established by those
-checks. The sample content under `demo/smart-router/` is excluded from package
+The controlled worker and review tests cover cross-family picks and pricing
+with synthetic events. Live acceptance requires matched tasks and checks,
+the router's real picks and correlated usage for worker and review. The
+component tests cannot establish workspace eligibility or actual spend. The sample content under `demo/smart-router/` is excluded from package
 artifacts and has its own offline validator; it is not an integration-test lane.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in

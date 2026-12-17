@@ -13,12 +13,18 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+The Smart Router demo's `test_smart_router_demo_live_pool.py` covers batched
+recipe eligibility, cross-family selection beyond the picker, billable probe
+scope, final pool rejection, doctor alternatives, transient throttling, worker
+and reviewer cost attribution, cache write tariffs, transcript filtering and
+per-task model labels in terminal, Markdown and escaped HTML output.
+
 `test_smart_router_demo*.py` covers automatic development/release-tagged content
 selection, partial/sparse local-git fetches without solution blobs, manifest and
 launch contracts, source classification and separately consented reconfiguration,
 raw supported/unsupported recipe diagnostics, authoritative whole-tree terminal
 usage with stream/cache cross-checks, positive routing evidence and invalid-run
-handling, fail-fast Codex demo gating, credential reuse/PAT restoration,
+handling, legacy Codex manifest gating, credential reuse/PAT restoration,
 actual-workdir settings, validation-first probe planning, startup serialization
 with overlapping execution, cancellation/limits, verifier process groups,
 reports, and Typer registration. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,

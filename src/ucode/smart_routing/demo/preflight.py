@@ -34,6 +34,7 @@ class HarnessInventory:
 
 
 class Gateway(Protocol):
+    def system_models(self) -> list[str]: ...
     def source(self, harness: str, model: str | None = None) -> SourceConfiguration: ...
     def tagging_supported(self, harness: str) -> bool: ...
     def routing_ready(self, harness: str) -> tuple[bool, str]: ...
@@ -57,6 +58,7 @@ class PreflightResult:
     probe_plan: dict[str, list[str]] = field(default_factory=dict)
     probes_executed: dict[str, list[str]] = field(default_factory=dict)
     workspace: dict = field(default_factory=dict)
+    pools: dict[str, list[str]] = field(default_factory=dict)
     skipped_harnesses: list[str] = field(default_factory=list)
 
     @property
@@ -71,6 +73,7 @@ class PreflightResult:
             "workspace": self.workspace,
             "skipped_harnesses": self.skipped_harnesses,
             "blocked": self.blocked,
+            "pools": self.pools,
             "main_models": self.main_models,
             "skipped_models": self.skipped_models,
             "recipe_inventory": self.recipe_inventory,
@@ -83,8 +86,10 @@ class PreflightResult:
             "notes": [
                 AUTH_CACHE_NOTICE,
                 "Callable checks make tiny billable requests; their cost is separate from the comparison.",
-                "Validation tests the session/workspace/expected union once per harness. Recipe models absent from the workspace are unknowable without the expected list; native launch validates its own subset.",
-                "--skip-missing waives optional-model checks; customer launch discovery is not overridden, so those models can still be selected.",
+                "The router validates only the options supplied for this run.",
+                "Only the final validated worker pool is offered to the router."
+                if self.pools
+                else "--skip-missing waives optional checks without changing native discovery.",
             ],
         }
 
@@ -100,6 +105,7 @@ def preflight(
     yes: bool = False,
     confirm_probes: Callable[[int], bool] | None = None,
     max_unconfirmed_probes: int = 25,
+    show_progress: bool = False,
 ) -> PreflightResult:
     result = PreflightResult(workspace=dict(getattr(client, "workspace_info", {})))
     notify = announce or (lambda text: print(text, file=sys.stderr))
@@ -127,6 +133,150 @@ def preflight(
             manifest.name,
             "Use a published ug release and check GitHub connectivity.",
         )
+    if manifest is not None and manifest.controlled_delegation:
+        for harness in harnesses:
+            main = model or manifest.main_models[harness]
+            if not main.startswith("system.ai."):
+                raise ValueError("Use a system.ai model for the comparison.")
+            result.main_models[harness] = main
+            source = client.source(harness, main)
+            check(
+                harness,
+                "Models source",
+                source.databricks_hosted,
+                source.description,
+                source.command,
+            )
+            if not source.databricks_hosted:
+                continue
+            inv = client.inventory(harness, main)
+            check(
+                harness,
+                "harness",
+                inv.ready,
+                inv.version,
+                "Configure or update " + harness + " first.",
+            )
+            check(
+                harness,
+                "workspace/auth",
+                bool(inv.workspace),
+                inv.workspace,
+                "Sign in to the configured workspace.",
+            )
+            if not inv.ready or not inv.workspace:
+                continue
+            result.request_tagging[harness] = (
+                client.tagging_supported(harness) and harness == "claude"
+            )
+            pool = recipe_pool(client, harness)
+            result.pools[harness] = pool
+            check(
+                harness,
+                "route options",
+                bool(pool),
+                f"{len(pool)} eligible",
+                "Check the active Smart Routing recipe.",
+            )
+            if main not in pool:
+                raise ValueError(
+                    f"{main} is not in this workspace's recipe. Choose --model from "
+                    + ", ".join(pool)
+                )
+            rates = client.prices(pool)
+            result.prices.update({model_key(k): v for k, v in rates.items()})
+            for m in pool:
+                rate = result.prices.get(model_key(m), ModelPrice())
+                priced = rate.input is not None and rate.output is not None
+                check(
+                    harness,
+                    f"priced: {m}",
+                    priced,
+                    "USD rates available" if priced else "Missing USD rates",
+                    "Check Gateway endpoint rates.",
+                )
+            result.probe_plan[harness] = list(pool)
+        if result.blocked:
+            return result
+        from concurrent.futures import ThreadPoolExecutor
+
+        def probe_one(pair: tuple[str, str]) -> str | None:
+            try:
+                return client.probe(*pair)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                return str(exc)
+
+        plan = [(h, m) for h, models in result.probe_plan.items() for m in models]
+        notify(f"Planned billable model probes: {len(plan)}.")
+        if (
+            len(plan) > max_unconfirmed_probes
+            and not yes
+            and (not confirm_probes or not confirm_probes(len(plan)))
+        ):
+            raise ValueError(f"Confirm {len(plan)} model probes before starting the demo.")
+        from contextlib import nullcontext
+        from time import monotonic
+
+        from ucode.ui import spinner
+
+        start = monotonic()
+
+        def progress():
+            done = sum(map(len, result.probes_executed.values()))
+            return f" Checking model access  {done}/{len(plan)}  ·  {monotonic() - start:.0f}s"
+
+        with (
+            spinner(progress) if show_progress else nullcontext(),
+            ThreadPoolExecutor(max_workers=3) as executor,
+        ):
+            for (h, m), error in zip(plan, executor.map(probe_one, plan), strict=True):
+                result.probes_executed.setdefault(h, []).append(m)
+                # An endpoint can advertise a service across agents while explicitly
+                # rejecting one wire API. Access failures and timeouts still block.
+                unsupported = bool(
+                    error
+                    and error.startswith("HTTP 400")
+                    and "api is not enabled for model" in error.lower()
+                )
+                if error and m != result.main_models[h] and (unsupported or skip_missing):
+                    result.skipped_models.append(
+                        f"{h}: {m} ({'API unavailable' if unsupported else error})"
+                    )
+                    result.pools[h].remove(m)
+                    continue
+                check(
+                    h,
+                    f"callable: {m}",
+                    error is None,
+                    error or "Invocation passed",
+                    "Check EXECUTE access and model availability.",
+                )
+        for h in harnesses:
+            # Validate the exact final pool as a whole, including tier requirements.
+            pool = result.pools[h]
+            payload, error = client.validate(h, pool) if pool else ({}, "No callable models.")
+            result.recipe_inventory[h] = payload
+            ok = (
+                not error
+                and payload.get("is_supported") is True
+                and eligible_model_keys(payload, h) == {model_key(m) for m in pool}
+            )
+            check(
+                h,
+                "routes:validate",
+                ok,
+                error
+                or str(
+                    payload.get(
+                        "metadata", "Recipe accepted" if ok else "Recipe inventory changed."
+                    )
+                ),
+                "Check recipe eligibility and model access.",
+            )
+            result.recipe_tables[h] = recipe_table(
+                result.recipe_inventory[h], h, result.pools[h], [], {}
+            )
+        return result
     inventories = {}
     for harness in harnesses:
         if manifest is not None and harness == "codex":
@@ -224,7 +374,7 @@ def preflight(
                 "Refresh the existing ug Claude configuration before running the demo.",
             )
         expected = manifest.expected_route_models[harness] if manifest is not None else []
-        union = list(dict.fromkeys([*inventory.route_models, *inventory.listed_models, *expected]))
+        union = list(dict.fromkeys(inventory.route_models))
         unions[harness] = union
         check(
             harness,
@@ -245,7 +395,7 @@ def preflight(
             accepted,
             reason
             or (
-                "union inventory accepted; native launch revalidates its own options"
+                "session options accepted; native launch revalidates its own options"
                 if accepted
                 else str(payload.get("metadata", "rejected"))
             ),
@@ -432,6 +582,22 @@ def preflight(
         )
     result.skipped_models = sorted(set(result.skipped_models))
     return result
+
+
+def recipe_pool(client: Gateway, harness: str) -> list[str]:
+    """Ask the router which hosted services are in the recipe, independently of the installed picker."""
+    models = list(dict.fromkeys(m for m in client.system_models() if m.startswith("system.ai.")))
+    pool = []
+    for start in range(0, len(models), 50):
+        batch = models[start : start + 50]
+        payload, error = client.validate(harness, batch)
+        if error or not isinstance(payload.get("eligible_route_options"), list):
+            raise RuntimeError(error or "The gateway did not return eligible recipe options.")
+        eligible = eligible_model_keys(payload, harness)
+        pool.extend(m for m in batch if model_key(m) in eligible)
+    if not pool:
+        raise RuntimeError("No system.ai models in this workspace are eligible for Smart Routing.")
+    return pool
 
 
 def eligible_model_keys(payload: dict, harness: str) -> set[str]:
@@ -661,19 +827,12 @@ class WorkspaceGateway:
             raise RuntimeError(
                 "Subscription-relayed agents cannot establish gateway cost/routing parity for this demo."
             )
-        # Workspace enumeration is diagnostic-only. Session candidates still follow the
-        # launch's picker/custom-catalog precedence, even when that skips live discovery.
-        workspace_catalog = databricks.list_anthropic_model_catalog(
-            workspace, token, parent_schema=parent, provider=provider
-        )
-        workspace_models = [
-            v2.routing.unwrap_anthropic_gateway_model(value, hosted_only=False)
-            for value in workspace_catalog.model_ids
-        ]
         defaults: list[str] = []
         if harness == "claude":
             picker = v2._model_picker_catalog()
-            catalog = picker or workspace_catalog
+            catalog = picker or databricks.list_anthropic_model_catalog(
+                workspace, token, parent_schema=parent, provider=provider
+            )
             if catalog.error_msg:
                 raise RuntimeError(catalog.error_msg)
             listed = catalog.model_ids
@@ -732,11 +891,44 @@ class WorkspaceGateway:
             main,
             list(dict.fromkeys(defaults)),
             routes,
-            workspace_models,
+            list(listed),
             ""
             if version_ok and configured
             else "missing configuration or unsupported harness version",
         )
+
+    def system_models(self) -> list[str]:
+        from ucode.databricks import list_model_services
+
+        models, reason = list_model_services(*self._credentials())
+        if reason:
+            raise RuntimeError(reason)
+        return models
+
+    def select_worker(self, harness: str, task: str, models: list[str]):
+        from ucode import metrics
+        from ucode.databricks import workspace_origin
+        from ucode.smart_routing import routing
+
+        workspace, token = self._credentials()
+        from ucode.smart_routing import config
+
+        resolved = config.resolve_environment(config.with_default_version(), agent=harness)
+        with metrics.subagent_routing():
+            choice, error = routing.select_route(
+                workspace_origin(workspace),
+                token,
+                task,
+                routing.route_options_for(models, harness),
+                router_name=routing.configured_router_name(),
+                provider=self._providers.get(harness),
+                attribution_headers=routing.attribution_headers(harness),
+                policy_version=routing.configured_policy_version(resolved),
+                latest_user_instruction=task,
+            )
+        if not choice or choice.model not in models:
+            raise RuntimeError(error or "The router did not select an offered model.")
+        return choice
 
     def hosted(self, model: str) -> tuple[bool | None, str]:
         from ucode.databricks import get_model_service, model_service_destination_models
@@ -804,7 +996,7 @@ class WorkspaceGateway:
             headers["anthropic-version"] = "2023-06-01"
             body = {
                 "model": _CONTEXT_SUFFIX_RE.sub("", model),
-                "max_tokens": 1,
+                "max_tokens": 16 if model.startswith("system.ai.") else 1,
                 "messages": [{"role": "user", "content": "Say OK."}],
             }
             path = "/v1/messages"
@@ -815,7 +1007,7 @@ class WorkspaceGateway:
                 "input": "Say OK.",
             }
             path = "/responses"
-        payload, reason = _http_post_json(base + path, token, body, headers=headers, timeout=30)
+        payload, reason = _http_post_json(base + path, token, body, headers=headers, timeout=45)
         if reason:
             return reason
         if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
@@ -831,7 +1023,7 @@ class WorkspaceGateway:
             workspace,
             token,
             options,
-            router_name=routing.ROUTER_NAME,
+            router_name=routing.configured_router_name(),
             provider=self._providers.get(harness),
         )
         return payload if isinstance(payload, dict) else {"raw": payload}, reason

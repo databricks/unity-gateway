@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_smart_router_demo_review.py::test_on_comparison_needs_positive_routing_evidence`
 - kind: change detector
-- PR: pending
+- PR: #0
 
 The stricter diagnostic contract intentionally rejects inferred callability,
 plugin-only routing proof and missing child completion. Synthetic successful

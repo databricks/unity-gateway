@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `tests/test_smart_router_demo_review.py::test_standalone_candidate_timeout_kills_its_group`
 - kind: test bug
-- PR: pending
+- PR: #0
 
 An immediate grandchild-state assertion raced asynchronous SIGKILL delivery after
 its direct parent had already been reaped. The child was confirmed absent after
