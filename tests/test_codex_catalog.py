@@ -298,34 +298,20 @@ def test_destination_alias_does_not_replace_explicit_model(
     assert matches[0]["priority"] == names.index(visible_slug)
 
 
-@pytest.mark.parametrize(
-    "names", [["main.team.first", "main.team.second"], ["main.team.second", "main.team.first"]]
-)
-def test_shared_destination_alias_keeps_first_selected_service_metadata(bundled, names):
-    target = "system.ai.gpt-6-astra"
-
-    models = catalog.build_codex_catalog(
-        bundled, names, model_ids={name: [target] for name in names}
-    )["models"]
-
-    aliases = [model for model in models if model["visibility"] == "hide"]
-    assert {alias["slug"] for alias in aliases} == {target, "gpt-6-astra"}
-    for alias in aliases:
-        assert alias == {**models[0], "slug": alias["slug"], "visibility": "hide"}
-
-
+@pytest.mark.parametrize("second_order", ["same", "reversed"])
 @pytest.mark.parametrize("first_destination_index", [0, 1])
-def test_primary_and_fallback_alias_collisions_keep_first_selected_service(
-    bundled, first_destination_index
+def test_shared_destination_aliases_keep_first_selected_service(
+    bundled, first_destination_index, second_order
 ):
     names = ["main.team.first", "main.team.second"]
     target = "system.ai.gpt-6-astra"
     other = "system.ai.gpt-5-6-sol"
     targets = [other]
     targets.insert(first_destination_index, target)
+    second_targets = targets if second_order == "same" else list(reversed(targets))
 
     models = catalog.build_codex_catalog(
-        bundled, names, model_ids={names[0]: targets, names[1]: list(reversed(targets))}
+        bundled, names, model_ids={names[0]: targets, names[1]: second_targets}
     )["models"]
 
     for slug in (target, "gpt-6-astra"):
