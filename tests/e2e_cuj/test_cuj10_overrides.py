@@ -413,8 +413,12 @@ def _assert_sp2_claude_managed_settings(
     assert env.get("UG_E2E_MERGE_KEY") == "sp2", env
     assert env.get("UG_E2E_ADDED_KEY") == "added", env
     assert "UG_E2E_DROP_ME" not in env, env
-    assert env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") == contract.base_claude_sonnet, env
-    assert env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == contract.sp2_opus_default, env
+    assert (env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").removesuffix(
+        "[1m]"
+    ) == contract.base_claude_sonnet, env
+    assert (env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").removesuffix(
+        "[1m]"
+    ) == contract.sp2_opus_default, env
     assert env.get("CLAUDE_CODE_ENABLE_TELEMETRY") == "1", env
 
     custom_headers = _parse_anthropic_custom_headers(env.get("ANTHROPIC_CUSTOM_HEADERS"))
@@ -774,7 +778,12 @@ class TestCujOverrides(BaseCujTest):
         mdm_policy = _read_workspace_policy()
         assert mdm_policy.get("mdm_os") == "Linux", mdm_policy
         _assert_sp2_stacked_policy(mdm_policy, contract)
-        _assert_sp2_claude_managed_settings(_read_claude_managed(), contract)
+        mdm_claude = _read_claude_managed()
+        _assert_sp2_claude_managed_settings(mdm_claude, contract)
+        mdm_headers = _parse_anthropic_custom_headers(
+            (mdm_claude.get("env") or {}).get("ANTHROPIC_CUSTOM_HEADERS")
+        )
+        assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
         # --user self-resolves SP2 into user cache without writing machine-wide files.
         _clean_state(session)
