@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,6 +21,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
+    FALSE_ENV_VALUES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
@@ -175,6 +177,27 @@ def routed_effort_accepted(revision: str, env: Mapping[str, str]) -> bool:
     )
 
 
+# The revisions whose routing selects may carry the attachment-context
+# payload: the full-capability successors, and subagent_only_v2, which pairs
+# a resolver with subagent-only routing. Savings v2 stays out — sending
+# prompt text to a resolver the user merely installed stays behind one of
+# these explicit selections.
+_ATTACHMENT_CONTEXT_REVISIONS = frozenset(
+    {
+        SUBAGENT_ORCH_V3,
+        SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+        SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+        SUBAGENT_ONLY_V2,
+    }
+)
+
+
+def attachment_context_accepted(revision: str) -> bool:
+    """Whether a routing select may carry the attachment-context payload."""
+    return revision in _ATTACHMENT_CONTEXT_REVISIONS
+
+
 # A version token is at least two characters so a stray flag value ("0"/"1")
 # from the wholesale clears cannot pass as a policy name.
 _POLICY_VERSION_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,}")
@@ -189,7 +212,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     FIRST_PROMPT_AND_SUBAGENT_ORCH_V0: {
@@ -201,7 +223,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V0: {
@@ -213,7 +234,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ONLY_V1: {
@@ -225,7 +245,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V0: {
@@ -237,7 +256,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
     SUBAGENT_ORCH_V1: {
@@ -249,7 +267,6 @@ _BASE_VERSIONS = {
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     },
 }
@@ -296,7 +313,6 @@ _ROUTING_OFF = {
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
     ROUTER_POLICIES_VERSION_ENV_VAR: "",
 }
 
@@ -326,37 +342,31 @@ _BASE_VERSIONS[SUBAGENT_ORCH_V3] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ONLY_V2] = {
     **_BASE_VERSIONS[SUBAGENT_ONLY_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_BASE_VERSIONS[FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL] = {
     **_BASE_VERSIONS[SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
 }
 
 # Agents share the base preset unless explicitly changed; comment any intentional difference.
@@ -570,6 +580,43 @@ def subagent_model_visible(env: Mapping[str, str]) -> bool:
     return env.get(ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR) != "0"
 
 
+ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR = ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR
+
+
+def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the inherited attachment flag opts this process out of the resolver."""
+    source = os.environ if env is None else env
+    return source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower() in FALSE_ENV_VALUES
+
+
+def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
+    """Explain the retired attachment flag once per notice, without writing hook stdout."""
+    from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
+
+    source = os.environ if env is None else env
+    exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip()
+    if not exported:
+        return
+    opted_out = attachment_context_opted_out(source)
+    marker = "attachment-context-opt-out" if opted_out else "retired-attachment-context"
+    if warn_once_marker_shown(marker):
+        return
+    record_warn_once_marker(marker)
+    if opted_out:
+        notice = (
+            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
+            "of the attachment-context resolver, but the flag is retired: remove the resolver "
+            "file or select a revision without attachment context for a durable opt-out."
+        )
+    else:
+        notice = (
+            f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} no longer controls the attachment resolver: "
+            "attachment context follows the selected revision. Turn routing off with "
+            "/smart-router off or --disable-smart-routing."
+        )
+    print(f"Unity Gateway: {notice}", file=sys.stderr)
+
+
 def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> dict[str, str]:
     """Expand a version before applying any launch or session-specific overrides."""
     resolved = dict(os.environ if env is None else env)
@@ -594,6 +641,8 @@ def apply_config(
 ) -> dict[str, str | None]:
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
+    if agent in (AGENT_CLAUDE, AGENT_CODEX):
+        warn_retired_attachment_flag(target)
     version = target.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
     preset = _VERSIONS.get(version, {}).get(agent)
     if preset is None:

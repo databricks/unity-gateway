@@ -76,7 +76,7 @@ def test_prints_the_routed_codex_model(session_controls, monkeypatch):
     assert body["task"] == {"prompt": PROMPT}
     assert body["route_options"] == [{"model": model, "harness": "codex"} for model in MODELS]
     assert authorization == "Bearer token"
-    assert timeout == codex_routing.REQUEST_TIMEOUT_S
+    assert 0 < timeout <= codex_routing.REQUEST_TIMEOUT_S
 
 
 def test_signs_in_through_the_databricks_cli_like_its_launch(tmp_path, monkeypatch):

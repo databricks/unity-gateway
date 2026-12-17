@@ -24,6 +24,42 @@ class ToolSpec(TypedDict):
 
 APP_DIR = Path.home() / ".ucode"
 
+
+def warn_once_marker_file(name: str) -> Path:
+    """The state-dir marker recording that a one-time notice was already shown.
+
+    Notices fire from routing hook subprocesses — one fresh process per hook
+    event — so a process-local flag would repeat on every spawn. The marker is
+    keyed by the notice name; its presence (not its contents) is the record.
+    """
+    return APP_DIR / "notices" / name
+
+
+def warn_once_marker_shown(name: str) -> bool:
+    """Whether the notice ``name`` already recorded its marker.
+
+    OSError-guarded like every marker access: an unreadable notices directory
+    drops only the notice, never the routing it accompanies.
+    """
+    try:
+        return warn_once_marker_file(name).is_file()
+    except OSError:
+        return False
+
+
+def record_warn_once_marker(name: str) -> None:
+    """Record the notice ``name``'s marker, best-effort.
+
+    An unwritable state dir simply repeats the notice later; that is safe.
+    """
+    try:
+        marker = warn_once_marker_file(name)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("", encoding="utf-8")
+    except OSError:
+        pass
+
+
 _dry_run = False
 
 

@@ -275,7 +275,7 @@ def test_footer_matches_claude_badges(tmp_path, monkeypatch, enabled, label, bac
     ]
 
 
-@pytest.mark.parametrize("contents", [None, "not-json", "[]", '{"unrecognized": "1"}'])
+@pytest.mark.parametrize("contents", [None, "not-json", "[]"])
 def test_unreadable_controls_show_unknown_and_recover(tmp_path, monkeypatch, contents):
     controls = tmp_path / "controls.json"
     monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
@@ -283,6 +283,18 @@ def test_unreadable_controls_show_unknown_and_recover(tmp_path, monkeypatch, con
         controls.write_text(contents)
     assert "smart router UNKNOWN" in _labels(statusline.render({}))
     controls.write_text("{}")
+    assert "smart router ON" in _labels(statusline.render({}))
+
+
+def test_unknown_control_keys_read_as_empty(tmp_path, monkeypatch):
+    """A key this ug does not know drops, so the controls still read as empty.
+
+    A controls file written by an older ug can carry a removed key; dropping it
+    keeps the session's routing state readable instead of UNKNOWN.
+    """
+    controls = tmp_path / "controls.json"
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    controls.write_text('{"ENABLE_SMART_ROUTING_EFFORT": "0", "unrecognized": "1"}')
     assert "smart router ON" in _labels(statusline.render({}))
 
 

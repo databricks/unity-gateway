@@ -110,9 +110,7 @@ def route(
         return None
     # The app-server hook routes before it knows the thread, so the resolver
     # treats this as a fresh session.
-    attachments, timeout = routing_payload_within(
-        codex_routing.REQUEST_TIMEOUT_S, prompt, agent=AGENT_CODEX
-    )
+    attachments, timeout = routing_payload_within(codex_routing.REQUEST_TIMEOUT_S, prompt)
     decision, reason = codex_routing.request_routing_decision(
         workspace,
         bearer,

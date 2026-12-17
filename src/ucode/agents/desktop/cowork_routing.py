@@ -35,7 +35,12 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import (
+    apply_config,
+    attachment_context_opted_out,
+    selected_version,
+    with_default_version,
+)
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -66,6 +71,17 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
+    # One resolved environment feeds every revision-derived field, so the
+    # config never mixes the default with a preset's own policy layer. An
+    # unknown selector falls back to the default revision here, matching the
+    # CLI's launch resolution, and the preset expansion is the launch's own
+    # apply_config — the policy a CLI launch of the same revision would send.
+    resolved_env = with_default_version()
+    revision = selected_version(resolved_env)
+    apply_config(resolved_env, agent=AGENT_CLAUDE)
+    # The resolver's ownership notice is invisible from Desktop hooks; the
+    # configure flow is the one Cowork surface the user actually sees. The
+    # same resolved revision that lands in the config gates the check.
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -76,12 +92,16 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         "router_name": routing.configured_router_name(),
         # Cowork hooks run under Desktop, not a ug launch, so the policy layer is
         # captured here at configure time like router_name instead of read from
-        # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
-        # preset the configure flow never expanded, so resolve it here; a preset
-        # change needs a reconfigure to reach Desktop, as with router_name.
-        "policy_version": routing.configured_policy_version(
-            resolve_environment(agent=AGENT_CLAUDE)
-        ),
+        # the live env. It resolves from the same environment as the revision:
+        # a selector's preset carries its own policy layer, and the default
+        # revision must not pair with a leftover raw env value.
+        "policy_version": routing.configured_policy_version(resolved_env),
+        # Desktop hooks have no launch record; reconfigure to change revision.
+        "revision": revision,
+        # The privacy tombstone, captured beside the revision: Cowork hooks
+        # run under Desktop with no inherited shell environment, so the
+        # exported =0 is read once here and honored in every hook.
+        "attachment_opt_out": attachment_context_opted_out(),
     }
 
 
@@ -433,13 +453,21 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
         policy_version = config.get("policy_version")
+        revision = config.get("revision")
         # The child's task text drives the attachment payload; the child's
         # session id is not known at spawn time, so the payload's session id is
         # the parent the child inherits items from. The resolver's time comes
         # out of the request timeout.
-        attachments, request_timeout = routing_payload_within(
-            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id"), agent=AGENT_CLAUDE
-        )
+        attachments = None
+        request_timeout = ROUTE_TIMEOUT_SECONDS
+        if not config.get("attachment_opt_out"):
+            attachments, request_timeout = routing_payload_within(
+                ROUTE_TIMEOUT_SECONDS,
+                task,
+                None,
+                payload.get("session_id"),
+                revision=revision if isinstance(revision, str) else "",
+            )
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,

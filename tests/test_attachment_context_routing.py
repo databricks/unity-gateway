@@ -22,15 +22,22 @@ from ucode.agents.desktop import cowork_routing
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
 )
-from ucode.smart_routing import attachment_context, codex_routing, prompt_route, routing, v2
+from ucode.smart_routing import (
+    attachment_context,
+    codex_routing,
+    orchestrator,
+    prompt_route,
+    routing,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 CLAUDE_MODELS = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
 CODEX_MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
 COWORK_MODEL = "system.ai.claude-sonnet-4-6"
 COWORK_CONFIG = {
+    "revision": "subagent_orch_v3",
     "version": 1,
     "workspace": WS,
     "workspace_id": None,
@@ -76,8 +83,21 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     release = repr(str(tmp_path / "resolver-release"))
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
+    # A shared machine's umask can leave the directory group-writable, which the
+    # trust check refuses; the resolver itself must stay solely the user's.
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
-    monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+
+
+@pytest.fixture(autouse=True)
+def _capable_revision(monkeypatch):
+    """A revision that sends attachment context; nothing else changes.
+
+    The explicit full-capability revision is used, not the default: the
+    default carries no attachment capability.
+    """
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
 
 
 CALL_RECORDING_RESOLVER = f"""
@@ -336,39 +356,50 @@ def claude_first_prompt(monkeypatch):
 
 
 class TestPayloadDegradation:
-    def test_installed_resolver_stays_off_without_the_opt_in(self, monkeypatch, tmp_path):
-        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR)
+    def test_a_revision_without_attachment_context_sends_nothing(self, monkeypatch, tmp_path):
+        """A session whose revision does not enable attachment context sends no payload.
 
+        The capability is revision-scoped: every _v0 preset and the default keep
+        their behavior, and their routing requests carry no attachment payload
+        even with a resolver installed.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
         body = claude_first_prompt(monkeypatch)
 
-        assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+        assert "attachment_context" not in smart_router_config(body)
         assert recorded_calls(tmp_path) == []
-
-    def test_version_presets_keep_it_off_and_a_session_override_turns_it_on(
-        self, monkeypatch, tmp_path
-    ):
-        from ucode.smart_routing import config, session_env
-
-        monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
-        assert attachment_context.enabled(AGENT_CLAUDE)
-
-        # A version preset owns the flag, so an inherited value no longer applies.
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
-        assert not attachment_context.enabled(AGENT_CLAUDE)
-
-        # Session overrides apply after the version, so a session can opt in.
-        controls: dict[str, str] = {}
-        session_env.start_session(controls, directory=tmp_path)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        session_env.set_session_environment({ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1"})
-        assert attachment_context.enabled(AGENT_CLAUDE)
 
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
 
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+
+    def test_routing_off_sends_nothing_and_runs_no_resolver(self, monkeypatch, tmp_path):
+        """A session with routing off sends no request and runs no resolver.
+
+        The payload only rides a routes:select, so routing off is the hard
+        outer boundary of the privacy contract: the prompt hook makes no router
+        call at all, and the user-owned resolver never receives the prompt.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
+            monkeypatch.setenv(flag, "0")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        output = orchestrator.hook_output(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s1",
+                "turn_id": "turn1",
+                "prompt": "review https://example.com/pr/1",
+            },
+            agent=AGENT_CLAUDE,
+            launch={"host": WS, "models": CLAUDE_MODELS},
+        )
+        assert output is not None
+        assert captured == []
+        assert recorded_calls(tmp_path) == []
 
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
@@ -397,9 +428,9 @@ class TestPayloadDegradation:
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
-        assert attachment_context.routing_payload("first", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("second", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("third", agent=AGENT_CLAUDE) is None
+        assert attachment_context.routing_payload("first") is None
+        assert attachment_context.routing_payload("second") is None
+        assert attachment_context.routing_payload("third") is None
 
         alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
         assert len(alive) == 1
@@ -673,7 +704,7 @@ class TestPayloadPrivacy:
                 CODEX_MODELS,
                 log=logged.append,
                 attachment_context=attachment_context.routing_payload(
-                    "review https://example.com/pr/1", agent=AGENT_CODEX
+                    "review https://example.com/pr/1"
                 ),
             )
 
@@ -709,3 +740,15 @@ class TestPayloadPrivacy:
         out, err = capfd.readouterr()
         for text in [out, err, *(record.getMessage() for record in caplog.records)]:
             assert MARKER not in text
+
+
+def test_revision_gate_time_comes_out_of_the_request_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    # A missing resolver keeps the real gate but avoids starting a worker.
+    # The clock represents time spent checking the file and revision record.
+    ticks = iter([10.0, 10.4])
+    monkeypatch.setattr(attachment_context, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    payload, remaining = attachment_context.routing_payload_within(5.0, "task")
+    assert payload is None
+    assert remaining == pytest.approx(4.6)

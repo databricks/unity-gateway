@@ -1258,7 +1258,7 @@ def _route_claude_prompt(
     # The PTY launch passes the held prompt's session id; a headless first prompt
     # runs before a Claude session exists and passes None.
     attachments, selection_timeout = routing_payload_within(
-        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, revision=selected_version()
     )
     decision, error = request_claude_routing_decision(
         workspace,
@@ -1449,7 +1449,6 @@ def _route_claude_subagent(
             task,
             None,
             payload.get("session_id"),
-            agent=AGENT_CLAUDE,
         )
         decision, routing_failure = request_claude_routing_decision(
             workspace,

@@ -3,8 +3,10 @@
 The user's machine may run an attachment resolver hook that fetches and
 caches link and file metadata. This module loads that resolver and asks it for
 the payload the Smart Router reads as routing features; ucode treats the
-payload as an opaque JSON object. The resolver is opt-in: it runs, and sees the
-prompt, only when ``ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1`` is set. The resolver is user-owned code that routing
+payload as an opaque JSON object. The resolver runs, and sees the
+prompt, only when the user has installed one — and only on routed
+``routes:select`` calls, so turning routing off is the hard limit on the
+prompt's exposure. The resolver is user-owned code that routing
 must never depend on: a missing file, an exception, a resolver that outlives
 its budget, or a payload that is not plain JSON within the size cap each yield
 ``None``, and the request goes out without the payload. Nothing here ever logs
@@ -23,7 +25,6 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.constants import ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, TRUE_ENV_VALUES
 
 # The routing budget the resolver contract gives itself. Loading and calling the
 # resolver both run inside it, so a stuck import or call delays one routing call
@@ -122,22 +123,6 @@ def _load_resolver(path: Path) -> Any:
     return module
 
 
-def enabled(agent: str) -> bool:
-    """Whether this session opted into the attachment resolver.
-
-    Read like the sibling routing flags: version presets keep it off, and the
-    inherited environment or a session override turns it on.
-    """
-    from ucode.smart_routing.session_env import effective_environment
-
-    try:
-        environment = effective_environment(agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return False
-    value = environment.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "")
-    return value.strip().lower() in TRUE_ENV_VALUES
-
-
 def _is_file(path: Path) -> bool:
     try:
         return path.is_file()
@@ -163,26 +148,37 @@ def _plain_json(payload: Any) -> dict[str, Any] | None:
     return json.loads(encoded)
 
 
-def routing_payload(
-    prompt: str,
-    session_id: Any = None,
-    parent_session_id: Any = None,
-    *,
-    agent: str,
-    budget: float | None = None,
-) -> dict[str, Any] | None:
-    """The attachment payload for one routing call, or ``None``.
+def _resolver_ready(path: Path, revision: str | None = None) -> bool:
+    return _is_file(path) and _resolver_enabled(revision)
 
-    Loading the resolver and calling ``routing_context(prompt, session_id,
-    parent_session_id)`` run on a daemon thread joined for at most
-    ``RESOLVER_JOIN_S`` seconds, or ``budget`` when the caller has less left.
-    A resolver that hangs past the join is abandoned and routing continues
-    without the payload.
+
+def _resolver_enabled(revision: str | None = None) -> bool:
+    """Whether this session's revision sends attachment context at all.
+
+    The retired flag's off value still opts the process out: the privacy
+    tombstone in config honors it before the revision gate.
     """
-    if (budget is not None and budget <= 0) or not enabled(agent):
-        return None
-    path = _resolver_path()
-    if not _is_file(path):
+    from ucode.smart_routing.config import (
+        attachment_context_accepted,
+        attachment_context_opted_out,
+    )
+    from ucode.smart_routing.session_env import session_revision
+
+    if attachment_context_opted_out():
+        return False
+    selected = revision if revision is not None else session_revision()
+    return attachment_context_accepted(selected)
+
+
+def _routing_payload(
+    prompt: str,
+    session_id: Any,
+    parent_session_id: Any,
+    budget: float | None,
+    path: Path,
+) -> dict[str, Any] | None:
+    """The readiness-checked resolver run; the caller has already gated it."""
+    if budget is not None and budget <= 0:
         return None
     result: dict[str, Any] = {}
 
@@ -217,6 +213,28 @@ def routing_payload(
     return result.get("payload")
 
 
+def routing_payload(
+    prompt: str,
+    session_id: Any = None,
+    parent_session_id: Any = None,
+    *,
+    budget: float | None = None,
+    revision: str | None = None,
+) -> dict[str, Any] | None:
+    """The attachment payload for one routing call, or ``None``.
+
+    Loading the resolver and calling ``routing_context(prompt, session_id,
+    parent_session_id)`` run on a daemon thread joined for at most
+    ``RESOLVER_JOIN_S`` seconds, or ``budget`` when the caller has less left.
+    A resolver that hangs past the join is abandoned and routing continues
+    without the payload.
+    """
+    path = _resolver_path()
+    if not _resolver_ready(path, revision):
+        return None
+    return _routing_payload(prompt, session_id, parent_session_id, budget, path)
+
+
 def _record_fallback(reason: str) -> None:
     # The reason is fixed text: the prompt and payload never reach metrics.
     metrics.failure(
@@ -230,16 +248,20 @@ def routing_payload_within(
     session_id: Any = None,
     parent_session_id: Any = None,
     *,
-    agent: str,
+    revision: str | None = None,
 ) -> tuple[dict[str, Any] | None, float]:
     """The payload and the request timeout left once resolving it took its share.
 
     Routing hooks run under a fixed hook timeout, so the resolver's time comes out
     of the routing request's own timeout instead of adding to it. Without a
-    resolver the timeout is returned unchanged.
+    resolver no payload is sent; file and revision checks still consume budget.
+    A caller still inside its launch
+    passes its own revision selection (the session record is not written yet);
+    the hooks pass none and read their session's record.
     """
-    if not enabled(agent) or not _is_file(_resolver_path()):
-        return None, timeout
     started = time.monotonic()
-    payload = routing_payload(prompt, session_id, parent_session_id, agent=agent)
+    path = _resolver_path()
+    if not _resolver_ready(path, revision):
+        return None, max(1.0, timeout - (time.monotonic() - started))
+    payload = _routing_payload(prompt, session_id, parent_session_id, None, path)
     return payload, max(1.0, timeout - (time.monotonic() - started))
