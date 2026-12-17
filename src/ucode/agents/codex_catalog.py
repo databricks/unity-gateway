@@ -33,6 +33,15 @@ _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
 _DEFAULT_CONTEXT_WINDOW = 32768
 
+
+class CodexNotInstalledError(RuntimeError):
+    """The Codex CLI is missing, so its native model metadata can't be read.
+
+    A distinct type lets configure degrade only on the missing-binary case: any other catalog
+    failure still blocks, because its settings must not silently drop the model list.
+    """
+
+
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
 # a million-token context, or the same reasoning efforts. The reasoning efforts
@@ -382,9 +391,9 @@ def prepare_codex_catalog(
                 catalog["models"] = [*bundled, *catalog["models"]]
             _validate_codex_catalog_in_home(binary, catalog, home)
     except FileNotFoundError as exc:
-        raise RuntimeError(
-            "Codex is not installed (`codex` was not found), so its native model "
-            "metadata couldn't be read."
+        raise CodexNotInstalledError(
+            "Codex is not installed (`codex` was not found). Install Codex (or put it on "
+            "PATH) and retry `ug configure`."
         ) from exc
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
         raise RuntimeError(

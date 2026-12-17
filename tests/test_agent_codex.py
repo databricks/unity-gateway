@@ -2697,9 +2697,11 @@ class TestCodexManagedConfig:
     def test_skip_installs_writes_config_when_the_catalog_cannot_be_built(
         self, tmp_path, monkeypatch, capsys
     ):
-        """--skip-installs provisions before Codex exists, so a catalog build failure degrades
-        like the published run: the settings files land without the list, with a warning."""
+        """--skip-installs provisions before Codex exists, so a missing binary degrades like the
+        published run: the settings files land without the list, with a warning. Any other
+        catalog failure still blocks even under the flag, so it never silently drops the list."""
         import ucode.agents as agents_mod
+        from ucode.agents.codex_catalog import CodexNotInstalledError
 
         config_path, managed_path = self._patch(tmp_path, monkeypatch)
         self._patch_catalog(tmp_path, monkeypatch, managed_path)
@@ -2708,7 +2710,10 @@ class TestCodexManagedConfig:
             codex,
             "prepare_codex_catalog",
             lambda *a, **kw: (_ for _ in ()).throw(
-                RuntimeError("Codex is not installed (`codex` was not found).")
+                CodexNotInstalledError(
+                    "Codex is not installed (`codex` was not found). Install Codex (or put it "
+                    "on PATH) and retry `ug configure`."
+                )
             ),
         )
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
@@ -2722,10 +2727,23 @@ class TestCodexManagedConfig:
         out = " ".join(capsys.readouterr().out.split())
         assert "Codex's static model list isn't enforced" in out
         assert "Codex is not installed (`codex` was not found)" in out
+        assert "retry `ug configure`" in out
 
         # Without the flag the same failure still fails the configure instead of degrading.
         monkeypatch.setattr(agents_mod, "_skip_agent_installs", False)
         with pytest.raises(RuntimeError, match="Codex is not installed"):
+            codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
+
+        # A real catalog failure blocks even under the flag: the admin's list is not dropped.
+        monkeypatch.setattr(agents_mod, "_skip_agent_installs", True)
+        monkeypatch.setattr(
+            codex,
+            "prepare_codex_catalog",
+            lambda *a, **kw: (_ for _ in ()).throw(
+                RuntimeError("Could not build the Codex model catalog locally.")
+            ),
+        )
+        with pytest.raises(RuntimeError, match="Could not build the Codex model catalog"):
             codex.write_tool_config({"workspace": WS, "codex_static_models": ["gpt-5"]})
 
     def _managed_catalog(self, managed_path):

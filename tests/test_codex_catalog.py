@@ -881,8 +881,15 @@ def test_subprocess_failure_never_falls_back(monkeypatch, bundled, fail_validati
         raise error
 
     monkeypatch.setattr(catalog.subprocess, "run", run)
-    with pytest.raises(RuntimeError, match=reason):
+    with pytest.raises(RuntimeError, match=reason) as raised:
         catalog.prepare_codex_catalog("codex", ["kimi-k3"])
+    # A missing binary is its own error type, so configure can degrade on it alone, and its
+    # message names the next step.
+    assert isinstance(raised.value, catalog.CodexNotInstalledError) is isinstance(
+        error, FileNotFoundError
+    )
+    if isinstance(error, FileNotFoundError):
+        assert "Install Codex (or put it on PATH) and retry `ug configure`." in str(raised.value)
     assert len(calls) == (2 if fail_validation else 1)
 
 

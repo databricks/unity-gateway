@@ -142,7 +142,7 @@ from ucode.workspace import (
 from ucode.workspace_key import workspace_key
 
 from .args import CodexConfigCatalog, LaunchOptions
-from .codex_catalog import prepare_codex_catalog, validate_codex_catalog
+from .codex_catalog import CodexNotInstalledError, prepare_codex_catalog, validate_codex_catalog
 from .request_tags import request_tags_header_value
 
 CODEX_CONFIG_DIR = Path.home() / ".codex"
@@ -642,19 +642,21 @@ def write_tool_config(
             if static_models and not provider
             else None
         )
-    except RuntimeError as exc:
+    except CodexNotInstalledError as exc:
+        # Only the missing binary degrades, and only under --skip-installs, which provisions
+        # before Codex exists: write the settings without the catalog like the published run.
+        # Any other failure still blocks, so a broken build never silently drops the list.
         if not agents.skip_agent_installs():
             _detach_app_catalog_after_failure()
             raise
-        # --skip-installs provisions before Codex exists: degrade like the published run and
-        # write the settings without the catalog, instead of failing the whole agent.
         print_warning(
-            f"Codex's static model list isn't enforced: the model catalog could not be "
-            f"built locally ({exc}). The settings files are still written; run `ug "
-            "configure` again after Codex is installed to enforce the list."
+            f"Codex's static model list isn't enforced: {exc} The settings files are still written."
         )
         catalog = None
         catalog_path = None
+    except RuntimeError:
+        _detach_app_catalog_after_failure()
+        raise
 
     relay_compatible = relayed
     if _explicit_configure and not relayed and not provider and not parent_schema:
