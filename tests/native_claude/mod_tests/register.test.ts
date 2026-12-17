@@ -82,10 +82,9 @@ test('an Auto flag without a launch picker leaves model and effort commands nati
   expect(registered).not.toContain('auto');
 });
 
-test('a toggle moves the flags and never the protected body', { options: { ...ROUTED, ENABLE_SMART_ROUTING_EFFORT: '1' } }, async ($, on) => {
+test('a toggle moves the flags and never the protected body', { options: { ...ROUTED } }, async ($, on) => {
   const { env, writes } = setup(on);
   // A routed launch supplies the session controls the toggle must also reach.
-  env.ENABLE_SMART_ROUTING_EFFORT = '1';
   env.UCODE_SMART_ROUTER_PYTHON = '/ug/python';
   env.UCODE_SESSION_ENV_FILE = '/session/env.json';
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }));
@@ -96,9 +95,9 @@ test('a toggle moves the flags and never the protected body', { options: { ...RO
 
   expect(reply.text).toBe('Smart Router is off');
   expect(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('0');
-  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
+  expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe('0');
   await $.command.run({ command: 'smart-router', args: 'on' });
-  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('1');
+  expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe('1');
   expect(writes).not.toContain('CLAUDE_CODE_EXTRA_BODY');
   // A body that is not even a JSON object is no concern of the session mod's.
   expect(env.CLAUDE_CODE_EXTRA_BODY).toBe(CALLER_BODY);
@@ -688,7 +687,7 @@ test('off freezes routing context before clearing the environment', { options: W
   const { env, observations } = feedbackSession(on, { environment: routingContext });
   await $.command.run({ command: 'smart-router', args: 'off' });
   expect(env.ENABLE_SMART_ROUTING_SAVINGS).toBe('0');
-  expect(env.ENABLE_SMART_ROUTING_EFFORT).toBe('0');
+  expect(env.ENABLE_SMART_ROUTER_ORCHESTRATOR).toBe('0');
   expect(observations).toHaveLength(1);
   expect(observations[0].env).toMatchObject(routingContext);
 });

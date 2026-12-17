@@ -17,8 +17,9 @@ from tests.integration.utils.evidence import (
     is_child_session,
     read_jsonl,
 )
-from ucode.smart_routing import codex_first_prompt_util, routing
+from ucode.smart_routing import codex_first_prompt_util, orchestrator, routing
 from ucode.smart_routing.config import (
+    CAPABILITY_PROMPT_ROUTE,
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_AUTO_SAVINGS_V0,
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
@@ -26,7 +27,10 @@ from ucode.smart_routing.config import (
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
     SUBAGENT_ORCH_V0_CLAUDE_ONLY,
     SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1,
+    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+    SUBAGENT_ORCH_V3,
     resolve_environment,
+    revision_capabilities,
     subagent_model_visible,
 )
 
@@ -44,6 +48,7 @@ from .helpers.evidence import (
     SessionEvidence,
     SessionObservation,
     assert_inference_evidence,
+    assert_prompt_route_requests,
     assert_subagent_routing_evidence,
     canonical_model,
     claude_file_task,
@@ -62,10 +67,21 @@ pytestmark = pytest.mark.harness_latest
 
 AGENTS = (CLAUDE, CODEX)
 ORCHESTRATOR_CONTEXT = "Smart Router Orchestrator is on for this session."
+# The prompt route's per-turn instructions, which supersede the standing context
+# for the turn they answer (see orchestrator.prompt_route_output).
+PROMPT_ROUTE_INSTRUCTIONS = (
+    *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+    *orchestrator.PROMPT_FULL_BRIEF_CONTEXT.values(),
+    orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+)
 SMART_ROUTER_CONFIG_VERSIONS = (
     FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
     SUBAGENT_ORCH_V0,
     SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL,
+    # The new capable revisions: their first prompt routes through the
+    # per-prompt route where their _v0 stems leave it unrouted.
+    SUBAGENT_ORCH_V3,
+    SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
 )
 
 
@@ -317,6 +333,8 @@ class PresetFlags:
     first_prompt_routed: bool
     orchestrator_enabled: bool
     savings_enabled: bool
+    prompt_routed: bool
+    launch_hold_routed: bool
 
 
 def _preset_flags(version, agent):
@@ -325,11 +343,29 @@ def _preset_flags(version, agent):
     v2_enabled = env["ENABLE_SMART_ROUTING_V2"] == "1"
     subagent_only = env["ENABLE_SMART_ROUTING_SUBAGENT_ONLY"] == "1"
     subagent_routed = v2_enabled or subagent_only
+    orchestrator_enabled = env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed
+    # A V2 session's first prompt rides the launch hold, whose selection serves
+    # the inference — on both agents: Codex's prompt route is this interposer
+    # handoff alone. A subagent-only Claude session has no hold, but its mod
+    # hook routes each prompt through the per-prompt route — on a revision that
+    # carries it; every _v0 name keeps its origin/main behavior. One field
+    # feeds the route count and the statusline band, so the two cannot drift.
+    launch_hold_routed = v2_enabled and not subagent_only
+    prompt_routed = (
+        agent == CLAUDE
+        and orchestrator_enabled
+        and subagent_only
+        and CAPABILITY_PROMPT_ROUTE in revision_capabilities(version)
+    )
     return PresetFlags(
         subagent_routed=subagent_routed,
-        first_prompt_routed=v2_enabled and not subagent_only,
-        orchestrator_enabled=env["ENABLE_SMART_ROUTER_ORCHESTRATOR"] == "1" and subagent_routed,
+        # The first prompt routes through the launch hold or, for a subagent-only
+        # Claude session on a capable revision, through the per-prompt route.
+        first_prompt_routed=launch_hold_routed or prompt_routed,
+        orchestrator_enabled=orchestrator_enabled,
         savings_enabled=env["ENABLE_SMART_ROUTING_SAVINGS"] == "1" and subagent_routed,
+        prompt_routed=prompt_routed,
+        launch_hold_routed=launch_hold_routed,
     )
 
 
@@ -641,9 +677,14 @@ class TestCujAutoModelPicker(BaseCujTest):
                 tui.submit(task.prompt)
                 tui.task(evidence, task)
                 assert_inference_evidence(recorder, checkpoint, CLAUDE, task, alternate["model"])
-                assert not any(
-                    request.path == ROUTING_PATH for request in recorder.requests_after(checkpoint)
-                )
+                # The Auto preset carries no per-prompt-route revision, so the
+                # saved main model is never re-routed: any routes:select here
+                # would be an unexpected spawn route on it.
+                assert not [
+                    request
+                    for request in recorder.requests_after(checkpoint)
+                    if request.path == ROUTING_PATH
+                ]
 
             validation_checkpoint = recorder.checkpoint()
             recorder.prepare_launch()
@@ -894,21 +935,50 @@ class TestCujSmartRouting(BaseCujTest):
                 tui.task(evidence, task)
                 requests = recorder.requests_after(checkpoint)
                 routes = [request for request in requests if request.path == ROUTING_PATH]
-                assert len(routes) == int(first_prompt_routed), (agent, routes)
+                if first_prompt_routed:
+                    # The router may route the prompt itself or delegate an
+                    # owner: at least one route names the task, no exact shape.
+                    assert_prompt_route_requests(
+                        requests, task, why=f"{SMART_ROUTER_CONFIG_VERSION}-{agent} prompt route"
+                    )
+                else:
+                    assert not routes, (agent, SMART_ROUTER_CONFIG_VERSION)
                 expected_model = configs[agent]["default_models"]["default_model"]
                 if first_prompt_routed:
-                    assert routes[0].payload["task"]["prompt"] == task.prompt
-                    response = recorder.response_for(routes[0])
-                    assert response.status_code == 200
-                    selections = response.payload["route_selection"]
-                    assert len(selections) == 1
-                    expected_model = selections[0]["route_option"]["model"]
-                    options = routes[0].payload["route_options"]
-                    offered = {canonical_model(option["model"]) for option in options}
-                    assert options and all(option["harness"] == agent for option in options)
-                    assert offered <= {canonical_model(model) for model in supported}
-                    selected = canonical_model(expected_model)
-                    assert selected in offered and selected.startswith("system.ai."), selected
+                    # A hold-routed preset must carry its own select: the
+                    # prompt itself is routed through the hold, whose selection
+                    # serves the inference. A capability-routed prompt may
+                    # instead delegate, in which case no prompt-shaped select
+                    # exists and the verdict checks below cover the turn.
+                    hold = next(
+                        (
+                            request
+                            for request in routes
+                            if request.payload["task"]["prompt"] == task.prompt
+                        ),
+                        None,
+                    )
+                    if flags.launch_hold_routed:
+                        assert hold is not None, (agent, SMART_ROUTER_CONFIG_VERSION)
+                    if hold is not None:
+                        response = recorder.response_for(hold)
+                        assert response.status_code == 200
+                        options = hold.payload["route_options"]
+                        offered = {canonical_model(option["model"]) for option in options}
+                        assert options and all(option["harness"] == agent for option in options)
+                        assert offered <= {canonical_model(model) for model in supported}
+                        # One offered route option is selected: the hold's pick
+                        # serves the inference; a prompt-route native verdict
+                        # names exactly one too (a no-delegation task runs
+                        # natively on the configured default).
+                        selections = response.payload["route_selection"]
+                        assert selections, response.payload
+                        assert len(selections) == 1, selections
+                        [selection] = selections
+                        selected = canonical_model(selection["route_option"]["model"])
+                        assert selected in offered and selected.startswith("system.ai."), selected
+                        if not flags.prompt_routed:
+                            expected_model = selection["route_option"]["model"]
                 inference = task_inference_request(requests, agent, task.prompt)
                 inference = served_inference_request(recorder, requests, inference, agent)
                 assert canonical_model(inference.payload["model"]) == canonical_model(
@@ -948,14 +1018,31 @@ class TestCujSmartRouting(BaseCujTest):
                         assert routes[0].payload["route_selector"]["router_name"] == launch_recipe
                 else:
                     assert "smart_router_recipe_name" not in launch_metadata
-                assert (ORCHESTRATOR_CONTEXT.encode() in inference.body) == orchestrator_enabled, (
-                    agent
-                )
-                assert not any(
-                    is_child_session(agent, path, records)
-                    for path, records in agent_sessions(session, agent).items()
-                    if path not in existing_sessions
-                ), agent
+                if orchestrator_enabled:
+                    if flags.prompt_routed:
+                        # The prompt route's verdict supersedes the standing
+                        # context for its turn, so the body carries the standing
+                        # context or one of the route's turn instructions.
+                        assert (
+                            any(
+                                instruction.encode() in inference.body
+                                for instruction in PROMPT_ROUTE_INSTRUCTIONS
+                            )
+                            or ORCHESTRATOR_CONTEXT.encode() in inference.body
+                        ), agent
+                    else:
+                        assert ORCHESTRATOR_CONTEXT.encode() in inference.body, agent
+                else:
+                    assert ORCHESTRATOR_CONTEXT.encode() not in inference.body, agent
+                # A capability-routed prompt may delegate the turn: the prompt
+                # route's verdict decides whether a child session is expected,
+                # so only a session without the per-prompt route asserts none.
+                if not flags.prompt_routed:
+                    assert not any(
+                        is_child_session(agent, path, records)
+                        for path, records in agent_sessions(session, agent).items()
+                        if path not in existing_sessions
+                    ), agent
 
                 child_task = FileTask(session)
                 child_task.prompt = child_task.delegate_prompt
@@ -1160,9 +1247,12 @@ class TestCujSmartRouting(BaseCujTest):
         background-task wait is involved.
         """
         with smart_router_preset(cuj, SMART_ROUTER_CONFIG_VERSION) as (session, _, recorder, _):
+            # The statusline's scope names the launch's first-prompt hold (V2
+            # routing owning the root prompt), not the orchestrator's
+            # per-prompt route.
             first_prompt_routed = _preset_flags(
                 SMART_ROUTER_CONFIG_VERSION, CLAUDE
-            ).first_prompt_routed
+            ).launch_hold_routed
             evidence = SessionEvidence(session.home, CLAUDE)
             task = FileTask(session)
             task.prompt += " Do not delegate."
@@ -1334,7 +1424,9 @@ class TestCujSmartRouting(BaseCujTest):
                     )
                 tui.exit_normally()
 
-            # A spawn that names a model is kept, so no routing request is made for it.
+            # A spawn that names a model is kept: no routing request is made
+            # for it. This preset carries no prompt-route capability, so no
+            # route is expected at all.
             routes = [
                 request
                 for request in recorder.requests_after(checkpoint)
@@ -1480,20 +1572,38 @@ class TestCujSmartRouting(BaseCujTest):
         assert case.observation.turn is not None
         assert case.task.value in case.observation.turn.answer
 
-    def test_managed_smart_routing_orchestrates_claude_without_routing_the_first_prompt(
+    def test_managed_smart_routing_routes_claudes_first_prompt_through_the_orchestrator(
         self, completed_smart_routing_runs
     ):
+        """Scenario: launch supported Claude with managed smart routing and run a no-delegation task.
+
+        Expected: the managed default's orchestrator routes the first prompt — a
+        routes:select carrying the prompt itself — while the task's completion and
+        the managed default model are covered by the sibling tests on this run.
+        """
         case = completed_smart_routing_runs.no_model_override[CLAUDE]
-        assert not [request for request in case.requests if request.path == ROUTING_PATH]
-        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body
+        assert_prompt_route_requests(
+            case.requests,
+            case.task,
+            why="The managed default's orchestrator did not route the first prompt",
+        )
+        # The turn's delivered context: the standing orchestrator context or one
+        # of the prompt route's own turn instructions, never neither.
+        assert ORCHESTRATOR_CONTEXT.encode() in case.inference_request.body or any(
+            instruction.encode() in case.inference_request.body
+            for instruction in PROMPT_ROUTE_INSTRUCTIONS
+        )
 
     def test_managed_smart_routing_orchestrates_codex_without_routing_the_first_prompt(
         self, completed_smart_routing_runs
     ):
         """Scenario: launch supported Codex with managed smart routing and run a no-delegation task.
 
-        Expected: Codex's first prompt completes on the managed default without a routing
-        request. Its inference carries the selected recipe and Smart Router Orchestrator context.
+        Expected: Codex's first prompt completes on the managed default without a
+        prompt-time routing request — Codex's prompt route rides the interposer's
+        first-turn handoff, which the launch wires only for V2 first-prompt holds,
+        and the subagent-only default selects none. Its inference carries the
+        selected recipe and Smart Router Orchestrator context.
         """
         case = completed_smart_routing_runs.no_model_override[CODEX]
         assert not [request for request in case.requests if request.path == ROUTING_PATH]

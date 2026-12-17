@@ -412,6 +412,24 @@ class SessionEvidence:
         return self.observe(task).assert_applied(task, supported, expected=expected)
 
 
+def assert_prompt_route_requests(requests, task, *, why: str) -> list:
+    """The routes:select calls a managed default's prompt route made for ``task``.
+
+    At least one route carries the submitted prompt itself, and any further
+    route is a delegated owner's spawn, whose brief names the task file.
+    Returns the routed requests.
+    """
+    routes = [request for request in requests if request.path == ROUTING_PATH]
+    assert routes, why
+    assert any(task.prompt in request.payload["task"]["prompt"] for request in routes), [
+        request.payload["task"]["prompt"] for request in routes
+    ]
+    assert all(task.filename in request.payload["task"]["prompt"] for request in routes), [
+        request.payload["task"]["prompt"] for request in routes
+    ]
+    return routes
+
+
 def task_inference_request(requests, agent, prompt, *, after=0):
     """Match exact task prompts, including Codex child assignment envelopes."""
     prompts = {prompt}

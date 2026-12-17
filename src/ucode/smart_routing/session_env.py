@@ -19,12 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.config_io import atomic_write_json
+from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
-    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
@@ -38,7 +37,7 @@ SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
-_ALLOWED_KEYS = frozenset(SMART_ROUTING_CONFIG_KEYS)
+_ALLOWED_KEYS = frozenset(SMART_ROUTING_ENV_KEYS)
 
 
 class SessionFileWrites:
@@ -165,6 +164,76 @@ def prune_stale_codex_app_server_sessions() -> None:
             logging.getLogger(__name__).warning("Could not remove a stale app-server session")
 
 
+REVISION_RECORD = "selected-revision"
+
+
+def _read_record(path: Path) -> str:
+    """Read the revision record with the same shared-retry read as the controls."""
+    attempts = CONTROLS_READ_ATTEMPTS
+    while True:
+        try:
+            with open_text_read_shared(path) as handle:
+                return handle.read()
+        except PermissionError:
+            attempts -= 1
+            if not attempts:
+                raise
+            time.sleep(CONTROLS_READ_RETRY_SECONDS)
+
+
+def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) -> None:
+    """Record the revision this session's launch selected, beside its controls.
+
+    The routing hooks read this record to gate revision-scoped behaviors. It is
+    a private launch record — not a control, never in any environment — so a
+    child launch can never reapply a preset over a session's overrides.
+    """
+    try:
+        path = session_env_path(env)
+    except RuntimeError:
+        return
+    try:
+        # Atomic: a hook may already be reading the record, and a partial name
+        # would silently drop the session's capabilities.
+        atomic_write_text(path.parent / REVISION_RECORD, name)
+    except (OSError, RuntimeError):
+        # A missing record leaves revision-scoped behaviors off, never broken.
+        pass
+
+
+def session_revision(env: Mapping[str, str] | None = None) -> str:
+    """The revision this session runs.
+
+    The launch's record beside the controls comes first; a live selector is
+    visible only before the launch consumes it; the launch's scoped context
+    (``selected_version``) covers the window after the consume and before the
+    record exists. Hook subprocesses see none of those, so the record is theirs.
+    """
+    source = os.environ if env is None else env
+    try:
+        path = session_env_path(source)
+        # The same shared, retrying read the controls use: a plain read_text
+        # races the atomic replace on Windows, and a swallowed failure here
+        # would silently disable every capability for the hook.
+        recorded = _read_record(path.parent / REVISION_RECORD).strip()
+        if recorded:
+            return recorded
+    except (RuntimeError, OSError, UnicodeError):
+        pass
+    from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
+
+    # The hook path's env is effective_environment's product: it resolved the
+    # preset, which pops the selector from its copy, so only the process
+    # selector or the launch's scoped selection can still name the revision
+    # before the record exists. A caller-owned dict with its own selector
+    # reads that selector first, as before.
+    selector = (
+        source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
+        or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
+    ).strip()
+    return selector or selected_version()
+
+
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
     source = os.environ if env is None else env
     value = source.get(SESSION_ENV_VAR, "").strip()
@@ -188,9 +257,33 @@ def validate_overrides(values: object) -> dict[str, str]:
     return values
 
 
+def _read_validate(values: object) -> dict[str, str]:
+    """The controls this ug understands, dropping keys it removed.
+
+    A controls file written by an older ug can still carry a key a newer ug
+    removed; dropping that key keeps the user's remaining overrides — a
+    routing-off override must survive an upgrade — while a malformed value for
+    a key this ug knows is still a broken file. Writes stay strict: ug never
+    republishes a removed key.
+    """
+    if not isinstance(values, dict):
+        raise ValueError("invalid session environment")
+    kept: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in _ALLOWED_KEYS:
+            logging.getLogger(__name__).debug(
+                "Dropping session control %r: this ug no longer reads it.", key
+            )
+            continue
+        if not isinstance(value, str):
+            raise ValueError("invalid session environment")
+        kept[key] = value
+    return kept
+
+
 def _read(path: Path) -> dict[str, str]:
     with open_text_read_shared(path) as handle:
-        return validate_overrides(json.load(handle))
+        return _read_validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:

@@ -331,9 +331,14 @@ a launch never installs or rewrites machine-wide configuration.
    controls. Session overrides must apply after version resolution.
    Update the native Claude mod's literal setters and registry coverage test in the same change.
 
-`SMART_ROUTING_CONFIG_KEYS` extends the key set with revision-scoped flags that version
-tables, session overrides, restoration, and the native mod's setters must carry, while the
-routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
+`SMART_ROUTING_ENV_KEYS` is also the one key set version tables, session overrides,
+restoration, and the native mod's setters carry, and the routing-off wholesale clear
+writes exactly those keys. The per-prompt route, the attachment-context resolver and
+routed effort carry no flag: they are revision-scoped through `_CAPABILITY_REVISIONS`
+in `config.py`, keyed by the session's selected revision name (the launch records it
+beside the session controls, and hooks read that record), never by an environment key,
+a session control or a user opt-in. A changed mode takes a new revision suffix; the
+existing name keeps its behavior.
 
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.

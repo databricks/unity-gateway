@@ -43,6 +43,7 @@ from .helpers.evidence import (
     SessionEvidence,
     assert_claude_headless_model,
     assert_inference_evidence,
+    assert_prompt_route_requests,
     assert_served,
     claude_file_task,
     message_text,
@@ -239,7 +240,9 @@ class TestModelSources(BaseCujTest):
         """Scenario: configure Claude, inspect /model, and complete a default-model file task.
 
         Expected: the exact mixed-source picker includes the MPS deep link, custom service,
-        and both schema-wildcard models. The custom default serves the completed task.
+        and both schema-wildcard models. The custom default serves the completed task; the
+        managed default's orchestrator routes the prompt itself, and any routes:select
+        carries the submitted prompt.
         """
         session, _, recorder = cuj
         models = _resolved_models(CLAUDE_MODELS, source_contract)
@@ -262,7 +265,11 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         task.assert_completed(session, CLAUDE)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, CLAUDE_SONNET_MODEL_SERVICE)
-        _assert_no_routes(recorder, checkpoint)
+        assert_prompt_route_requests(
+            recorder.requests_after(checkpoint),
+            task,
+            why="The managed default's orchestrator did not route the prompt",
+        )
 
     @pytest.mark.codex
     @pytest.mark.tui

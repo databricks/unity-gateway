@@ -12,8 +12,10 @@ degrading, and never logged.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+import types
 
 import pytest
 
@@ -22,9 +24,15 @@ from ucode.agents.desktop import cowork_routing
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
 )
-from ucode.smart_routing import attachment_context, codex_routing, prompt_route, routing, v2
+from ucode.smart_routing import (
+    attachment_context,
+    codex_routing,
+    orchestrator,
+    prompt_route,
+    routing,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 CLAUDE_MODELS = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
@@ -69,6 +77,15 @@ def recorded_calls(tmp_path):
     return [tuple(json.loads(line)) for line in calls.read_text("utf-8").splitlines()]
 
 
+# The resolver never loads on Windows: no ownership or mode bits to verify, so
+# attachment context is unsupported there. Classes and tests whose premise is
+# a loaded resolver skip on that platform; the ones checking it sends nothing
+# keep running everywhere.
+WINDOWS_SKIP = pytest.mark.skipif(
+    os.name == "nt", reason="The resolver is refused on Windows; it never loads."
+)
+
+
 def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     directory = tmp_path / "resolver-dir"
     directory.mkdir()
@@ -76,8 +93,21 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     release = repr(str(tmp_path / "resolver-release"))
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
+    # A shared machine's umask can leave the directory group-writable, which the
+    # trust check refuses; the resolver itself must stay solely the user's.
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
-    monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+
+
+@pytest.fixture(autouse=True)
+def _capable_revision(monkeypatch):
+    """A revision that sends attachment context; nothing else changes.
+
+    The explicit full-capability revision is used, not the default: the
+    default carries no attachment capability.
+    """
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
 
 
 CALL_RECORDING_RESOLVER = f"""
@@ -198,6 +228,8 @@ class TestRouteSelector:
 
 
 class TestPayloadTransport:
+    pytestmark = WINDOWS_SKIP
+
     def test_first_prompt_sends_the_payload_claude(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -336,40 +368,202 @@ def claude_first_prompt(monkeypatch):
 
 
 class TestPayloadDegradation:
-    def test_installed_resolver_stays_off_without_the_opt_in(self, monkeypatch, tmp_path):
+    def test_a_revision_without_attachment_context_sends_nothing(self, monkeypatch, tmp_path):
+        """A session whose revision does not enable attachment context sends no payload.
+
+        The capability is revision-scoped: every _v0 preset and the default keep
+        their behavior, and their routing requests carry no attachment payload
+        even with a resolver installed.
+        """
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    def test_a_foreign_owned_resolver_is_not_loaded(self, monkeypatch, tmp_path):
+        """A resolver owned by another user is refused, ssh-style.
+
+        The mode bits are tight; only the ownership differs. Foreign files
+        cannot be created without root, so the uid the check compares against
+        is the single piece mocked.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        if os.name == "nt":
+            pytest.skip("POSIX ownership does not exist on Windows")
+        foreign = (tmp_path / "resolver-dir" / "resolver.py").stat().st_uid + 1
+        monkeypatch.setattr(attachment_context, "_current_uid", lambda: foreign)
 
         body = claude_first_prompt(monkeypatch)
 
-        assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+        assert "attachment_context" not in smart_router_config(body)
         assert recorded_calls(tmp_path) == []
 
-    def test_version_presets_keep_it_off_and_a_session_override_turns_it_on(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize(
+        ("untrusted", "mode"),
+        [
+            ("resolver-file", 0o020),
+            ("resolver-directory", 0o020),
+            ("symlink-target-directory", 0o020),
+        ],
+    )
+    def test_a_resolver_not_solely_owned_is_not_loaded(
+        self, monkeypatch, tmp_path, untrusted, mode
     ):
-        from ucode.smart_routing import config, session_env
+        """A group-writable resolver, directory or symlink target is refused.
 
-        monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
-        assert attachment_context.enabled(AGENT_CLAUDE)
+        The refusal drops only the attachment payload: routing still runs, and
+        no resolver code sees the prompt. The symlink case pins that the check
+        covers the file that actually executes — the target's directory — not
+        just the link's own.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        if os.name == "nt":
+            pytest.skip("POSIX mode bits do not exist on Windows")
+        if untrusted == "resolver-file":
+            (tmp_path / "resolver-dir" / "resolver.py").chmod(
+                (tmp_path / "resolver-dir" / "resolver.py").stat().st_mode | mode
+            )
+        elif untrusted == "resolver-directory":
+            (tmp_path / "resolver-dir").chmod((tmp_path / "resolver-dir").stat().st_mode | mode)
+        else:
+            # A resolver symlinked into the tight directory whose target lives
+            # in a group-writable one: the executed file must be the one checked.
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            target = outside / "target.py"
+            target.write_text(
+                (tmp_path / "resolver-dir" / "resolver.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            target.chmod(0o600)
+            outside.chmod(outside.stat().st_mode | mode)
+            (tmp_path / "resolver-dir" / "resolver.py").unlink()
+            (tmp_path / "resolver-dir" / "resolver.py").symlink_to(target)
 
-        # A version preset owns the flag, so an inherited value no longer applies.
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
-        assert not attachment_context.enabled(AGENT_CLAUDE)
+        body = claude_first_prompt(monkeypatch)
 
-        # Session overrides apply after the version, so a session can opt in.
-        controls: dict[str, str] = {}
-        session_env.start_session(controls, directory=tmp_path)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        session_env.set_session_environment({ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1"})
-        assert attachment_context.enabled(AGENT_CLAUDE)
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    def test_refusal_notice_is_launch_only_stderr_once_and_rewarns_after_a_fix(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """The ownership refusal: stderr, only at launch, once, re-warned after a fix.
+
+        The routing calls run inside a live agent session whose TUI owns the
+        terminal, so a first-prompt refusal there writes nothing — stderr from
+        under the TUI corrupts its display. The launch, which runs before the
+        TUI starts, owns the notice: once per install, fixing the permissions
+        clears the marker, and breaking them again warns anew.
+        """
+        from ucode import config_io
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        if os.name == "nt":
+            pytest.skip("POSIX mode bits do not exist on Windows")
+        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+        monkeypatch.setattr(attachment_context, "_loaded", None)
+        monkeypatch.setattr(attachment_context, "_active", None)
+        resolver = tmp_path / "resolver-dir" / "resolver.py"
+
+        # Bad permissions: the PTY first-prompt path — the mod hook running
+        # under the live TUI — writes nothing at all.
+        resolver.chmod(resolver.stat().st_mode | 0o020)
+        claude_first_prompt(monkeypatch)
+        pty_first = capsys.readouterr()
+        assert pty_first.err == ""
+        assert pty_first.out == ""
+        assert not (tmp_path / "notices" / "launch-attachment-resolver-ownership").is_file()
+
+        # The launch surface warns once, on stderr, never stdout.
+        attachment_context.check_resolver_trust_once()
+        launch_first = capsys.readouterr()
+        assert "not in use" in launch_first.err
+        assert launch_first.out == ""
+        assert (tmp_path / "notices" / "launch-attachment-resolver-ownership").is_file()
+        # And not repeated while the marker stands — not even by the PTY path.
+        attachment_context.check_resolver_trust_once()
+        assert capsys.readouterr().err == ""
+        claude_first_prompt(monkeypatch)
+        assert capsys.readouterr().err == ""
+
+        # Fixing the permissions clears the marker — the trusted read proves
+        # the resolver works again — and breaking them once more warns anew.
+        resolver.chmod(0o600)
+        assert attachment_context.check_resolver_trust_once() is True
+        assert not (tmp_path / "notices" / "launch-attachment-resolver-ownership").exists()
+        resolver.chmod(resolver.stat().st_mode | 0o020)
+        attachment_context.check_resolver_trust_once()
+        again = capsys.readouterr()
+        assert "not in use" in again.err
+        assert again.out == ""
+
+    def test_windows_never_loads_the_resolver(self, monkeypatch, tmp_path, capsys):
+        """On Windows the resolver never loads: no ownership check, no payload.
+
+        Windows exposes no POSIX ownership or mode bits to check, so rather
+        than run an unverified resolver, attachment context is unsupported
+        there and the payload is never sent.
+        """
+        from ucode import config_io
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+        # A platform seam rather than a global os.name patch: pathlib reads
+        # os.name at Path() time, so faking it process-wide would make every
+        # path a WindowsPath on a POSIX test host.
+        fake_windows = types.SimpleNamespace(name="nt", environ=os.environ)
+        monkeypatch.setattr(attachment_context, "os", fake_windows)
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+        # Under the live TUI the refusal stays silent; the launch surface
+        # names the platform, not POSIX permissions.
+        in_session = capsys.readouterr()
+        assert in_session.err == ""
+        assert in_session.out == ""
+        assert attachment_context.check_resolver_trust_once() is False
+        notice = capsys.readouterr()
+        assert "isn't supported on Windows" in notice.err
+        assert "group- or world-writable" not in notice.err
+        assert notice.out == ""
 
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
 
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
 
+    def test_routing_off_sends_nothing_and_runs_no_resolver(self, monkeypatch, tmp_path):
+        """A session with routing off sends no request and runs no resolver.
+
+        The payload only rides a routes:select, so routing off is the hard
+        outer boundary of the privacy contract: the prompt hook makes no router
+        call at all, and the user-owned resolver never receives the prompt.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
+            monkeypatch.setenv(flag, "0")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        output = orchestrator.hook_output(
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s1",
+                "turn_id": "turn1",
+                "prompt": "review https://example.com/pr/1",
+            },
+            agent=AGENT_CLAUDE,
+            launch={"host": WS, "models": CLAUDE_MODELS},
+        )
+        assert output is not None
+        assert captured == []
+        assert recorded_calls(tmp_path) == []
+
+    @WINDOWS_SKIP
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
 
@@ -380,6 +574,7 @@ class TestPayloadDegradation:
     @pytest.mark.parametrize(
         "resolver", [SLEEPING_RESOLVER, SLOW_IMPORT_RESOLVER], ids=["slow-call", "slow-import"]
     )
+    @WINDOWS_SKIP
     def test_slow_resolver_routes_within_the_budget(self, monkeypatch, tmp_path, resolver):
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
@@ -393,13 +588,14 @@ class TestPayloadDegradation:
     @pytest.mark.parametrize(
         "resolver", [SLEEPING_RESOLVER, SLOW_IMPORT_RESOLVER], ids=["hung-call", "hung-import"]
     )
+    @WINDOWS_SKIP
     def test_hung_resolver_does_not_stack_threads(self, monkeypatch, tmp_path, resolver):
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
-        assert attachment_context.routing_payload("first", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("second", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("third", agent=AGENT_CLAUDE) is None
+        assert attachment_context.routing_payload("first") is None
+        assert attachment_context.routing_payload("second") is None
+        assert attachment_context.routing_payload("third") is None
 
         alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
         assert len(alive) == 1
@@ -416,6 +612,7 @@ class TestPayloadDegradation:
         ],
         ids=["not-a-dict", "set", "nan", "oversized", "deeply-nested", "raising-items"],
     )
+    @WINDOWS_SKIP
     def test_payload_that_is_not_plain_json_is_dropped(self, monkeypatch, tmp_path, result):
         install_resolver(
             monkeypatch,
@@ -428,6 +625,7 @@ class TestPayloadDegradation:
 
         assert "attachment_context" not in smart_router_config(body)
 
+    @WINDOWS_SKIP
     def test_slow_resolver_never_takes_the_routing_requests_time(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -457,6 +655,8 @@ class TestPayloadDegradation:
 
 
 class TestSpawnTimeouts:
+    pytestmark = WINDOWS_SKIP
+
     def route_spawn(self, path, monkeypatch):
         """Route one spawn on ``path``; return its captured requests and base timeout."""
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -520,6 +720,8 @@ class TestSpawnTimeouts:
 
 
 class TestFirstPromptTimeouts:
+    pytestmark = WINDOWS_SKIP
+
     @pytest.mark.parametrize("path", ["claude-pty", "codex-interposer", "codex-app-server"])
     def test_slow_resolver_time_comes_out_of_the_request_timeout(self, monkeypatch, tmp_path, path):
         from ucode.smart_routing import codex_first_prompt_util, codex_interposer
@@ -559,6 +761,8 @@ class TestFirstPromptTimeouts:
 
 
 class TestResolverModule:
+    pytestmark = WINDOWS_SKIP
+
     def test_resolver_output_never_reaches_the_hook_streams(self, monkeypatch, tmp_path, capfd):
         install_resolver(
             monkeypatch,
@@ -598,6 +802,8 @@ class TestResolverModule:
 
 
 class TestInterposerSession:
+    pytestmark = WINDOWS_SKIP
+
     def test_first_turn_resolves_with_the_thread_id(self, monkeypatch, tmp_path):
         from ucode.smart_routing import codex_interposer
 
@@ -616,6 +822,8 @@ class TestInterposerSession:
 
 
 class TestFirstPromptEntryPoints:
+    pytestmark = WINDOWS_SKIP
+
     def test_claude_launch_first_prompt_sends_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -659,6 +867,8 @@ class TestFirstPromptEntryPoints:
 
 
 class TestPayloadPrivacy:
+    pytestmark = WINDOWS_SKIP
+
     def test_no_log_record_contains_the_payload(self, monkeypatch, tmp_path, caplog):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -673,7 +883,7 @@ class TestPayloadPrivacy:
                 CODEX_MODELS,
                 log=logged.append,
                 attachment_context=attachment_context.routing_payload(
-                    "review https://example.com/pr/1", agent=AGENT_CODEX
+                    "review https://example.com/pr/1"
                 ),
             )
 

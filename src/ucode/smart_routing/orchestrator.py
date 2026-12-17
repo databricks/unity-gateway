@@ -13,7 +13,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
@@ -26,27 +25,33 @@ from typing import TYPE_CHECKING, Any
 
 from ucode import claude_answer_delivery, claude_transcript, skills, tls
 from ucode.config_io import atomic_write_json
+from ucode.config_io import atomic_write_text as _atomic_write_text
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
 )
-from ucode.os_compatibility.file_io_cross_os import replace_file
 from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
 from ucode.smart_routing.claude_routing import is_spawn_agent_tool
-from ucode.smart_routing.config import resolve_environment, subagent_model_visible
+from ucode.smart_routing.config import (
+    CAPABILITY_PROMPT_ROUTE,
+    first_prompt_routing_enabled,
+    resolve_environment,
+    revision_capabilities,
+    subagent_model_visible,
+)
 from ucode.smart_routing.hooks import sync_managed_hooks
 from ucode.smart_routing.session_env import (
     effective_environment,
     session_env_path,
+    session_revision,
 )
 from ucode.workspace import pin
 
@@ -222,16 +227,16 @@ UNROUTED_DELEGATE_CONTEXT = (
     "in full. Answer directly, without spawning, when the prompt is a greeting, a one-line "
     "factual answer you already know, or an explicit no-subagent request."
 )
-# A native prompt verdict supersedes the standing delegation guidance for its turn only;
-# the standing owner contract stays so later turns brief owners as before.
 NATIVE_TURN_INSTRUCTION = (
     "Smart Router routed this whole task to you directly for this turn: do all of the work "
     "yourself in this session, and do not spawn or delegate any part of it. A later turn "
     "routes again, so this supersedes the standing delegation workflow for this turn only."
 )
-# The prompt-route revision's native verdict: its per-turn route decides fresh every
+# The prompt route's native verdict: its per-turn route decides fresh every
 # prompt, so an explicit user request for a subagent, a named agent or a named model
-# still wins over the native outcome for that turn.
+# still wins over the native outcome for that turn. A native verdict supersedes the
+# standing delegation guidance for its turn only; the standing owner contract stays so
+# later turns brief owners as before.
 NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE = (
     "Smart Router routed this whole task to you directly for this turn: do all of the work "
     "yourself in this session, and do not spawn or delegate any part of it unless the user "
@@ -1108,17 +1113,7 @@ def _remove_state_file(path: Path) -> None:
 
 
 def _write_private_text(path: Path, text: str) -> None:
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(text)
-        replace_file(str(temporary), path)
-    finally:
-        if temporary is not None:
-            _remove_state_file(temporary)
+    _atomic_write_text(path, text)
 
 
 def _remember_user_task(payload: dict, *, agent: str) -> bool:
@@ -1456,19 +1451,21 @@ def _mark_session(payload: dict, flag: str) -> bool:
     return True
 
 
-def prompt_route_active(agent: str, *, environment: dict | None = None) -> bool:
+def prompt_route_active(
+    agent: str, *, environment: dict | None = None, revision: str | None = None
+) -> bool:
     """Whether this session's prompts get the prompt-time routing decision.
 
-    A routed session with the orchestrator on makes the prompt-time router call
-    that picks between delegating the turn and running it natively when either
-    V2 routing owns the root's prompt or the per-prompt route revision enables
-    it. Everywhere else — the revision's presets without the flag, the
-    orchestrator off at launch or in the session controls, or routing off
-    entirely — the prompt hook makes no router call, and the orchestrator's
-    standing context covers the prompt instead.
+    A routed session with the orchestrator on makes the prompt-time router
+    call that picks between delegating the turn and running it natively when
+    either V2 routing owns the root's prompt (the first-prompt hold, exactly
+    the pre-revision behavior every _v0 preset and a no-selector session
+    keeps) or the selected revision carries the per-prompt route. Everywhere
+    else — the orchestrator off at launch or in the session controls, routing
+    off entirely, or a revision without either — the prompt hook makes no
+    router call, and the orchestrator's standing context covers the prompt
+    instead.
     """
-    from ucode.smart_routing.config import first_prompt_routing_enabled
-
     if environment is None:
         try:
             environment = effective_environment(agent=agent)
@@ -1480,9 +1477,10 @@ def prompt_route_active(agent: str, *, environment: dict | None = None) -> bool:
 
     if not v2.smart_routing_enabled(environment, default=False, agent=agent):
         return False
-    return (
-        first_prompt_routing_enabled(environment, agent=agent)
-        or environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    if revision is None:
+        revision = session_revision(environment)
+    return first_prompt_routing_enabled(environment, agent=agent) or (
+        CAPABILITY_PROMPT_ROUTE in revision_capabilities(revision)
     )
 
 
@@ -1495,9 +1493,9 @@ def _record_codex_prompt_root(payload: dict, agent: str) -> None:
 def _native_turn_output(*, honors_request: bool = False) -> dict:
     """The hook output telling the root this turn runs as plain native work.
 
-    The prompt-route revision's native verdict keeps an explicit user request for
-    a subagent, a named agent or a named model honored; every other preset gets
-    the same instruction main ships.
+    The prompt-route revision's native verdict keeps an explicit user request
+    for a subagent, a named agent or a named model honored; every other routed
+    session gets the same instruction main ships.
     """
     return {
         "hookSpecificOutput": {
@@ -1581,8 +1579,8 @@ def prompt_route_output(
     prices: dict,
     route_options=(),
     reasoning_effort: str | None = None,
-    prompt_route_revision: bool = False,
     brief_environment: Mapping[str, str] | None,
+    prompt_route_revision: bool = False,
 ):
     """Act on this prompt's routing decision for the turn it answers.
 
@@ -1734,6 +1732,13 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     answers the turn.
     """
     if launch is None:
+        # A pinned or headless launch supplies no route options: its prompts
+        # never route here, but the session still orchestrates, so a Codex root
+        # keeps the forced delegation instruction an unrouted prompt gets. A
+        # Claude root returns to the standing delivery, as every other
+        # non-routing path does.
+        if agent == AGENT_CODEX and enabled(agent=agent):
+            return unrouted_delegate_output()
         return None
     if agent == AGENT_CLAUDE:
         from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
@@ -1754,21 +1759,25 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
         brief_environment = None
     if not prompt_route_active(agent, environment=environment):
         if agent == AGENT_CODEX and enabled(agent=agent):
-            # A subagent-only session runs the orchestrator without routing its
-            # root's prompt: no router call, no claim, no pinned pick. The root
-            # still needs the forced delegation instruction a routed delegate turn
-            # delivers — the standing workflow alone reads as optional guidance,
-            # and the root often does the whole task itself. The same gate as the
-            # standing context's, so a session whose routing is off entirely —
-            # flag or not — never activates it.
+            # A routed Codex session whose revision carries no per-prompt route
+            # (a _v0 subagent revision): no router call, no claim, no pinned
+            # pick. The root still needs the forced delegation instruction a
+            # routed delegate turn delivers — the standing workflow alone reads
+            # as optional guidance, and the root often does the whole task
+            # itself.
             return unrouted_delegate_output()
         # Everywhere else — the orchestrator or the session's routing off, or a
         # Claude root — this prompt never routes and makes no router call here;
         # the orchestrator hook supplies the standing context instead.
         return None
-    # The revision's native verdict honors an explicit spawn request; the same
-    # single controls read the gate used feeds it.
-    prompt_route_revision = environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
+    # The native verdict's instruction follows the revision, not the hold: a
+    # session routed by the first-prompt hold alone (a _v0 preset or a
+    # no-selector launch) keeps the same no-spawning instruction main ships,
+    # and only a revision carrying the per-prompt route honors an explicit
+    # spawn request. The same single controls read the gate used feeds it.
+    prompt_route_revision = CAPABILITY_PROMPT_ROUTE in revision_capabilities(
+        session_revision(environment)
+    )
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
@@ -1807,8 +1816,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 prices=prices,
                 route_options=handoff["route_options"],
                 reasoning_effort=handoff.get("reasoning_effort"),
-                prompt_route_revision=prompt_route_revision,
                 brief_environment=brief_environment,
+                prompt_route_revision=prompt_route_revision,
             )
         from ucode.smart_routing import prompt_route
 
@@ -1831,8 +1840,8 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             prices=prices,
             route_options=decision.route_options if decision else (),
             reasoning_effort=decision.reasoning_effort if decision else None,
-            prompt_route_revision=prompt_route_revision,
             brief_environment=brief_environment,
+            prompt_route_revision=prompt_route_revision,
         )
     except Exception:
         # Whatever broke after the routing gate — the claim, a check, the router call,

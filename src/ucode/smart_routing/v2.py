@@ -47,8 +47,6 @@ from ucode.constants import (
     AGENT_CODEX,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -58,9 +56,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
-    SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
-    TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
@@ -102,7 +98,10 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.attachment_context import (
+    check_resolver_trust_once,
+    routing_payload_within,
+)
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -113,12 +112,14 @@ from ucode.smart_routing.claude_hooks import (
 )
 from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
 from ucode.smart_routing.config import (
+    CAPABILITY_ROUTED_EFFORT,
     CODEX_AUTO_VERSIONS,
     apply_config,
     apply_enabled_version,
     auto_mode_enabled,
     first_prompt_routing_enabled,
     resolve_environment,
+    revision_capabilities,
     selected_version,
 )
 from ucode.smart_routing.session_env import (
@@ -126,10 +127,11 @@ from ucode.smart_routing.session_env import (
     SESSION_PYTHON_ENV_VAR,
     SessionFileWrites,
     codex_app_server_session_directory,
-    effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    record_session_revision,
     session_env_path,
+    session_revision,
     start_session,
     validation_result_path,
 )
@@ -325,12 +327,11 @@ def override_smart_routing(
     if enabled:
         return apply_enabled_version(env, agent=agent)
     target = os.environ if env is None else env
-    previous = {var: target.get(var) for var in SMART_ROUTING_CONFIG_KEYS}
+    previous = {var: target.get(var) for var in SMART_ROUTING_ENV_KEYS}
     previous.update(apply_config(target, agent=agent))
-    # The launch environment clears the config-key set, matching the mod's own
-    # off write: the revision flag goes to "0" here too, while the session
-    # controls' wholesale clear stays the eight session-visible keys.
-    target.update(dict.fromkeys(SMART_ROUTING_CONFIG_KEYS, "0"))
+    # The launch environment clears the whole key set, matching the mod's own
+    # off write and the session controls' wholesale clear.
+    target.update(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"))
     return previous
 
 
@@ -351,7 +352,7 @@ def disable_smart_routing(
 ) -> dict[str, str | None]:
     """Temporarily remove the smart-routing env vars and return their prior values."""
     target = os.environ if env is None else env
-    previous = {var: target.pop(var, None) for var in SMART_ROUTING_CONFIG_KEYS}
+    previous = {var: target.pop(var, None) for var in SMART_ROUTING_ENV_KEYS}
     if SMART_ROUTER_CONFIG_VERSION_ENV_VAR in target:
         previous[SMART_ROUTER_CONFIG_VERSION_ENV_VAR] = target.pop(
             SMART_ROUTER_CONFIG_VERSION_ENV_VAR
@@ -463,9 +464,9 @@ def _claude_mod_launch_options(
     )
     isaac = shutil.which("isaac")
     return {
-        **{key: source.get(key, "") for key in SMART_ROUTING_CONFIG_KEYS},
+        **{key: source.get(key, "") for key in SMART_ROUTING_ENV_KEYS},
         # Native plugin options cannot represent null; preserve absent versus empty values.
-        "unset": [key for key in SMART_ROUTING_CONFIG_KEYS if key not in source],
+        "unset": [key for key in SMART_ROUTING_ENV_KEYS if key not in source],
         "routeCommand": [],
         "logsCommand": [],
         "orchestratorInstructions": (
@@ -672,7 +673,14 @@ def _refresh_savings_prices(
             timeout=metadata_timeout,
         )
         hosted = {name for name in model_services if name.startswith("system.ai.")}
-        hosted.update(aliases.values())
+        for name in aliases.values():
+            hosted.add(name)
+            if name.startswith("system.ai.databricks-"):
+                # A destination can carry the legacy ``databricks-`` alias the
+                # rates API does not list (``system.ai.databricks-claude-*``);
+                # query the alias-stripped spelling, which model_key equates,
+                # so the service resolves the hosted model's real rates.
+                hosted.add(f"system.ai.{name.removeprefix('system.ai.databricks-')}")
         rates_timeout = (
             deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
@@ -753,17 +761,62 @@ def _refresh_savings_prices(
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
 
 
-def _prompt_route_launch(agent: str) -> bool:
-    """Whether this session's launch routes its prompts through the revision."""
-    # The prompt hook's own environment, so the launch and the hook agree.
-    try:
-        environment = effective_environment(agent=agent)
-    except (OSError, RuntimeError, UnicodeError, ValueError):
-        return False
-    return (
-        orchestrator.prompt_route_active(agent, environment=environment)
-        and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
-    )
+def _prompt_route_launch(agent: str, tool_args: list[str], launch_model: str | None) -> bool:
+    """Whether this launch routes its prompts through the prompt route.
+
+    One predicate for the hook's route options and the prompt-route price wait,
+    so the two cannot drift. The revision's per-prompt route replaces the
+    session's own model choice, so a pinned root model — ug's ``--model`` or a
+    forwarded model flag — or a headless run (Claude ``--print``, Codex
+    ``exec``, which has no turn to hand a delegated answer back through) drops
+    it, together with the rate wait it gates. A first-prompt preset's launch
+    hold is unchanged: a pinned or headless launch still routes its first
+    prompt exactly as on main. The hook still runs without route options,
+    delivering the standing context.
+    """
+    from ucode.agents.args import has_explicit_model_arg
+    from ucode.codex_config import is_codex_interactive_launch
+
+    if agent == AGENT_CLAUDE:
+        headless = claude_print_mode(tool_args)
+        profile_pinned = False
+    else:
+        headless = not is_codex_interactive_launch(tool_args) and not is_codex_app_server_launch(
+            tool_args
+        )
+        # A config override can pin the root model (`-c model=...` /
+        # `--config model=...`), and a profile can too: the prompt route would
+        # replace a model the profile chose. Profile resolution needs the full
+        # machine config, which the launch shape here does not carry, so any
+        # `-p/--profile` counts as pinned.
+        profile_pinned = _codex_model_pinned_by_args(tool_args)
+    if headless or launch_model or profile_pinned or has_explicit_model_arg(tool_args):
+        # A pin keeps only the launch hold's first-prompt routing: evaluating
+        # with no revision leaves exactly that disjunct.
+        return orchestrator.prompt_route_active(agent, revision="")
+    # This launch's own selection, never the inherited session record: a
+    # nested ug launch still carries its parent's controls file until its own
+    # session replaces it, so the record here would decide the child with the
+    # parent's revision. selected_version() is exactly this process's selector
+    # or scoped choice.
+    return orchestrator.prompt_route_active(agent, revision=selected_version())
+
+
+def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
+    """Whether Codex arguments pin the root model through config or a profile.
+
+    One grammar with `_codex_config_model`: any model override that parser
+    reads pins, plus `-p/--profile`, whose machine config the launch shape
+    cannot resolve here.
+    """
+    if _codex_config_model(tool_args) is not None:
+        return True
+    for arg in tool_args:
+        if arg == "--":
+            return False
+        if arg in {"-p", "--profile"} or arg.startswith("--profile="):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -775,17 +828,22 @@ class LaunchPricePlan:
 
 
 def _prepare_launch_price_refresh(
-    agent: str, workspace: str, services: Iterable[str], price_cache: Path
+    agent: str,
+    workspace: str,
+    services: Iterable[str],
+    price_cache: Path,
+    *,
+    prompt_route_launch: bool,
 ) -> LaunchPricePlan:
     """Seed a prompt-route launch's cache and plan its price refresh.
 
-    Outside the prompt-route revision a launch neither waits nor warms the
-    workspace cache. Inside it, the workspace's fresh rates are seeded into the
-    launch's cache (each entry keeping its own fetch time), and the launch
-    waits, bounded like the app-server launch, only when the seeded cache still
-    lacks a rate the session needs and the rates API has not failed recently.
+    A launch without the prompt route neither waits nor warms the workspace
+    cache. With it, the workspace's fresh rates are seeded into the launch's
+    cache (each entry keeping its own fetch time), and the launch waits,
+    bounded like the app-server launch, only when the seeded cache still lacks
+    a rate the session needs and the rates API has not failed recently.
     """
-    if not _prompt_route_launch(agent):
+    if not prompt_route_launch:
         return LaunchPricePlan()
     persistent = pricing.price_cache_path(APP_DIR / "price-cache", workspace)
     pricing.copy_fresh_price_entries(persistent, price_cache)
@@ -939,8 +997,14 @@ def _codex_savings_launch(
     *,
     interactive: bool,
     file_writes: SessionFileWrites,
+    prompt_route_launch: bool,
 ):
-    """Prepare rates for orchestration and optional native savings accounting."""
+    """Prepare rates for orchestration and optional native savings accounting.
+
+    The caller passes the shared prompt-route predicate's verdict for this
+    launch: a pinned or headless launch waits for none of the prompt route's
+    rates.
+    """
     show_savings = savings_enabled(agent=AGENT_CODEX)
     orchestration_enabled = orchestrator.feature_enabled(agent=AGENT_CODEX)
     if not (show_savings or orchestration_enabled) or (
@@ -975,7 +1039,11 @@ def _codex_savings_launch(
         if interactive:
             # A prompt-route session prices its first turn, so it waits for missing rates.
             codex_plan = _prepare_launch_price_refresh(
-                AGENT_CODEX, workspace, services, price_cache
+                AGENT_CODEX,
+                workspace,
+                services,
+                price_cache,
+                prompt_route_launch=prompt_route_launch,
             )
             _start_savings_price_refresh(
                 workspace,
@@ -1104,7 +1172,7 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                 },
                 **{
                     key: {"type": "string", "title": key, "description": "Original routing flag"}
-                    for key in SMART_ROUTING_CONFIG_KEYS
+                    for key in SMART_ROUTING_ENV_KEYS
                 },
                 "unset": {
                     "type": "string",
@@ -1206,6 +1274,7 @@ def request_claude_routing_decision(
     latest_user_instruction: str | None = None,
     attachment_context: dict | None = None,
     accept_subagent_effort: bool = False,
+    revision: str | None = None,
     timeout: float = CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
 ) -> tuple[routing.RoutingDecision | None, str | None]:
     route_options = _claude_route_options(model_ids)
@@ -1213,19 +1282,20 @@ def request_claude_routing_decision(
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
         attribution_headers = routing.attribution_headers("claude")
-    effort_enabled = accept_subagent_effort and (
-        effective_environment(agent=AGENT_CLAUDE)
-        .get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "")
-        .strip()
-        .lower()
-        in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a spawn whose agent accepts an effort
+    # level carries it on a revision that enables it (a routed session only).
+    # A caller still inside its launch passes its own selection (the record is
+    # not written yet); the hooks pass none and read their session's record.
+    selected = revision if revision is not None else session_revision()
+    accept_effort = accept_subagent_effort and CAPABILITY_ROUTED_EFFORT in (
+        revision_capabilities(selected)
     )
     return routing.select_route(
         workspace,
         token,
         prompt,
         route_options,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
         timeout=timeout,
@@ -1243,6 +1313,7 @@ def _route_claude_prompt(
     model_ids: list[str] | None = None,
     *,
     session_id: str | None = None,
+    revision: str | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -1255,9 +1326,15 @@ def _route_claude_prompt(
                 discovery_error or "Anthropic models endpoint returned no Claude models"
             )
     # The PTY launch passes the held prompt's session id; a headless first prompt
-    # runs before a Claude session exists and passes None.
+    # runs before a Claude session exists and passes None. Both run before the
+    # session's revision record exists, so the launch's own selection decides the
+    # revision-scoped gates (a nested launch must not read its parent's record).
+    launch_revision = revision if revision is not None else selected_version()
     attachments, selection_timeout = routing_payload_within(
-        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+        CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        prompt,
+        session_id,
+        revision=launch_revision,
     )
     decision, error = request_claude_routing_decision(
         workspace,
@@ -1269,6 +1346,7 @@ def _route_claude_prompt(
         policy_version=routing.configured_policy_version(),
         latest_user_instruction=prompt,
         attachment_context=attachments,
+        revision=launch_revision,
         timeout=selection_timeout,
     )
     if decision is None:
@@ -1448,7 +1526,6 @@ def _route_claude_subagent(
             task,
             None,
             payload.get("session_id"),
-            agent=AGENT_CLAUDE,
         )
         decision, routing_failure = request_claude_routing_decision(
             workspace,
@@ -1916,18 +1993,30 @@ def launch_claude(
     sync_smart_routing_hooks(settings, routing_state, enabled=True)
     if route_first_prompt:
         sync_first_prompt_hook(settings, hook_executable)
+    # One predicate feeds the hook's route options and the prompt-route price
+    # wait: a pinned or headless print launch keeps the revision's per-prompt
+    # route and its rate wait off; a first-prompt preset's hold still routes.
+    prompt_route_launch = _prompt_route_launch(AGENT_CLAUDE, remaining, launch_model)
+    # The resolver's ownership notice is invisible from hooks (their stderr is
+    # hidden), so the launch surfaces it here, where the user reads it — with
+    # this launch's own selection, like the predicate above.
+    check_resolver_trust_once(selected_version())
     orchestrator.sync_hooks(
         settings,
         agent="claude",
-        launch={
-            "host": workspace,
-            # The CLI profile the saved state authenticates with, so the hook's
-            # token path resolves the machine's credentials, not the default profile.
-            "profile": state_cli_profile(state),
-            "use_pat": bool(state.get("use_pat")),
-            "provider": state.get("_claude_launch_provider"),
-            "models": model_ids,
-        },
+        launch=(
+            {
+                "host": workspace,
+                # The CLI profile the saved state authenticates with, so the hook's
+                # token path resolves the machine's credentials, not the default profile.
+                "profile": state_cli_profile(state),
+                "use_pat": bool(state.get("use_pat")),
+                "provider": state.get("_claude_launch_provider"),
+                "models": model_ids,
+            }
+            if prompt_route_launch
+            else None
+        ),
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
@@ -1962,6 +2051,9 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            # Record the selected revision once the session directory exists: the
+            # routing hooks read it to gate revision-scoped behaviors.
+            record_session_revision(selected_version())
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
             orchestrator.record_caller_plugin_roots(session_path, remaining)
@@ -2084,7 +2176,11 @@ def launch_claude(
                 # A prompt-route launch prices its first turn, so it waits for missing rates.
                 claude_workspace = state_workspace_key(state) or workspace
                 claude_plan = _prepare_launch_price_refresh(
-                    AGENT_CLAUDE, claude_workspace, model_services, price_cache
+                    AGENT_CLAUDE,
+                    claude_workspace,
+                    model_services,
+                    price_cache,
+                    prompt_route_launch=prompt_route_launch,
                 )
                 _start_savings_price_refresh(
                     claude_workspace,
@@ -2160,7 +2256,7 @@ def _cached_routing_models(state: dict) -> list[str]:
     return routing_models(state)
 
 
-def _v2_hooks(state: dict, available_models: list[str]) -> dict:
+def _v2_hooks(state: dict, available_models: list[str], *, prompt_route_launch: bool) -> dict:
     # Codex combines hook sources itself; copying user hooks here would register them twice.
     doc = {
         "hooks": {
@@ -2170,13 +2266,17 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     orchestrator.sync_hooks(
         doc,
         agent="codex",
-        launch={
-            "host": str(state.get("workspace") or ""),
-            "profile": state_cli_profile(state),
-            "use_pat": bool(state.get("use_pat")),
-            "provider": state.get("_codex_launch_provider"),
-            "models": available_models,
-        },
+        launch=(
+            {
+                "host": str(state.get("workspace") or ""),
+                "profile": state_cli_profile(state),
+                "use_pat": bool(state.get("use_pat")),
+                "provider": state.get("_codex_launch_provider"),
+                "models": available_models,
+            }
+            if prompt_route_launch
+            else None
+        ),
     )
     return doc["hooks"]
 
@@ -2294,6 +2394,9 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    # The same predicate as Claude's launch: a pinned or headless exec launch
+    # keeps the prompt hook's route options off while subagent routing stays on.
+    prompt_route_launch = _prompt_route_launch(AGENT_CODEX, tool_args, None)
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
@@ -2308,7 +2411,7 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(state, available_models)
+    overlay["hooks"] = _v2_hooks(state, available_models, prompt_route_launch=prompt_route_launch)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
@@ -2338,6 +2441,12 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    # Record the selected revision once the session directory exists: the
+    # routing hooks read it to gate revision-scoped behaviors.
+    record_session_revision(selected_version())
+    # The resolver's ownership notice is invisible from hooks (their stderr is
+    # hidden), so the launch surfaces it here, where the user reads it.
+    check_resolver_trust_once(selected_version())
     config_model = _codex_config_model(tool_args) if app_server_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
@@ -2431,6 +2540,7 @@ def launch_codex(
             ],
             interactive=not app_server_launch,
             file_writes=session_file_writes,
+            prompt_route_launch=prompt_route_launch,
         ),
     ):
         config_args = codex_config_args(overlay)

@@ -609,9 +609,9 @@ Native Claude registration component checks distinguish the Agent model enum fro
 Smart Router catalog, preserve the host description in routing-only mode, append the same
 receipt-based guidance after orchestrator instructions and Usage notes, and leave the
 description unchanged when routing is off.
-Python component tests gate the routed level against the selected model's levels
-and cover both router opt-in states. Native component tests cover the routed level
-the mod applies: the proven levels only, inherited-effort replacement including an
+Python component tests gate the routed level against the selected model's levels.
+Native component tests cover the routed level the mod applies: the proven levels only,
+inherited-effort replacement including an
 omitted subagent_type and GPT targets, an explicit call effort winning, a record
 without effort leaving the spawn untouched, and a fallback launch model or missing
 parent keeping the spawn's own effort.
@@ -2168,9 +2168,38 @@ input preservation, valid-selector consumption, and environment restoration.
 Absent/unknown selectors are no-ops, and the `subagent_orch_v2` selector expands to the V1 flag set
 for both agents; CLI checks cover auth, revert, and launch dispatch.
 These component checks do not establish live agent, hook, or gateway behavior.
-The routed-effort revisions of `subagent_orch_v0_router_policies_v1` and
-`first_prompt_and_subagent_orch_v0` are checked against their base versions for both
-agents, including inherited effort values, selector precedence, and restoration.
+`tests/test_attachment_context_routing.py` also pins the resolver trust rule: a
+resolver or directory that is group- or world-writable or not solely the user's
+is refused with one stderr notice per install (POSIX mode bits; the fixture's
+directory and file are 0o700/0o600), throttled by a state-dir marker that a
+trusted resolver clears; the in-session PTY first-prompt path writes nothing on
+a refusal — the launch, before the TUI starts, owns the notice — a revision
+without the attachment capability sends no payload, and a
+patched Windows platform never loads the resolver at all, and every test whose
+premise is a loaded resolver skips on Windows while the send-nothing tests keep
+running there. An exported
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=0` keeps the resolver off for that
+process with a one-time notice, printed with the value the user actually
+exported; `0` on the other two retired flags draws the ordinary retirement
+notice; any non-off value draws it too. A no-selector launch exporting `=1` on
+either behavior flag maps onto the default revision with a notice naming it —
+the scoped selection, the recorded revision and every legacy value and
+selector combination are pinned — while an explicit selector, known or
+unknown, always wins.
+
+The revision grid covers the new `Replaces` revisions: complete mappings matching
+their stems, the `_CAPABILITY_REVISIONS` table (the default revision carries routed effort
+and the per-prompt route but not attachment context — a merely installed resolver
+never sees a prompt from it — while the explicit full-capability revisions carry
+all three, except `subagent_only_v2`, whose subagent-only routing has no
+orchestrator and so no per-prompt route; the main-branch `routed_effort` opt-ins
+keep routed effort, plus the per-prompt route on `..._routed_effort_v1`; every
+other name carries none), and the default selectors
+resolving to the capable savings default. A retired opt-in flag exported in the environment draws one
+stderr notice per install — a state-dir marker throttles it across hook
+processes, one per notice so the opt-out message and the retirement message never
+mask each other — that names it and points at the in-session `/smart-router off`
+and `--disable-smart-routing`.
 Three additional component cases compare the legacy flags with `subagent_only_v1`,
 `subagent_orch_v1`, and `first_prompt_and_subagent_no_orch_v0`, including first-prompt,
 subagent-routing activation, orchestration, and preservation of the chosen router name.
@@ -3215,6 +3244,11 @@ keeps the app-server wait bounded. Failed lookups and rate requests remain retry
 Cache-copy and prompt-route launch tests verify that a changed custom billing model
 invalidates its persistent price during a rates outage. Older cache copies cannot restore
 that price, and later successful refreshes can replace the retryable invalidation.
+The prompt route's launch gate is pinned for both agents: a pinned root model (ug's
+`--model`, a forwarded flag) or a headless run (Claude `--print`, Codex `exec`) registers
+the prompt hook without routing options and waits for none of its rates, through the one
+predicate the hook gate and the price wait share, while the unpinned interactive launch
+still routes and waits.
 Early child events retain their original baseline, event time and
 controls until native parentage and the hook receipt arrive, including errors while
 routing is enabled, disabled or unknown. Cases cover nested model mismatches from

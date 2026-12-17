@@ -122,11 +122,14 @@ the selected model's levels first, and on the Claude route it clamps to `low`,
 `medium` or `high`, so `max` arrives as `high`. A custom endpoint gets none. An
 effort in the spawned agent's definition still wins, because Claude Code applies
 it; Cowork never applies it),
-`subagent_orch_savings_v1_blind_subagent_model` for the same with the router policy layer (the default),
+`subagent_orch_savings_v1_blind_subagent_model` for
+`subagent_orch_savings_v0_blind_subagent_model` with the router policy layer,
+`subagent_orch_savings_v2_blind_subagent_model` for that plus routed effort and the
+per-prompt route (the default),
 `subagent_auto_savings_v0` for Claude and Codex Auto,
 and `subagent_auto_savings_v0_claude_only` for Claude Auto only. Other presets disable savings.
 `--enable-smart-routing` and workspace-managed routing select
-`subagent_orch_savings_v1_blind_subagent_model` when no known preset is selected.
+`subagent_orch_savings_v2_blind_subagent_model` when no known preset is selected.
 Explicit presets and routing-off controls keep their behavior; this default does not
 enable routing in otherwise unrouted sessions.
 In Claude Auto, use the native model picker to control routing; its mod handles savings too.

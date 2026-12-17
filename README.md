@@ -712,7 +712,7 @@ also supports Claude. `subagent_auto_savings_v0` adds the savings estimate for b
 Claude and Codex; `subagent_auto_savings_v0_claude_only` enables it for Claude only.
 The version derives
 `ENABLE_SMART_ROUTER_AUTO_MODE` internally; setting that flag directly does not enable Auto.
-Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings_v1_blind_subagent_model` when no known version is set; savings are on, the router policy layer is on, and Auto is off.
+Managed smart routing and `--enable-smart-routing` select `subagent_orch_savings_v2_blind_subagent_model` when no known version is set; savings are on, the router policy layer is on, and Auto is off.
 
 With the Auto version and managed Claude smart routing, configure keeps
 `replaceBuiltInOptions=true` on the UG-owned static catalog and serves Auto from
@@ -809,7 +809,7 @@ The generated shell hooks expect Git Bash; PowerShell-only setups are not covere
 
 `--enable-smart-routing` and a workspace config with `smart_routing.enabled` turn routing on
 through `SMART_ROUTER_CONFIG_VERSION`: they keep a known version and otherwise select
-`subagent_orch_savings_v1_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
+`subagent_orch_savings_v2_blind_subagent_model`. That routes subagents, enables Smart Router Orchestrator
 and savings estimates for Claude and Codex, and hides subagent model details in the main TUI. Auto is off. Saved Model Provider Services
 work with both agents, including without a workspace-managed configuration. UG discovers the
 provider's own model catalog and sends its provider header to routing and inference requests.
@@ -957,32 +957,38 @@ Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configurat
 Each version defines separate Claude Code and Codex flag mappings. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0_routed_effort_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_router_policies_v1_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | On |
-| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route (capability) | Attachment context |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` |  | Claude, Codex | On | On | Off | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v1` | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On | On | On |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | On | Off | Off |
+| `subagent_only_v0` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v1` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v2` | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | On | Off | On |
+| `subagent_orch_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v3` | `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v2` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_claude_only` |  | Claude | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` |  | Claude | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` |  | Claude | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v1_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v2_blind_subagent_model` | `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
+| `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -1000,8 +1006,8 @@ flags with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, so the main agent starts on the
 from the first prompt with the orchestrator workflow. A routed `ug codex app-server` gets its
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
-routing flags off for Codex. The first-prompt policy and routed-effort revisions
-also route the first prompt; other versions route subagents only.
+routing flags off for Codex. Which versions route the first prompt is the
+First-prompt routing column above; all others route subagents only.
 `subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
 
 `subagent_orch_v2` is an alias of `subagent_orch_v1`: it keeps those routing flags for
@@ -1025,22 +1031,91 @@ selected subagent models are unchanged. `subagent_orch_v0_blind_subagent_model_c
 that hidden display with `subagent_orch_v0_claude_only`'s Codex opt-out.
 
 `subagent_orch_savings_v0_blind_subagent_model` preserves blinded subagent routing
-and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`. Its revision
-`subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` adds routed
-reasoning effort. Before a level is applied, it is checked against the selected model's
-levels and clamps to the nearest one listed; a custom endpoint gets none. Codex applies
-the result to its spawned agent. On the Claude route, levels clamp to `low`, `medium` or
-`high`, so a routed `max` arrives as `high`. This preset hides subagent details, so it
-does not show the effort on a routing card. Claude's legacy hook records the routed level
-without applying it. The native mod applies the routed level whenever the call sets
-no effort of its own and the spawn runs the selected model, replacing an inherited
-effort on any target, GPT included; an effort in the spawned agent's definition
-still wins, because Claude Code applies it. An effort explicitly set on the call
-wins over the router's; unlike the Claude mod, Codex preserves an effort already set on its
-spawn.
-Launch with
-`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0 ug codex`
-or `ug claude`.
+and orchestration, adding `ENABLE_SMART_ROUTING_SAVINGS=1`.
+
+`subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
+policy layer on subagent selects. `subagent_orch_savings_v2_blind_subagent_model`
+adds routed effort and the per-prompt route on top (not attachment context) and is
+the default.
+
+`subagent_orch_v3` replaces `subagent_orch_v1`'s mode — `subagent_orch_v2` is an
+alias of the same mode, not a mode being replaced — and the blind, policies,
+subagent-only and first-prompt `Replaces` revisions follow their stems the same
+way.
+
+Three routing behaviors are revision-scoped rather than flag-controlled: routed
+reasoning effort, the orchestrator's per-prompt route, and the attachment-context
+resolver. The capability columns in the table above derive from one internal
+table: the default revision carries routed effort and the per-prompt route, and
+the explicit full-capability revisions — `subagent_orch_v3`,
+`subagent_orch_v1_blind_subagent_model`,
+`subagent_orch_v0_router_policies_v2` and `first_prompt_and_subagent_orch_v1` —
+carry all three, while the subagent-only `subagent_only_v2` has no per-prompt
+route (it still prices effort and sends attachment context). On Windows no
+revision sends attachment context: the resolver never loads there. The
+Per-prompt route (capability) column carries only the internal table's
+membership, and the First-prompt routing column the launch hold — Codex's
+prompt route is that hold alone; Claude's mod hook also routes each later
+prompt on a capable revision. The
+main-branch `routed_effort` opt-ins keep exactly the capabilities they already
+had, and each earlier `_v0` preset keeps its previous behavior. The retired
+opt-in flags (`ENABLE_SMART_ROUTING_EFFORT`, `ENABLE_SMART_ROUTER_PROMPT_ROUTE`,
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT`) no longer select behaviors by themselves,
+with two exceptions: the attachment flag's `=0` (any off spelling) keeps the
+resolver off for that process, and on a launch with no selector, an exported
+`=1` on either of the other two maps the launch to the default revision, which
+carries both behaviors.
+
+Upgrading to this version changes managed smart routing and `--enable-smart-routing`:
+the default revision (`subagent_orch_savings_v2_blind_subagent_model`) turns on the
+per-prompt route and routed effort. It does not send attachment context: a resolver
+the user merely installed never sees a prompt from the default. To turn attachment
+context on, select a full-capability revision — for example
+`SMART_ROUTER_CONFIG_VERSION=subagent_orch_v3` — with an installed, owned resolver.
+To keep the previous behavior entirely, pin the shipped revision:
+
+```bash
+SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v1_blind_subagent_model ug claude
+```
+
+What each exported value does now:
+
+- `ENABLE_SMART_ROUTING_EFFORT=1` and `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` have
+  no effect on a launch that selects a revision: the selector, known or not,
+  always decides. On a launch with no selector at all, an exported `=1` on
+  either one maps the launch to the default revision
+  (`subagent_orch_savings_v2_blind_subagent_model`), which carries both
+  behaviors, with a one-time notice saying so; the retirement notice names the
+  default for exactly those launches. For a non-default selection with the
+  behaviors, pick a capable revision such as `subagent_orch_v3` or the default
+  `subagent_orch_savings_v2_blind_subagent_model` — both carry routed effort
+  and the per-prompt route, and `subagent_orch_v3` additionally attachment
+  context.
+- `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=0` (any off spelling) still keeps the
+  resolver off for that process, with a one-time notice naming the retirement
+  and the durable opt-outs; `...=1` has no effect — it maps no launch to the
+  default, because the default revision sends no attachment context.
+- An exported `0` on the other two flags draws the one-time retirement notice
+  only, and changes nothing.
+
+To keep attachment context off durably: remove the resolver file (or the
+`ATTACHMENT_CONTEXT_DIR` directory), pin a revision without the attachment
+capability (such as `subagent_orch_savings_v1_blind_subagent_model`), or turn
+routing off — the resolver runs only on routed `routes:select` calls, so routing
+off is the hard limit on the prompt's exposure.
+
+Routed reasoning effort: on an enabling revision, every routed `routes:select` accepts an
+effort level. Before a level is applied, it is
+checked against the selected model's levels and clamps to the nearest one listed; a
+custom endpoint gets none. Codex applies the result to its spawned agent. On the Claude
+route, levels clamp to `low`, `medium` or `high`, so a routed `max` arrives as `high`.
+Presets that hide subagent details do not show the effort on a routing card.
+Claude's legacy hook records the routed level without applying it. The native mod applies
+the routed level whenever the call sets no effort of its own and the spawn runs the
+selected model, replacing an inherited effort on any target, GPT included; an effort in
+the spawned agent's definition still wins, because Claude Code applies it. An effort
+explicitly set on the call wins over the router's; unlike the Claude mod, Codex
+preserves an effort already set on its spawn.
 
 Where a level applies:
 
@@ -1051,42 +1126,44 @@ Where a level applies:
   selected model; a routed `max` arrives as `high` on the Claude route.
 - Cowork never applies the routed effort.
 
-A preset owns the flag at launch, so opting back out means launching the preset
-without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
-`--enable-smart-routing` or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
-`first_prompt_and_subagent_orch_v0_routed_effort_v0` and
-`subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
-otherwise preserving their respective base versions. Every preset without
-`routed_effort` in its name turns effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
-
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
-`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
-per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
-cheaper owner, or run it natively. A native turn still honors an explicit request for a
-subagent, a named agent or a named model. A route that gets no router verdict falls
+The orchestrator's per-prompt route: on an enabling revision, an orchestrated, routed
+session gives each prompt one `routes:select` decision — delegate the turn to a cheaper
+owner, or run it natively. On a revision carrying the per-prompt route, a native turn
+still honors an explicit request for a subagent, a named agent or a named model; a
+session routed by the first-prompt hold alone (a `_v0` preset) keeps the same
+no-spawning instruction as before. A route that gets no router verdict falls
 back to the standing orchestrator workflow; a route whose pick cannot be published runs
-the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
-instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
-turns the route on for orchestrated sessions. Launch with
-`SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
-or `ug claude`.
+the turn natively. The root model is never rerouted, and the subagent-only presets keep the
+first-prompt routing column Off for it. A default-revision launch whose rate cache is
+cold also waits for the workspace's model rates — up to 8 s, bounded like the app-server
+launch — because the per-prompt route prices its first turn; a warm cache (the usual
+case after any earlier launch) seeds from it and skips the wait. A pinned or headless launch — ug's `--model` or a forwarded model flag, Claude
+`--print`, Codex `exec` — never uses the revision's per-prompt route or waits for its
+rates: the pinned model replaces the route's own choice, and a headless turn cannot
+hand a delegated answer back. A first-prompt preset's launch hold is unchanged, so such
+a launch still routes its first prompt exactly as on main, and subagent routing still
+applies.
 
-`subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
-policy layer on subagent selects, and it is the default.
-
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
-version preset sets it to `0`, so with a version selected it is turned on through the session
-controls (session overrides apply after the version); with no version selector an inherited
-`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
-`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
-resolver's metadata for the prompt's links and files as
-`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
-routing hooks and receives the prompt text, so only install one you trust. It gets at
-most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
-silent resolver just leaves the field out. Without the flag, no resolver code runs.
+The attachment-context resolver: on a revision that enables it — the explicit
+full-capability revisions and `subagent_only_v2`, not the default — a resolver at
+`~/.local/share/attachment-context/resolver.py` (or in `ATTACHMENT_CONTEXT_DIR`) is
+loaded for each routed `routes:select` call, and the prompt's links and files ride as
+`route_selector.config.smart_router.attachment_context`. Disable it by removing the
+resolver file, selecting a revision that does not enable it, or turning routing off:
+the resolver runs only on routed `routes:select` calls, so routing off is the hard limit
+on the prompt's exposure; an exported `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=0` also
+keeps it off for that process. The resolver runs inside ug's routing hooks and receives the
+prompt text, so only install one you trust: it, its directory and any symlink
+target directory must be solely owned by the current user and writable by no one
+else (as `ssh` requires). This check is POSIX-only: Windows exposes no ownership
+or mode bits to verify, so attachment context is unsupported there — the resolver
+never loads and no payload is sent, whatever revision is selected. A refusal
+drops the payload and routing continues without it, with one stderr notice per
+install — a state-dir marker throttles it across hook processes, and the marker
+clears once the resolver is trusted again so a later problem warns anew. It
+gets at most 2.5 s per call, taken out of
+the routing request's own timeout; a slow, failing or silent resolver just leaves the
+field out. Without a resolver file, no resolver code runs.
 
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
@@ -1128,16 +1205,11 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 `SMART_ROUTER_NAME` still selects the router independently of the preset.
 
-Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
-`subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
-`first_prompt_and_subagent_orch_v0` and its routed-effort revision,
-`subagent_orch_v0_router_policies_v1` and its routed-effort revision,
-`subagent_orch_v0_blind_subagent_model_router_policies_v1`,
-`first_prompt_and_subagent_orch_v0_router_policies_v1`, and
-`subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
-versions also activate the bundled `smart-router-orchestrator` skill.
+Smart-routed Claude and Codex sessions install `smart-router`. Every version
+with the Orchestrator column On in the table above also activates the bundled
+`smart-router-orchestrator` skill.
 `--enable-smart-routing` and workspace smart routing
-select `subagent_orch_savings_v1_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
+select `subagent_orch_savings_v2_blind_subagent_model`, which installs both skills for Claude and Codex. An explicit
 Claude-only version still leaves Codex unrouted. For example:
 
 ```bash
@@ -1148,12 +1220,15 @@ Spawns that name a model are no longer routed: a subagent spawn that names a mod
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
 
-The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
+The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision and
+its `subagent_orch_v0_router_policies_v2` revision), the savings
+`_v1`/`_v2` revisions (`subagent_orch_savings_v1/v2_blind_subagent_model`;
+savings `_v0` does not attach the layer),
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
 `first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
 server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
-selects for the first two, and both first-prompt and subagent selects for the third. The
-default `subagent_orch_savings_v1_blind_subagent_model` attaches it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
+selects for most, and both first-prompt and subagent selects for the first-prompt ones. The
+default `subagent_orch_savings_v2_blind_subagent_model` attaches it to subagent selects as well, so the router can honor per-request model preferences (for example, PR
 reviews to Opus/Sol or a user's explicit model request):
 
 ```bash
