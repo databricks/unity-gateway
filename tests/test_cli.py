@@ -23,6 +23,7 @@ import pytest
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from typer import Exit as TyperExit
 from typer.testing import CliRunner
 
 import ucode.cli as cli_mod
@@ -9363,6 +9364,29 @@ class TestConfigureScopeFlags:
             assert runner.invoke(app, [*self.ARGS, *scope, "--skip-installs"]).exit_code == 0
             assert runner.invoke(app, [*self.ARGS, *scope]).exit_code == 0
         assert seen == [True, False]
+        assert cli_mod.skip_agent_installs() is False
+
+    @pytest.mark.parametrize(
+        ("failure", "exit_code"),
+        [(TyperExit(0), 0), (TyperExit(3), 3), (RuntimeError("boom"), 1)],
+        ids=["published-exit-ok", "published-exit-error", "published-failure"],
+    )
+    def test_skip_installs_resets_when_the_published_config_path_exits(self, failure, exit_code):
+        # The published path exits before configure's own finally, so the flag must reset on
+        # its way out — clean exit, documented error code, or failure alike.
+        seen: list[bool] = []
+
+        def exit_published(**_kw):
+            seen.append(cli_mod.skip_agent_installs())
+            raise failure
+
+        with (
+            patch("ucode.cli.install_databricks_cli"),
+            patch("ucode.cli._configure_global_from_agent_config", side_effect=exit_published),
+        ):
+            result = runner.invoke(app, [*self.ARGS, "--global", "--skip-installs"])
+        assert result.exit_code == exit_code
+        assert seen == [True]
         assert cli_mod.skip_agent_installs() is False
 
     def test_global_mdm_and_skip_installs_combine(self):

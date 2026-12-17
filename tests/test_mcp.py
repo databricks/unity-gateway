@@ -306,6 +306,30 @@ def test_agent_cli_timeout_is_reported_as_an_error(monkeypatch, call):
     assert _TIMEOUT_SECRET not in str(raised.value)
 
 
+_MISSING_CLI_HELPERS = {
+    "claude-add": _MCP_SERVER_CLI_HELPERS["claude"],
+    "claude-add-json": _MCP_SERVER_CLI_HELPERS["claude-add-json"],
+    "claude-http-add": _MCP_SERVER_CLI_HELPERS["claude-http"],
+    **{
+        f"claude-remove-{scope}": _MCP_SERVER_CLI_HELPERS[f"claude-remove-{scope}"]
+        for scope in mcp.MCP_CLEANUP_SCOPES
+    },
+}
+
+
+@pytest.mark.parametrize("call", _MISSING_CLI_HELPERS.values(), ids=_MISSING_CLI_HELPERS)
+def test_missing_agent_cli_is_reported_as_an_error(monkeypatch, call):
+    def missing(args, **kwargs):
+        raise FileNotFoundError(args[0])
+
+    monkeypatch.setattr(mcp.subprocess, "run", missing)
+
+    with pytest.raises(RuntimeError, match="`claude` was not found") as raised:
+        call()
+
+    assert "'exa'" in str(raised.value)
+
+
 def test_long_add_mcp_server_failure_output_is_bounded(monkeypatch):
     def fail(args, **kwargs):
         raise subprocess.CalledProcessError(1, args, output="", stderr="x" * 5000)
