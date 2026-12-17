@@ -34,6 +34,7 @@ from ucode.codex_config import (
     is_codex_app_server_launch,
     managed_catalog_path,
     report_default_model,
+    skip_codex_catalog_build,
 )
 from ucode.config_io import (
     APP_DIR,
@@ -132,6 +133,7 @@ from ucode.smart_routing.session_env import (
     start_session,
     validation_result_path,
 )
+from ucode.state import get_model_location
 from ucode.ug_headers import ug_headers
 from ucode.ui import print_note, print_warning, spinner
 from ucode.workspace import (
@@ -2369,14 +2371,21 @@ def launch_codex(
         )
         if catalog_path is not None:
             overlay["model_catalog_json"] = str(catalog_path)
-        overlay["model_catalog_json"] = _codex_routing_catalog(
-            binary,
-            catalog_path,
-            list(dict.fromkeys([*available_models, start_model])),
-            routing.session_catalog_path(session_env_path),
-            workspace=workspace,
-            get_token=lambda: token,
-        )
+        # With no catalog configured and the same skip rule write_tool_config applied,
+        # subagent assignments stay encrypted.
+        if catalog_path is not None or not skip_codex_catalog_build(
+            state.get("codex_static_models"),
+            state.get("_codex_launch_provider"),
+            state.get("_codex_launch_parent_schema") or get_model_location(state, "codex"),
+        ):
+            overlay["model_catalog_json"] = _codex_routing_catalog(
+                binary,
+                catalog_path,
+                list(dict.fromkeys([*available_models, start_model])),
+                routing.session_catalog_path(session_env_path),
+                workspace=workspace,
+                get_token=lambda: token,
+            )
     except (OSError, RuntimeError) as exc:
         print_warning(
             f"Could not enable plaintext Codex task routing: {exc} "
