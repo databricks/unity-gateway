@@ -1755,6 +1755,9 @@ def _configure_workspace_command(
                     )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
+                # The syncs just applied the config's MCP servers and skills to this user, so the
+                # note runs here too; no agent was configured, so no native settings are named.
+                note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[])
                 print_note("No coding agents selected — nothing to configure.")
                 return 0
         # After every refusal that can still stop the run: the note says "applying", so it must

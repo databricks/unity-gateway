@@ -9293,6 +9293,8 @@ class TestConfigureScopeFlags:
         else:
             assert result.exit_code == 0, output
             assert "No coding agents selected — nothing to configure." in output
+            # The sync still applied the config's MCP servers and skills, so the note ran.
+            assert "applying the managed config published by https://first.databricks.com" in output
             mock_mcp.assert_called_once()
             mock_skills.assert_called_once()
 
