@@ -655,6 +655,7 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
     )
     assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
     assert "retry-max-time = 60" in action
+    assert '"ssl-revoke-best-effort"' in action
     assert "if: ${{ inputs.node == 'true' }}" in action
     assert "if: ${{ inputs.uv == 'true' }}" in action
     assert "if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}" in action
@@ -937,6 +938,7 @@ def test_codex_desktop_windows_ci_is_blocking_and_installs_a_pinned_app():
     assert re.search(r"(?m)^      CHATGPT_APP_VERSION: \d+\.\d+\.\d+\.\d+$", job)
     assert re.search(r"(?m)^      CHATGPT_APP_SHA256: [0-9a-f]{64}$", job)
     assert "codex-app-prod/releases/$env:CHATGPT_APP_VERSION/ChatGPT-x64.msix" in job
+    assert "curl.exe -fsSL --retry 3 --ssl-revoke-best-effort -o $msix" in job
     assert "-ne $env:CHATGPT_APP_SHA256" in job
     assert "--desktop-app" in job
     assert _collect_integration_cases(_ci_marker_expression(job, "codex")) == {
