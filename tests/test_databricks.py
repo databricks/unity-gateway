@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import dataclasses
 import json
 import os
 import ssl
@@ -633,6 +634,23 @@ class TestModelTokenLimits:
         assert db_mod.model_token_limits("system.ai.kimi-k2-7-code") is None
 
 
+def _patch_gateway_flight_waiting(monkeypatch) -> threading.Event:
+    """Signal when a caller starts waiting on an in-flight gateway listing."""
+    waiting = threading.Event()
+
+    class _SignallingEvent(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    @dataclasses.dataclass
+    class _Flight(db_mod._GatewayModelListingFlight):
+        done: threading.Event = dataclasses.field(default_factory=_SignallingEvent)
+
+    monkeypatch.setattr(db_mod, "_GatewayModelListingFlight", _Flight)
+    return waiting
+
+
 class TestDiscoverModelServices:
     def test_buckets_families_by_name(self, monkeypatch):
         payload = {
@@ -881,7 +899,8 @@ class TestDiscoverModelServices:
             db_mod.ModelServiceEntry("system.ai.gpt-5", ("openai/v1/responses",)),
         ]
         assert len(gateway_urls) == 1
-        assert db_mod.cached_model_service_entries(WS) == entries
+        # Credential-specific, so not memoized per workspace.
+        assert db_mod.cached_model_service_entries(WS) is None
         claude, codex, _, oss, discovery_reason = db_mod.discover_model_services(WS, "token")
         assert discovery_reason is None
         assert claude["opus"] == "system.ai.claude-opus-4-8"
@@ -922,6 +941,7 @@ class TestDiscoverModelServices:
             return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        waiting = _patch_gateway_flight_waiting(monkeypatch)
         results: list[tuple] = []
         first = threading.Thread(
             target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
@@ -932,8 +952,9 @@ class TestDiscoverModelServices:
         first.start()
         assert entered.wait(timeout=5)
         second.start()
-        # Without single-flight, the second caller would send its own request during this wait.
-        time.sleep(0.2)
+        # Release the leader only once the second caller is parked on the in-flight request, so
+        # a caller that sent its own request instead would be counted.
+        assert waiting.wait(timeout=5)
         release.set()
         first.join(timeout=5)
         second.join(timeout=5)
@@ -954,6 +975,7 @@ class TestDiscoverModelServices:
             return None, "HTTP 503 Service Unavailable"
 
         monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        waiting = _patch_gateway_flight_waiting(monkeypatch)
         results: list[tuple] = []
         first = threading.Thread(
             target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
@@ -964,8 +986,9 @@ class TestDiscoverModelServices:
         first.start()
         assert entered.wait(timeout=5)
         second.start()
-        # A waiter that sent its own request after a failure would repeat the leader's retries.
-        time.sleep(0.2)
+        # Release the leader only once the second caller is parked on the in-flight request, so
+        # a caller that sent its own request instead would be counted.
+        assert waiting.wait(timeout=5)
         release.set()
         first.join(timeout=5)
         second.join(timeout=5)
@@ -1054,6 +1077,87 @@ class TestDiscoverModelServices:
 
         assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
         assert gateway_urls == []
+
+    @pytest.mark.parametrize(
+        "uc_reason",
+        [
+            "HTTP 401 Unauthorized",
+            "HTTP 429 Too Many Requests",
+            "HTTP 500 Internal Server Error",
+            "<urlopen error timed out>",
+        ],
+    )
+    def test_non_refusal_listing_failure_does_not_query_gateway(self, monkeypatch, uc_reason):
+        gateway_urls: list[str] = []
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: gateway_urls.append(url) or (None, "unexpected"),
+        )
+
+        assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
+        assert gateway_urls == []
+
+    def test_gateway_listing_does_not_serve_another_credential(self, monkeypatch):
+        # A gateway-only token's listing must not answer for a later token with UC access.
+        uc_pages: list[str] = []
+
+        def fake_page(url, token):
+            uc_pages.append(token)
+            if token == "scoped":
+                return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+            return {
+                "model_services": [
+                    {"name": "system.ai.claude-sonnet-4-6"},
+                    {"name": "system.ai.gpt-5"},
+                ]
+            }, None
+
+        def fake_get(url, token, **kwargs):
+            assert "/ai-gateway/v1/models" in url and token == "scoped"
+            return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(db_mod, "print_warning", lambda message: None)
+
+        scoped, _ = db_mod.list_model_service_entries(WS, "scoped")
+        assert [entry.id for entry in scoped] == ["system.ai.gpt-5"]
+        assert db_mod.cached_model_service_entries(WS) is None
+
+        full, reason = db_mod.list_model_service_entries(WS, "full")
+
+        assert reason is None
+        assert [entry.id for entry in full] == ["system.ai.claude-sonnet-4-6", "system.ai.gpt-5"]
+        assert "full" in uc_pages
+
+    def test_discovery_fallback_warns_once_with_the_probe(self, monkeypatch):
+        # Discovery can take the fallback while the probe doesn't, and the reverse; either way
+        # the user hears about it once per credential.
+        warnings: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: fake_get(url, token)
+        )
+        monkeypatch.setattr(db_mod, "print_warning", warnings.append)
+
+        entries, _ = db_mod.list_model_service_entries(WS, "token")
+        assert entries
+        assert len(warnings) == 1
+        assert "listed through Unity Gateway" in warnings[0]
+
+        db_mod.list_model_service_entries(WS, "token", use_cache=False)
+        assert db_mod.probe_unity_gateway_capabilities(WS, "token").listed_by_gateway
+        assert len(warnings) == 1
 
     def test_forbidden_custom_schema_listing_does_not_query_gateway(self, monkeypatch):
         uc_reason = "HTTP 403: Missing Unity Catalog grants"

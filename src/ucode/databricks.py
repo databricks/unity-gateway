@@ -2976,6 +2976,9 @@ class _GatewayModelListingFlight:
 _GATEWAY_MODEL_LISTING_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 _GATEWAY_MODEL_LISTING_LOCK = threading.Lock()
 _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlight] = {}
+# Credentials already warned that models came from the gateway listing. Discovery and the
+# configure probe can each take the fallback, in either order, and the user should hear it once.
+_GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
 
 
 def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
@@ -2990,6 +2993,7 @@ def clear_model_services_cache() -> None:
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
     with _GATEWAY_MODEL_LISTING_LOCK:
         _GATEWAY_MODEL_LISTING_CACHE.clear()
+        _GATEWAY_LISTING_WARNED.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3137,12 +3141,14 @@ def list_model_service_entries(
         seen_tokens.add(page_token)
 
     listed = [entries[model_id] for model_id in sorted(entries)]
+    listed_by_gateway = False
     if (
         not listed
         and parent == _MODEL_SERVICE_PARENT_SCHEMA
         and _gateway_listing_may_work_around(last_reason)
     ):
         listed, gateway_reason = list_gateway_model_entries(workspace, token, use_cache=use_cache)
+        listed_by_gateway = bool(listed)
         if deferred_failure_url is not None:
             metrics.failure(
                 metrics.api_operation(deferred_failure_url),
@@ -3155,10 +3161,13 @@ def list_model_service_entries(
                 _GATEWAY_MODEL_LISTING_FALLBACK,
                 continued_with_fallback=True,
             )
+            _warn_gateway_listing_used(workspace, token)
         else:
             _debug("gateway models", f"fallback listing failed: {gateway_reason}")
     if listed:
-        if use_cache:
+        # The gateway listing is specific to this token, so it stays out of the per-workspace
+        # memo: a later credential with UC access must not inherit a restricted list.
+        if use_cache and not listed_by_gateway:
             _MODEL_SERVICES_CACHE[workspace] = list(listed)
         return listed, None
     return [], last_reason or "model-services listing returned no models"
@@ -3203,6 +3212,19 @@ def list_gateway_model_entries(
             del _GATEWAY_MODEL_LISTING_IN_FLIGHT[key]
         flight.done.set()
     return list(flight.entries), flight.reason
+
+
+def _warn_gateway_listing_used(workspace: str, token: str) -> None:
+    key = (workspace, token)
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        if key in _GATEWAY_LISTING_WARNED:
+            return
+        _GATEWAY_LISTING_WARNED.add(key)
+    print_warning(
+        "Unity Catalog refused the model-services listing (HTTP 403), so models were "
+        "listed through Unity Gateway. Skills, MCP services, and custom model services "
+        "call Unity Catalog and may not work."
+    )
 
 
 def _gateway_listing_may_work_around(reason: str | None) -> bool:
@@ -5489,13 +5511,8 @@ def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe
     model_service_probe = _probe_model_services(workspace, token)
     if model_service_probe.resource_available:
         _GATEWAY_PROBE_CACHE[cache_key] = model_service_probe
-        # Shown once per credential: later probes in this process answer from the cache above.
         if model_service_probe.listed_by_gateway:
-            print_warning(
-                "Unity Catalog refused the model-services listing (HTTP 403), so models were "
-                "listed through Unity Gateway. Skills, MCP services, and custom model services "
-                "call Unity Catalog and may not work."
-            )
+            _warn_gateway_listing_used(workspace, token)
     if model_service_probe.reachable:
         # resource_available, reachable-but-empty, and inconclusive are all non-fatal: the
         # caller surfaces the detail as a warning when no accessible model service came back.
