@@ -74,6 +74,8 @@ finding filter or missing OCR stderr log also fails completeness and prevents
 the recommendation steps. A valid zero-removal decision still passes, and a
 skipped review is reported as skipped and does not require a log from a filter
 that never ran.
+An unreadable result, malformed JSON or non-object result fails with an error
+annotation directing the reader to the workflow logs.
 The step summary retains bounded, redacted filter diagnostics and aggregate
 review usage; the same JSON is written to
 `$RUNNER_TEMP/ug-review-filter-diagnostics.json`. The pinned CLI does not emit

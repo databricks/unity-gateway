@@ -11,10 +11,14 @@ STDERR_PATH = Path("/tmp/ocr-stderr.log")
 
 
 def main() -> None:
-    result = RESULT_PATH
-    if not result.is_file() or not result.read_text().strip():
-        raise SystemExit("::error::OCR did not produce a result; inspect the workflow logs.")
-    data = json.loads(result.read_text())
+    try:
+        data = json.loads(RESULT_PATH.read_text())
+        if not isinstance(data, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        raise SystemExit(
+            "::error::OCR did not produce a valid result; inspect the workflow logs."
+        ) from None
     summary = data.get("summary") or {}
     log = STDERR_PATH
     log_text = log.read_text() if log.is_file() else ""

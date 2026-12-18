@@ -2733,6 +2733,7 @@ requests review on in-repository PRs. Fork reviews accept a member comment, or t
 comment when GitHub classifies them as a `CONTRIBUTOR`; the fork's PR-triggered run has no secrets.
 Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` tests
 the completeness script directly and checks its trusted workflow wiring. It covers
+actionable errors for missing, empty, malformed or non-object results,
 gateway authentication, rejection of failed finding filters, acceptance of valid
 zero-removal decisions, distinct skipped status without a filter log, rejection
 of an unverified CLI filter contract, bounded diagnostic retention with failure

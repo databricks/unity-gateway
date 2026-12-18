@@ -290,6 +290,26 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     assert not (AUTH_PATH.parent / "review.py").exists()
 
 
+@pytest.mark.parametrize(
+    "result_text",
+    [None, "", '{"private-result-data":', "[]"],
+    ids=["missing", "empty", "truncated", "non_object"],
+)
+def test_completeness_reports_invalid_result(monkeypatch, tmp_path, result_text):
+    result = tmp_path / "result.json"
+    if result_text is not None:
+        result.write_text(result_text)
+    monkeypatch.setattr(completeness, "RESULT_PATH", result)
+
+    with pytest.raises(SystemExit) as failure:
+        completeness.main()
+
+    message = failure.value.code
+    assert isinstance(message, str) and message.startswith("::error::")
+    assert "workflow logs" in message
+    assert "private-result-data" not in message
+
+
 def _run_completeness(
     monkeypatch,
     tmp_path,

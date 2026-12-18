@@ -2705,7 +2705,8 @@ then checked by the authorization step. `../test_integration_contract.py` execut
 Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
 not live GitHub delivery or contributor classification.
 `../test_ug_review_bot.py` has [component coverage](../README.md) for the review
-workflow wiring and standalone completeness script. This integration suite does not establish
+workflow wiring and standalone completeness script, including invalid-result errors.
+This integration suite does not establish
 live review-model access or GitHub comment posting.
 
 For a manual run, use **Actions → Integration → Run workflow**, select the branch,
