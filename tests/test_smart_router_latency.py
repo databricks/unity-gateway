@@ -21,7 +21,9 @@ def test_route_deadline_and_single_attempt(monkeypatch, mode, failed):
         elif mode == "floor":
             assert timeout == 1.0
         elif mode == "off":
-            assert timeout == v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+            # A declined gate still charges its checks to the request timeout.
+            assert v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S - 0.5 < timeout
+            assert timeout <= v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
         else:
             assert 0 < timeout < v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
         body = json.loads(request.data)
@@ -43,9 +45,9 @@ def test_route_deadline_and_single_attempt(monkeypatch, mode, failed):
             time.sleep(0.05)
             return {"items": []}
 
-        monkeypatch.setattr(attachment_context, "enabled", lambda _agent: mode != "off")
+        monkeypatch.setattr(attachment_context, "_resolver_enabled", lambda *_a: mode != "off")
         monkeypatch.setattr(attachment_context, "_is_file", lambda _path: True)
-        monkeypatch.setattr(attachment_context, "routing_payload", resolve)
+        monkeypatch.setattr(attachment_context, "_routing_payload", resolve)
         args = ({"workspace": workspace}, token, prompt, ["claude-sonnet-4-6"])
         if failed:
             with pytest.raises(RuntimeError, match="router request failed"):
