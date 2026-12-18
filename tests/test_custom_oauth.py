@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 import ucode.cli as cli_mod
 import ucode.databricks as db_mod
 from tests.conftest import metric_observations
-from ucode import metrics
+from ucode import custom_oauth, metrics
 from ucode.cli import app
 from ucode.custom_oauth import (
     _custom_oauth_lock,
@@ -173,6 +173,38 @@ class TestCustomClientToken:
         output = capsys.readouterr()
         assert "Sign in again" in output.err
         assert "sensitive server response" not in output.err
+
+    def test_cached_only_mode_never_starts_consent(self):
+        callbacks = []
+        with pytest.raises(RuntimeError, match="(?i)sign in"):
+            get_custom_client_token(
+                WS,
+                client_id="custom-client",
+                scopes=TEST_SCOPES,
+                allow_login=False,
+                on_login=lambda: callbacks.append("login"),
+            )
+        self.browser.assert_not_called()
+        assert not callbacks
+
+    def test_consent_callback_precedes_browser_flow(self):
+        callbacks = []
+        original = self.browser.return_value
+
+        def browser():
+            assert callbacks == ["login"]
+            return original
+
+        self.browser.side_effect = browser
+        assert (
+            get_custom_client_token(
+                WS,
+                client_id="custom-client",
+                scopes=TEST_SCOPES,
+                on_login=lambda: callbacks.append("login"),
+            )
+            == "browser-token"
+        )
 
     def test_invalid_redirect_fails_before_network(self):
         with pytest.raises(RuntimeError, match="--redirect-url must be"):
@@ -418,3 +450,30 @@ class TestLaunchCustomOAuth:
             cli_mod._auto_configure_tool("claude")
 
         configure_shared.assert_called_once_with(WS, profile=None, tools=["claude"])
+
+
+@pytest.mark.parametrize("allow_login", [True, False])
+def test_launch_token_uses_persisted_custom_cli_profile(monkeypatch, allow_login):
+    monkeypatch.delenv(custom_oauth.CUSTOM_OAUTH_CLI_ENV_VAR, raising=False)
+    state = {
+        "profile": "DEFAULT",
+        "custom_oauth": {
+            "profile": "workspace-named",
+            "client_id": "fixture",
+            "redirect_url": "http://localhost:8020",
+            "scopes": ["offline_access", "all-apis"],
+        },
+    }
+    refresh = Mock(return_value="refreshed")
+    cached = Mock(return_value="cached")
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", refresh)
+    monkeypatch.setattr(db_mod, "fetch_databricks_token_without_reauth", cached)
+    token = custom_oauth.launch_token(state, WS, force_refresh=True, allow_login=allow_login)
+    if allow_login:
+        assert token == "refreshed"
+        refresh.assert_called_once_with(WS, "workspace-named", force_refresh=True)
+        cached.assert_not_called()
+    else:
+        assert token == "cached"
+        cached.assert_called_once_with(WS, "workspace-named")
+        refresh.assert_not_called()

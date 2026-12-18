@@ -11,6 +11,11 @@ Storage recovery and command availability have native component coverage. Live
 request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
+Smart Router demo and doctor have [component coverage](../README.md) only.
+Live acceptance still requires real sign-in, recipe eligibility and model access,
+paired task outcomes, router selections and correlated worker and reviewer usage.
+Offline checks cannot establish actual spend or quality on customer workloads.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

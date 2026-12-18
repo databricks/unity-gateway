@@ -13,6 +13,12 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
+workspace selection, recipe validation, paid-probe consent, paired agent execution,
+verification, usage accounting and reports. Gateway responses and agents are
+synthetic. CI also runs all unsolved and solved sample tasks through the offline
+validator. See [integration coverage](integration/README.md) for live gaps.
+
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
 contexts join one helper; A/B tagged streaming requests preserve their own synthetic

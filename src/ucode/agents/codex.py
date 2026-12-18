@@ -226,7 +226,7 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def _smart_routing_version_supported(version: str) -> bool:
+def smart_routing_version_supported(version: str) -> bool:
     parsed = _parse_version(version)
     return parsed is not None and (
         parsed > MINIMUM_SMART_ROUTING_CODEX_VERSION
@@ -249,7 +249,7 @@ def minimum_version_error(*, smart_routing_enabled: bool = False) -> str | None:
                 "or newer. Run `codex --version` to check the installation, "
                 "or launch with --disable-smart-routing."
             )
-        if _smart_routing_version_supported(version):
+        if smart_routing_version_supported(version):
             return None
         return (
             f"Codex smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
@@ -2294,6 +2294,21 @@ def _requirements_locks_provider() -> bool:
     return False
 
 
+def launch_request_tags_supported() -> bool:
+    """Whether a launch can supply request tags without overriding managed policy."""
+
+    def has_request_tags(doc: dict) -> bool:
+        headers = _managed_provider_headers(doc) or {}
+        return any(key.casefold() == AI_GATEWAY_REQUEST_TAGS_HEADER.casefold() for key in headers)
+
+    return not (
+        published_agent_config_used()
+        or _requirements_locks_provider()
+        or has_request_tags(read_toml_safe(CODEX_CONFIG_PATH))
+        or _managed_toml_matches(codex_managed_config_path(), has_request_tags)
+    )
+
+
 def _warn_stale_requirements_provider(overlay: dict) -> None:
     """Warn when a Linux/macOS ``requirements.toml`` locks Databricks to a different gateway/auth."""
     if current_os() not in (OS.LINUX, OS.MACOS):
@@ -3009,7 +3024,7 @@ def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
     if not is_codex_app_server_launch(tool_args):
         return False
     version = agent_version(SPEC["binary"])
-    return _parse_version(version) is not None and not _smart_routing_version_supported(version)
+    return _parse_version(version) is not None and not smart_routing_version_supported(version)
 
 
 def launch(
