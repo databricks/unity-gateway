@@ -298,15 +298,45 @@ claude() { touch "$VERSION_CALLED"; printf 'claude 1.2.3\n'; }
     assert version_called.exists() is (native_exit == 0)
 
 
+def _sparse_checkout_filters(text):
+    # shortcut: only block-style with mappings are supported; use a YAML parser if that changes.
+    assert not re.search(r"(?m)^\s*with:[ \t]*[^\s#]", text)
+    blocks = re.findall(
+        r"(?m)^([ ]*)with:[ \t]*(?:#.*)?\n((?:(?:\1[ ]+[^\n]*|[ ]*)\n)*)", text + "\n"
+    )
+    filters = []
+    for indent, block in blocks:
+        inputs = dict(re.findall(rf"(?m)^{indent}  ([\w-]+):[ \t]*([^\n]*)", block))
+        if "sparse-checkout" in inputs:
+            filters.append(inputs.get("filter", "").split("#", 1)[0].strip().strip("'\""))
+    assert len(filters) == len(re.findall(r"(?m)^\s*sparse-checkout:", text))
+    return filters
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "with:\n  filter: blob:limit=10m\n  sparse-checkout: .github/actions\n",
+            ["blob:limit=10m"],
+        ),
+        (
+            "with:\n  sparse-checkout: |\n    tests\n  filter: 'blob:limit=10m'\n",
+            ["blob:limit=10m"],
+        ),
+        ("with:\n  sparse-checkout: tests\nwith:\n  filter: blob:limit=10m\n", [""]),
+        ("with:\n  filter: blob:none\n  sparse-checkout: tests\n", ["blob:none"]),
+    ],
+)
+def test_sparse_checkout_filters_are_scoped_to_each_with_mapping(text, expected):
+    assert _sparse_checkout_filters(text) == expected
+
+
 def test_checkouts_fetch_blobs_in_the_checkout_request_not_lazily():
-    # Avoid blobless filters so checkout does not require lazy blob fetches. A sparse checkout
-    # forces blob:none unless `filter:` is set, so each live-steps sparse checkout must name a
-    # size limit that keeps every blob of the repository in the initial fetch.
-    for path in sorted((CI.parents[2] / ".github/workflows").glob("*.yml")):
+    github = CI.parents[2] / ".github"
+    paths = [*github.glob("workflows/*.yml"), *github.glob("workflows/*.yaml")]
+    paths += [*github.glob("actions/**/action.yml"), *github.glob("actions/**/action.yaml")]
+    for path in sorted(paths):
         text = path.read_text()
-        assert not re.search(r"filter:\s*['\"]?blob:none", text), path.name
-        sparse = text.count("sparse-checkout: .github/actions")
-        sized = len(
-            re.findall(r"filter: blob:limit=\S+\n\s+sparse-checkout: \.github/actions\n", text)
-        )
-        assert sized == sparse, path.name
+        assert not re.search(r"filter:\s*['\"]?blob:none", text), path
+        assert all(value == "blob:limit=10m" for value in _sparse_checkout_filters(text)), path
