@@ -25,7 +25,7 @@ from ucode.databricks import (
     model_service_destination_models,
 )
 from ucode.os_compatibility import subprocess_cross_os
-from ucode.smart_routing.codex_routing import codex_model_id
+from ucode.smart_routing.codex_routing import _GPT_RE, codex_model_id
 from ucode.string_utils import model_picker_label
 from ucode.ui import print_warning
 
@@ -93,16 +93,55 @@ def _reasoning_levels(efforts) -> list[dict]:
     ]
 
 
+def _gpt_version_family(key: str) -> tuple[tuple[int, int, int], str] | None:
+    match = _GPT_RE.fullmatch(key)
+    if not match:
+        return None
+    major, minor, patch, suffix = match.groups()
+    return (int(major), int(minor or 0), int(patch or 0)), (suffix or "").lstrip("-")
+
+
+def _gpt_sibling(key: str, bundled_models: list[dict]) -> dict | None:
+    """The bundled reasoning GPT closest to a missing one: not newer, same family first."""
+    wanted = _gpt_version_family(key)
+    if wanted is None:
+        return None
+    version, family = wanted
+    best, best_rank = None, None
+    for model in bundled_models:
+        sibling_key = _model_key(model["slug"])
+        parsed = _gpt_version_family(sibling_key)
+        if parsed is None or sibling_key.startswith(PRE_REASONING_GPT_PREFIXES):
+            continue
+        if parsed[0] > version:
+            continue
+        rank = (parsed[1] == family, parsed[0])
+        if best_rank is None or rank > best_rank:
+            best, best_rank = model, rank
+    return best
+
+
 def _fallback_metadata(
     name: str, model_id: str, bundled_models: list[dict], warn: Callable[[str], None] | None
 ) -> dict:
     key = _model_key(model_id)
     missing_gpt = key.startswith("gpt-")
+    sibling = (
+        _gpt_sibling(key, bundled_models)
+        if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES)
+        else None
+    )
     if missing_gpt and warn is not None:
+        used = f"{sibling['slug']}'s metadata" if sibling else "default metadata"
         warn(
             f"Codex is missing metadata for managed GPT model '{model_id}', so UG is "
-            "falling back to default metadata. Try updating Codex with `ug codex update`."
+            f"using {used}. Try updating Codex with `ug codex update`."
         )
+    if sibling is not None:
+        model = copy.deepcopy(sibling)
+        model["description"] = f"{name} served on the Databricks Unity Gateway."
+        model["display_name"] = model_picker_label(name)
+        return model
     baseline = next((m for m in bundled_models if m.get("tool_mode") is None), None)
     if baseline is None:
         raise RuntimeError(
