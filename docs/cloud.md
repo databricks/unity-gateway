@@ -187,10 +187,13 @@ came from a saved session. UG only treats the agent as exited
 when the terminal recorded its exit. If the terminal is gone without one, which can follow a
 killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
 conversation once you know the agent is stopped, or start a new one, so two agents never write
-to the same conversation. Sessions created by older launchers also use this path. Images
-missing a requirement, or runs where the shortcut cannot be saved, show a warning and use the
-original `script` terminal where a disconnect can interrupt the task. A new Sandbox is deleted
-if its terminal fails before the agent starts. Resuming a conversation doesn't retry interrupted
+to the same conversation. Sessions created by older launchers
+also use this path. Images missing a requirement, or runs where the shortcut cannot be saved, show a warning and use
+the original `script` terminal where a disconnect can interrupt the task. The requirements are
+`tmux`, Python 3.6 or newer, terminfo for `screen-256color`, a writable `~/.ug-cloud` and a home
+directory path of 36 characters or fewer. A new Sandbox is deleted if its terminal fails before
+the agent starts, and the shortcut it replaced is put back. A new launch that replaces the
+shortcut of a still-running agent in the same Sandbox says how to reach that agent. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 
 Live resume works only while the Sandbox and terminal are running. Check the inactivity

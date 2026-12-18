@@ -3461,10 +3461,12 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
-refusing to relaunch on a failed terminal probe, and failing closed when a terminal vanished
-without an exit record. Without tmux, python3 (3.6 or newer), terminfo for screen-256color or a
-writable home, ug warns and runs the original `script` terminal. An unknown client TERM is
-replaced by xterm-256color.
+refusing to relaunch on a failed terminal probe and failing closed when a terminal vanished
+without an exit record. A new shortcut that is dropped with its deleted Sandbox restores the one it
+replaced. Without tmux, python3 (3.6 or newer), terminfo for screen-256color, a writable
+`~/.ug-cloud` or a home directory of 36 characters or fewer, ug warns and runs the original
+`script` terminal; each requirement has a case against a control where nothing is missing. An
+unknown client TERM is replaced by xterm-256color.
 The session picker tests cover discovery from an empty client cache, stale and invalid
 metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH failures, live
 Claude Code and Codex titles, renames, title redaction, duplicate titles, directory filters,
