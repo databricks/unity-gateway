@@ -239,7 +239,9 @@ def test_launch_paths_receive_external_override(search_config, monkeypatch, rout
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
     monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
-    monkeypatch.setattr(claude, "_launch_relayed", lambda state, binary, args: calls.append(args))
+    monkeypatch.setattr(
+        claude, "_launch_relayed", lambda state, binary, args, **_kwargs: calls.append(args)
+    )
 
     def routed(state, args, **kwargs):
         if routing == "fallback":
