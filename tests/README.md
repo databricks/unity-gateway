@@ -1279,8 +1279,9 @@ Agent-specific smart-routing preset component checks cover shared base presets, 
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
-mapping, unknown-selector no-op behavior, and routing/environment restoration. These checks
-do not establish live agent coverage.
+mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
+legacy and revision gates for per-prompt routing and routed effort. These checks do not
+establish live agent coverage.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries
