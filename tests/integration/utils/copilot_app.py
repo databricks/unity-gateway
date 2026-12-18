@@ -383,7 +383,8 @@ def _windows_credential(target: str, user: str | None = None, blob: bytes | None
             Comment="",
             CredentialBlobSize=len(blob),
             CredentialBlob=ctypes.cast(data, ctypes.POINTER(ctypes.c_ubyte)),
-            Persist=3,
+            # CRED_PERSIST_SESSION: gone at logoff even when teardown never runs.
+            Persist=1,
             TargetAlias="",
             UserName=user,
         )
@@ -450,9 +451,9 @@ class AppDesktop:
         try:
             if kind is not None:
                 self.screenshot("failure")
-        finally:
             self.session.record("copilot-app-actions.json", self.actions)
             self.session.record("copilot-app-versions.json", self.versions)
+        finally:
             self._stop()
 
     def redact(self, text: str) -> str:
@@ -486,6 +487,19 @@ class AppDesktop:
             *args, binary=Path("/usr/bin/security"), input_text=input_text, ok=ok, timeout=60
         )
 
+    def _security_unrecorded(self, commands: str) -> None:
+        """Run ``security -i`` commands from stdin, so the secrets in them stay off every argv and
+        out of the recorded commands."""
+        done = subprocess.run(
+            ["/usr/bin/security", "-i"],
+            input=commands,
+            env=self.session.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, self.redact(done.stderr[-2000:])
+
     def _create_keychain(self) -> None:
         """A scratch keychain, unlocked and never locking, as the user domain's default.
 
@@ -504,9 +518,9 @@ class AppDesktop:
             )
             for setting in ("default-keychain", "list-keychains")
         }
-        self._security("create-keychain", "-p", self.keychain_password, str(self.keychain))
+        self._security_unrecorded(f"create-keychain -p {self.keychain_password} {self.keychain}\n")
         self._security("set-keychain-settings", str(self.keychain))
-        self._security("unlock-keychain", "-p", self.keychain_password, str(self.keychain))
+        self._security_unrecorded(f"unlock-keychain -p {self.keychain_password} {self.keychain}\n")
         self._security("list-keychains", "-d", "user", "-s", str(self.keychain))
         self._security("default-keychain", "-d", "user", "-s", str(self.keychain))
         default = self._security("default-keychain", "-d", "user").stdout
@@ -533,25 +547,14 @@ class AppDesktop:
             _windows_credential(target, account, token.encode("utf-16-le"))
             self.credential = target
             return
-        # `security -i` reads its commands from stdin, which keeps the token off every argv and
-        # out of the recorded commands. The partition list lets the app's team read the item
-        # without a prompt.
+        # The partition list lets the app's team read the item without a prompt.
         team = self._team_id()
-        commands = (
+        self._security_unrecorded(
             f"add-generic-password -s {KEYRING_SERVICE} -a {account} -A -w {token} "
             f"{self.keychain}\n"
             f"set-generic-password-partition-list -S apple-tool:,apple:,teamid:{team} "
             f"-s {KEYRING_SERVICE} -a {account} -k {self.keychain_password} {self.keychain}\n"
         )
-        stored = subprocess.run(
-            ["/usr/bin/security", "-i"],
-            input=commands,
-            env=self.session.env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert stored.returncode == 0, self.session.redact(stored.stderr[-2000:])
         assert self.stored_token(account) == {"found": True}, "The keychain item was not stored"
 
     def stored_token(self, account: str) -> dict | None:
