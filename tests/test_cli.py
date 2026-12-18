@@ -5659,6 +5659,83 @@ class TestRevert:
         assert "ug state retained" in result.output
         assert "Fix the Claude Desktop error and run ug revert again" in result.output
 
+    @pytest.mark.parametrize(
+        ("host_os", "retry"),
+        [
+            (
+                managed_files.OS.WINDOWS,
+                "`ug revert` again from an elevated terminal (Run as administrator)",
+            ),
+            (managed_files.OS.LINUX, "`sudo ug revert` again"),
+        ],
+    )
+    def test_published_config_revert_failure_still_clears_state(self, host_os, retry):
+        with (
+            patch("ucode.cli.current_os", return_value=host_os),
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.published_agent_config_used", return_value=True),
+            patch("ucode.cli._running_as_root", return_value=True),
+            patch.object(cli_mod.system_cross_os, "is_admin", return_value=True),
+            patch(
+                "ucode.published_agent_config.revert_machine",
+                side_effect=RuntimeError("cannot remove machine files"),
+            ),
+            patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+            patch("ucode.cli.restore_file", return_value=False),
+            patch("ucode.cli.revert_legacy_shared_config", return_value=False),
+            patch("ucode.cli.clear_state") as clear_state,
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        output = " ".join(result.output.split())
+        assert result.exit_code == 1, result.output
+        clear_state.assert_called_once_with()
+        assert (
+            f"The machine-wide settings were not fully removed. Fix the error above and run {retry}."
+            in output
+        )
+        assert "Published agent configuration settings: failed" in output
+        assert "ug state cleared" not in output
+
+    @pytest.mark.parametrize(
+        ("host_os", "retry"),
+        [
+            (
+                managed_files.OS.WINDOWS,
+                "`ug revert` again from an elevated terminal (Run as administrator)",
+            ),
+            (
+                managed_files.OS.LINUX,
+                "`ug revert` again from a terminal where you can use sudo",
+            ),
+        ],
+    )
+    def test_workspace_policy_revert_failure_still_clears_state(self, host_os, retry):
+        with (
+            patch("ucode.cli.current_os", return_value=host_os),
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.revert_machine_policy", return_value="failed"),
+            patch("ucode.agents.desktop.setup.revert_desktop", return_value="unchanged"),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+            patch("ucode.cli.claude_agent.revert_managed_settings", return_value="unchanged"),
+            patch("ucode.cli.codex_agent.revert_managed_config", return_value="unchanged"),
+            patch("ucode.cli.restore_file", return_value=False),
+            patch("ucode.cli.revert_legacy_shared_config", return_value=False),
+            patch("ucode.cli.clear_state") as clear_state,
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        output = " ".join(result.output.split())
+        assert result.exit_code == 1, result.output
+        clear_state.assert_called_once_with()
+        assert (
+            f"The machine-wide settings were not fully removed. Fix the error above and run {retry}."
+            in output
+        )
+        assert "Unity Gateway workspace policy: failed" in output
+        assert "ug state cleared" not in output
+
     def test_skipped_desktop_mdm_revert_still_completes(self):
         with (
             patch("ucode.cli.load_state", return_value=MINIMAL_STATE),

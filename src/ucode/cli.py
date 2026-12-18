@@ -2543,6 +2543,20 @@ def revert() -> int:
         print_warning("ug state retained. Fix the MCP config error and run `ug revert` again.")
         return 1
     clear_state()
+    if published_agent_config_result == "failed" or workspace_policy_result == "failed":
+        retry = (
+            "`ug revert` again from an elevated terminal (Run as administrator)"
+            if current_os() is OS.WINDOWS
+            else "`sudo ug revert` again"
+            if published_agent_config_result == "failed"
+            # A failed policy removal is usually a non-root revert without working sudo, and
+            # `sudo` would reset HOME and revert root's own ug state.
+            else "`ug revert` again from a terminal where you can use sudo"
+        )
+        print_warning(
+            f"The machine-wide settings were not fully removed. Fix the error above and run {retry}."
+        )
+        return 1
     print_success("ug state cleared")
     return 0
 
