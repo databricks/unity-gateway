@@ -12,10 +12,11 @@ from ucode.smart_routing import attachment_context, routing, v2
 
 @pytest.mark.parametrize("selector", ["generic", "claude"])
 @pytest.mark.parametrize("failed", [False, True])
-def test_route_selection_has_one_attempt_with_the_harness_deadline(monkeypatch, selector, failed):
+@pytest.mark.parametrize("clamped", [False, True])
+def test_route_deadline_and_single_attempt(monkeypatch, selector, failed, clamped):
     def request(request, *, timeout):
         if selector == "claude":
-            assert 0 < timeout < v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+            assert timeout == 1.0 if clamped else 0 < timeout < v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
         else:
             assert timeout == routing.REQUEST_TIMEOUT_S
         if failed:
@@ -26,6 +27,8 @@ def test_route_selection_has_one_attempt_with_the_harness_deadline(monkeypatch, 
     transport = Mock(side_effect=request)
     monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
     if selector == "claude":
+        if clamped:
+            monkeypatch.setattr(v2, "CLAUDE_ROUTE_SELECTION_TIMEOUT_S", 1.01)
 
         def resolve(*_args, **_kwargs):
             time.sleep(0.05)

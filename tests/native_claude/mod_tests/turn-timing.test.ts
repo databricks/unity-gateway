@@ -27,35 +27,6 @@ for (const agentId of [undefined, 'helper-a']) {
   });
 }
 
-test('a completed step does not wait for the ending clock read', async ($, on) => {
-  let afterResponse = false;
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
-  on('clock.now', async () => {
-    if (afterResponse) await blocked;
-    return { value: 10_000 };
-  });
-  on('ui.log', () => ({ value: undefined }));
-  on('turn.step', async function* ($, e) {
-    yield { kind: 'text' as const, index: 0, text: 'reply' };
-    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [] };
-  });
-  const step = $.turn.step({ turnId: 'turn-c', index: 0, messageCount: 1, model: 'native-model' });
-  await step.next();
-  afterResponse = true;
-  let timer!: ReturnType<typeof setTimeout>;
-  try {
-    const result = await Promise.race([
-      step.next().then(() => 'completed'),
-      new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 1000); }),
-    ]);
-    expect(result).toBe('completed');
-  } finally {
-    clearTimeout(timer);
-    release();
-  }
-});
-
 for (const mode of ['closed', 'thrown'] as const) {
   test(`a ${mode} step logs incomplete without reading the clock again`, async ($, on) => {
     const logs: Array<{ text: string; to: unknown }> = [];

@@ -102,6 +102,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
     priceBarrier: null as Promise<void> | null,
     writeBarrier: null as Promise<void> | null,
+    afterWrite: null as (() => void) | null,
     stepBarrier: null as Promise<void> | null,
     stepStarted: null as (() => void) | null,
     controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: fixture.validForMs ?? 24 * 60 * 60 * 1000,
@@ -266,6 +267,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     if (state.writeBarrier) await state.writeBarrier;
     state.usage = JSON.parse(e.init.stdin);
     files.set(e.argv[e.argv.indexOf('--usage') + 1], e.init.stdin);
+    state.afterWrite?.();
     return e.argv.includes('--no-price')
       ? { value: { exitCode: 0, stderr: '', stdout: '{"savings":null}' } }
       : priceResult(state.usage);
@@ -296,33 +298,45 @@ const publicationOptions = {
   savings_publication_ttl_ms: 2500,
 };
 
-test('savings tracking does not block a completed step on the clock', { options }, async ($, on) => {
-  let afterResponse = false;
-  let release!: () => void;
-  const blocked = new Promise<void>(resolve => { release = resolve; });
-  const { state, clock } = await savingsFixture($, on, {
-    usageFile: 'missing', expectEstimate: false,
-    clockDelay: async () => { if (afterResponse) await blocked; },
+for (const scenario of ['full history', 'retired session'] as const) {
+  test(`a pending completion clock preserves ${scenario}`, { options }, async ($, on) => {
+    let afterResponse = false;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+      before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+    const requests = scenario === 'full history' ? Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 })) : [];
+    const { state } = await savingsFixture($, on, {
+      clockNow: 201_000, storedUsage: { requests, request_history_complete: true },
+      clockDelay: async () => { if (afterResponse) await blocked; },
+    });
+    state.stepStarted = () => { afterResponse = true; };
+    let timer!: ReturnType<typeof setTimeout>;
+    try {
+      const result = await Promise.race([
+        $.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel })
+          .next().then(() => 'completed'),
+        new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); }),
+      ]);
+      clearTimeout(timer);
+      expect(result).toBe('completed');
+      await $.session.end({ reason: 'other', sessionId: state.sessionId });
+      expect(state.usage.entries.find((item: any) => item.agent === 'main').usage.output_tokens).toBe(1);
+      expect(state.usage.requests.find((item: any) => item.entry.agent === 'main')).toBeDefined();
+      const saved = new Promise<void>(resolve => { state.afterWrite = resolve; });
+      afterResponse = false;
+      release();
+      const written = await Promise.race([saved.then(() => 'saved'),
+        new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); })]);
+      expect(written).toBe('saved');
+      expect(state.usage.requests.find((item: any) => item.entry.agent === 'main').at).toBeDefined();
+    } finally {
+      clearTimeout(timer);
+      afterResponse = false;
+      release();
+    }
   });
-  state.stepStarted = () => { afterResponse = true; };
-  let timer!: ReturnType<typeof setTimeout>;
-  try {
-    const result = await Promise.race([
-      $.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel })
-        .next().then(() => 'completed'),
-      new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 1000); }),
-    ]);
-    expect(result).toBe('completed');
-  } finally {
-    clearTimeout(timer);
-    afterResponse = false;
-    release();
-  }
-  await $.turn.complete({ answer: 'done', isAborted: false });
-  await clock.advance(1);
-  expect(state.usage.entries.find((entry: any) => entry.agent === 'main').usage.output_tokens).toBe(1);
-  expect(state.usage.requests.find((request: any) => request.entry.agent === 'main').at).toBeDefined();
-});
+}
 
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {
