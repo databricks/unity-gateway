@@ -857,6 +857,7 @@ class TestLaunchCodex:
         self, monkeypatch, managed_model, platform_name, app_server_args, managed_hooks
     ):
         from ucode.smart_routing import codex_admin
+
         monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
         launches = []
         validations = []

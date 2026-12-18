@@ -16,7 +16,9 @@ Administrator-managed Codex hook coverage is component/offline-native only:
 The native probe uses disposable Linux policy mounts and no workspace credentials.
 It verifies managed trust and prompt-hook execution, not a completed model task or
 full public configure workflow. Live routing and native macOS/Windows validation
-remain gaps; see `../../docs/codex-managed-hooks.md`.
+remain gaps. In particular, native macOS first-launch `ug configure --global` →
+`ug codex` with only UG hooks trusted has not run; see
+`../../docs/codex-managed-hooks.md`.
 
 Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,

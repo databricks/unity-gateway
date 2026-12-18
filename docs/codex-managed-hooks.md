@@ -58,6 +58,10 @@ not authenticate or exercise the full public configure workflow. Component tests
 configure scope guards, published rebuilds, runtime updates, interruption recovery,
 foreign policy preservation, fixed operations, and process/session validation.
 macOS native policy discovery and Windows ACL/process binding remain unverified.
+Component tests accept Apple's relative `/etc` → `private/etc` link only when its
+`/private/etc` target chain passes the same protected-path checks; native macOS
+first-launch `ug configure --global` → `ug codex` with only UG hooks trusted remains
+unverified.
 The Windows guard requires protected ownership throughout the path ancestry. Inherited
 permissions on shared Windows directories may cause provisioning to be refused; no ACLs
 are relaxed automatically. Windows fleet support is not established by these Linux tests.

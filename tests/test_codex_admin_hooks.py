@@ -100,7 +100,8 @@ def test_interrupted_update_does_not_duplicate_handlers(policy, monkeypatch):
 
 
 @pytest.mark.parametrize("feature_table", ["features", "feature_requirements"])
-def test_published_rebuild_preserves_foreign_hooks(policy, feature_table):
+def test_published_rebuild_preserves_foreign_hooks(policy, monkeypatch, feature_table):
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
     foreign = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
     initial = {
         "allow_managed_hooks_only": True,
@@ -118,6 +119,80 @@ def test_published_rebuild_preserves_foreign_hooks(policy, feature_table):
     with codex_admin.published_configure(enabled=False):
         policy.unlink()
     assert tomlkit.parse(policy.read_text()) == initial
+
+
+@pytest.mark.parametrize("feature_table", ["features", "feature_requirements"])
+def test_published_rebuild_withdraws_removed_settings_and_keeps_external_hooks(
+    policy, monkeypatch, feature_table
+):
+    external_hook = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    removed_published_hook = {"hooks": [{"type": "command", "command": "/opt/published/removed"}]}
+    current_published_hook = {"hooks": [{"type": "command", "command": "/opt/published/current"}]}
+    initial = {"hooks": {"PreToolUse": [external_hook], "managed_dir": "/opt/security"}}
+    first_published = {
+        "allow_managed_hooks_only": True,
+        feature_table: {"hooks": False},
+        "hooks": {"PreToolUse": [removed_published_hook]},
+    }
+    published_policy = None
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: published_policy)
+    policy.write_text(tomlkit.dumps(initial))
+    with codex_admin.published_configure(enabled=True):
+        policy.write_text(tomlkit.dumps({"model_provider": "Databricks", **first_published}))
+
+    published_policy = first_published
+    monkeypatch.setattr(
+        codex_admin,
+        "_runtime",
+        lambda: ("/opt/ug2/bin/python", "/opt/ug/bin/databricks"),
+    )
+    with codex_admin.published_configure(enabled=True):
+        policy.write_text(
+            tomlkit.dumps(
+                {
+                    "model_provider": "Databricks",
+                    "hooks": {"SessionStart": [current_published_hook]},
+                }
+            )
+        )
+
+    doc = tomlkit.parse(policy.read_text())
+    assert "allow_managed_hooks_only" not in doc
+    assert feature_table not in doc
+    assert doc["hooks"]["PreToolUse"][0] == external_hook
+    assert doc["hooks"]["managed_dir"] == "/opt/security"
+    assert doc["hooks"]["SessionStart"][0] == current_published_hook
+    assert all(
+        "/opt/ug2/bin/python" in entry["hooks"][0]["command"]
+        for event in codex_admin._EVENTS
+        for entry in doc["hooks"][event]
+        if entry != external_hook and entry != current_published_hook
+    )
+    assert "/opt/ug/bin/python" not in policy.read_text()
+    assert "/opt/published/removed" not in policy.read_text()
+    assert "/opt/published/current" in policy.read_text()
+
+
+def test_previous_published_policy_reads_saved_codex_requirements(monkeypatch):
+    from ucode import managed_config
+
+    requirements = {"allow_managed_hooks_only": True, "hooks": {"PreToolUse": []}}
+    raw = {
+        "default_agent": "CODING_AGENT_CODEX",
+        "enabled_agents": [
+            {
+                "agent": "CODING_AGENT_CODEX",
+                "config": {"agent_native_config": {"codex": {"requirements": requirements}}},
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        managed_files,
+        "published_agent_config_marker",
+        lambda: {"workspace": "https://example.com"},
+    )
+    monkeypatch.setattr(managed_config, "load_managed_configuration", lambda workspace: raw)
+    assert codex_admin._previous_published_policy() == requirements
 
 
 def test_unrecognized_ownership_is_not_overwritten(policy):
@@ -267,6 +342,57 @@ def test_writable_or_linked_runtime_is_rejected(tmp_path):
     linked.symlink_to(path)
     with pytest.raises(RuntimeError, match="linked"):
         codex_admin._protected(linked)
+
+
+def test_macos_relative_private_etc_link_is_allowed_when_target_chain_is_protected(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    private_etc = tmp_path / "private/etc"
+    private_etc.mkdir(parents=True)
+    etc = tmp_path / "etc"
+    etc.symlink_to("private/etc")
+    monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
+    monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
+    original_lstat = Path.lstat
+
+    def protected_lstat(path):
+        info = original_lstat(path)
+        return SimpleNamespace(st_uid=0, st_mode=info.st_mode & ~0o022)
+
+    monkeypatch.setattr(Path, "lstat", protected_lstat)
+    codex_admin._protected(etc / "codex/requirements.toml", required=False)
+
+
+@pytest.mark.parametrize("bad_link", ["different-target", "target-chain"])
+def test_macos_etc_link_rejects_non_apple_or_linked_target(tmp_path, monkeypatch, bad_link):
+    from types import SimpleNamespace
+
+    private_root = tmp_path / "private"
+    private_root.mkdir()
+    private_etc = private_root / "etc"
+    etc = tmp_path / "etc"
+    if bad_link == "different-target":
+        (tmp_path / "elsewhere").mkdir()
+        etc.symlink_to("elsewhere")
+    else:
+        (tmp_path / "real-etc").mkdir()
+        private_etc.symlink_to("../real-etc")
+        etc.symlink_to("private/etc")
+    monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
+    monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
+    original_lstat = Path.lstat
+
+    def protected_lstat(path):
+        info = original_lstat(path)
+        return SimpleNamespace(st_uid=0, st_mode=info.st_mode & ~0o022)
+
+    monkeypatch.setattr(Path, "lstat", protected_lstat)
+    with pytest.raises(RuntimeError, match="linked"):
+        codex_admin._protected(etc / "codex/requirements.toml", required=False)
 
 
 @pytest.mark.parametrize("admin_owned", [False, True])

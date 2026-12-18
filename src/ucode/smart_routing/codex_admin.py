@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping, MutableMapping, MutableSequence
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +36,9 @@ _EVENTS = {
     "SessionStart": ("orchestrate-start", "startup|resume|compact"),
     "SessionEnd": ("orchestrate-end", None),
 }
+_MACOS_ETC_PATH = Path("/etc")
+_MACOS_PRIVATE_ETC_PATH = Path("/private/etc")
+_MISSING = object()
 
 
 def policy_path() -> Path:
@@ -65,11 +69,22 @@ def _protected(path: Path, *, required: bool = True) -> None:
                 raise RuntimeError(f"Administrator path is missing: {part}") from None
             continue
         if stat.S_ISLNK(info.st_mode):
+            if _is_protected_macos_etc_link(part, info):
+                _protected(_MACOS_PRIVATE_ETC_PATH)
+                continue
             raise RuntimeError(f"Refusing linked administrator path: {part}")
         if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
             raise RuntimeError(f"Not a regular administrator path: {part}")
         if info.st_uid != 0 or info.st_mode & 0o022:
             raise RuntimeError(f"Path must be root-owned and not group/world writable: {part}")
+
+
+def _is_protected_macos_etc_link(path: Path, info: os.stat_result) -> bool:
+    if sys.platform != "darwin" or path != _MACOS_ETC_PATH:
+        return False
+    if info.st_uid != 0 or os.readlink(path) not in ("private/etc", "/private/etc"):
+        return False
+    return True
 
 
 def _protected_runtime(path: Path, *, required: bool = True) -> None:
@@ -202,11 +217,16 @@ def snapshot() -> dict:
     return tomlkit.parse(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def configure(*, enabled: bool = True, previous: dict | None = None) -> None:
+def configure(
+    *,
+    enabled: bool = True,
+    previous: dict | None = None,
+    previous_published: dict | None = None,
+) -> None:
     from ucode.ui import print_warning
 
     try:
-        provision(enabled=enabled, previous=previous)
+        provision(enabled=enabled, previous=previous, previous_published=previous_published)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print_warning(f"Codex managed routing hooks were not provisioned: {exc}")
 
@@ -216,6 +236,7 @@ def published_configure(*, enabled: bool):
     from ucode.ui import print_warning
 
     previous = None
+    previous_published = None
     eligible = not config_io.is_dry_run() and not managed_files.managed_settings_skipped()
     if eligible:
         try:
@@ -223,12 +244,44 @@ def published_configure(*, enabled: bool):
         except (OSError, RuntimeError, ValueError) as exc:
             print_warning(f"Cannot preserve existing Codex hook policy: {exc}")
             eligible = False
+        if eligible:
+            try:
+                previous_published = _previous_published_policy()
+            except (OSError, RuntimeError, ValueError) as exc:
+                print_warning(
+                    f"Cannot identify previously published Codex policy; "
+                    f"will not restore its previous settings: {exc}"
+                )
+                previous = None
     yield
     if eligible:
-        configure(enabled=enabled, previous=previous)
+        configure(enabled=enabled, previous=previous, previous_published=previous_published)
 
 
-def provision(*, enabled: bool = True, previous: dict | None = None) -> None:
+def _previous_published_policy() -> dict | None:
+    marker = managed_files.published_agent_config_marker()
+    if marker is None:
+        return None
+    workspace = marker.get("workspace")
+    if not isinstance(workspace, str):
+        raise RuntimeError("Published workspace ownership has no workspace key")
+    from ucode.managed_config import load_managed_configuration, normalize_managed_config
+    from ucode.managed_resolve import native_config_section
+
+    raw = load_managed_configuration(workspace)
+    if raw is None:
+        raise RuntimeError("The previous published workspace configuration is unavailable")
+    config = normalize_managed_config(raw)
+    entry = (config.get("enabled_agents") or {}).get("codex") or {}
+    return native_config_section(entry, "codex", "requirements") or {}
+
+
+def provision(
+    *,
+    enabled: bool = True,
+    previous: dict | None = None,
+    previous_published: dict | None = None,
+) -> None:
     """Only an explicit, already elevated global configure may provision trusted code."""
     if (
         not managed_files.machine_wide_only()
@@ -240,10 +293,15 @@ def provision(*, enabled: bool = True, previous: dict | None = None) -> None:
         raise RuntimeError(
             "Codex managed routing hooks require administrator-run ug configure --global."
         )
-    _publish(enabled=enabled, previous=previous)
+    _publish(enabled=enabled, previous=previous, previous_published=previous_published)
 
 
-def _publish(*, enabled: bool, previous: dict | None = None) -> None:
+def _publish(
+    *,
+    enabled: bool,
+    previous: dict | None = None,
+    previous_published: dict | None = None,
+) -> None:
     path = policy_path()
     _protected(path, required=False)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -253,12 +311,17 @@ def _publish(*, enabled: bool, previous: dict | None = None) -> None:
     with lock_path.open("a+b") as lock:
         acquire_exclusive_file_lock(lock, timeout=30)
         try:
-            _reconcile(enabled=enabled, previous=previous)
+            _reconcile(enabled=enabled, previous=previous, previous_published=previous_published)
         finally:
             release_file_lock(lock)
 
 
-def _reconcile(*, enabled: bool, previous: dict | None = None) -> None:
+def _reconcile(
+    *,
+    enabled: bool,
+    previous: dict | None = None,
+    previous_published: dict | None = None,
+) -> None:
     path = policy_path()
     manifest = _manifest()
     doc = snapshot()
@@ -266,6 +329,8 @@ def _reconcile(*, enabled: bool, previous: dict | None = None) -> None:
     _remove_owned(doc, manifest)
     if previous is not None:
         _remove_owned(previous, manifest)
+        if previous_published is not None:
+            _remove_published_settings(previous, previous_published)
         table = doc.setdefault("hooks", {})
         for event, entries in previous.get("hooks", {}).items():
             if event in _EVENTS or isinstance(entries, list):
@@ -308,6 +373,62 @@ def _reconcile(*, enabled: bool, previous: dict | None = None) -> None:
         manifest_path.unlink()
     elif next_manifest is not None:
         _write_public(manifest_path, json.dumps(next_manifest))
+
+
+def _remove_published_settings(previous: dict, published: dict) -> None:
+    for path in (
+        ("hooks",),
+        ("allow_managed_hooks_only",),
+        ("features", "hooks"),
+        ("feature_requirements", "hooks"),
+    ):
+        current = previous
+        for key in path[:-1]:
+            if not isinstance(current, MutableMapping):
+                break
+            current = current.get(key)
+        else:
+            parent = published
+            for key in path[:-1]:
+                if not isinstance(parent, Mapping):
+                    break
+                parent = parent.get(key)
+            else:
+                key = path[-1]
+                if (
+                    not isinstance(current, MutableMapping)
+                    or not isinstance(parent, Mapping)
+                    or key not in current
+                    or key not in parent
+                ):
+                    continue
+                remaining = _without_published_value(current[key], parent[key])
+                if remaining is _MISSING:
+                    current.pop(key, None)
+                else:
+                    current[key] = remaining
+
+
+def _without_published_value(current: object, published: object) -> object:
+    if isinstance(current, MutableMapping) and isinstance(published, Mapping):
+        for key, value in published.items():
+            if key not in current:
+                continue
+            remaining = _without_published_value(current[key], value)
+            if remaining is _MISSING:
+                current.pop(key, None)
+            else:
+                current[key] = remaining
+        return current if current else _MISSING
+    if isinstance(current, MutableSequence) and isinstance(published, list):
+        remaining = list(current)
+        for value in published:
+            try:
+                remaining.remove(value)
+            except ValueError:
+                pass
+        return remaining if remaining else _MISSING
+    return _MISSING if current == published else current
 
 
 def revert() -> None:

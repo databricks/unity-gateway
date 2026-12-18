@@ -1,7 +1,7 @@
 - date: 2026-12-17
 - test: `scripts/validate_codex_admin_hooks.py`
 - kind: test bug
-- PR: not opened
+- PR: #2495
 
 The initial native probe compared binary stdout to text, omitted creation of CODEX_HOME,
 and assumed an untrusted hook's configured `enabled` field meant it had been admitted.

@@ -20,7 +20,9 @@ session data, process binding, session off, and cleanup. It uses temporary files
 mocked administrator checks, never host policy. The offline native Codex 0.171.0 probe
 in `scripts/validate_codex_admin_hooks.py` verifies the requirements source and actual
 prompt-hook execution in disposable Linux mounts. It does not establish live gateway
-routing, a completed inference task, or native macOS/Windows support.
+routing, a completed inference task, or native macOS/Windows support. Component tests model
+macOS's relative `/etc` → `private/etc` link and reject alternate links or unsafe targets;
+the native first-launch `ug configure --global` → `ug codex` journey remains unverified.
 
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
