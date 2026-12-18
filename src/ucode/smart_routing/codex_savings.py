@@ -160,49 +160,44 @@ def _report_cost(value: object) -> str:
 
 def render_usage_report(report: dict[str, object], *, markdown: bool = False) -> str:
     """Render a usage report for the terminal or a Markdown chat."""
-    from io import StringIO
-
-    from rich.console import Console
-    from rich.table import Table
-    from rich.text import Text
-
     from ucode.smart_routing.session_log import _age, _clean
 
     usage, segment = _object(report.get("usage")), _object(report.get("savings"))
     if not usage or not segment:
         return USAGE_UNAVAILABLE
+    label = "saved" if segment["saved"] else "extra cost"
+    estimate = f"Est. {label}: {segment['amount']} ({segment['percent']})"
+    actual, baseline = _report_cost(usage["actual"]), _report_cost(usage["baseline"])
+    requests = [
+        (
+            _age(row["at"], time.time()),
+            row["model"],
+            row["baseline_model"],
+            _report_cost(row["baseline"]),
+            _report_cost(row["actual"]),
+            _report_cost(row["saved"]),
+        )
+        for row in usage["requests"]
+    ]
+    models = [
+        (
+            row["model"],
+            _report_cost(row["cost"]),
+            f"{row['tokens']['input']:,}",
+            f"{row['tokens']['output']:,}",
+            f"{row['tokens']['cache_read']:,}",
+            f"{row['tokens']['cache_write_5m'] + row['tokens']['cache_write_1h']:,}",
+        )
+        for row in usage["models"]
+    ]
     if markdown:
         from ucode.smart_routing.session_log import _markdown_table, _markdown_text
 
-        label = "saved" if segment["saved"] else "extra cost"
-        estimate = _markdown_text(f"Est. {label}: {segment['amount']} ({segment['percent']})")
-        requests = [
-            (
-                _age(row["at"], time.time()),
-                row["model"],
-                row["baseline_model"],
-                _report_cost(row["baseline"]),
-                _report_cost(row["actual"]),
-                _report_cost(row["saved"]),
-            )
-            for row in usage["requests"]
-        ]
-        models = [
-            (
-                row["model"],
-                _report_cost(row["cost"]),
-                f"{row['tokens']['input']:,}",
-                f"{row['tokens']['output']:,}",
-                f"{row['tokens']['cache_read']:,}",
-                f"{row['tokens']['cache_write_5m'] + row['tokens']['cache_write_1h']:,}",
-            )
-            for row in usage["models"]
-        ]
         sections = [
             "Smart Routing usage",
-            f"**{estimate}**",
-            f"Actual estimated cost:   {_markdown_text(_report_cost(usage['actual']))}",
-            f"Baseline estimated cost: {_markdown_text(_report_cost(usage['baseline']))}",
+            f"**{_markdown_text(estimate)}**",
+            f"Actual estimated cost:   {_markdown_text(actual)}",
+            f"Baseline estimated cost: {_markdown_text(baseline)}",
             "**Requests**",
             _markdown_table(
                 ("WHEN", "MODEL", "BASELINE", "WOULD COST", "ACTUAL", "SAVED"), requests
@@ -221,40 +216,37 @@ def render_usage_report(report: dict[str, object], *, markdown: bool = False) ->
             ]
         )
         return "\n\n".join(sections)
+
+    from io import StringIO
+
+    from rich.console import Console
+    from rich.table import Table
+    from rich.text import Text
+
     stream = StringIO()
     console = Console(file=stream, width=80, color_system=None)
     console.print("Smart Routing usage")
     console.print("Completed turns; current command excluded.")
-    console.print(f"Actual estimated cost:   {_report_cost(usage['actual'])}")
-    console.print(f"Baseline estimated cost: {_report_cost(usage['baseline'])}")
-    label = "saved" if segment["saved"] else "extra cost"
-    console.print(f"Est. {label}: {segment['amount']} ({segment['percent']})")
+    console.print(f"Actual estimated cost:   {actual}")
+    console.print(f"Baseline estimated cost: {baseline}")
+    console.print(estimate)
     console.print()
     console.print("Requests (newest last)")
     table = Table(box=None, padding=(0, 1), collapse_padding=True, show_edge=False)
     for header in ("When", "Model", "Baseline", "Would cost", "Actual", "Saved"):
         table.add_column(header, overflow="fold", no_wrap=header not in ("Model", "Baseline"))
-    for row in usage["requests"]:
-        table.add_row(
-            Text(_age(row["at"], time.time())),
-            Text(_clean(row["model"])),
-            Text(_clean(row["baseline_model"])),
-            Text(_report_cost(row["baseline"])),
-            Text(_report_cost(row["actual"])),
-            Text(_report_cost(row["saved"])),
-        )
+    for row in requests:
+        table.add_row(*(Text(_clean(cell)) for cell in row))
     console.print(table)
     if not usage["request_history_complete"]:
         console.print("Older or unavailable requests are omitted; totals include retained usage.")
     console.print()
     console.print("Usage by model")
-    for row in usage["models"]:
-        tokens = row["tokens"]
-        console.print(Text(f"{_clean(row['model'])} ({_report_cost(row['cost'])})"))
+    for model, cost, input_tokens, output_tokens, cache_read, cache_write in models:
+        console.print(Text(f"{_clean(model)} ({cost})"))
         console.print(
-            f"  {tokens['input']:,} input, {tokens['output']:,} output, "
-            f"{tokens['cache_read']:,} cache read, "
-            f"{tokens['cache_write_5m'] + tokens['cache_write_1h']:,} cache write"
+            f"  {input_tokens} input, {output_tokens} output, "
+            f"{cache_read} cache read, {cache_write} cache write"
         )
     return stream.getvalue().rstrip()
 

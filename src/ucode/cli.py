@@ -4190,9 +4190,6 @@ def smart_router_usage_cmd(
     save_only: Annotated[bool, typer.Option("--save")] = False,
 ) -> None:
     """Load, persist, or price a Cowork Smart Routing usage snapshot."""
-    import json
-    import sys
-
     from ucode.agents.desktop import cowork_routing
     from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
 

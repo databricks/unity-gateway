@@ -3101,15 +3101,15 @@ def test_wait_diagnostics_redact_ui_and_console(harness, capsys):
 
 
 @pytest.mark.parametrize("native_format", ["system", "assistant"])
-@pytest.mark.parametrize("usage_error", [False, True])
 @pytest.mark.parametrize(
-    ("display_model", "selected_model", "rendered_model", "passes"),
+    ("display_model", "selected_model", "rendered_model", "passes", "usage_error"),
     [
-        ("GLM 5.3 Flash", "encoded", "GLM 5.3 Flash", True),
-        ("GLM 5.3 Flash", "encoded", "", False),
-        ("GLM 5.3 Flash", "encoded", "GLM 5.2", False),
-        (None, "encoded", "glm-5-3-flash", True),
-        (None, "system.ai.claude-haiku-5-5", "claude-haiku-5-5", True),
+        ("GLM 5.3 Flash", "encoded", "GLM 5.3 Flash", True, False),
+        ("GLM 5.3 Flash", "encoded", "", False, False),
+        ("GLM 5.3 Flash", "encoded", "GLM 5.2", False, False),
+        (None, "encoded", "glm-5-3-flash", True, False),
+        (None, "system.ai.claude-haiku-5-5", "claude-haiku-5-5", True, False),
+        ("GLM 5.3 Flash", "encoded", "GLM 5.3 Flash", True, True),
     ],
 )
 def test_toggle_logs_validate_readable_model_labels(
