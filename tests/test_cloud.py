@@ -2310,7 +2310,11 @@ def test_two_computers_reopening_one_conversation_name_the_same_terminal(fake, m
 
 @pytest.mark.parametrize(
     ("agent", "options"),
-    [("claude", ["--resume"]), ("codex", ["--model", "resume", "resume"])],
+    [
+        ("claude", ["--resume"]),
+        ("codex", ["--model", "resume", "resume"]),
+        ("codex", ["resume", "--model", "some-model", "--all"]),
+    ],
 )
 def test_explicit_native_resume_claims_the_conversation(fake, monkeypatch, agent, options):
     interactive(monkeypatch)
@@ -2321,6 +2325,15 @@ def test_explicit_native_resume_claims_the_conversation(fake, monkeypatch, agent
     assert result.exit_code == 0, result.output
     claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), agent, session)
     assert claim in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("options", [["--model"], ["--last"], ["--unknown"]])
+def test_codex_resume_does_not_claim_an_ambiguous_argument(fake, options):
+    session = str(uuid.uuid4())
+    target = fake.target()
+    target.sandbox = "existing"
+    _, _, selected, _ = cloud.choose_previous(target, "codex", [], ["resume", *options, session])
+    assert selected is None
 
 
 def test_reopening_a_conversation_another_computer_is_running_attaches_to_it(fake, monkeypatch):

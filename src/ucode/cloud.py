@@ -1347,6 +1347,8 @@ def _codex_command_index(args: list[str]) -> int | None:
         "--enable",
         "--disable",
         "--local-provider",
+        "--remote",
+        "--env",
         "--remote-auth-token-env",
         # Options consumed by ug before forwarding to native Codex.
         "--provider",
@@ -1358,6 +1360,10 @@ def _codex_command_index(args: list[str]) -> int | None:
     }
     switches = {
         "--search",
+        "--last",
+        "--all",
+        "--include-non-interactive",
+        "--cloud",
         "--oss",
         "--full-auto",
         "--approve-for-me",
@@ -1426,9 +1432,12 @@ def choose_previous(
                     except ValueError:
                         pass
         elif (index := _codex_command_index(region)) is not None and region[index] == "resume":
-            if index + 1 < len(region):
+            resume_args = region[index + 1 :]
+            # Do not infer an ID from a prompt when --last selects the conversation instead.
+            position = _codex_command_index(resume_args) if "--last" not in resume_args else None
+            if position is not None:
                 try:
-                    session = str(uuid.UUID(region[index + 1]))
+                    session = str(uuid.UUID(resume_args[position]))
                 except ValueError:
                     pass
         return t.sandbox, args, session, None
