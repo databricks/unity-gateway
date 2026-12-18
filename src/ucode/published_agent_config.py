@@ -230,9 +230,8 @@ def claude_ug_values(
     env.pop("ANTHROPIC_MODEL", None)
     if mcp_entries:
         overlay[claude_agent.MANAGED_MCP_SETTINGS_KEY] = dict(mcp_entries)
-    # The recipe mod carries the smart-router recipe from the policy tier, which Claude's guard
-    # reserves the extra body to on releases that seat it; per-launch headers stay out. Compose
-    # merges the admin's own `prependPlugins` entries in ahead of these without duplicating either.
+    # The recipe mod writes from the policy tier after user model rewrites; per-launch headers
+    # stay out of the managed settings.
     root = claude_agent.claude_header_mod_root()
     if root is not None:
         claude_agent.enable_managed_mods(overlay, root, (claude_agent.CLAUDE_ROUTER_MOD_ID,))
@@ -265,6 +264,10 @@ def build_claude(
         ug_values=ug_values,
         features=agent_features(manifest, "claude"),
     )
+    # Composition can append admin plugins after the recipe; restore its position last.
+    root = claude_agent.claude_header_mod_root()
+    if root is not None:
+        claude_agent.enable_managed_mods(composed.doc, root, (claude_agent.CLAUDE_ROUTER_MOD_ID,))
     if not claude_agent.auto_configuration_enabled(manifest):
         from ucode.agents.claude_auto import remove_auto_configuration
 

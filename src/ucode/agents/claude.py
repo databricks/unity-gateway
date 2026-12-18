@@ -2681,6 +2681,7 @@ CLAUDE_HEADER_MOD_PATHS = [
     ["enabledPlugins", CLAUDE_HEADER_MOD_ID],
     ["enabledPlugins", CLAUDE_ROUTER_MOD_ID],
     ["prependPlugins"],
+    ["appendPlugins"],
 ]
 
 
@@ -2722,6 +2723,9 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     mods = Path(__file__).with_name("claude_mods")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
+        ("request_gate.ts", recipe_mod / "request_gate.ts"),
+        ("route_classifier.ts", recipe_mod / "route_classifier.ts"),
+        ("recipe_ownership.ts", recipe_mod / "recipe_ownership.ts"),
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
@@ -2731,7 +2735,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
 
 
 def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) -> dict:
-    """Enable ug's managed mods from ``root`` and run them ahead of every user's mod, in order.
+    """Enable ug's managed mods, with recipe attribution after user model rewrites.
 
     Also the managed run's enablement contract: ``published_agent_config`` enables the recipe
     mod in the settings it composes, which a plain launch never writes.
@@ -2749,15 +2753,21 @@ def enable_managed_mods(settings: dict, root: Path, mod_ids: tuple[str, ...]) ->
     prepend = settings.get("prependPlugins")
     prepend = prepend if isinstance(prepend, list) else [_CLAUDE_GUARD_MOD_ID]
     settings["prependPlugins"] = [
-        *mod_ids,
+        *(mod_id for mod_id in mod_ids if mod_id != CLAUDE_ROUTER_MOD_ID),
         *(entry for entry in prepend if entry not in mod_ids),
     ]
+    if CLAUDE_ROUTER_MOD_ID in mod_ids:
+        append = settings.get("appendPlugins")
+        append = append if isinstance(append, list) else []
+        settings["appendPlugins"] = [
+            *(entry for entry in append if entry != CLAUDE_ROUTER_MOD_ID),
+            CLAUDE_ROUTER_MOD_ID,
+        ]
     return settings
 
 
 def _enable_header_mod(settings: dict, root: Path | None) -> dict:
-    """Enable ug's managed mods in the managed file and run them ahead of every user's mod: the
-    header mod first, then the recipe mod, which re-applies the recipe before each request."""
+    """Enable the header mod before user mods and the recipe mod after them."""
     if root is None:
         return settings
     return enable_managed_mods(settings, root, (CLAUDE_HEADER_MOD_ID, CLAUDE_ROUTER_MOD_ID))
@@ -2866,14 +2876,18 @@ def header_mod_active(*, require_current: bool = False) -> bool:
 
 
 def recipe_mod_active() -> bool:
-    """Whether the recipe mod is enabled with ug's current files, so routed requests carry one.
-
-    Without it a routed launch sends no recipe: the mod alone writes the extra body, since the
-    session mod's own write is what Claude's guard denies to the user tier.
-    """
+    """Whether the current recipe mod runs after user model rewrites."""
     settings = _managed_settings_doc()
-    return settings is not None and _managed_mod_current(
-        settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID
+    if settings is None:
+        return False
+    append = settings.get("appendPlugins")
+    prepend = settings.get("prependPlugins")
+    return (
+        isinstance(append, list)
+        and bool(append)
+        and append[-1] == CLAUDE_ROUTER_MOD_ID
+        and (not isinstance(prepend, list) or CLAUDE_ROUTER_MOD_ID not in prepend)
+        and _managed_mod_current(settings, _installed_header_mod_root(), CLAUDE_ROUTER_MOD_ID)
     )
 
 
@@ -2937,7 +2951,11 @@ def _settle_blank_env_keys(desired: dict, existing: dict, *, add: bool) -> None:
 
 def _is_shared_claude_list(path: list[str]) -> bool:
     """Lists IT and ug also write to in the managed file, so the admin's entries merge into them."""
-    return path == CLAUDE_PERMISSIONS_DENY_PATH or (len(path) == 2 and path[0] == "hooks")
+    return (
+        path == CLAUDE_PERMISSIONS_DENY_PATH
+        or path in (["prependPlugins"], ["appendPlugins"])
+        or (len(path) == 2 and path[0] == "hooks")
+    )
 
 
 def _warn_if_settings_disable_smart_routing(

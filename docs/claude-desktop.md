@@ -446,7 +446,8 @@ Intel macOS 15.7.9 with Desktop 7.37095.0 / agent 2.1.331 in [run 46897491577](h
 Attribution uses the managed recipe plugin installed by `ug configure --agents claude`.
 Reconfigure without `--user` after updating UG to refresh that plugin, then regenerate
 the Cowork plugin.
-The first inference request carries `smart_router_recipe_name`. Each main turn keeps its
+The first inference request carries `smart_router_recipe_name` on UC model routes; requests on
+legacy `databricks-*` routes omit it, because gateway V2 rejects the field. Each main turn keeps its
 starting state; a new turn uses the latest setting. Children keep their launch state.
 Off is recorded as `DISABLED`; on records the configured recipe. Gateway usage stores
 the resolved name in `session_metadata.smart_router_name`, so `stable` can appear as
