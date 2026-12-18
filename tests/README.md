@@ -2733,8 +2733,9 @@ requests review on in-repository PRs. Fork reviews accept a member comment, or t
 comment when GitHub classifies them as a `CONTRIBUTOR`; the fork's PR-triggered run has no secrets.
 Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` covers
 gateway authentication, rejection of failed finding filters, acceptance of valid
-zero-removal decisions, skipped reviews without a filter log, bounded diagnostic
-redaction, and current-head completeness (including malformed manifests and
+zero-removal decisions, distinct skipped status without a filter log, rejection
+of an unverified CLI filter contract, bounded diagnostic retention with failure
+checks beyond the retention limit, and current-head completeness (including malformed manifests and
 timestamped or ANSI-prefixed failure markers),
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow contract,
 not live inference or GitHub posting. It also covers the advisory recommendation

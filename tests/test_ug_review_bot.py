@@ -206,7 +206,8 @@ def test_pull_request_guard_runs_ready_for_review_and_review_labels_only_in_repo
 def test_workflow_uses_pinned_open_code_review_action_and_cli():
     workflow = WORKFLOW_PATH.read_text()
     assert "uses: alibaba/open-code-review@cf64e7080f600d507888a26785ad6a8b7a13ab6a\n" in workflow
-    assert 'ocr_version: "1.12.0"' in workflow
+    assert 'UG_REVIEW_OCR_VERSION: "1.12.0"' in workflow
+    assert "ocr_version: ${{ env.UG_REVIEW_OCR_VERSION }}" in workflow
     assert "anthropics/claude-code-action" not in workflow
     assert all(
         re.fullmatch(r"[0-9a-f]{40}", ref)
@@ -279,7 +280,14 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
 
 
 def _run_completeness(
-    monkeypatch, tmp_path, stderr, *, status="complete", head="a" * 40, data_update=None
+    monkeypatch,
+    tmp_path,
+    stderr,
+    *,
+    status="complete",
+    head="a" * 40,
+    data_update=None,
+    ocr_version="1.12.0",
 ):
     """Execute the workflow's Python step with private temporary input paths."""
     result = tmp_path / "result.json"
@@ -298,6 +306,7 @@ def _run_completeness(
     monkeypatch.setenv("REVIEW_HEAD", "a" * 40)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("UG_REVIEW_OCR_VERSION", ocr_version)
     step = WORKFLOW_PATH.read_text().split("      - name: Report review completeness\n", 1)[1]
     step = step.split("\n      - name:", 1)[0]
     source = textwrap.dedent(step.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
@@ -330,11 +339,22 @@ def test_completeness_rejects_filter_failures(monkeypatch, tmp_path, stderr):
 
 
 def test_completeness_preserves_skipped_reviews_without_a_filter_log(monkeypatch, tmp_path):
-    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, None, status="skipped")
+    code, diagnostics, summary = _run_completeness(monkeypatch, tmp_path, None, status="skipped")
     assert code == 0
+    assert diagnostics["status"] == "skipped"
+    assert "Status: skipped" in summary
     assert diagnostics["complete"] is True
     assert diagnostics["filter_failed"] is False
     assert diagnostics["stderr_available"] is False
+
+
+@pytest.mark.parametrize("ocr_version", ["1.12.1", ""])
+def test_completeness_rejects_an_unverified_filter_contract(monkeypatch, tmp_path, ocr_version):
+    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, "", ocr_version=ocr_version)
+    assert code != 0
+    assert diagnostics["complete"] is False
+    assert diagnostics["filter_contract_supported"] is False
+    assert diagnostics["review_usage"]["total_tokens"] == 123
 
 
 @pytest.mark.parametrize("manifest", [None, {"input": None}, [], {"input": []}])
@@ -416,14 +436,32 @@ def test_completeness_retains_only_redacted_diagnostics(monkeypatch, tmp_path):
     assert diagnostics["review_usage"]["total_tokens"] == 123
 
 
-def test_completeness_bounds_diagnostics_without_accepting_partial_evidence(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("last_response", "expected_code"),
+    [
+        ('{"status":"complete","reason":"valid_filter_result"}', 0),
+        ('{"status":"failed","reason":"request_failed"}', 1),
+        ('{"status":"complete","reason":"unknown"}', 1),
+        ("{", 1),
+    ],
+    ids=["valid", "failed", "unknown_reason", "malformed"],
+)
+def test_completeness_checks_responses_after_the_retention_limit(
+    monkeypatch, tmp_path, last_response, expected_code
+):
     line = (
         '[ocr] Review filter diagnostic: {"status":"complete","reason":"valid_filter_result",'
         '"stop_reason":"end_turn"}\n'
     )
-    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, line * 129)
-    assert code != 0
+    code, diagnostics, _ = _run_completeness(
+        monkeypatch,
+        tmp_path,
+        line * 128 + "[ocr] Review filter diagnostic: " + last_response + "\n",
+    )
+    assert code == expected_code
+    assert diagnostics["filter_failed"] is (expected_code != 0)
     assert diagnostics["diagnostic_overflow"] is True
+    assert diagnostics["filter_response_count"] == 129
     assert len(diagnostics["filter_responses"]) == 128
 
 

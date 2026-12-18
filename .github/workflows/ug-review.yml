@@ -48,6 +48,7 @@ jobs:
       GATEWAY_MODEL: system.ai.claude-opus-5-5
       NPM_CONFIG_REGISTRY: https://databricks.jfrog.io/artifactory/api/npm/db-npm/
       OCR_NO_UPDATE: "1"
+      UG_REVIEW_OCR_VERSION: "1.12.0"
     steps:
       - name: Check out the trusted reviewer from the default branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -178,7 +179,7 @@ jobs:
           # The gateway model requires adaptive thinking; the action defaults to disabled.
           llm_extra_body: '{"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"}}'
           llm_model: ${{ env.GATEWAY_MODEL }}
-          ocr_version: "1.12.0"
+          ocr_version: ${{ env.UG_REVIEW_OCR_VERSION }}
           rule: .github/open-code-review/rules.json
           background: ${{ steps.policy.outputs.background }}
           effort: medium
@@ -232,6 +233,8 @@ jobs:
           summary = data.get('summary') or {}
           log = pathlib.Path('/tmp/ocr-stderr.log')
           log_text = log.read_text() if log.is_file() else ''
+          # Verify the filter output contract before admitting a different CLI.
+          filter_contract_supported = os.environ.get('UG_REVIEW_OCR_VERSION') == '1.12.0'
           # Old CLI versions only expose failure markers. Never infer a valid
           # zero-removal decision from one of those failures.
           legacy_failures = len(re.findall(
@@ -239,6 +242,8 @@ jobs:
           diagnostics = []
           malformed_diagnostic = False
           diagnostic_overflow = False
+          diagnostic_count = 0
+          failed_diagnostics = 0
           reasons = {'valid_filter_result', 'request_failed', 'missing_or_ambiguous_choice',
                      'nonterminal_stop_reason', 'ambiguous_filter_tools', 'invalid_tool_arguments',
                      'invalid_comment_ids', 'unsupported_filter_tool', 'invalid_filter_json',
@@ -256,15 +261,19 @@ jobs:
               prefix = '[ocr] Review filter diagnostic: '
               if not line.startswith(prefix):
                   continue
-              if len(diagnostics) >= 128:
-                  diagnostic_overflow = True
-                  continue
+              diagnostic_count += 1
+              diagnostic_overflow = diagnostic_count > 128
               try:
                   item = json.loads(line[len(prefix):])
                   if not isinstance(item, dict) or item.get('status') not in ('complete', 'failed'):
                       raise ValueError
               except (ValueError, TypeError):
                   malformed_diagnostic = True
+                  continue
+              failed_diagnostics += (item['status'] == 'failed' or
+                                     item.get('reason') != 'valid_filter_result')
+              # Limit retained metadata, never the responses checked for failure.
+              if len(diagnostics) >= 128:
                   continue
               usage = item.get('usage')
               tools = item.get('tools')
@@ -280,22 +289,24 @@ jobs:
                   **{k: count(item.get(k)) for k in ('choices', 'text_bytes', 'thinking_bytes',
                                                    'candidates', 'removed', 'max_completion_tokens')},
               })
-          filter_failed = (legacy_failures > 0 or malformed_diagnostic or diagnostic_overflow or
-                           any(item['status'] == 'failed' or item['reason'] != 'valid_filter_result'
-                               for item in diagnostics))
+          filter_failed = legacy_failures > 0 or malformed_diagnostic or failed_diagnostics > 0
           manifest = data.get('manifest')
           inputs = manifest.get('input') if isinstance(manifest, dict) else None
           head = inputs.get('resolved_head') if isinstance(inputs, dict) else None
           head_matches = bool(head and head == os.environ['REVIEW_HEAD'])
-          complete = (not filter_failed and
+          complete = (filter_contract_supported and not filter_failed and
                       (data.get('status') == 'skipped' or
                        (log.is_file() and data.get('status') == 'complete' and head_matches)))
           diagnostic_report = {
               'complete': complete, 'head_matches': head_matches,
+              'status': data.get('status') if complete else 'incomplete',
+              'filter_contract_supported': filter_contract_supported,
               'filter_failed': filter_failed, 'stderr_available': log.is_file(),
               'legacy_failure_markers': legacy_failures,
               'malformed_diagnostic': malformed_diagnostic,
               'diagnostic_overflow': diagnostic_overflow,
+              'filter_response_count': diagnostic_count,
+              'failed_filter_responses': failed_diagnostics,
               'filter_responses': diagnostics,
               'filter_response_metadata_available': bool(diagnostics),
               'review_usage': {k: count(summary.get(k)) for k in usage_keys},
@@ -304,7 +315,7 @@ jobs:
           (pathlib.Path(os.environ['RUNNER_TEMP']) / 'ug-review-filter-diagnostics.json').write_text(safe_json + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
               output.write('## Open Code Review\n\n')
-              output.write(f"Status: {'complete' if complete else 'incomplete'}\n\n")
+              output.write(f"Status: {diagnostic_report['status']}\n\n")
               output.write(f"Files reviewed: {count(summary.get('files_reviewed')) or 0:,}; "
                            f"findings: {count(summary.get('comments')) or 0:,}; "
                            f"tokens: {count(summary.get('total_tokens')) or 0:,}.\n\n")
@@ -319,6 +330,8 @@ jobs:
                            'from aggregate usage):\n```json\n' + safe_json + '\n```\n')
           if filter_failed:
               raise SystemExit('::error::OCR finding filter failed; the review is incomplete.')
+          if not filter_contract_supported:
+              raise SystemExit('::error::OCR version has no verified finding-filter output contract.')
           if not log.is_file() and data.get('status') != 'skipped':
               raise SystemExit('::error::OCR stderr log is missing; the review is incomplete.')
           if data.get('status') not in ('complete', 'skipped'):

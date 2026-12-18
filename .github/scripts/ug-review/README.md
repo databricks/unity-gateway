@@ -60,6 +60,11 @@ repository's terminal-bench workflow. No registry secret is stored in GitHub. Th
 owner-only `.npmrc` lives under `runner.temp` and is removed even when review fails.
 TLS verification stays enabled.
 
+The filter check supports the output contract of the configured `1.12.0` CLI
+and the pinned action. An unverified CLI version fails completeness, even if its
+log contains no recognized failure marker. Before changing either pin, verify
+the filter's failure markers and update the contract checks and fixtures.
+
 `.github/open-code-review/rules.json` adds workflow and Python test files, which
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
 and UG rubric are passed as the review background. Raw OCR artifacts are not
@@ -67,13 +72,17 @@ uploaded; a final step reports coverage in the job summary and fails the job whe
 the review is incomplete or does not match the requested head commit. A failed
 finding filter or missing OCR stderr log also fails completeness and prevents
 the recommendation steps. A valid zero-removal decision still passes, and a
-skipped review does not require a log from a filter that never ran.
+skipped review is reported as skipped and does not require a log from a filter
+that never ran.
 The step summary retains bounded, redacted filter diagnostics and aggregate
 review usage; the same JSON is written to
 `$RUNNER_TEMP/ug-review-filter-diagnostics.json`. The pinned CLI does not emit
 per-response stop reasons or usage, so these remain unavailable unless a later
 CLI supplies them. Raw responses, reasoning, tool arguments and errors are not
 copied into this diagnostic report.
+Every diagnostic response is checked for failure. The report retains at most
+128 responses and records the total count and whether metadata was truncated;
+this retention limit does not reject a valid review.
 
 ## Trust boundary
 
