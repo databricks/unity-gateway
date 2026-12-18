@@ -419,14 +419,36 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     ]
 
 
-# The Sandbox service's own refusals of persistent storage for an ineligible workspace or Sandbox
-# kind (FeatureChecker.checkPersistentVolumeAccess and RequestValidationHelper in ESM). Matched
-# narrowly: any other error that merely mentions persistence is not an eligibility decision. The
-# transient "Cannot verify persistent volume eligibility. Retry later." is deliberately absent.
+# The Sandbox service's refusals of persistent storage for an ineligible workspace or Sandbox
+# kind, from ESM: FeatureChecker.checkPersistentVolumeAccess (PERMISSION_DENIED, lines ~113-118)
+# and RequestValidationHelper.validateHomeVolumePersisted (INVALID_PARAMETER_VALUE, ~478-495). The
+# exact messages are matched first; an error code plus a persistence mention covers rewording.
+# The transient "Cannot verify persistent volume eligibility. Retry later." is
+# TEMPORARILY_UNAVAILABLE, so it never matches. A field error also uses INVALID_PARAMETER_VALUE,
+# so messages that talk about a field are not refusals.
 _PERSISTENCE_INELIGIBLE_MESSAGES = (
     "Persistent volumes are not enabled for this workspace",
     "spec.storage.persistence_enabled=true is not supported for this sandbox",
 )
+_PERSISTENCE_REFUSAL_CODES = frozenset({"PERMISSION_DENIED", "INVALID_PARAMETER_VALUE"})
+_RESPONSE_FIELD_RE = re.compile(r'^<\s+"(error_code|message)":\s*"(.*?)",?\s*$')
+
+
+def _is_persistence_refusal(failure: str, recent: deque[str]) -> bool:
+    if any(m in failure for m in _PERSISTENCE_INELIGIBLE_MESSAGES):
+        return True
+    # Only response lines (`<`), so the request body's own `persistence_enabled` never counts.
+    response: dict[str, str] = {}
+    for line in recent:
+        match = _RESPONSE_FIELD_RE.match(line.rstrip())
+        if match:
+            response[match[1]] = match[2]
+    message = response.get("message", "").lower()
+    return (
+        response.get("error_code") in _PERSISTENCE_REFUSAL_CODES
+        and "persisten" in message
+        and "field" not in message
+    )
 
 
 class PersistentStorageUnavailable(RuntimeError):
@@ -477,7 +499,7 @@ def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
                 if t.image_uri:
                     # The service's own reason (unknown schema, no access, bad tag) is the useful part.
                     failure = f"Could not create a Sandbox from image {t.image_uri}: {failure}"
-                if persistent and any(m in failure for m in _PERSISTENCE_INELIGIBLE_MESSAGES):
+                if persistent and _is_persistence_refusal(failure, recent):
                     raise PersistentStorageUnavailable(failure)
                 raise RuntimeError(failure)
             output.seek(0)
@@ -1981,7 +2003,15 @@ def _run(
             elif persistent:
                 typer.echo(
                     "Home storage persists across stops. Once Sandbox charges apply, it is billed "
-                    "until you delete the Sandbox. Use ug cloud --ephemeral for temporary storage.",
+                    "until you delete the Sandbox. For temporary storage, run "
+                    + ug_cloud_command(
+                        t,
+                        "--ephemeral",
+                        *(["--image-uri", t.image_uri] if t.image_uri else []),
+                        *_directory_scope(t),
+                        agent,
+                    )
+                    + ".",
                     err=True,
                 )
             typer.echo(

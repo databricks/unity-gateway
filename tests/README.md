@@ -3463,7 +3463,7 @@ It checks that new interactive sessions request persistent homes by default, tha
 ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
 Every create posts an explicit `persistence_enabled` (checked on the real request body, including
 headless launches). A service refusal of persistent storage for an ineligible workspace is
-matched only on the service's own eligibility messages: the launch retries once as ephemeral with a
+matched on the service's own eligibility messages or its error code plus a persistence mention: the launch retries once as ephemeral with a
 visible warning, while other create errors (unknown field, transient eligibility check, timeouts)
 never fall back and an `--ephemeral` request is never retried. `--ephemeral` is refused with `--id`
 and `resume` on the command line and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited

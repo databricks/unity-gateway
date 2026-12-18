@@ -6,6 +6,7 @@ argv handling. Assertions check what the user or the Sandbox would observe, not 
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -3835,37 +3836,6 @@ def test_launch_always_sends_explicit_persistence(fake, monkeypatch, args, headl
     assert [b["spec"]["storage"] for b in bodies] == [{"persistence_enabled": persistent}]
 
 
-@pytest.mark.parametrize(
-    ("states", "polls"),
-    [(["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"], 2), (["SANDBOX_STATE_RUNNING"], 1)],
-)
-def test_pending_create_waits_for_running_before_the_first_remote_command(
-    fake, monkeypatch, states, polls
-):
-    interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
-    fake.sandbox_states = list(states)
-    pending = json.dumps(
-        {
-            "name": "sandboxes/test-sbx",
-            "display_name": "n",
-            "status": {"state": "SANDBOX_STATE_PENDING"},
-        }
-    )
-    real_create = fake.create
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
-    result = invoke("--profile", "test", "claude", "-p", "hi")
-    assert result.exit_code == 0, result.output
-    assert fake.api_gets == ["/api/2.0/sandboxes/test-sbx"] * polls
-    # Nothing reaches the Sandbox until it is Running, then the launch proceeds.
-    assert fake.commands_at_poll == [0] * polls
-    assert fake.remote_commands and not fake.sandbox_states
-
-
 def _pending_create(fake, monkeypatch):
     real_create = fake.create
     pending = json.dumps(
@@ -3877,6 +3847,24 @@ def _pending_create(fake, monkeypatch):
         lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
     )
     monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+
+
+@pytest.mark.parametrize(
+    ("states", "polls"),
+    [(["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"], 2), (["SANDBOX_STATE_RUNNING"], 1)],
+)
+def test_pending_create_waits_for_running_before_the_first_remote_command(
+    fake, monkeypatch, states, polls
+):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = list(states)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.api_gets == ["/api/2.0/sandboxes/test-sbx"] * polls
+    # Nothing reaches the Sandbox until it is Running, then the launch proceeds.
+    assert fake.commands_at_poll == [0] * polls
+    assert fake.remote_commands and not fake.sandbox_states
 
 
 @pytest.mark.parametrize(
@@ -3910,17 +3898,8 @@ def test_third_consecutive_poll_failure_surfaces_and_deletes_the_sandbox(fake, m
 
 def test_create_that_stops_during_startup_is_a_clear_error_and_cleans_up(fake, monkeypatch):
     interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+    _pending_create(fake, monkeypatch)
     fake.sandbox_states = ["SANDBOX_STATE_PENDING", "SANDBOX_STATE_STOPPED"]
-    real_create = fake.create
-    pending = json.dumps(
-        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
-    )
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1
     assert "stopped during startup" in plain(result.output)
@@ -3929,27 +3908,29 @@ def test_create_that_stops_during_startup_is_a_clear_error_and_cleans_up(fake, m
 
 def test_slow_startup_times_out_with_the_last_state_and_cleans_up(fake, monkeypatch):
     interactive(monkeypatch, False)
-    clock = iter(range(0, 10_000, 100))
+    _pending_create(fake, monkeypatch)
+    # Unbounded, so no other caller of the shared stdlib clock can exhaust it.
+    clock = itertools.count(0, 100)
     monkeypatch.setattr(cloud.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
     fake.sandbox_states = ["SANDBOX_STATE_PENDING"] * 50
-    real_create = fake.create
-    pending = json.dumps(
-        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
-    )
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1
     assert "did not reach Running" in plain(result.output) and "PENDING" in result.output
     assert fake.deleted == ["test-sbx"] and not fake.remote_commands
 
 
-def _failing_create(monkeypatch, message):
-    code = f"import sys; print({'Error: ' + message!r}, file=sys.stderr); sys.exit(1)"
+def _failing_create(monkeypatch, message, *, code=None):
+    """A create that fails like the CLI: its --debug response lines, then the `Error:` line."""
+    response = (
+        f'< HTTP/2.0 400 Bad Request\n<   "error_code": "{code}",\n<   "message": "{message}"\n'
+        '>       "persistence_enabled": true\n'
+        if code
+        else ""
+    )
+    code = (
+        f"import sys; sys.stderr.write({response!r}); "
+        f"print({'Error: ' + message!r}, file=sys.stderr); sys.exit(1)"
+    )
     started = []
 
     def start(args, **kwargs):
@@ -4002,6 +3983,52 @@ def test_other_create_errors_are_not_persistence_refusals(monkeypatch, message):
         cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
     assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
     assert message in str(error.value) and "--ephemeral" not in str(error.value)
+
+
+@pytest.mark.parametrize("code", ["PERMISSION_DENIED", "INVALID_PARAMETER_VALUE"])
+def test_reworded_refusal_is_recognised_by_error_code_and_persistence_mention(monkeypatch, code):
+    _failing_create(monkeypatch, "Home persistence is unavailable for this workspace.", code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(cloud.PersistentStorageUnavailable):
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        # The transient eligibility check mentions persistence but is not a refusal.
+        ("TEMPORARILY_UNAVAILABLE", "Cannot verify persistent volume eligibility. Retry later."),
+        # An unknown field is a client error that also says persistence_enabled.
+        ("INVALID_PARAMETER_VALUE", "Cannot find field: persistence_enabled in message Storage"),
+        # The right code without a persistence mention is some other refusal.
+        ("PERMISSION_DENIED", "You do not have access to this workspace."),
+    ],
+)
+def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypatch, code, message):
+    _failing_create(monkeypatch, message, code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["claude"], "ug cloud --profile test --ephemeral claude."),
+        (["codex"], "ug cloud --profile test --ephemeral codex."),
+        (
+            ["--directory", "/work space", "--image-uri", IMAGE, "codex"],
+            f"ug cloud --profile test --ephemeral --image-uri {IMAGE} "
+            "--directory '/work space' codex.",
+        ),
+    ],
+)
+def test_storage_notice_hint_selects_the_same_target(fake, monkeypatch, args, expected):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", *args)
+    assert result.exit_code == 0, result.output
+    assert expected in plain(result.stderr)
 
 
 def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fake, monkeypatch):
