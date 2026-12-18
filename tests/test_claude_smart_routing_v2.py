@@ -2628,11 +2628,24 @@ class TestV2ModelPickerDiscovery:
             )
         )
         monkeypatch.setattr(v2, "list_anthropic_model_catalog", discovery)
+        offered = []
+
+        def capture(argv):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            settings = json.loads(settings_path.read_text())
+            command = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
+                "routeCommand"
+            ]
+            offered.extend(command[i + 1] for i, arg in enumerate(command) if arg == "--model")
+            return 0
+
         if sys.platform == "win32":
-            monkeypatch.setattr(v2.subprocess, "Popen", lambda *_a, **_kw: Mock(wait=lambda: 0))
+            monkeypatch.setattr(
+                v2.subprocess, "Popen", lambda argv, **_kwargs: Mock(wait=lambda: capture(argv))
+            )
         else:
-            monkeypatch.setattr(claude_pty, "run_claude_pty", lambda *_a, **_kw: 0)
-        with pytest.raises(SystemExit):
+            monkeypatch.setattr(claude_pty, "run_claude_pty", lambda argv, **_kw: capture(argv))
+        with pytest.raises(SystemExit) as exc:
             v2.launch_claude(
                 {"workspace": "https://example.com"},
                 args,
@@ -2644,6 +2657,8 @@ class TestV2ModelPickerDiscovery:
                 model_name=claude._maybe_add_1m_suffix,
                 relayed=True,
             )
+        assert exc.value.code == 0
+        assert offered == ["user-model" if include_user else "gateway-model"]
         assert discovery.call_count == (0 if include_user else 1)
 
     def test_no_model_picker_enables_model_discovery(self, tmp_path, monkeypatch):

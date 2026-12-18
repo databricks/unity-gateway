@@ -64,13 +64,6 @@ def test_overlay_blanks_both_for_helper_and_relayed_launches():
         assert all(["env", k] in keys for k in ALL_BLANKS)
 
 
-def test_configure_writes_blanks_to_both_files(env):
-    claude.write_tool_config(dict(STATE), MODEL)
-    assert _blanks(env.user) == ALL_BLANKS
-    assert _blanks(env.managed) == ALL_BLANKS
-    assert env.writes.count(str(env.managed)) == 1  # same privileged write as the rest of the file
-
-
 def test_plain_launch_after_second_writer_dropped_them_makes_no_write(env):
     claude.write_tool_config(dict(STATE), MODEL)
     _drop_blanks_like_a_second_writer(env.managed)
@@ -237,3 +230,4 @@ def test_configure_modes_blank_providers_without_touching_native_settings(env, t
         assert not env.managed.exists()
     else:
         assert _blanks(env.managed) == ALL_BLANKS
+    assert env.writes.count(str(env.managed)) == (0 if mode == "user" else 1)

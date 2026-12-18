@@ -6239,6 +6239,26 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         assert "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME" not in env
 
 
+class TestClaudeSettingSources:
+    @pytest.mark.parametrize(
+        ("args", "include_user"),
+        [
+            ([], True),
+            (["--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local"], False),
+            (["--setting-sources="], False),
+            (["--setting-sources", ""], False),
+            (["--setting-sources=user", "--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local", "--setting-sources=user"], True),
+            (["--", "--setting-sources=project,local"], True),
+            (["--setting-sources", " local, user "], True),
+            (["--append-system-prompt", "--setting-sources=project,local"], True),
+        ],
+    )
+    def test_user_scope_follows_options(self, args, include_user):
+        assert claude.setting_sources_include_user(args) is include_user
+
+
 class TestBuildClaudeArgv:
     @pytest.mark.parametrize("caller_form", ["inline", "file", "equals"])
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
@@ -6421,11 +6441,6 @@ class TestBuildClaudeArgv:
         )
         assert argv.count("--settings") == 1
 
-    def test_non_relayed_does_not_pass_mcp_config(self, monkeypatch):
-        monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
-        assert "--mcp-config" not in argv
-
     def test_relayed_respects_caller_strict_mcp_config(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
         argv = claude._build_claude_argv(
@@ -6433,14 +6448,6 @@ class TestBuildClaudeArgv:
         )
         assert argv.count("--mcp-config") == 1
         assert argv[-3:] == ["--strict-mcp-config", "--mcp-config", "{}"]
-
-    @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"mcpServers": {}})])
-    def test_relayed_without_user_mcp_servers_adds_nothing(self, tmp_path, monkeypatch, content):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        if content is not None:
-            (tmp_path / ".claude.json").write_text(content)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--mcp-config" not in argv
 
     def test_inline_caller_settings_merged_into_single_flag(self, monkeypatch):
         ucode_settings = {

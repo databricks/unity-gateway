@@ -1766,15 +1766,12 @@ def launch_claude(
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
-    from ucode.agents.args import (
-        explicit_model_arg_value,
-        has_explicit_model_arg,
-        setting_sources_include_user,
-    )
+    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
         apply_relayed_overrides,
         resolve_picker_model_id,
+        setting_sources_include_user,
     )
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
 

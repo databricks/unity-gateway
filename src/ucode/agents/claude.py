@@ -27,7 +27,6 @@ from urllib.parse import urlparse
 from rich.markup import escape
 
 from ucode import managed_resolve, metrics
-from ucode.agents.args import setting_sources_include_user
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -3232,6 +3231,26 @@ def default_model(state: dict) -> str | None:
         or claude_models.get("haiku")
         or next(iter(claude_models.values()), None)
     )
+
+
+def setting_sources_include_user(tool_args: list[str]) -> bool:
+    """Whether Claude's last settings-sources option includes its user scope."""
+    sources: str | None = None
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        if arg == "--setting-sources":
+            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
+                sources = tool_args[index + 1]
+                index += 1
+        elif arg.startswith("--setting-sources="):
+            sources = arg.partition("=")[2]
+        elif arg in CLAUDE_VALUE_OPTIONS and index + 1 < len(tool_args):
+            index += 1
+        index += 1
+    return sources is None or "user" in {source.strip() for source in sources.split(",")}
 
 
 def _extract_caller_settings(tool_args: list[str]) -> tuple[list[str], list[str]]:
