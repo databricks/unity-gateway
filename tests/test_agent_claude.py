@@ -3949,6 +3949,43 @@ class TestWriteToolConfigManagedSettings:
 
         assert managed_writes == []
 
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_PROVIDER_ENV_KEYS)
+    @pytest.mark.parametrize(
+        ("value", "enabled"),
+        [
+            ("1", True),
+            ("true", True),
+            ("YES", True),
+            (" On ", True),
+            ("0", False),
+            ("false", False),
+            ("no", False),
+            ("off", False),
+            ("", False),
+            (1, True),
+            (False, False),
+        ],
+    )
+    def test_managed_relayed_provider_conflicts_only_when_enabled(
+        self, tmp_path, monkeypatch, key, value, enabled
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == (
+            [f"env.{key}"] if enabled else []
+        )
+
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS)
+    @pytest.mark.parametrize("value", ["0", "false"])
+    def test_managed_relayed_credentials_conflict_when_nonempty(
+        self, tmp_path, monkeypatch, key, value
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == [f"env.{key}"]
+
     def test_relayed_rejects_invalid_managed_json(self, monkeypatch):
         private_writes: list = []
         managed_writes: list = []

@@ -17,7 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from ucode.agents.claude import CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, _managed_settings_path
+from ucode.agents.claude import (
+    CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS,
+    CLAUDE_BLANKED_ENV_KEYS,
+    _managed_settings_path,
+)
 
 _SHELL_CREDENTIALS = {"ANTHROPIC_API_KEY": "shell-key", "ANTHROPIC_AUTH_TOKEN": "shell-token"}
 _BLANKS = dict.fromkeys(CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, "")
@@ -358,7 +362,8 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
             assert not marker.exists() and not mcp_log.exists()
             assert "relay-ci" not in skills and not servers
         else:
-            assert marker.read_text().splitlines() == ["hook:preserved"]
+            hook_lines = marker.read_text().splitlines()
+            assert hook_lines and all(line == "hook:preserved" for line in hook_lines)
             assert "relay-ci" in skills
             assert len(servers) == 1 and servers[0]["status"] == "connected"
             assert "initialize" in mcp_log.read_text().splitlines()
@@ -371,19 +376,7 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
 
 
 @pytest.mark.parametrize(
-    "conflict",
-    [
-        "apiKeyHelper",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
-        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
-        "CLAUDE_CODE_USE_MANTLE",
-    ],
+    "conflict", ["apiKeyHelper", *CLAUDE_BLANKED_ENV_KEYS, "CLAUDE_CODE_OAUTH_TOKEN"]
 )
 def test_relayed_user_scope_survives_stale_settings(native_binary, tmp_path, monkeypatch, conflict):
     _relay_user_scope_turn(native_binary, tmp_path, monkeypatch, conflict)

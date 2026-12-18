@@ -767,8 +767,13 @@ def _managed_relayed_conflicts(
             conflicts.append("env.ANTHROPIC_BASE_URL")
         if env.get("ANTHROPIC_CUSTOM_HEADERS"):
             conflicts.append("env.ANTHROPIC_CUSTOM_HEADERS")
-        for key in CLAUDE_BLANKED_ENV_KEYS:
+        for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
             if env.get(key):
+                conflicts.append(f"env.{key}")
+        for key in CLAUDE_BLANKED_PROVIDER_ENV_KEYS:
+            value = env.get(key)
+            enabled = env_bool(key, {key: value}) if isinstance(value, str) else bool(value)
+            if enabled:
                 conflicts.append(f"env.{key}")
     if fixed_relay and conflicts:
         return _fixed_relay_conflicts(path, settings, conflicts, expected_headers)
