@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.errors import DatabricksError, PermissionDenied
 
-from tests.integration.utils.evidence import FileTask, assert_completed_task_model, fresh_id
+from tests.integration.utils.evidence import FileTask, assert_completed_task_model
 from ucode.published_agent_config import EXIT_FETCH
 
 from .base import BaseCujTest, bearer, make_workspace_client
@@ -34,6 +33,7 @@ from .helpers.evidence import (
     claude_file_task,
 )
 from .helpers.session import MANAGED_STATE_FILES, UserSession
+from .helpers.shared_ug import shared_ug_install
 from .helpers.workspace import Workspace, scrubbed_api_error
 
 CUJ_NAME = "CUJ 10 · Config overrides"
@@ -509,61 +509,8 @@ class TestCujOverrides(BaseCujTest):
     def shared_ug(cls):
         """Install the checked-out ug outside /home so `ug configure --global` accepts it."""
         _assert_clean_host()
-        sudo = shutil.which("sudo")
-        uv = shutil.which("uv")
-        assert sudo, "CUJ10 --global checks need sudo."
-        assert uv, "CUJ10 --global checks need uv on PATH."
-        repo_root = Path(__file__).resolve().parents[2]
-        root = Path("/opt") / f"ug-cuj10-{fresh_id()}"
-        subprocess.run(
-            [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
-            check=True,
-            timeout=30,
-        )
-        try:
-            keep = (
-                "PATH",
-                "HOME",
-                "LANG",
-                "LC_ALL",
-                "UV_INDEX_URL",
-                "UV_HTTP_TIMEOUT",
-                "UV_HTTP_RETRIES",
-                "UV_CACHE_DIR",
-                "SSL_CERT_FILE",
-                "SSL_CERT_DIR",
-                "REQUESTS_CA_BUNDLE",
-                "HTTPS_PROXY",
-                "HTTP_PROXY",
-                "NO_PROXY",
-            )
-            env = {key: os.environ[key] for key in keep if key in os.environ}
-            env.update(
-                {
-                    "UV_TOOL_DIR": str(root / "tools"),
-                    "UV_TOOL_BIN_DIR": str(root / "bin"),
-                    "UV_PYTHON_INSTALL_DIR": str(root / "python"),
-                }
-            )
-            subprocess.run(
-                [
-                    uv,
-                    "tool",
-                    "install",
-                    "--force",
-                    "--python-preference",
-                    "only-managed",
-                    str(repo_root),
-                ],
-                env=env,
-                check=True,
-                timeout=300,
-            )
-            binary = root / "bin" / "ug"
-            assert binary.is_file(), f"Missing shared ug binary at {binary}"
+        with shared_ug_install("cuj10") as (binary, _):
             yield binary
-        finally:
-            subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
     @pytest.fixture(scope="class")
     @classmethod

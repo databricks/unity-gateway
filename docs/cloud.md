@@ -205,6 +205,9 @@ A forked Claude conversation (`--fork-session`) has its own ID that ug cannot re
 shortcut keeps the earlier conversation rather than pointing at the wrong one, and the printed
 resume command uses `--continue` in that Sandbox.
 
+If Claude exits before writing a conversation, resume stops and suggests a new
+conversation in the same Sandbox.
+
 ## ug version in the Sandbox
 
 By default, UG checks whether the image's copy can report the workspace coding agent config

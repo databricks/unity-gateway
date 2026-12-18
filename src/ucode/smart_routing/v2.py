@@ -1281,7 +1281,10 @@ def _route_claude_prompt(
     if selection_timeout <= 0:
         raise RuntimeError("first-prompt routing deadline expired")
     attachments, selection_timeout = routing_payload_within(
-        selection_timeout, prompt, session_id, agent=AGENT_CLAUDE
+        selection_timeout,
+        prompt,
+        session_id,
+        agent=AGENT_CLAUDE,
     )
     if deadline is not None:
         selection_timeout = min(selection_timeout, deadline - time.monotonic())

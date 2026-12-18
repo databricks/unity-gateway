@@ -231,7 +231,7 @@ test('animal names stay distinct and stable without changing routed calls or row
     return { type: 'Text', props: {}, children: [`${event.props.tool}(${event.props.input.description}) · Backgrounded agent`] };
   });
 
-  for (let index = 0; index < 101; index++) {
+  for (let index = 0; index <= ANIMALS.length; index++) {
     const id = `animal-${index}`;
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input });
     const event = { ...row(id), props: { ...row(id).props, input } };
@@ -251,17 +251,17 @@ test('animal names stay distinct and stable without changing routed calls or row
     }
     expect(forwarded[index]).toEqual({ ...input, tool: 'Agent', tool_use_id: id });
   }
-  expect(new Set(names).size).toBe(101);
-  expect(names.slice(0, 100).every((name) => !name.includes(' '))).toBe(true);
-  expect(names[100]).toMatch(/ 2$/);
+  expect(new Set(names).size).toBe(ANIMALS.length + 1);
+  expect(names.slice(0, ANIMALS.length).every((name) => !name.includes(' '))).toBe(true);
+  expect(names[ANIMALS.length]).toMatch(/ 2$/);
 });
 
 test('the animal list is alphabetical, unique and free of person-like names', () => {
   // Labels sit next to real collaborators in a transcript, so names that read as
   // human first names or common surnames must stay out of the list.
   const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
-  expect(ANIMALS).toHaveLength(100);
-  expect(new Set(ANIMALS).size).toBe(100);
+  expect(ANIMALS).toHaveLength(102);
+  expect(new Set(ANIMALS).size).toBe(102);
   expect([...ANIMALS].sort()).toEqual(ANIMALS);
   for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });

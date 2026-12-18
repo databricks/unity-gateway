@@ -805,3 +805,70 @@ def test_connector_skill_description_is_bounded_with_many_connectors(tmp_path, c
     description = json.loads(text.splitlines()[2].removeprefix("description: "))
     assert len(description) <= 1024
     assert all(f"`{name}`" in text.split("---\n", 2)[2] for name in names)
+
+
+def test_attachment_opt_out_survives_routing_off_and_is_removed_by_revert(tmp_path, monkeypatch):
+    """A routing-off rewrite keeps the opt-out outside the plugin tree; a revert removes it."""
+    from ucode.agents.desktop import cowork_routing
+
+    app_dir = tmp_path / ".ucode"
+    cowork_root = tmp_path / "Claude-3p" / "local-agent-mode-sessions" / "acct" / "org"
+    cowork_root.mkdir(parents=True)
+    monkeypatch.setattr(cowork.config_io, "APP_DIR", app_dir)
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: cowork_root)
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    monkeypatch.setattr(cowork, "records_for_scope", lambda scope, base: [])
+    monkeypatch.setattr(
+        cowork.subprocess_cross_os,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="valid" if argv[1:3] == ["plugin", "validate"] else '{"outcome":"ok"}',
+            stderr="",
+        ),
+    )
+    config_path = (
+        app_dir
+        / cowork.MARKETPLACE_DIRECTORY_NAME
+        / "plugins"
+        / cowork.PLUGIN_NAME
+        / cowork_routing.CONFIG_FILENAME
+    )
+
+    def configure(routing: bool) -> bool | None:
+        state = {
+            "workspace": "https://workspace.example",
+            "profile": "chosen",
+            cowork_routing.ENABLED_STATE_KEY: routing,
+        }
+        assert cowork.configure_cowork(state, [], require_routing=routing)
+        if routing:
+            return json.loads(config_path.read_text())["attachment_opt_out"]
+        return None
+
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+    assert configure(True) is True
+    monkeypatch.delenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT")
+    configure(False)
+    assert not config_path.exists()
+    assert configure(True) is True
+    assert cowork.revert_cowork()
+    assert not cowork.attachment_opt_out_saved()
+    assert configure(True) is False
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+    assert configure(True) is True
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
+    assert configure(True) is False
+
+
+def test_revert_reports_a_change_when_only_the_opt_out_file_remains(tmp_path, monkeypatch):
+    app_dir = tmp_path / ".ucode"
+    app_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(cowork.config_io, "APP_DIR", app_dir)
+    monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    (app_dir / cowork.ATTACHMENT_OPT_OUT_FILENAME).write_text("{}")
+
+    assert cowork.revert_cowork()
+    assert not cowork.attachment_opt_out_saved()
+    assert not cowork.revert_cowork()
