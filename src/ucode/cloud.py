@@ -1083,7 +1083,13 @@ _TERMINAL_TOOLS = (
     "command -v tmux >/dev/null && command -v python3 >/dev/null"
     " && python3 -I -c 'import pty, sys; sys.exit(sys.version_info < (3, 6))' 2>/dev/null"
     " && infocmp screen-256color >/dev/null 2>&1"
-    f' && [ "${{#HOME}}" -le 36 ] && (umask 077 && mkdir -p -- "$HOME/{_TERMINAL_STATE_DIR}")'
+    f' && [ "${{#HOME}}" -le 36 ] && (umask 077 && mkdir -p -- "$HOME/{_TERMINAL_STATE_DIR}"'
+    f' && [ -w "$HOME/{_TERMINAL_STATE_DIR}" ] && [ -x "$HOME/{_TERMINAL_STATE_DIR}" ])'
+)
+LIVE_RESUME_UNAVAILABLE = (
+    "Live resume unavailable: the Sandbox image needs tmux, python3 (3.6 or newer), "
+    "terminfo for screen-256color and a home directory of 36 characters or fewer with a "
+    "writable ~/.ug-cloud. A disconnect may interrupt this task."
 )
 
 
@@ -1162,10 +1168,12 @@ def remote_command(
                     " && ".join([term_step, _TERMINAL_ENV, f"exec {cmd}"]), managed=managed
                 )
             steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
+            steps.append(f"echo {shlex.quote(LIVE_RESUME_UNAVAILABLE)} >&2")
+            # The probe passed, so this fallback is a launch-time surprise. Leave the start
+            # record, best effort, so a failed run is not mistaken for one that never started.
             steps.append(
-                "echo 'Live resume unavailable: the Sandbox image needs tmux, python3 (3.6 or "
-                "newer), terminfo for screen-256color and a writable home. "
-                "A disconnect may interrupt this task.' >&2"
+                f'{{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
+                " } 2>/dev/null || true"
             )
         launch = shlex.join(
             [*env, "script", "-q", "-e", "-c", f"{size}; exec {launch}", "/dev/null"]
@@ -1477,7 +1485,9 @@ def _probe_command(host: str, *, managed: bool = False) -> str:
     probe = shlex.join(["env", *_forwarded_environment(), "ug", "cloud-probe", host])
     return login_shell(
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
-        f"{_TERMINAL_TOOLS} || echo UG_TERMINAL=script; "
+        # A separate login shell with the launch's PATH, not the probe's stripped one, so the
+        # answer is the one the launch will get.
+        f"{login_shell(_TERMINAL_TOOLS, managed=managed)} >/dev/null 2>&1 || echo UG_TERMINAL=script; "
         f"exec {probe}",
         managed=managed,
         image=not managed,
@@ -2002,6 +2012,44 @@ def _unconfirmed_terminal(t: Target, agent: str, sid: str, session: str | None, 
     )
 
 
+def _warn_if_replacing_live_terminal(
+    t: Target, endpoint: SSHEndpoint, agent: str, sid: str, old: str, *, managed: bool
+) -> None:
+    """A new conversation takes over the shortcut; say how to reach a still-running earlier one."""
+    if not re.fullmatch(r"[0-9a-f]{32}", old):
+        return
+    try:
+        live = _terminal_state(t, endpoint, old, managed=managed) == "live"
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return
+    if live:
+        ui.print_warning_err(
+            f"A {agent} agent is still running in Sandbox {sid}. This launch replaces its resume "
+            f"shortcut. Reach it with {ug_cloud_command(t, 'shell', sid)} and then "
+            f"`TMUX_TMPDIR=~/{_TERMINAL_STATE_DIR} {shlex.join([*_tmux(old)[:4], 'attach', '-d', '-t', '=agent'])}`."
+        )
+
+
+def _backup_shortcut(t: Target, agent: str) -> dict:
+    try:
+        data = json.loads(session_path(t, agent).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _restore_shortcut(t: Target, agent: str, deleted_sid: str, previous: dict) -> None:
+    """This run's Sandbox is gone, so its shortcut must not replace one that still works."""
+    path = session_path(t, agent)
+    try:
+        if previous:
+            atomic_write_json(path, previous)
+        elif read_json_safe(path).get("sandbox") == deleted_sid:
+            path.unlink(missing_ok=True)
+    except (RuntimeError, OSError):
+        pass
+
+
 def _never_started(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed: bool) -> bool:
     """Whether a failed launch left no terminal and no start record; any doubt answers no."""
     try:
@@ -2036,6 +2084,8 @@ def _run(
     sid: str | None = t.sandbox
     session: str | None = None
     terminal: str | None = None
+    previous_shortcut: dict = {}
+    shortcut_written = False
     extra_args = bool(args)
     resumed = False
     created_name: str | None = None
@@ -2247,16 +2297,20 @@ def _run(
                 terminal = uuid.uuid4().hex
             else:
                 terminal = None
-                ui.print_warning_err(
-                    "Live resume unavailable: the Sandbox image needs tmux, python3 (3.6 or newer), "
-                    "terminfo for screen-256color and a writable home. "
-                    "A disconnect may interrupt this task."
-                )
+                ui.print_warning_err(LIVE_RESUME_UNAVAILABLE)
         # A forked conversation has its own ID, which the launcher cannot read back, so the
         # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
         shortcut = not forked
         if not headless and not forked:
             # Saved before the agent starts, so a launch that dies early still has a pointer.
+            # A backup for the delete path only; a new launch never decides anything from it.
+            previous_shortcut = _backup_shortcut(t, agent)
+            if (
+                not attach
+                and previous_shortcut.get("sandbox") == sid
+                and isinstance(old := previous_shortcut.get("terminal"), str)
+            ):
+                _warn_if_replacing_live_terminal(t, endpoint, agent, sid, old, managed=managed)
             try:
                 atomic_write_json(
                     session_path(t, agent),
@@ -2269,6 +2323,7 @@ def _run(
                         "opened_at": datetime.now(UTC).isoformat(timespec="microseconds"),
                     },
                 )
+                shortcut_written = True
             except (RuntimeError, OSError) as exc:
                 _say(f"Could not save the resume shortcut: {exc}")
                 # The live terminal stays reachable: the picker finds it from the Sandbox's own
@@ -2402,6 +2457,8 @@ def _run(
             if owned and (headless or not handed_off):
                 with timer.phase("delete"):
                     deleted = _delete_owned(t, owned)
+                if deleted and shortcut_written:
+                    _restore_shortcut(t, agent, owned, previous_shortcut)
                 exit_code = exit_code or (0 if deleted else 1)
             elif sid and sid != owned and not session_hints:
                 if reached:
