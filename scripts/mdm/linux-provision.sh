@@ -1,13 +1,14 @@
 #!/bin/bash
 #
 # Linux MDM provisioning script, the counterpart of macos-provision.sh for
-# MDM or configuration management tools: install ug, the Databricks CLI
-# and Node.js machine-wide and run `ug configure --mdm` as root, which
-# installs Claude Code and Codex with npm and writes the workspace policy
-# at /etc/unitygateway/managed-settings.json and their managed settings.
-# It also adds `claude` and `codex` aliases to the system zsh and bash
-# startup files, so users launch with `claude` or `codex` in a new
-# terminal, with no sudo.
+# MDM or configuration management tools: install ug and the Databricks CLI
+# machine-wide and run `ug configure --mdm` as root, which writes the
+# workspace policy at /etc/unitygateway/managed-settings.json and the
+# agents' managed settings. It does not install Claude Code, Codex or
+# Node.js; install the agents separately, ideally before running this.
+# Users launch with `ug claude` or `ug codex`, with no sudo. Re-running
+# removes the `claude` and `codex` aliases that earlier versions of this
+# script added to the system zsh and bash startup files.
 #
 # Arguments match macos-provision.sh, so $1-$3 are ignored:
 #   $4  Databricks workspace URL, starting with https://
@@ -18,7 +19,7 @@
 #       ($7 and $8 are mutually exclusive)
 #
 # The token is used for this run only; developers sign in with their own
-# OAuth. Needs access to PyPI, GitHub, astral.sh, nodejs.org and npmjs.org.
+# OAuth. Needs access to PyPI, GitHub and astral.sh.
 
 set -euo pipefail
 umask 022
@@ -74,9 +75,6 @@ override=()
 [ -n "$PRINCIPAL" ] && override=(--principal "$PRINCIPAL")
 [ -n "$GROUP_NAMES" ] && override=(--group "$GROUP_NAMES")
 PREFIX=/usr/local/unity-gateway
-NODE_VERSION=22.23.5
-NODE_SHA256_X64=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1
-NODE_SHA256_ARM64=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3
 # ug release: latest PyPI release by default. Production fleets should pin a
 # version with UG_VERSION (e.g. 0.2.3): releases ship daily and this installs
 # as root. UG_REF installs a git ref (tag or commit) instead.
@@ -103,8 +101,6 @@ export UV_TOOL_DIR="$PREFIX/tools"
 export UV_TOOL_BIN_DIR=/usr/local/bin
 export UV_PYTHON_INSTALL_DIR="$PREFIX/python"
 export UV_PYTHON_PREFERENCE=only-managed
-# ug's npm installer must put agents on every user's PATH, not in root's home.
-export npm_config_prefix=/usr/local
 mkdir -p /usr/local/bin
 
 # python3 reads the JSON responses below; git is only needed for the git install
@@ -149,28 +145,6 @@ if [ ! -x /usr/local/bin/databricks ]; then
   curl -fsSL "$CLI_URL" | sh
 fi
 
-# ug configure installs missing agents with npm; provide a shared Node.js runtime.
-# Claude Code needs Node.js 22 or newer.
-node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [ "$node_major" -lt 22 ] || ! command -v npm >/dev/null; then
-  case "$(uname -m)" in
-    aarch64 | arm64) arch=arm64 sha="$NODE_SHA256_ARM64" ;;
-    x86_64 | amd64) arch=x64 sha="$NODE_SHA256_X64" ;;
-    *) echo "Unsupported CPU architecture: $(uname -m)" >&2; exit 1 ;;
-  esac
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  package="node-v$NODE_VERSION-linux-$arch.tar.gz"
-  curl -fsSL -o "$tmp/$package" \
-    "https://nodejs.org/dist/v$NODE_VERSION/$package"
-  printf '%s  %s\n' "$sha" "$tmp/$package" | sha256sum -c -
-  mkdir -p "$PREFIX/node"
-  tar -xzf "$tmp/$package" -C "$PREFIX/node" --strip-components=1 --no-same-owner
-  for bin in node npm npx; do
-    ln -sfn "$PREFIX/node/bin/$bin" "/usr/local/bin/$bin"
-  done
-fi
-
 # Get short lived credential; curl reads the client id and secret from
 # stdin (-K -) so they don't appear in its arguments.
 resp="$(printf 'user = "%s:%s"\n' "$5" "$6" \
@@ -186,11 +160,11 @@ fi
 export DATABRICKS_BEARER
 
 /usr/local/bin/ug configure --global --mdm --workspace "$WORKSPACE" \
-  --agents claude,codex ${override[@]+"${override[@]}"} </dev/null
+  --agents claude,codex --skip-installs ${override[@]+"${override[@]}"} </dev/null
 unset DATABRICKS_BEARER resp
 
-# Aliases for every user's interactive zsh and bash shells, in the
-# Debian and Red Hat locations. The block is rewritten on each run.
+# Remove the aliases that earlier versions of this script added, in the
+# Debian and Red Hat locations.
 for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
   [ -f "$rc" ] || continue
   if grep -q '^# BEGIN unity-gateway' "$rc" && ! grep -q '^# END unity-gateway' "$rc"; then
@@ -198,10 +172,4 @@ for rc in /etc/bash.bashrc /etc/bashrc /etc/zsh/zshrc /etc/zshrc; do
     exit 1
   fi
   sed -i '/^# BEGIN unity-gateway/,/^# END unity-gateway/d' "$rc"
-  cat >>"$rc" <<'ALIASES'
-# BEGIN unity-gateway (managed by MDM)
-alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'
-alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'
-# END unity-gateway
-ALIASES
 done

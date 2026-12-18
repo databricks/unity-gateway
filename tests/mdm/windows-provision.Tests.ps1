@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors.Count) { throw ($errors | Out-String) }
 
 # Load only helpers; never run the installer or modify machine settings in this test
-$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Get-AgentAliases', 'Update-AgentProfile', 'Get-OverrideArgs')
+$helpers = @('Assert-Sha256', 'Get-Sha256Sum', 'Update-PathEntry', 'Set-SharedReadAccess', 'Remove-AgentProfileBlock', 'Get-OverrideArgs')
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
 }, $true)) {
@@ -95,38 +95,35 @@ try {
   Write-Output 'PASS: checksum match, mismatch, missing hash and sums lookup'
 
   $path = '%SystemRoot%\System32;C:\Tools'
-  $updated = Update-PathEntry $path 'C:\Program Files\UnityGateway\npm'
-  Assert-Equal $updated ($path + ';C:\Program Files\UnityGateway\npm')
-  Assert-Equal (Update-PathEntry $updated 'c:\program files\UnityGateway\npm') $updated
+  $updated = Update-PathEntry $path 'C:\Program Files\UnityGateway\bin'
+  Assert-Equal $updated ($path + ';C:\Program Files\UnityGateway\bin')
+  Assert-Equal (Update-PathEntry $updated 'c:\program files\UnityGateway\bin') $updated
   Assert-Equal (Update-PathEntry '' 'C:\Tools') 'C:\Tools'
-  Assert-Equal (Update-PathEntry $updated 'C:\Program Files\UnityGateway\npm' -Remove) $path
+  Assert-Equal (Update-PathEntry $updated 'C:\Program Files\UnityGateway\bin' -Remove) $path
   Write-Output 'PASS: PATH retains unexpanded entries and avoids duplicates'
 
-  # A local stand-in verifies wrapper argument forwarding and environment restoration
-  $fakeUg = Join-Path $dir "ug's test.ps1"
-  Set-Content -LiteralPath $fakeUg -Value @'
-if ($args -contains '--fail') { throw 'agent failed' }
-"$env:UG_SKIP_OS_SETTINGS|$($args -join '|')"
-'@
-  $block = Get-AgentAliases $fakeUg
-  $existing = "function unrelated { 'keep me' }`r`n"
-  $profile = Update-AgentProfile $existing $block
-  Assert-Equal (Update-AgentProfile $profile $block) $profile
-  Assert-Equal (Update-AgentProfile $profile '') ($existing.TrimEnd())
-  Assert-Equal ([regex]::Matches($profile, '# BEGIN unity-gateway').Count) 1
-  Invoke-Expression $profile
-  Assert-Equal (unrelated) 'keep me'
-  foreach ($value in @($null, 'original')) {
-    foreach ($agent in 'claude', 'codex') {
-      $env:UG_SKIP_OS_SETTINGS = $value
-      Assert-Equal (& $agent 'two words' '--version') "1|$agent|two words|--version"
-      Assert-Equal $env:UG_SKIP_OS_SETTINGS $value
-      Assert-Throws { & $agent '--fail' } 'agent failed'
-      Assert-Equal $env:UG_SKIP_OS_SETTINGS $value
-    }
+  # Legacy alias blocks are removed from existing profiles; unrelated and unmarked content stays
+  $legacy = "function unrelated { 'keep me' }`r`n# BEGIN unity-gateway`r`nfunction claude { 'old' }`r`n# END unity-gateway`r`n"
+  $profile = Join-Path $dir 'profile.ps1'
+  Set-Content -LiteralPath $profile -Value $legacy -Encoding UTF8
+  Remove-AgentProfileBlock $profile
+  Assert-Equal ((Get-Content -Raw -LiteralPath $profile).TrimEnd()) "function unrelated { 'keep me' }"
+  $clean = "function unrelated { 'keep me' }`r`n"
+  Set-Content -LiteralPath $profile -Value $clean -NoNewline -Encoding UTF8
+  $before = (Get-Item -LiteralPath $profile).LastWriteTimeUtc
+  Remove-AgentProfileBlock $profile
+  Assert-Equal (Get-Content -Raw -LiteralPath $profile) $clean
+  Assert-Equal (Get-Item -LiteralPath $profile).LastWriteTimeUtc $before
+  Remove-AgentProfileBlock (Join-Path $dir 'missing.ps1')
+  Assert-Equal (Test-Path -LiteralPath (Join-Path $dir 'missing.ps1')) $false
+  Write-Output 'PASS: legacy profile blocks are removed and other profiles are left untouched'
+
+  # Provisioning no longer installs Node.js or agents, creates aliases or changes execution policy
+  Assert-Equal ($provisionText.Contains('--agents claude,codex --skip-installs @override')) $true
+  foreach ($gone in 'nodejs.org', 'npm_config_prefix', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd') {
+    Assert-Equal ($provisionText.Contains($gone)) $false
   }
-  Write-Output 'PASS: profiles are idempotent and preserve existing content'
-  Write-Output 'PASS: both wrappers forward arguments and restore unset/set environment on success/failure'
+  Write-Output 'PASS: provisioning passes --skip-installs and has no Node.js, alias or execution policy steps'
 
   if ($env:OS -eq 'Windows_NT') {
     $shared = Join-Path $dir 'shared'
