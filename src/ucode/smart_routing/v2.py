@@ -1771,7 +1771,7 @@ def launch_claude(
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
-    interactive_demo: bool = False,
+    on_demo_started: Callable[[], None] | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
@@ -1810,6 +1810,8 @@ def launch_claude(
 
     route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
+    if on_demo_started and (route_first_prompt or claude_print_mode(remaining)):
+        raise ClaudeRoutingSetupError("The live demo requires interactive subagent routing.")
     source_args = relayed_launch_args(remaining, settings=settings) if relayed else []
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
@@ -2060,7 +2062,7 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
-            if interactive_demo:
+            if on_demo_started:
                 mod_options["interactiveDemo"] = "1"
                 mod_options[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] = "1"
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
@@ -2198,6 +2200,8 @@ def launch_claude(
                 proc = subprocess_cross_os.popen(
                     argv, stdin=subprocess.PIPE if stdin_prompt is not None else None
                 )
+                if on_demo_started:
+                    on_demo_started()
                 if stdin_prompt is not None and proc.stdin is not None:
                     # ug consumed stdin to route the prompt, so hand Claude the same bytes.
                     try:

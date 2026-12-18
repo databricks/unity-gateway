@@ -1509,7 +1509,7 @@ class TestV2Launch:
 
     def test_live_demo_stops_if_claude_cannot_route(self, monkeypatch):
         def fail(*args, **kwargs):
-            assert kwargs["interactive_demo"]
+            assert kwargs["on_demo_started"]
             raise v2.ClaudeRoutingSetupError("No eligible models")
 
         monkeypatch.setattr(v2, "launch_claude", fail)
@@ -1519,7 +1519,10 @@ class TestV2Launch:
             claude.launch(
                 {},
                 ["Fix pagination"],
-                options=LaunchOptions(launch_smart_routing=True, interactive_demo=True),
+                options=LaunchOptions(
+                    launch_smart_routing=True,
+                    on_demo_started=lambda: pytest.fail("handoff on setup failure"),
+                ),
             )
 
     def test_setup_failure_launches_claude_unrouted_with_a_warning(self, monkeypatch):
@@ -3169,10 +3172,13 @@ class TestV2HeadlessClaude:
         stdin=None,
         route=None,
         exit_code=0,
-        interactive_demo=False,
+        on_demo_started=None,
     ):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        # These synthetic launches end immediately. A background rate fetch can
+        # otherwise report a failure into the next test's metrics recorder.
+        monkeypatch.setattr(v2, "_start_savings_price_refresh", lambda *args, **kwargs: None)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
         monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: None)
@@ -3228,7 +3234,7 @@ class TestV2HeadlessClaude:
             v2.launch_claude(
                 {"workspace": "https://example.com"},
                 tool_args,
-                interactive_demo=interactive_demo,
+                on_demo_started=on_demo_started,
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=None,
@@ -3317,9 +3323,11 @@ class TestV2HeadlessClaude:
     def test_live_demo_alone_enables_usage_and_routing_cards(self, tmp_path, monkeypatch, live):
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR, "0")
+        started = threading.Event()
         launched, prompts = self._launch(
-            monkeypatch, tmp_path, ["fix pagination"], interactive_demo=live
+            monkeypatch, tmp_path, ["fix pagination"], on_demo_started=started.set if live else None
         )
+        assert started.is_set() is live
         options = launched["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
         assert not prompts
         assert (options.get("interactiveDemo") == "1") is live

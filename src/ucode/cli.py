@@ -5073,7 +5073,14 @@ def _picker_catalog(
     return picker_catalog
 
 
-def launch_interactive_demo(ctx: typer.Context, project: Path, prompt: str, workspace: str) -> None:
+def launch_interactive_demo(
+    ctx: typer.Context,
+    project: Path,
+    prompt: str,
+    workspace: str,
+    *,
+    on_demo_started: Callable[[], None],
+) -> None:
     """Launch a fresh routed Claude prompt through the normal configured agent path."""
     launch = typer.Context(ctx.command)
     launch.args = [prompt]
@@ -5111,7 +5118,7 @@ def launch_interactive_demo(ctx: typer.Context, project: Path, prompt: str, work
                 launch,
                 routing_already_chosen=True,
                 workspace_url=workspace,
-                interactive_demo=True,
+                on_demo_started=on_demo_started,
             )
     finally:
         smart_routing_v2.restore_smart_routing_env(previous)
@@ -5133,7 +5140,7 @@ def _launch_tool(
     routing_already_chosen: bool = False,
     routing_unsupported: bool = False,
     recommendation_fetched: bool = False,
-    interactive_demo: bool = False,
+    on_demo_started: Callable[[], None] | None = None,
 ) -> None:
     previous = {}
     try:
@@ -5849,7 +5856,7 @@ def _launch_tool(
             launch_options = replace(
                 launch_options,
                 claude_gateway_catalog=launch_catalog,
-                interactive_demo=interactive_demo,
+                on_demo_started=on_demo_started,
             )
         elif config_catalog:
             launch_options = replace(launch_options, codex_config_catalog=config_catalog)

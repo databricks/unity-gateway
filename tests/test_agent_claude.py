@@ -5931,7 +5931,7 @@ class TestClaudeLaunch:
             model_name=claude._maybe_add_1m_suffix,
             relayed=False,
             discovery_catalog=ANY,
-            interactive_demo=False,
+            on_demo_started=None,
         )
         compose = launch_v2.call_args.kwargs["compose_settings"]
         assert compose.func is claude._compose_v2_settings

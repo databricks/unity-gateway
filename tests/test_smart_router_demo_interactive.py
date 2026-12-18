@@ -63,7 +63,7 @@ def test_interactive_demo_handoff(terminal, monkeypatch, sample_project, args, k
     def launch(agent, ctx, **kwargs):
         assert managed_files.config_scope() == (scope or managed_files.DEFAULT_CONFIG_SCOPE)
         assert agent == "claude" and kwargs["workspace_url"] == WORKSPACE
-        assert kwargs["interactive_demo"] and kwargs["routing_already_chosen"]
+        assert kwargs["on_demo_started"] and kwargs["routing_already_chosen"]
         assert cli._has_explicit_prompt(ctx) and len(ctx.args) == 1
         assert "pagination" in ctx.args[0] and "subagent" in ctx.args[0]
         assert config.selected_version() == config.DEFAULT_ENABLED_VERSION
@@ -73,6 +73,7 @@ def test_interactive_demo_handoff(terminal, monkeypatch, sample_project, args, k
         assert not (Path.cwd() / "solutions").exists()
         assert not (Path.cwd() / "verifiers").exists()
         assert git(Path.cwd(), "status", "--porcelain") == ""
+        kwargs["on_demo_started"]()
         launches.append(Path.cwd())
 
     monkeypatch.setattr(cli, "_launch_tool", launch)
@@ -148,10 +149,31 @@ def test_failed_preparation_removes_sample_project(terminal, monkeypatch, sample
 
 
 @pytest.mark.parametrize("feature", ["smart_routing_enabled", "savings_enabled"])
-def test_live_demo_requires_routing_and_savings_before_agent_setup(monkeypatch, tmp_path, feature):
+def test_live_demo_requires_routing_and_savings_before_agent_setup(
+    terminal, monkeypatch, sample_project, feature
+):
     monkeypatch.setattr(cli.smart_routing_v2, feature, lambda *a, **kw: False)
     monkeypatch.setattr(cli, "_launch_tool", lambda *a, **kw: pytest.fail("unexpected setup"))
-    with pytest.raises(RuntimeError, match="Smart Routing"):
-        cli.launch_interactive_demo(
-            typer.Context(typer.main.get_command(cli.app)), tmp_path, "Fix pagination", WORKSPACE
-        )
+    result = invoke_with_keys(["--interactive"], "")
+    assert result.exit_code == 1 and "Smart Routing" in result.output
+    assert not list(sample_project.glob("ug-tinyledger-*"))
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_launch_error_preserves_only_started_projects(
+    terminal, monkeypatch, sample_project, started
+):
+    def launch(agent, ctx, *, on_demo_started, **kwargs):
+        if started:
+            on_demo_started()
+            Path("work.txt").write_text("my edits")
+        raise RuntimeError("launch interrupted")
+
+    monkeypatch.setattr(cli, "_launch_tool", launch)
+    result = invoke_with_keys(["--interactive"], "")
+    assert result.exit_code == 1, result.output
+    projects = list(sample_project.glob("ug-tinyledger-*"))
+    if started:
+        assert (projects[0] / "tinyledger/work.txt").read_text() == "my edits"
+    else:
+        assert not projects

@@ -58,6 +58,9 @@ def start(ctx: typer.Context, state: dict, console: Console) -> None:
         ready, reason = on_routing_readiness(project)
         if not ready:
             raise RuntimeError(reason)
-        # Keep the editable project once Claude can take over the terminal.
-        cleanup.pop_all()
-    launch_interactive_demo(ctx, project, PROMPT, workspace)
+
+        def keep_project() -> None:
+            # Once Claude starts, even an interrupted session may contain user edits.
+            cleanup.pop_all()
+
+        launch_interactive_demo(ctx, project, PROMPT, workspace, on_demo_started=keep_project)
