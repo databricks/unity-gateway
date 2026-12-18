@@ -12,6 +12,7 @@ degrading, and never logged.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 
@@ -351,6 +352,7 @@ def claude_first_prompt(monkeypatch):
     return captured[0]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
 class TestPtyFirstPrompt:
     def test_first_prompt_thread_keeps_the_consumed_selector(self, monkeypatch, tmp_path):
         """The PTY's first-prompt thread still sees the revision after the selector is consumed.

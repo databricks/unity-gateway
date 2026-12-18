@@ -1244,3 +1244,26 @@ def test_older_controls_keep_the_retired_key_and_the_routing_off_override(tmp_pa
     # the routing-off override beside it survives the read.
     assert loaded["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
     assert session_env.session_routing_enabled(controls) is False
+
+
+def test_attachment_context_is_accepted_only_by_the_capable_revisions():
+    """A known revision decides alone: exactly these send attachment context, savings v2 does not."""
+    accepted = {
+        revision
+        for revision in config._VERSIONS
+        if config.attachment_context_accepted(revision, {})
+    }
+    assert accepted == {
+        config.SUBAGENT_ORCH_V3,
+        config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+        config.SUBAGENT_ONLY_V2,
+    }
+    assert not config.attachment_context_accepted(
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        {
+            config.ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+            "ENABLE_SMART_ROUTING_V2": "1",
+        },
+    )
