@@ -950,10 +950,15 @@ def row_label(row: dict) -> str:
 
 
 def open_model_rows(
-    desktop: AppDesktop, rows: str = r"\(Databricks\)(, .+)?$", *, empty: bool = False
+    desktop: AppDesktop,
+    rows: str = r"\(Databricks\)(, .+)?$",
+    *,
+    empty: bool = False,
+    search: str = "",
 ) -> list[dict]:
     """Open the composer's Model submenu and return its rows once one matches ``rows``, or no
-    rows when ``empty`` and the submenu says it has no models.
+    rows when ``empty`` and the submenu says it has no models. On Windows ``search`` is typed into
+    the submenu's model search first: UIA sees only the rows its scrolled list has rendered.
 
     A press right after a pick can land while the last menu is still closing, so the menu is
     opened again then."""
@@ -973,6 +978,12 @@ def open_model_rows(
                 )
             continue
         desktop.press("menu item", r"^Model, ")
+        if search and desktop.platform == "win32":
+            desktop.type_text(search)
+            if not attempt:
+                desktop.session.record(
+                    f"copilot-app-model-search-{len(desktop.actions)}.json", desktop.tree()
+                )
         if _wait_until(listed, 5):
             return desktop.find("model row", r".")
         # A shortcut or typing into a menu left open can pick a row.
@@ -993,7 +1004,7 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
     # A new chat starts on the last model used, and picking that row again returns it to Default.
     if _chip_shows(desktop, model):
         return
-    rows = open_model_rows(desktop)
+    rows = open_model_rows(desktop, f"^{re.escape(label)}(, .+)?$", search=model)
     desktop.session.record(f"copilot-app-rows-{len(desktop.actions)}.json", rows)
     if not any(row_label(row) == label for row in rows):
         desktop.fail(f"The picker has no row {label!r}")
