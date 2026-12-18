@@ -880,6 +880,8 @@ class ManagedFileSnapshots:
     settings_passthrough: list | None = None
     # ``[path, value]`` trace leaves ug last wrote here; None when never recorded (older manifest).
     ug_tracing: list | None = None
+    # Pricing ug itself last wrote, not an administrator's retained value.
+    ug_model_pricing: dict | None = None
 
 
 def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnapshots:
@@ -908,12 +910,14 @@ def managed_file_snapshots(tool: str, parser: ManagedParser) -> ManagedFileSnaps
         ug_picker = entry.get("ug_picker")
         passthrough = entry.get("settings_passthrough")
         ug_tracing = entry.get("ug_tracing")
+        ug_model_pricing = entry.get("ug_model_pricing")
         return ManagedFileSnapshots(
             _parse(_snapshot_text(entry, "backup_file")),
             _parse(_snapshot_text(entry, "last_applied_file")),
             ug_picker if isinstance(ug_picker, dict) else None,
             passthrough if isinstance(passthrough, list) else None,
             ug_tracing if isinstance(ug_tracing, list) else None,
+            ug_model_pricing if isinstance(ug_model_pricing, dict) else None,
         )
     except RuntimeError:
         return ManagedFileSnapshots(None, None)
@@ -937,6 +941,24 @@ def record_ug_picker(tool: str, picker: dict) -> None:
         entry["ug_picker"] = picker
     else:
         entry.pop("ug_picker", None)
+    _write_manifest(manifest)
+
+
+def record_ug_model_pricing(tool: str, pricing: dict | None) -> None:
+    """Record only pricing ug wrote, separately from retained administrator settings."""
+    if is_dry_run():
+        return
+    try:
+        manifest = _load_manifest()
+    except RuntimeError:
+        return
+    entry = _manifest_files(manifest).get(tool)
+    if not isinstance(entry, dict) or entry.get("ug_model_pricing") == pricing:
+        return
+    if pricing is None:
+        entry.pop("ug_model_pricing", None)
+    else:
+        entry["ug_model_pricing"] = pricing
     _write_manifest(manifest)
 
 
@@ -1248,6 +1270,7 @@ def reconcile_managed_file(
     display: str,
     owned_paths: list[list[str]],
     parser: ManagedParser,
+    dumper: ManagedDumper | None = None,
     quiet: bool = False,
 ) -> str:
     """Back up, atomically write, and verify one OS-managed settings file.
@@ -1263,7 +1286,7 @@ def reconcile_managed_file(
         display=display,
         owned_paths=owned_paths,
         parser=parser,
-        dumper=None,
+        dumper=dumper,
         expected_current_text=None,
         quiet=quiet,
     )

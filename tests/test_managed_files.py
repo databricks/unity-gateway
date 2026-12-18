@@ -1558,6 +1558,40 @@ class TestManagedWriteSkippedWarning:
 
 
 class TestManagedFileLifecycle:
+    def test_revert_preserves_admin_pricing_after_unrelated_update(
+        self, tmp_path, backup_dir, monkeypatch
+    ):
+        path = tmp_path / "managed.json"
+        path.write_text(json.dumps({"admin": True}))
+        monkeypatch.setattr(
+            managed_files, "_sudo_replace", lambda target, text: target.write_text(text)
+        )
+        original_price = {"overrides": {"model": {"input": 1}}}
+        changed_price = {"overrides": {"model": {"input": 2}}}
+        kwargs = {
+            "tool": "claude",
+            "display": "Claude Code",
+            "owned_paths": [["modelPricing"], ["ug"]],
+            "parser": json.loads,
+            "dumper": json.dumps,
+        }
+        managed_files.reconcile_managed_file(
+            path, json.dumps({"admin": True, "modelPricing": original_price, "ug": 1}), **kwargs
+        )
+        managed_files.record_ug_model_pricing("claude", original_price)
+        path.write_text(json.dumps({"admin": True, "modelPricing": changed_price, "ug": 1}))
+        managed_files.reconcile_managed_file(
+            path, json.dumps({"admin": True, "modelPricing": changed_price, "ug": 2}), **kwargs
+        )
+        assert (
+            managed_files.managed_file_snapshots("claude", json.loads).ug_model_pricing
+            == original_price
+        )
+        managed_files.revert_managed_file(
+            "claude", display="Claude Code", parser=json.loads, dumper=json.dumps
+        )
+        assert json.loads(path.read_text()) == {"admin": True, "modelPricing": changed_price}
+
     def test_noninteractive_creation_is_blocked(self, tmp_path, backup_dir, monkeypatch):
         path = tmp_path / "managed.json"
         monkeypatch.setattr(managed_files.sys.stdin, "isatty", lambda: False)

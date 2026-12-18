@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+Claude managed pricing component tests cover gateway rate conversion, custom and provider model
+IDs, configure scopes, lookup failure, administrator ownership, and revert after external edits.
+They use controlled responses; no live Claude `/usage` or billing accuracy check is claimed.
+
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
 feedback capture and follow-ups, cancellation before capture dispatch and during active
 capture or inference, resume, failed saves, session isolation,

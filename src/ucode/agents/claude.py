@@ -73,7 +73,9 @@ from ucode.databricks import (
     build_otel_traces_endpoint,
     build_tool_base_url,
     fetch_anthropic_gateway_models,
+    fetch_endpoint_rates,
     get_databricks_token,
+    list_anthropic_model_catalog,
     maybe_add_gpt_1m_suffix,
     model_service_relay_lookup,
     model_services_need_subscription_relay,
@@ -114,6 +116,7 @@ from ucode.managed_files import (
     reconcile_privileged_files,
     record_preserve_sessions_skip,
     record_settings_passthrough,
+    record_ug_model_pricing,
     record_ug_picker,
     record_ug_tracing,
     remove_privileged_tree,
@@ -142,6 +145,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
+from ucode.smart_routing import pricing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
@@ -166,6 +170,7 @@ from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
     mcp_entry_matches_workspace,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -2401,36 +2406,51 @@ def write_tool_config(
         and explicit_managed_writes()
         and "WebSearch" not in passthrough.items_at(CLAUDE_PERMISSIONS_DENY_PATH)
     )
+    pricing_update: list[dict | None] = []
     managed_persisted = _reconcile_managed_settings(
         state,
-        lambda base: _allow_ug_mcp_servers(
-            apply_settings_passthrough(
-                _compose(
-                    base,
-                    enforce_model_default_hierarchy=(
-                        source_scoped_defaults
-                        or (provider is None and parent_schema is None and family_defaults is None)
+        lambda base: _with_gateway_model_pricing(
+            _allow_ug_mcp_servers(
+                apply_settings_passthrough(
+                    _compose(
+                        base,
+                        enforce_model_default_hierarchy=(
+                            source_scoped_defaults
+                            or (
+                                provider is None
+                                and parent_schema is None
+                                and family_defaults is None
+                            )
+                        ),
+                        managed_settings_snapshots=managed_snapshots,
                     ),
-                    managed_settings_snapshots=managed_snapshots,
+                    passthrough,
+                    previous_leaves=previous_leaves,
+                    snapshots=managed_snapshots,
+                    is_shared_list=_is_shared_claude_list,
+                    # The overlay owns these paths this run, so withdrawing a stale admin leaf
+                    # must not delete the value ug just rendered (e.g. its picker re-owning a key).
+                    owned_paths=managed_keys,
                 ),
-                passthrough,
-                previous_leaves=previous_leaves,
-                snapshots=managed_snapshots,
-                is_shared_list=_is_shared_claude_list,
-                # The overlay owns these paths this run, so withdrawing a stale admin leaf must
-                # not delete the value ug just rendered (e.g. its picker re-owning a key).
-                owned_paths=managed_keys,
+                passthrough.items_at([CLAUDE_ALLOWED_MCP_SERVERS_KEY])
+                if [CLAUDE_ALLOWED_MCP_SERVERS_KEY] in passthrough.paths
+                else None,
+                _ug_registered_mcp_names(
+                    state,
+                    base.get(MANAGED_MCP_SETTINGS_KEY),
+                    # Under --global, keep allowing a web_search server an earlier run
+                    # registered.
+                    web_search=bool(web_search_model and not external_search)
+                    or (machine_wide_only() and bool(state.get(WEB_SEARCH_MCP_STATE_KEY))),
+                ),
             ),
-            passthrough.items_at([CLAUDE_ALLOWED_MCP_SERVERS_KEY])
-            if [CLAUDE_ALLOWED_MCP_SERVERS_KEY] in passthrough.paths
-            else None,
-            _ug_registered_mcp_names(
-                state,
-                base.get(MANAGED_MCP_SETTINGS_KEY),
-                # Under --global, keep allowing a web_search server an earlier run registered.
-                web_search=bool(web_search_model and not external_search)
-                or (machine_wide_only() and bool(state.get(WEB_SEARCH_MCP_STATE_KEY))),
-            ),
+            base,
+            state,
+            managed_snapshots,
+            pricing_update,
+            enabled=_gateway_prices_enabled(managed_manifest),
+            provider=provider,
+            parent_schema=parent_schema,
         ),
         [
             *managed_file_keys,
@@ -2463,6 +2483,8 @@ def write_tool_config(
             is True
         ),
     )
+    if managed_persisted and pricing_update:
+        record_ug_model_pricing("claude", pricing_update[-1])
     removed_unreplaced = [
         key for key in removed_legacy_allow_list if [key] not in passthrough.paths
     ]
@@ -2980,6 +3002,135 @@ def _warn_unrecorded_allow_list(merged: dict, snapshots: ManagedFileSnapshots) -
         )
 
 
+# Claude Code reads `modelPricing` only from the managed file, as USD per million tokens with
+# every one of input/output/cacheRead/cacheWrite present; it drops a malformed row.
+_CLAUDE_PRICED_MODEL_ENV_KEYS = (
+    "ANTHROPIC_MODEL",
+    *CLAUDE_DEFAULT_MODEL_ENV_KEYS.values(),
+)
+
+
+def _gateway_prices_enabled(managed_manifest: dict | None) -> bool:
+    """Whether smart routing is enabled for Claude."""
+    managed = (((managed_manifest or {}).get("enabled_agents") or {}).get(AGENT_CLAUDE) or {}).get(
+        "smart_routing_enabled"
+    ) is True
+    env = with_default_version() if managed and not version_chosen() else None
+    return smart_routing_v2.smart_routing_enabled(env, default=False, agent=AGENT_CLAUDE)
+
+
+def _model_pricing_rows(
+    state: dict, settings: dict, *, provider: str | None, parent_schema: str | None
+) -> dict[str, dict[str, float]] | None:
+    """Fetch gateway rates for the exact model IDs Claude can select."""
+    workspace = state_workspace_key(state) or state["workspace"]
+    token = launch_token(state, workspace)
+    catalog = list_anthropic_model_catalog(
+        workspace, token, provider=provider, parent_schema=parent_schema
+    )
+    if catalog.error_msg:
+        return None
+    if catalog.raw_models is None:
+        headers = {}
+        if provider:
+            headers[MODEL_PROVIDER_SERVICE_HEADER] = provider
+        elif parent_schema:
+            headers[MODEL_SERVICE_PARENT_SCHEMA_HEADER] = parent_schema
+        models_page, reason = fetch_anthropic_gateway_models(workspace, token, headers=headers)
+        if reason is not None:
+            return None
+        catalog = anthropic_model_catalog_from_models(models_page or [])
+        if catalog.error_msg:
+            return None
+    env = settings.get("env")
+    env = env if isinstance(env, dict) else {}
+    models = {
+        model
+        for key in _CLAUDE_PRICED_MODEL_ENV_KEYS
+        if isinstance(model := env.get(key), str) and model
+    }
+    models.update(
+        model
+        for model in (state.get("claude_models") or {}).values()
+        if isinstance(model, str) and model
+    )
+    picker = settings.get("modelPicker")
+    options = picker.get("options") if isinstance(picker, dict) else None
+    for option in options if isinstance(options, list) else []:
+        if isinstance(option, dict) and isinstance(option.get("model"), str):
+            models.add(option["model"])
+    models.update(catalog.model_ids)
+    models.update(smart_routing_v2._canonical_claude_models(catalog.model_ids))
+    sources = {model: smart_routing_v2._savings_model_service(model) for model in models}
+    rates, reason = fetch_endpoint_rates(
+        workspace, token, sorted({source for source in sources.values() if source})
+    )
+    if reason is not None:
+        return None
+    prices = pricing.prices_from_endpoint_rates(rates)
+    rows: dict[str, dict[str, float]] = {}
+    for model in sorted(models):
+        price = prices.get(sources[model])
+        if price is None:
+            continue
+        if (
+            price.input is None
+            or price.output is None
+            or price.cache_read is None
+            or price.cache_write_5m is None
+        ):
+            continue
+        rates = (price.input, price.output, price.cache_read, price.cache_write_5m)
+        if any(not 0 <= rate <= 10000 for rate in rates):
+            continue
+        # Claude has one cache-write rate for both TTLs; use the API's 5-minute rate.
+        rows[model] = {
+            "input": float(price.input),
+            "output": float(price.output),
+            "cacheRead": float(price.cache_read),
+            "cacheWrite": float(price.cache_write_5m),
+        }
+    return rows
+
+
+def _with_gateway_model_pricing(
+    desired: dict,
+    base: dict,
+    state: dict,
+    snapshots: ManagedFileSnapshots | None,
+    pricing_update: list[dict | None],
+    *,
+    enabled: bool,
+    provider: str | None,
+    parent_schema: str | None,
+) -> dict:
+    """Preserve admin pricing and retain the previous value when a price lookup fails."""
+    if not _explicit_configure:
+        return desired
+    existing = base.get("modelPricing")
+    if desired.get("modelPricing") is not None and desired.get("modelPricing") != existing:
+        return desired
+    if existing is not None and (snapshots is None or existing != snapshots.ug_model_pricing):
+        return desired
+    try:
+        rows = (
+            _model_pricing_rows(state, desired, provider=provider, parent_schema=parent_schema)
+            if enabled
+            else {}
+        )
+    except Exception:  # noqa: BLE001 - optional pricing must not block configuration
+        return desired
+    if rows is None:
+        return desired
+    if rows:
+        desired["modelPricing"] = {"overrides": rows}
+        pricing_update.append(desired["modelPricing"])
+    else:
+        desired.pop("modelPricing", None)
+        pricing_update.append(None)
+    return desired
+
+
 def _reconcile_managed_settings(
     state: dict,
     compose: Callable[[dict], dict],
@@ -3070,6 +3221,8 @@ def _reconcile_managed_settings(
             header_mod_root, managed_file_exists=current_text is not None
         )
     desired_settings = _enable_header_mod(compose(existing), header_mod_root if installed else None)
+    if managed_before.get("modelPricing") != desired_settings.get("modelPricing"):
+        owned_paths = [*owned_paths, ["modelPricing"]]
     if auto_picker or not _explicit_configure:
         from ucode.agents.claude_auto import (
             AUTO_CUSTOM_MODEL_ENV_KEYS,
@@ -3158,6 +3311,7 @@ def _reconcile_managed_settings(
                     display="Claude Code",
                     owned_paths=owned_paths,
                     parser=_parse_managed_settings,
+                    dumper=_dump_managed_settings,
                 )
             except ManagedFileWriteUnavailable as exc:
                 print_warning(str(exc))
@@ -3170,6 +3324,7 @@ def _reconcile_managed_settings(
             display="Claude Code",
             owned_paths=owned_paths,
             parser=_parse_managed_settings,
+            dumper=_dump_managed_settings,
         )
     except ManagedFileWriteUnavailable:
         # `ug configure` must leave the machine-wide file correct, so it never degrades silently.
