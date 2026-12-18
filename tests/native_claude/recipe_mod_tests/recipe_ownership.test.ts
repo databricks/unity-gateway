@@ -21,3 +21,13 @@ test('failed writes restore ownership without overwriting a newer write', async 
   await ownership.write('caller', false, async () => {}); expect(ownership.owns('caller')).toBe(false);
   ownership.clear(); expect(ownership.owns('new')).toBe(false);
 });
+
+
+test('a pending update preserves the previous owned body until it completes', async () => {
+  const ownership = new RecipeOwnership(), hold = latch();
+  await ownership.write('old', true, async () => {});
+  const pending = ownership.write('new', true, () => hold.wait);
+  expect(ownership.owns('old')).toBe(true); expect(ownership.owns('new')).toBe(true);
+  hold.open(); await pending;
+  expect(ownership.owns('old')).toBe(false); expect(ownership.owns('new')).toBe(true);
+});

@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-A concurrent legacy step saw an updated body before UG recorded ownership. Ownership is now reserved before the write and restored on failure.
+A concurrent legacy step saw an updated body before UG recorded ownership. Ownership now covers both the prior and pending body until the write completes; failed writes leave the previous body owned.
