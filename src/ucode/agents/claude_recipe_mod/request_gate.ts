@@ -1,4 +1,5 @@
 export const GATE_WAIT_MS = 1000;
+export const GATE_PROTECTED_WAIT_MS = 9000;
 export const PROTECTED_CONFLICT = Symbol('PROTECTED_CONFLICT');
 
 export type GateLease = {
@@ -33,7 +34,8 @@ export class RequestGate {
   }
 
   private canShareBody(body: string, unchanged: boolean, waiter: Waiter): boolean {
-    return this.waiters[0] === waiter && this.building.has(body) &&
+    return !(this.state.kind === 'degraded' && this.state.notice && this.preparing) &&
+      this.waiters[0] === waiter && this.building.has(body) &&
       (this.building.size === 1 || (unchanged && !this.preparing));
   }
 
@@ -47,6 +49,9 @@ export class RequestGate {
     const waiter: Waiter = {wake: () => {}};
     this.waiters.push(waiter);
     const blocked = () => this.isBlocked(body, unchanged, waiter);
+    const internalDeadline = !deadline && wait && blocked() ? new AbortController() : undefined;
+    const hardTimer = internalDeadline ? after(GATE_PROTECTED_WAIT_MS, () => internalDeadline.abort()) : undefined;
+    deadline ??= internalDeadline?.signal;
     let timedOut = false;
     const timer = wait && blocked() ? after(GATE_WAIT_MS, () => {
       timedOut = true;
@@ -117,7 +122,7 @@ export class RequestGate {
       };
       return {ready, release, degraded, notice};
     } finally {
-      timer?.cancel();
+      timer?.cancel(); hardTimer?.cancel();
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
       this.wake();
     }
@@ -164,6 +169,7 @@ export class PendingCaptures<T> {
   }
 
   clear(): void {
+    for (const entries of [...this.pending.values()]) for (const holder of entries) holder.release();
     this.pending.clear();
   }
 }

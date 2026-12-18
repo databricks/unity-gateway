@@ -414,6 +414,7 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
 
     plugin = install_header_mod(tmp_path) / CLAUDE_ROUTER_MOD_NAME
+    # The stacked recipe change installs this module in the real plugin.
     gate = Path(claude.__file__).with_name("claude_recipe_mod") / "request_gate.ts"
     shutil.copyfile(gate, plugin / "hooks" / gate.name)
     shutil.copytree(Path(__file__).with_name("recipe_mod_tests"), plugin / "tests")
