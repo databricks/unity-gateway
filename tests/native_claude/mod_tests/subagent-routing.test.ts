@@ -260,8 +260,8 @@ test('the animal list is alphabetical, unique and free of person-like names', ()
   // Labels sit next to real collaborators in a transcript, so names that read as
   // human first names or common surnames must stay out of the list.
   const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
-  expect(ANIMALS).toHaveLength(101);
-  expect(new Set(ANIMALS).size).toBe(101);
+  expect(ANIMALS).toHaveLength(102);
+  expect(new Set(ANIMALS).size).toBe(102);
   expect([...ANIMALS].sort()).toEqual(ANIMALS);
   for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });
