@@ -165,9 +165,14 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
             time.sleep(5)
         assert "plugin installed" in status, status
 
-        picker = {row_label(row) for row in open_model_rows(desktop)}
-        desktop.key("Escape", "Escape")
-        assert set(labels.values()) <= picker, picker
+        for label in labels.values():
+            rows = open_model_rows(
+                desktop,
+                f"^{re.escape(label)}(, .+)?$",
+                search=label.removesuffix(APP_LABEL_SUFFIX),
+            )
+            desktop.key("Escape", "Escape")
+            assert label in {row_label(row) for row in rows}, rows
 
         _assert_turn(
             session, desktop, recorder, labels[CLAUDE_TEST_MODEL], CLAUDE_TEST_MODEL, CLAUDE_ROUTE
