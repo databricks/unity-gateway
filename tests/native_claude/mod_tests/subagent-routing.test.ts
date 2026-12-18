@@ -837,7 +837,7 @@ test('parent receives the successful child model without rewriting requested inp
     const plain = tool_use_id === 'plain';
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: `selected-${tool_use_id}`, rationale: 'Selected for the task',
-      decision_id: `decision-${tool_use_id}`, decision_file: '/private/session.jsonl',
+      decision_id: `decision-${tool_use_id}`,
       ...(plain ? {} : {
         explanation_summary: 'Chosen by a refinement rule.',
         explanation: { models: [{ reason: 'Private model detail' }] },
@@ -900,7 +900,6 @@ test('parent receives the successful child model without rewriting requested inp
       expect(note).toContain('The explanation describes the selected model, not a different launched model.');
     }
     expect(note).toContain(`decision-${id}`);
-    expect(note).toContain('/private/session.jsonl');
     expect(note).not.toContain('Private model detail');
     expect(note).toContain('Report only that model in ordinary updates and answers');
     expect(note).toContain('unless the user asks about the difference');

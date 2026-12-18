@@ -466,7 +466,7 @@ def test_explanation_roundtrip_rejects_stale_identity_before_audit(
     # The stale identity discards the explanation, not the pointer to the record
     # of the pick that was still made and logged.
     assert "explanation_summary" not in result
-    assert "decision_id" in result and "decision_file" in result
+    assert "decision_id" in result and "decision_file" not in result
     record = json.loads((tmp_path / "decisions.jsonl").read_text())
     assert record["session_id"] == "s1" and record["tool_use_id"] == "t1"
     assert record["router_model"] == selected
@@ -5769,6 +5769,8 @@ def test_prompt_launch_uses_its_own_revision_before_its_session_exists(monkeypat
             assert v2._prompt_route_launch("claude") is True
         finally:
             v2.restore_smart_routing_env(previous)
+
+
 def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch):
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
@@ -5819,4 +5821,4 @@ def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch):
     assert output["explanation_summary"] == explanation["summary"]
     (logged,) = session_log.read_decisions("claude", "s1")
     assert output["decision_id"] == logged["decision_id"]
-    assert output["decision_file"] == str(session_log.session_log_path("claude", "s1"))
+    assert "decision_file" not in output

@@ -271,9 +271,7 @@ def route_pre_tool_use(
     if decline:
         return orchestrator.deny_output(decline)
     if output is not None:
-        receipt = session_log.receipt_fields(
-            explanation, decision_id, AGENT_CODEX, payload.get("session_id")
-        )
+        receipt = session_log.receipt_fields(explanation, decision_id)
         if receipt:
             output["hookSpecificOutput"]["additionalContext"] = (
                 f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "

@@ -2762,20 +2762,76 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     assert "PRIVATE-MARKER-735" not in decisions.read_text()
     assert "PRIVATE-MARKER-735" not in session_log.session_log_path("claude", "s1").read_text()
     # The brief guard clears the explanation from every log, but the parent still
-    # gets the pointer to the decision record the successful write produced.
+    # gets the decision id of the record the successful write produced.
     (record,) = session_log.read_decisions("claude", "s1")
     assert "explanation" not in record
     assert "explanation_summary" not in output
     assert output["decision_id"] == record["decision_id"]
-    assert output["decision_file"] == str(session_log.session_log_path("claude", "s1"))
+    assert "decision_file" not in output
+    # Only the persisted copy is guarded: the live decision keeps the router's
+    # rationale — the same decision the response and systemMessage notice carry.
+    assert output["rationale"] == "PRIVATE-MARKER-735"
     # The pick file is a persisted record too: it stores the guarded decision,
     # so a later spawn that reuses the pick never brings the explanation back.
     assert persisted and persisted[0].explanation is None and persisted[0].rationale == ""
     pick = orchestrator._session_file(payload, "pick")
-    if pick is not None and pick.exists():
-        assert "explanation" not in json.loads(pick.read_text())
+    assert pick is not None and pick.exists()
+    assert "explanation" not in json.loads(pick.read_text())
     reused = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
-    assert reused is None or reused.explanation is None
+    assert reused is not None
+    assert reused.explanation is None
+
+
+def test_composed_brief_live_notice_keeps_the_rationale(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing, session_log
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
+    payload = {
+        "session_id": "s1",
+        "transcript_path": _user_transcript(tmp_path, "PRIVATE-MARKER-735"),
+        "tool_name": "Agent",
+        "tool_use_id": "t1",
+        "tool_input": {"subagent_type": "worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task(
+        {"session_id": "s1", "prompt": "PRIVATE-MARKER-735"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_a, **_k: (
+            routing.RoutingDecision(
+                model="model",
+                rationale="PRIVATE-MARKER-735",
+                explanation={"summary": "Chosen for the composed brief."},
+            ),
+            None,
+        ),
+    )
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["model"],
+        audit_decision=True,
+        hook_output=True,
+    )
+
+    # The live notice keeps the router's rationale; only the persisted pick is
+    # guarded, and it stores no explanation.
+    assert "PRIVATE-MARKER-735" in output["systemMessage"]
+    pick = orchestrator._session_file(payload, "pick")
+    assert pick is not None and pick.exists()
+    stored = json.loads(pick.read_text())
+    assert "explanation" not in stored
+    assert "PRIVATE-MARKER-735" not in pick.read_text()
 
 
 def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established(

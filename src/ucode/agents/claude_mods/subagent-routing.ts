@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string; decisionFile?: string
+  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
@@ -687,7 +687,6 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         rationale: route.rationale,
         ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
         ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
-        ...(typeof route.decision_file === 'string' ? { decisionFile: route.decision_file } : {}),
         seconds,
         sessionId,
         ...(effort ? { effort } : {}),
@@ -839,7 +838,6 @@ export const registerSubagentRouting = (
       launched_model: record.spawned.model ?? null,
       ...(record.explanationSummary ? { explanation_summary: record.explanationSummary } : {}),
       ...(record.decisionId ? { decision_id: record.decisionId } : {}),
-      ...(record.decisionFile ? { decision_file: record.decisionFile } : {}),
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `

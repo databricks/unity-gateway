@@ -997,7 +997,6 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
         assert receipt == {
             "explanation_summary": explanation["summary"],
             "decision_id": logged["decision_id"],
-            "decision_file": str(session_log.session_log_path("codex", "s1")),
         }
     assert "do not compare" in context
     assert "Best fit." not in context

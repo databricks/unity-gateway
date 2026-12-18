@@ -159,9 +159,8 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
     assert record["original"] == {"model": "inherit", "subagent_type": "Explore"}
     assert record["tool_use_id"] == "call1"
     assert json.loads((tmp_path / "decisions.jsonl").read_text())["requested_model"] == "selected"
-    # The audit write earns the receipt's pointer even without an explanation.
+    # The audit write earns the receipt's decision id even without an explanation.
     assert result["decision_id"] == record["decision_id"]
-    assert result["decision_file"] == str(log_dir / "claude-s1.jsonl")
 
 
 def test_no_session_record_without_audit_or_route(log_dir, decision, monkeypatch):

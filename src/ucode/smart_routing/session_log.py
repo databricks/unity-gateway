@@ -88,22 +88,18 @@ def session_log_path(harness: str, session_id: object) -> Path | None:
 def receipt_fields(
     explanation: Mapping[str, Any] | None,
     decision_id: str | None,
-    harness: str,
-    session_id: object,
 ) -> dict[str, str]:
     """Spawn-receipt fields, shared by the Claude and Codex hook responses.
 
-    The summary appears only when the route kept an explanation; the pointer
-    to the decision record appears whenever its write succeeded, so the brief
-    guard clearing an explanation never hides the record it names."""
+    The summary appears only when the route kept an explanation; the decision
+    id appears whenever its record write succeeded. The record's file stays
+    unnamed: it holds the per-model reasoning the receipt deliberately keeps
+    private, and the summary is what the parent needs to explain the pick."""
     fields: dict[str, str] = {}
     if explanation is not None:
         fields["explanation_summary"] = explanation["summary"]
     if decision_id:
         fields["decision_id"] = decision_id
-        path = session_log_path(harness, session_id)
-        if path is not None:
-            fields["decision_file"] = str(path)
     return fields
 
 
