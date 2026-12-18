@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -46,8 +45,10 @@ def start(ctx: typer.Context, state: dict, console: Console) -> None:
                 source = DemoSource.open(Path(temp) / "repo")
                 manifest = load_manifest(source.root)
                 task = manifest.select("t3-fix-pagination")[0]
-                project = Path(tempfile.mkdtemp(prefix="ug-tinyledger-")) / "tinyledger"
-                cleanup.callback(shutil.rmtree, project.parent)
+                # TemporaryDirectory.cleanup handles read-only Git objects on Windows.
+                workdir = tempfile.TemporaryDirectory(prefix="ug-tinyledger-", delete=False)
+                cleanup.callback(workdir.cleanup)
+                project = Path(workdir.name) / "tinyledger"
                 prepare_workdir(source, manifest, task, project)
                 exclude_file = project / ".git/info/exclude"
                 exclude_file.parent.mkdir(exist_ok=True)
