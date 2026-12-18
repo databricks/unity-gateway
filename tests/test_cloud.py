@@ -1052,6 +1052,7 @@ def _sandbox_shell(tmp_path, *, home, **tools):
         "tmux": 'echo ran > "$HOME/tmux-ran"; exit 0',
         "python3": f'exec {shlex.quote(sys.executable)} "$@"',
         "infocmp": "exit 0",
+        "stty": "exit 0",
         "script": 'printf "%s|%s" "$TERM" "$4"; exit 17',
         **tools,
     }
@@ -1062,14 +1063,23 @@ def _sandbox_shell(tmp_path, *, home, **tools):
             stub.chmod(0o755)
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
     command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
-    result = subprocess.run(
-        ["/bin/bash", "-c", shlex.split(command)[2]],
+    argv = ["/bin/bash", "-c", shlex.split(command)[2]]
+    with subprocess.Popen(
+        argv,
         env={"PATH": str(bin_dir), "HOME": str(home)},
-        capture_output=True,
-        text=True,
-        timeout=10,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         stdin=subprocess.PIPE,
-    )
+        text=True,
+    ) as process:
+        try:
+            code = process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+        stdout, stderr = process.communicate()
+    result = subprocess.CompletedProcess(argv, code, stdout, stderr)
     result.home = home
     return result
 
