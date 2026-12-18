@@ -1081,11 +1081,12 @@ def claude_trust_prelude(directory: str) -> str:
 # directory, which a tmpfiles cleaner can empty while the agent is still running.
 _TERMINAL_STATE_DIR = ".ug-cloud"
 _TERMINAL_ENV = f'export TMUX_TMPDIR="$HOME/{_TERMINAL_STATE_DIR}"'
+_SOCKET_PREFIX = "ug-cloud-"
 
 
 def _tmux(terminal: str) -> list[str]:
     # One server per launch. Never attach to the user's default server or inherit its config.
-    return ["tmux", "-u", "-L", f"ug-cloud-{terminal}", "-f", "/dev/null"]
+    return ["tmux", "-u", "-L", f"{_SOCKET_PREFIX}{terminal}", "-f", "/dev/null"]
 
 
 def _terminal_record(terminal: str, kind: str) -> str:
@@ -1098,7 +1099,8 @@ def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed:
 
     A missing tmux socket alone proves nothing: the server can be killed or its socket removed
     while the agent still writes to the conversation. Only the pane's exit record proves the
-    agent ended, and only a launch that never wrote its start record is known not to have run.
+    agent ended. A launch is known not to have run only when it could have written its start
+    record, in a state directory that exists and is writable, and did not.
     """
     check = shlex.join([*_tmux(terminal), "has-session", "-t", "=agent"])
     probe = f"""
@@ -1106,7 +1108,8 @@ def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed:
 if {check} >/dev/null 2>&1; then echo live
 elif [ -e {_terminal_record(terminal, "exit")} ]; then echo ended
 elif [ -e {_terminal_record(terminal, "started")} ]; then echo unconfirmed
-else echo never
+elif [ -d "$TMUX_TMPDIR" ] && [ -w "$TMUX_TMPDIR" ]; then echo never
+else echo unconfirmed
 fi
 """
     # Transport failures must propagate. Trying transcript resume after a broken probe could
@@ -1292,8 +1295,8 @@ def remote_command(
             # The probe passed, so this fallback is a launch-time surprise. Leave the start
             # record, best effort, so a failed run is not mistaken for one that never started.
             steps.append(
-                f'{{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
-                " } 2>/dev/null || true"
+                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")}); }}'
+                " 2>/dev/null || true; }"
             )
             # The fallback agent ends with its SSH session, so the shell's own exit, including a
             # hangup, is the exit record that keeps a later resume from failing closed.
@@ -1613,13 +1616,18 @@ class RemoteStatus:
     live_terminal: bool = True
 
 
-def _probe_command(host: str, *, managed: bool = False) -> str:
+def _probe_command(host: str, *, managed: bool = False, terminal: bool = True) -> str:
     probe = shlex.join(["env", *_forwarded_environment(), "ug", "cloud-probe", host])
+    # A headless run never opens a terminal, so it skips the extra login shell. Otherwise a
+    # separate one with the launch's PATH, not the probe's stripped one, gives the launch's answer.
+    terminal_check = (
+        f"{login_shell(_TERMINAL_TOOLS, managed=managed)} >/dev/null 2>&1 || echo UG_TERMINAL=script; "
+        if terminal
+        else ""
+    )
     return login_shell(
         "command -v ug >/dev/null || { echo 'Sandbox image must provide ug on PATH.' >&2; exit 127; }; "
-        # A separate login shell with the launch's PATH, not the probe's stripped one, so the
-        # answer is the one the launch will get.
-        f"{login_shell(_TERMINAL_TOOLS, managed=managed)} >/dev/null 2>&1 || echo UG_TERMINAL=script; "
+        f"{terminal_check}"
         f"exec {probe}",
         managed=managed,
         image=not managed,
@@ -1635,12 +1643,14 @@ class ImageUgUnusable(RuntimeError):
     """
 
 
-def remote_status(t: Target, endpoint: SSHEndpoint, *, managed: bool = False) -> RemoteStatus:
+def remote_status(
+    t: Target, endpoint: SSHEndpoint, *, managed: bool = False, terminal: bool = True
+) -> RemoteStatus:
     """Read the Sandbox's ug probe; an image whose ug predates it uses the compatibility path.
 
     Prints nothing so the launcher can end its spinner before any warning about what it found.
     """
-    result = remote_run(t, endpoint, _probe_command(t.host, managed=managed))
+    result = remote_run(t, endpoint, _probe_command(t.host, managed=managed, terminal=terminal))
     if result.returncode == 0:
         payload = _parse_probe(result.stdout)
         if payload is None:
@@ -2132,8 +2142,9 @@ def _unconfirmed_terminal(t: Target, agent: str, sid: str, session: str | None, 
     path = session_path(t, agent)
     if state == "never":
         return (
-            f"The agent never started in Sandbox {sid}. Start a new conversation with {fresh}, "
-            f"or remove {path} to forget this shortcut."
+            f"The agent never started in Sandbox {sid}. If its conversation exists, reopen it with "
+            f"{_explicit_resume_command(t, sid, agent, session)}; otherwise start a new one with "
+            f"{fresh}, or remove {path} to forget this shortcut."
         )
     return (
         f"The saved terminal is gone from Sandbox {sid} but never recorded that the agent exited, "
@@ -2170,13 +2181,22 @@ def _backup_shortcut(t: Target, agent: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _restore_shortcut(t: Target, agent: str, deleted_sid: str, previous: dict) -> None:
-    """This run's Sandbox is gone, so its shortcut must not replace one that still works."""
+def _restore_shortcut(
+    t: Target, agent: str, sid: str, terminal: str | None, previous: dict
+) -> None:
+    """A launch that never started must not leave its shortcut over one that still works.
+
+    Only a shortcut still naming this launch's Sandbox and terminal is replaced, so a newer
+    launch's pointer is never overwritten with an older backup.
+    """
     path = session_path(t, agent)
     try:
+        current = read_json_safe(path)
+        if current.get("sandbox") != sid or current.get("terminal") != terminal:
+            return
         if previous:
             atomic_write_json(path, previous)
-        elif read_json_safe(path).get("sandbox") == deleted_sid:
+        else:
             path.unlink(missing_ok=True)
     except (RuntimeError, OSError):
         pass
@@ -2368,7 +2388,7 @@ def _run(
             image_status: RemoteStatus | None = None
             with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
                 try:
-                    image_status = remote_status(t, endpoint)
+                    image_status = remote_status(t, endpoint, terminal=not headless)
                 except ImageUgUnusable:
                     pass  # No runnable image ug: the oldest image there is; install ours.
             reached = True
@@ -2401,7 +2421,7 @@ def _run(
         if status is None:
             with timer.phase("probe"), _status_spinner("Checking Sandbox...", show_progress):
                 try:
-                    status = remote_status(t, endpoint, managed=managed)
+                    status = remote_status(t, endpoint, managed=managed, terminal=not headless)
                 except ImageUgUnusable as exc:
                     if managed:
                         raise
@@ -2581,17 +2601,19 @@ def _run(
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
             if (
-                owned
-                and terminal
+                terminal
                 and not attach
                 and not terminated
                 and 0 < wait_code < 255
                 and _never_started(t, endpoint, terminal, managed=managed)
             ):
-                # The terminal failed before the agent ran, so this run's Sandbox holds nothing
-                # worth keeping and nothing to resume.
-                handed_off = False
-                _say("The agent never started in the new Sandbox.")
+                # The terminal failed before the agent ran. A Sandbox this run created holds
+                # nothing worth keeping; a reused one keeps what it had, and so does its shortcut.
+                if owned:
+                    handed_off = False
+                elif shortcut_written:
+                    _restore_shortcut(t, agent, sid, terminal, previous_shortcut)
+                _say("The agent never started in the Sandbox.")
             else:
                 _start_hints()
                 lost = wait_code == 255 or wait_code < 0
@@ -2630,7 +2652,7 @@ def _run(
                 with timer.phase("delete"):
                     deleted = _delete_owned(t, owned)
                 if deleted and shortcut_written:
-                    _restore_shortcut(t, agent, owned, previous_shortcut)
+                    _restore_shortcut(t, agent, owned, terminal, previous_shortcut)
                 exit_code = exit_code or (0 if deleted else 1)
             elif sid and sid != owned and not session_hints:
                 if reached:
@@ -2695,20 +2717,21 @@ class _TerminalState:
 
 # Only inspect UG's private sockets for this Unix user. Each server owns one agent pane.
 # The title is the last field because agents can include colons in their titles.
-_DISCOVER_TERMINALS = r"""
-command -v tmux >/dev/null || exit 0
-state="$HOME/.ug-cloud"
-for sock in "$state/tmux-$(id -u)"/ug-cloud-*; do
+# Built from the launch side's own directory and socket prefix, so the two cannot drift apart.
+_DISCOVER_TERMINALS = rf"""
+command -v tmux >/dev/null || {{ echo UG-DISCOVERY-COMPLETE; exit 0; }}
+state="$HOME/{_TERMINAL_STATE_DIR}"
+for sock in "$state/tmux-$(id -u)"/{_SOCKET_PREFIX}*; do
     [[ -S $sock && -O $sock && ! -L $sock ]] || continue
-    name=${sock##*/}
-    [[ $name =~ ^ug-cloud-[0-9a-f]{32}$ ]] || continue
+    name=${{sock##*/}}
+    [[ $name =~ ^{_SOCKET_PREFIX}[0-9a-f]{{32}}$ ]] || continue
     # An exit record means the agent is done and its pane is about to close.
-    [[ ! -e $state/${name#ug-cloud-}.exit ]] || continue
+    [[ ! -e $state/${{name#{_SOCKET_PREFIX}}}.exit ]] || continue
     line=$(tmux -u -S "$sock" -f /dev/null list-panes -t '=agent' -F \
-        '#{session_name}:#{session_attached}:#{session_created}:#{@ug_cloud}:#{?#{==:#{pane_title},#{host}},,#{pane_title}}' \
+        '#{{session_name}}:#{{session_attached}}:#{{session_created}}:#{{@ug_cloud}}:#{{?#{{==:#{{pane_title}},#{{host}}}},,#{{pane_title}}}}' \
         2>/dev/null) || continue
     [[ $line != *$'\n'* ]] || continue
-    printf '%s:%s\n' "${name#ug-cloud-}" "$line"
+    printf '%s:%s\n' "${{name#{_SOCKET_PREFIX}}}" "$line"
 done
 echo UG-DISCOVERY-COMPLETE
 exit 0

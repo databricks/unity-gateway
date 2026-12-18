@@ -1025,10 +1025,10 @@ def _sandbox_shell(tmp_path, *, home, **tools):
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("mkdir", "env", "chmod", "mv"):
+    for tool in ("mkdir", "env", "chmod", "mv", "sh"):
         (bin_dir / tool).symlink_to(shutil.which(tool))
     stubs = {
-        "tmux": "exit 0",
+        "tmux": 'echo ran > "$HOME/tmux-ran"; exit 0',
         "python3": f'exec {shlex.quote(sys.executable)} "$@"',
         "infocmp": "exit 0",
         "script": 'printf "%s|%s" "$TERM" "$4"; exit 17',
@@ -1047,6 +1047,7 @@ def _sandbox_shell(tmp_path, *, home, **tools):
         capture_output=True,
         text=True,
         timeout=10,
+        stdin=subprocess.PIPE,
     )
     result.home = home
     return result
@@ -1072,6 +1073,8 @@ def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
     tools = dict(tools)
     home = short_home()
     if (kind := tools.pop("__home", None)) == "unwritable":
+        if os.geteuid() == 0:
+            pytest.skip("root can write to any directory")
         # The directory exists, so `mkdir -p` succeeds, but nothing can be created in it.
         (home / ".ug-cloud").mkdir(mode=0o500)
     elif kind == "long":
@@ -1090,12 +1093,41 @@ def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
 
 
 @_POSIX_ONLY
+def test_fallback_does_not_start_the_agent_when_the_project_directory_cannot_be_made(
+    monkeypatch, tmp_path, short_home
+):
+    """The best-effort record write must not swallow a failed mkdir or cd."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, so nothing can be created beneath it")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("mkdir", "env", "chmod", "mv", "sh"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    (bin_dir / "script").write_text('#!/bin/sh\necho started > "$HOME/agent-ran"\n')
+    (bin_dir / "script").chmod(0o755)  # tmux, python3 and infocmp are absent: the fallback.
+    home = short_home()
+    target = cloud.Target(WORKSPACE, None, None, str(blocker / "project"))
+    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]],
+        env={"PATH": str(bin_dir), "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert not (home / "agent-ran").exists()
+
+
+@_POSIX_ONLY
 def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path, short_home):
     """The control for the fallback cases: with every tool present the terminal client runs."""
     monkeypatch.setenv("TERM", "xterm-256color")
     result = _sandbox_shell(tmp_path, home=short_home())
     assert result.returncode == 0, result.stderr
     assert "Live resume unavailable" not in result.stderr and result.stdout == ""
+    assert (result.home / "tmux-ran").exists()  # The client reached tmux, not the fallback.
 
 
 @_POSIX_ONLY
@@ -1276,7 +1308,7 @@ def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkey
     assert fake.session_argv is None
 
 
-def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner=""):
+def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner="", writable_state=True):
     """Run the real probe script in bash with a stub tmux and the given on-disk records."""
     terminal = uuid.uuid4().hex
     home = tmp_path / "home"
@@ -1284,6 +1316,8 @@ def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner=""):
     state.mkdir(parents=True)
     for kind in records:
         (state / f"{terminal}.{kind}").write_text("0\n")
+    if not writable_state:
+        state.chmod(0o500)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     if tmux is not None:
@@ -1296,7 +1330,7 @@ def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner=""):
             banner
             + subprocess.run(
                 ["/bin/bash", "-c", shlex.split(command)[2]],
-                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home)},
+                env={"PATH": str(bin_dir), "HOME": str(home)},
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1305,6 +1339,19 @@ def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner=""):
 
     monkeypatch.setattr(cloud, "remote_checked", remote)
     return cloud._terminal_state(None, None, terminal, managed=False)
+
+
+@_POSIX_ONLY
+def test_terminal_state_never_needs_a_state_directory_the_launch_could_have_written(
+    monkeypatch, tmp_path
+):
+    """A missing start record proves nothing when the fallback could not have written one."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write to any directory")
+    state = _run_terminal_probe(
+        monkeypatch, tmp_path, tmux="exit 1", records=(), writable_state=False
+    )
+    assert state == "unconfirmed"
 
 
 @_POSIX_ONLY
@@ -1333,6 +1380,24 @@ def test_terminal_state_reads_the_last_line_past_a_login_banner(monkeypatch, tmp
         monkeypatch, tmp_path, tmux="exit 0", banner="Welcome back\nlive?\n"
     )
     assert state == "live"
+
+
+@_POSIX_ONLY
+def test_discovery_on_a_sandbox_without_tmux_is_an_empty_complete_listing(tmp_path):
+    result = subprocess.run(
+        ["/bin/bash", "-c", cloud._DISCOVER_TERMINALS],
+        env={"PATH": str(tmp_path), "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.stdout.splitlines() == ["UG-DISCOVERY-COMPLETE"]
+
+
+def test_headless_probe_skips_the_terminal_check_that_launches_pay_for():
+    assert "UG_TERMINAL" in cloud._probe_command("https://w.cloud.databricks.com")
+    headless = cloud._probe_command("https://w.cloud.databricks.com", terminal=False)
+    assert "UG_TERMINAL" not in headless and "infocmp" not in headless
 
 
 @_POSIX_ONLY
@@ -1430,6 +1495,44 @@ def test_replacing_a_shortcut_to_a_live_agent_says_how_to_reach_it(fake, monkeyp
     assert result.exit_code == 0, result.output
     output = result.output.replace("\n", " ")
     assert "still running in Sandbox existing" in output and f"ug-cloud-{old}" in output
+
+
+def test_probe_reporting_no_live_terminal_warns_and_launches_without_tmux(fake, monkeypatch):
+    interactive(monkeypatch)
+    original = fake._probe
+
+    def script_only(command):
+        return _ok("UG_TERMINAL=script\n" + original(command).stdout)
+
+    monkeypatch.setattr(fake, "_probe", script_only)
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    assert cloud.LIVE_RESUME_UNAVAILABLE in " ".join(result.output.split())
+    assert "new-session" not in fake.session_argv[-1]
+    assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] is None
+
+
+def test_a_reused_sandbox_that_never_started_the_agent_keeps_its_working_shortcut(
+    fake, monkeypatch
+):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    previous = {"sandbox": "existing", "session": None, "terminal": "a" * 32}
+    cloud.atomic_write_json(path, previous)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok("never\n")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 1 and fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+    assert cloud.read_json_safe(path) == previous
+
+
+def test_restoring_never_overwrites_a_newer_launchs_shortcut(fake):
+    path = cloud.session_path(fake.target(), "codex")
+    newer = {"sandbox": "elsewhere", "terminal": "b" * 32}
+    cloud.atomic_write_json(path, newer)
+    cloud._restore_shortcut(fake.target(), "codex", "test-sbx", "a" * 32, {"sandbox": "older"})
+    assert cloud.read_json_safe(path) == newer
 
 
 def test_unsaved_shortcut_keeps_the_terminal_the_picker_can_find(fake, monkeypatch):
