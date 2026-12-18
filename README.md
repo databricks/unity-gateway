@@ -1169,18 +1169,18 @@ context for a durable opt-out. Earlier revisions and the managed default send no
 On POSIX hosts the resolver loads only when the file, every ancestor up to `/`, every symlink
 on the path and in its chains (file and directory hops, each hop's target and holder) pass these
 checks, as ssh's StrictModes walks, on mode bits only (POSIX ACLs are not read). A symlink
-itself is checked for its owner only:
+itself is checked for its owner only. Windows skips these checks and loads the resolver as before.
 
 - Owned by the current user or root.
 - Not world-writable, except root-owned sticky directories such as `/tmp`.
-- Not group-writable, unless the group is the user's private group: `grp` names it after the
-  user with no other member, and `pwd.getpwall()` lists no other account with that gid; both
-  are re-read on every check. `getpwall()` omits accounts only a directory service (sssd, LDAP)
-  provides, so a gid shared with one of them is not detected. `users` and macOS's `staff` are not
-  private. Fedora and RHEL's default 0775 `~/.local/share/attachment-context` passes.
+- Not group-writable, unless the group follows the user-private-group convention, which needs
+  no account enumeration: its gid is your uid, it is named after you, and only you are listed
+  in it. Fedora and RHEL's default 0775 `~/.local/share/attachment-context` passes; a group
+  with another listed member, or one whose gid is not your uid (`users`, macOS's `staff`),
+  refuses. An account an admin gave your uid as its primary gid is not detected.
 
 A refusal drops only attachment context and prints one notice, once, until fixed, naming the
-path and a command (`chmod go-w` or `chown`). It appears at launch, or at `ug configure` for
+path and a command (`chmod go-w`, with `sudo` for a root-owned one, or `chown`). It appears at launch, or at `ug configure` for
 Cowork, where a resolver changed later needs a reconfigure to show it again. Desktop hooks get
 no shell environment, so Cowork checks the default `~/.local/share/attachment-context`, not
 `ATTACHMENT_CONTEXT_DIR`.

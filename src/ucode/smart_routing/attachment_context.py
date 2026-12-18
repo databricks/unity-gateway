@@ -156,11 +156,14 @@ def _resolver_notice(component: Path, *, structural: bool = False) -> str:
             "symlink chain, then launch again."
         )
     try:
-        foreign = component.lstat().st_uid not in (0, _current_uid())
+        owner = component.lstat().st_uid
     except OSError:
-        foreign = False
+        owner = _current_uid()
     path = shlex.quote(str(component))
-    hint = f'sudo chown "$USER" {path}' if foreign else f"chmod go-w {path}"
+    if owner not in (0, _current_uid()):
+        hint = f'sudo chown "$USER" {path}'
+    else:
+        hint = f"{'sudo ' if owner == 0 and _current_uid() != 0 else ''}chmod go-w {path}"
     return (
         "Unity Gateway: the attachment-context resolver is not in use: "
         f"{component} is world-writable, group-writable outside your "
@@ -178,35 +181,36 @@ def _current_uid() -> int:
     return os.getuid()
 
 
-# Group verdicts are cached for one walk: pwd.getpwall() can be slow, and a walk meets the
-# same gid on several components.
-_private_group_verdicts: dict[int, bool] = {}
+def _private_gid() -> int:
+    """The gid the user-private-group convention gives this user: their uid."""
+    return os.getuid()
+
+
+# A pure function of (gid, uid) that changes only when a group's name or members do, so it
+# is cached for the process.
+_private_group_verdicts: dict[tuple[int, int], bool] = {}
 
 
 def _user_private_group(gid: int) -> bool:
-    """Whether gid names the user's private group: the name the user's, no
-    other member (implicit primary counts). `users` and `staff` are not
-    private, so their group-writable refuses.
+    """The user-private-group convention, which needs no account enumeration: the gid is the
+    user's uid, the group is named after the user, and only the user is listed in it. An
+    account whose primary gid equals the user's uid is not detected (README).
     """
-    if gid in _private_group_verdicts:
-        return _private_group_verdicts[gid]
-    try:
-        import grp
-        import pwd
+    if gid != _private_gid():
+        return False
+    key = (gid, _current_uid())
+    if key not in _private_group_verdicts:
+        try:
+            import grp
+            import pwd
 
-        user = pwd.getpwuid(_current_uid()).pw_name
-        group = grp.getgrgid(gid)
-        if group.gr_name != user or not all(member == user for member in group.gr_mem):
+            group = grp.getgrgid(gid)
+            user = pwd.getpwuid(key[1]).pw_name
+            verdict = group.gr_name == user and all(member == user for member in group.gr_mem)
+        except (KeyError, OSError, ValueError):
             verdict = False
-        else:
-            # gr_mem omits primary-gid accounts, so a second one is no member at all.
-            verdict = not any(
-                entry.pw_gid == gid and entry.pw_uid != _current_uid() for entry in pwd.getpwall()
-            )
-    except (KeyError, OSError, ValueError):
-        verdict = False
-    _private_group_verdicts[gid] = verdict
-    return verdict
+        _private_group_verdicts[key] = verdict
+    return _private_group_verdicts[key]
 
 
 def _trusted_resolver(path: Path, *, opened: os.stat_result | None = None) -> Path | None:
@@ -237,7 +241,6 @@ def _trusted_resolver(path: Path, *, opened: os.stat_result | None = None) -> Pa
 
     if os.name == "nt":
         return None  # The ownership rules are POSIX; Windows keeps its previous load.
-    _private_group_verdicts.clear()  # Group membership is re-read on every walk.
     where = path  # The component being examined, named if the walk cannot finish.
     try:
         # Check the link's and the target's directories and every hop between them.

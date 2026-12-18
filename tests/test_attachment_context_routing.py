@@ -749,36 +749,38 @@ class TestPayloadDegradation:
         assert recorded_calls(tmp_path)
 
     @POSIX_ONLY
-    def test_a_second_primary_gid_account_refuses_the_group(self, monkeypatch):
-        """gr_mem omits primary-gid accounts; a second account refuses the group."""
+    @pytest.mark.parametrize(
+        ("gid_offset", "name", "members", "private"),
+        [
+            (0, "me", [], True),
+            (0, "me", ["me"], True),
+            (1, "me", [], False),
+            (0, "other", [], False),
+            (0, "me", ["other-user"], False),
+        ],
+        ids=["private", "lists-the-user", "gid-is-not-the-uid", "name-mismatch", "other-member"],
+    )
+    def test_the_user_private_group_convention(
+        self, monkeypatch, gid_offset, name, members, private
+    ):
+        """gid == uid, named after the user, only the user listed; no enumeration ever runs."""
         import grp
         import pwd
 
-        gid = os.getgid()
-        me = pwd.getpwuid(os.getuid())
-        real_entries = pwd.getpwall()
+        def no_enumeration():
+            raise AssertionError("getpwall must never run")
 
-        def with_second_account():
-            other = pwd.struct_passwd(
-                ("other-user", "x", os.getuid() + 1, gid, "", "/home/other", "/bin/sh")
-            )
-            return [*real_entries, other]
-
-        # Both legs share a name-matching private group: the refusal below
-        # comes from the second account, not the host's real group name.
-        private_group = grp.struct_group((me.pw_name, "x", gid, []))
-        monkeypatch.setattr(grp, "getgrgid", lambda _gid: private_group)
-        # A verdict cached by an earlier test must not answer the patched leg.
+        me = pwd.getpwuid(os.getuid()).pw_name
+        group = (me if name == "me" else name, "x", os.getuid() + gid_offset)
+        listed = [me if member == "me" else member for member in members]
+        monkeypatch.setattr(pwd, "getpwall", no_enumeration)
         monkeypatch.setattr(attachment_context, "_private_group_verdicts", {})
-        monkeypatch.setattr(pwd, "getpwall", with_second_account)
-        assert attachment_context._user_private_group(gid) is False
-        monkeypatch.setattr(attachment_context, "_private_group_verdicts", {})
-        monkeypatch.setattr(pwd, "getpwall", lambda: [me])
-        assert attachment_context._user_private_group(gid) is True
+        monkeypatch.setattr(grp, "getgrgid", lambda _gid: grp.struct_group((*group, listed)))
+        assert attachment_context._user_private_group(os.getuid() + gid_offset) is private
 
     @POSIX_ONLY
     def test_the_users_own_group_writable_install_is_trusted(self, monkeypatch, tmp_path):
-        """A 0775 private-group install sends payloads, resolved through grp and pwd (sss hosts)."""
+        """A 0775 user-private-group install sends payloads; another listed member refuses."""
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         import grp
         import pwd
@@ -786,10 +788,11 @@ class TestPayloadDegradation:
         directory = tmp_path / "resolver-dir"
         directory.chmod(0o775)
         me = pwd.getpwuid(os.getuid())
-        monkeypatch.setattr(pwd, "getpwall", lambda: [me])
+        # The convention needs gid == uid; the directory's group stands in for it here.
+        monkeypatch.setattr(attachment_context, "_private_gid", lambda: directory.stat().st_gid)
 
         def private_group(members):
-            # No cache reset: each walk re-reads membership.
+            monkeypatch.setattr(attachment_context, "_private_group_verdicts", {})
             monkeypatch.setattr(
                 grp, "getgrgid", lambda _gid: grp.struct_group((me.pw_name, "x", _gid, members))
             )
@@ -817,6 +820,7 @@ class TestPayloadDegradation:
         resolver = tmp_path / "resolver.py"
         resolver.write_text("")
         assert "chmod go-w" in attachment_context._resolver_notice(resolver)
+        assert "sudo chmod go-w" in attachment_context._resolver_notice(Path("/etc"))
         monkeypatch.setattr(attachment_context, "_current_uid", lambda: os.getuid() + 1)
         notice = attachment_context._resolver_notice(resolver)
         assert "chown" in notice and "chmod" not in notice
@@ -894,9 +898,8 @@ class TestPayloadDegradation:
         monkeypatch.setattr(attachment_context, "_loaded", None)
         monkeypatch.setattr(attachment_context, "_active", None)
         resolver = tmp_path / "resolver-dir" / "resolver.py"
-        real_private_group = attachment_context._user_private_group
         shared_group = lambda _gid: False  # noqa: E731
-        own_group = real_private_group
+        own_group = lambda _gid: True  # noqa: E731
 
         # Bad permissions: the PTY writes nothing; repairs restore the rule.
         monkeypatch.setattr(attachment_context, "_user_private_group", shared_group)
