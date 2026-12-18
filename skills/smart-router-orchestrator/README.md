@@ -50,6 +50,12 @@ agents are denied by the routing hook, in both the native mod and the PreToolUse
 Agent tool description drops the orchestrator advice too. The hook reads only the transcript
 bytes appended since its last call, so long sessions stay within the hook timeout.
 
+On Claude, a finished helper leaves an acceptance receipt of the files it edited through
+Edit, Write or NotebookEdit. The root receives it before the standing context when the helper's
+result or completion notification arrives, so it can read `git diff` for those files before
+accepting. Codex has no receipts and keeps its own guidance. `tests/test_orchestrator_acceptance.py`
+covers receipt delivery, the 10,000-character cap and cleanup.
+
 A Claude session whose transcript shows spawns of caller-defined agent types (a plugin,
 project or user agent, not `ug-smart-router:` roles and not Claude Code's built-ins) gets
 the same one-line step-aside, recorded in the same sidecar; spawns of `ug-smart-router:` agents are
