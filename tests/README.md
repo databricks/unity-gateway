@@ -384,9 +384,10 @@ checks the OpenCode cap offline (low vs minimal, image-only skip, other provider
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
-protocol errors, and two real stdio providers using Python's `-P` flag.
-`test_codex_smart_routing_v2.py` also checks the footer's POSIX/Windows app-server
-registration, terminal selection, and preservation of unrelated MCP entries.
+protocol errors, two real stdio providers using Python's `-P` flag, and selected Git
+branches with bounded, silent lookup failures. `test_codex_smart_routing_v2.py` also
+checks the footer's POSIX/Windows app-server registration, terminal selection, and
+preservation of unrelated MCP entries.
 Native UI and credentialed gateway validation are separate, as described in the
 [validation guide](../docs/codex-smart-router-statusline.md).
 
