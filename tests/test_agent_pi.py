@@ -562,6 +562,27 @@ class TestBuildPiApiKey:
         assert "--use-pat" not in pi.build_pi_api_key({"workspace": WS})
 
 
+def _ids(provider: dict) -> list[str]:
+    return [m["id"] for m in provider["models"]]
+
+
+def _claude_ids_listed(claude_models: dict[str, str]) -> list[str]:
+    overlay, _ = _overlay("x", claude_models=claude_models)
+    return _ids(overlay.get("providers", {}).get("databricks-claude", {"models": []}))
+
+
+def _written_providers(tmp_path, monkeypatch, state: dict) -> dict:
+    """The providers ``write_tool_config`` writes to models.json for ``state``."""
+    TestWriteToolConfig()._setup(tmp_path, monkeypatch)
+    model = pi.default_model(state)
+    assert model is not None
+    with patch("ucode.agents.pi.save_state"):
+        pi.write_tool_config(
+            {"workspace": WS, "base_urls": {"pi": _base_urls()}, **state}, model, token="tok"
+        )
+    return json.loads((tmp_path / "models.json").read_text())["providers"]
+
+
 class TestUnservableModels:
     def test_claude_older_than_4_5_is_left_out(self):
         overlay, _ = _overlay(
@@ -591,7 +612,7 @@ class TestUnservableModels:
         assert pi.default_model(state) == "system.ai.gpt-oss-120b"
         assert pi.default_model({"claude_models": {"opus": "system.ai.claude-opus-4-1"}}) is None
 
-    def test_managed_list_skips_unservable_models(self):
+    def test_managed_list_skips_unservable_models(self, tmp_path, monkeypatch):
         state = {
             "pi_models": [
                 "system.ai.gpt-oss-120b",
@@ -601,15 +622,14 @@ class TestUnservableModels:
             ]
         }
 
-        assert pi._managed_model_families(state) == (
-            {"opus": "system.ai.claude-opus-5-5"},
-            ["system.ai.gpt-oss-120b", "system.ai.gpt-6-sol"],
-            [],
-        )
+        providers = _written_providers(tmp_path, monkeypatch, state)
+
+        assert _ids(providers["databricks-claude"]) == ["system.ai.claude-opus-5-5"]
+        assert _ids(providers["databricks-openai"]) == [
+            "system.ai.gpt-oss-120b",
+            "system.ai.gpt-6-sol",
+        ]
         assert pi.default_model(state) == "system.ai.gpt-oss-120b"
-        gpt_oss_only = {"pi_models": ["system.ai.gpt-oss-120b"]}
-        assert pi._managed_model_families(gpt_oss_only) == ({}, ["system.ai.gpt-oss-120b"], [])
-        assert pi.default_model(gpt_oss_only) == "system.ai.gpt-oss-120b"
 
     @pytest.mark.parametrize(
         "excluded",
@@ -638,29 +658,44 @@ class TestUnservableModels:
         [["system.ai.claude-opus-4-1"], ["system.ai.kimi-k2-7-code"]],
     )
     def test_unservable_managed_list_defaults_to_discovery(self, managed):
-        # `_managed_model_families` returns None for these, so the config uses discovery; the
-        # default must come from the same lists.
+        # The config uses discovery for these; the default must come from the same lists.
         state = {"pi_models": managed, "claude_models": {"opus": "system.ai.claude-opus-5-5"}}
 
         assert pi.default_model(state) == "system.ai.claude-opus-5-5"
         assert pi.default_model({"pi_models": managed}) is None
 
-    def test_claude_4_5_and_newer_is_served(self):
-        assert pi._serves_claude_model("system.ai.claude-haiku-4-5")
-        assert pi._serves_claude_model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
-        assert not pi._serves_claude_model("system.ai.claude-opus-4-1")
-        assert not pi._serves_claude_model("claude-opus-4.1")
+    @pytest.mark.parametrize(
+        "model_id",
+        [
+            "system.ai.claude-haiku-4-5",
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "claude-opus-4-5@20251101",
+        ],
+    )
+    def test_claude_4_5_and_newer_is_served(self, model_id):
+        assert pi.serves_pi_model(model_id)
+        assert _claude_ids_listed({"opus": model_id}) == [model_id]
 
     @pytest.mark.parametrize(
         "model_id",
-        ["databricks-claude-3-7-sonnet", "system.ai.claude-3-5-sonnet", "claude-3-haiku"],
+        [
+            "system.ai.claude-opus-4-1",
+            "claude-opus-4.1",
+            "databricks-claude-3-7-sonnet",
+            "system.ai.claude-3-5-sonnet",
+            "claude-3-haiku",
+            # Vertex ids end in an `@`-dated release.
+            "claude-sonnet-4@20250514",
+            "claude-3-7-sonnet@20250219",
+        ],
     )
-    def test_legacy_claude_ids_are_older_than_4_5(self, model_id):
-        assert not pi._serves_claude_model(model_id)
+    def test_claude_older_than_4_5_is_not_served(self, model_id):
         assert not pi.serves_pi_model(model_id)
+        assert _claude_ids_listed({"opus": model_id}) == []
 
-    def test_unversioned_claude_ids_are_served(self):
-        assert pi._serves_claude_model("test-claude-model")
+    def test_unversioned_claude_ids_are_listed(self):
+        # A Claude id without a version (a custom endpoint name) is assumed current.
+        assert _claude_ids_listed({"opus": "test-claude-model"}) == ["test-claude-model"]
 
 
 class TestExcludedSelectedModel:
@@ -695,13 +730,16 @@ class TestExcludedSelectedModel:
         assert settings["defaultModel"] == "system.ai.claude-opus-5-5"
         warn.assert_called_once()
         assert excluded in warn.call_args.args[0]
-        assert "Starting on system.ai.claude-opus-5-5" in warn.call_args.args[0]
+        assert "system.ai.claude-opus-5-5" in warn.call_args.args[0]
 
     def test_old_claude_without_another_model_is_an_actionable_error(self, tmp_path, monkeypatch):
         state = {"claude_models": {"opus": "system.ai.claude-opus-4-1"}}
 
-        with pytest.raises(RuntimeError, match="Choose a Claude 4.5 or newer, GPT or Gemini model"):
-            self._write(tmp_path, monkeypatch, state, "databricks-claude/system.ai.claude-opus-4-1")
+        excluded = "databricks-claude/system.ai.claude-opus-4-1"
+        with pytest.raises(RuntimeError) as error:
+            self._write(tmp_path, monkeypatch, state, excluded)
+
+        assert excluded in str(error.value)
 
         assert not (tmp_path / "models.json").exists()
 

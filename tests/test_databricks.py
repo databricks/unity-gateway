@@ -656,6 +656,11 @@ class TestClaudeModelName:
             ("databricks-claude-3-7-sonnet", ("sonnet", (3, 7))),
             ("claude-3-5-sonnet", ("sonnet", (3, 5))),
             ("claude-3-haiku", ("haiku", (3, 0))),
+            # Vertex ids end in an `@`-dated release.
+            ("claude-sonnet-4@20250514", ("sonnet", (4, 0))),
+            ("system.ai.claude-sonnet-4@20250514", ("sonnet", (4, 0))),
+            ("claude-3-7-sonnet@20250219", ("sonnet", (3, 7))),
+            ("claude-opus-4-5@20251101", ("opus", (4, 5))),
             ("test-claude-model", None),
             ("system.ai.gpt-5", None),
         ],

@@ -2134,7 +2134,7 @@ def _status_models(tool: str, state: dict) -> list[str]:
 def _status_default_model(tool: str, state: dict, models: list[str]) -> str | None:
     if tool == "copilot":
         return copilot_agent.default_model(state)
-    if tool == "pi" and models:
+    if tool == "pi":
         # Pi skips a managed default or model it can't serve, so report the model it starts on.
         return default_model_for_tool("pi", state)
     explicit = state.get(f"{tool}_default_model")
