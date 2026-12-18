@@ -2231,3 +2231,41 @@ def test_prompt_route_revision_off_controls_make_no_router_calls(monkeypatch, ag
         *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
     ):
         assert verdict not in additional
+
+
+def test_first_prompt_explanation_reaches_codex_owner(monkeypatch, tmp_path):
+    from ucode.smart_routing import codex_routing, routing, session_log
+
+    _prompt_routing_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CODEX)
+    explanation = {"summary": "Chosen by a refinement rule."}
+    prompt = {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "s1",
+        "turn_id": "turn1",
+        "prompt": "fix the parser",
+    }
+    orchestrator.record_codex_first_prompt_decision(
+        "s1",
+        prompt["prompt"],
+        routing.RoutingDecision(model="system.ai.glm-5-3-flash", explanation=explanation),
+    )
+    assert (
+        orchestrator.hook_output(prompt, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX))
+        is not None
+    )
+    spawn = {"session_id": "s1", "tool_input": {"agent_type": "worker", "message": "fix it"}}
+    assert orchestrator.pinned_pick(spawn, agent=AGENT_CODEX).explanation == explanation
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    output = codex_routing.route_pre_tool_use(
+        {**spawn, "tool_name": "spawn_agent", "tool_use_id": "t1"},
+        workspace="https://example.com",
+        token="token",
+        available_models=["system.ai.glm-5-3-flash"],
+        audit_decision=True,
+    )
+    (record,) = session_log.read_decisions("codex", "s1")
+    assert record["explanation"] == explanation
+    assert explanation["summary"] in output["hookSpecificOutput"]["additionalContext"]
+    assert record["decision_id"] in output["hookSpecificOutput"]["additionalContext"]

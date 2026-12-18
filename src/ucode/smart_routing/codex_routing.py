@@ -166,6 +166,8 @@ def route_pre_tool_use(
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
+    decision_id = None
+    explanation = None
     decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
@@ -178,6 +180,7 @@ def route_pre_tool_use(
         started = time.monotonic()
 
         def record(payload, task, decision, requested):
+            nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
                 replace(decision, rationale="(declined) " + decision.rationale)
@@ -201,7 +204,8 @@ def route_pre_tool_use(
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
                 )
-            session_log.append_decision(
+            explanation = logged.explanation
+            decision_id = session_log.append_decision(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
@@ -264,7 +268,24 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
-    return orchestrator.deny_output(decline) if decline else output
+    if decline:
+        return orchestrator.deny_output(decline)
+    if output is not None:
+        fields = session_log.receipt_fields(explanation, decision_id)
+        if fields:
+            # Like the Claude receipt, this names the model the rewrite
+            # launched, so "report only that model" stays unambiguous when the
+            # launched and requested models differ.
+            receipt = {
+                "launched_model": output["hookSpecificOutput"]["updatedInput"].get("model"),
+                **fields,
+            }
+            output["hookSpecificOutput"]["additionalContext"] = (
+                f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "
+                "ordinary updates and answers; do not compare it with the requested model unless "
+                "the user asks about the difference."
+            )
+    return output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

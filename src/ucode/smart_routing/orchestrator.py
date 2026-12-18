@@ -1521,6 +1521,7 @@ def record_codex_first_prompt_decision(
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "surrogatepass")).hexdigest(),
         "model": decision.model if decision else None,
         "rationale": decision.rationale if decision else "",
+        "explanation": decision.explanation if decision else None,
         "route_options": list(decision.route_options) if decision else [],
         "reasoning_effort": decision.reasoning_effort if decision else None,
     }
@@ -1706,6 +1707,7 @@ def prompt_route_output(
     root: str,
     prices: dict,
     route_options=(),
+    explanation: dict | None = None,
     reasoning_effort: str | None = None,
     brief_environment: Mapping[str, str] | None,
     prompt_route_revision: bool = False,
@@ -1776,6 +1778,7 @@ def prompt_route_output(
                 {
                     "model": model,
                     "rationale": rationale,
+                    "explanation": explanation,
                     "route_options": list(route_options),
                     "reasoning_effort": reasoning_effort
                     if isinstance(reasoning_effort, str) and reasoning_effort
@@ -1937,6 +1940,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 root=root,
                 prices=prices,
                 route_options=handoff["route_options"],
+                explanation=handoff.get("explanation"),
                 reasoning_effort=handoff.get("reasoning_effort"),
                 brief_environment=brief_environment,
                 prompt_route_revision=prompt_route_revision,
@@ -1961,6 +1965,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             root=root,
             prices=prices,
             route_options=decision.route_options if decision else (),
+            explanation=decision.explanation if decision else None,
             reasoning_effort=decision.reasoning_effort if decision else None,
             brief_environment=brief_environment,
             prompt_route_revision=prompt_route_revision,
@@ -2151,6 +2156,7 @@ def pinned_pick(
     return routing.RoutingDecision(
         model=model,
         rationale=str(pick.get("rationale") or ""),
+        explanation=routing.stored_explanation(pick.get("explanation"), payload),
         route_options=route_options,
         reasoning_effort=effort,
     )
@@ -2163,8 +2169,13 @@ def record_owner_pick(
     agent: str,
     task_sha256: str | None = None,
     request_cache: dict[str, str | None] | None = None,
+    persist_guarded: bool = False,
 ) -> RoutingDecision | None:
-    """Publish one complete owner pick, replacing only a verified obsolete task's pick."""
+    """Publish one complete owner pick, replacing only a verified obsolete task's pick.
+
+    ``persist_guarded`` stores the pick without the decision's request-derived
+    text — a composed brief's rationale and explanation — while the returned
+    decision keeps them for the live response and notice."""
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
@@ -2190,10 +2201,22 @@ def record_owner_pick(
                     stale = json.loads(path.read_text(encoding="utf-8"))
                 except FileNotFoundError:
                     stale = None
+                persisted = decision
+                if persist_guarded:
+                    persisted = replace(
+                        decision, rationale="", raw_rationale=None, explanation=None
+                    )
                 value = {
-                    "model": decision.model,
-                    "rationale": decision.rationale,
-                    "route_options": decision.route_options,
+                    "model": persisted.model,
+                    "rationale": persisted.rationale,
+                    # A guarded decision stores no explanation at all, like the
+                    # session-log record: a reused pick cannot bring one back.
+                    **(
+                        {"explanation": persisted.explanation}
+                        if persisted.explanation is not None
+                        else {}
+                    ),
+                    "route_options": persisted.route_options,
                     **(
                         {"reasoning_effort": decision.reasoning_effort}
                         if decision.reasoning_effort

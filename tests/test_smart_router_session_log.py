@@ -149,7 +149,9 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
         available_models=["selected"],
         audit_decision=True,
     )
-    assert result == {"model": "selected", "rationale": "reason"}
+    assert result["model"] == "selected"
+    assert result["rationale"] == "reason"
+    assert "explanation_summary" not in result
     records = (log_dir / "claude-s1.jsonl").read_text().splitlines()
     assert len(records) == 1
     record = json.loads(records[0])
@@ -157,6 +159,8 @@ def test_claude_subagent_audit_writes_one_timed_record(log_dir, tmp_path, decisi
     assert record["original"] == {"model": "inherit", "subagent_type": "Explore"}
     assert record["tool_use_id"] == "call1"
     assert json.loads((tmp_path / "decisions.jsonl").read_text())["requested_model"] == "selected"
+    # The audit write earns the receipt's decision id even without an explanation.
+    assert result["decision_id"] == record["decision_id"]
 
 
 def test_no_session_record_without_audit_or_route(log_dir, decision, monkeypatch):

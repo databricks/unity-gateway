@@ -85,6 +85,24 @@ def session_log_path(harness: str, session_id: object) -> Path | None:
     return LOG_DIR / f"{harness}-{safe}.jsonl"
 
 
+def receipt_fields(
+    explanation: Mapping[str, Any] | None,
+    decision_id: str | None,
+) -> dict[str, str]:
+    """Spawn-receipt fields, shared by the Claude and Codex hook responses.
+
+    The summary appears only when the route kept an explanation; the decision
+    id appears whenever its record write succeeded. The record's file stays
+    unnamed: it holds the per-model reasoning the receipt deliberately keeps
+    private, and the summary is what the parent needs to explain the pick."""
+    fields: dict[str, str] = {}
+    if explanation is not None:
+        fields["explanation_summary"] = explanation["summary"]
+    if decision_id:
+        fields["decision_id"] = decision_id
+    return fields
+
+
 def append_decision(
     harness: str,
     payload: dict[str, Any],
@@ -95,7 +113,7 @@ def append_decision(
     routing_ms: int,
     display_model: str | None = None,
     candidate_display_names: Mapping[str, str] | None = None,
-) -> None:
+) -> str | None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
         path = session_log_path(harness, payload.get("session_id"))
@@ -145,8 +163,9 @@ def append_decision(
             "raw_rationale": decision.raw_rationale,
         }
         _append(path, record)
+        return record["decision_id"]
     except (OSError, TypeError, ValueError):
-        pass
+        return None
 
 
 def _append(path: Path, record: dict[str, Any]) -> None:
