@@ -30,7 +30,9 @@ session data, process binding, session off, and cleanup. It uses temporary files
 mocked administrator checks, never host policy. The offline native Codex 0.171.0 probe
 in `scripts/validate_codex_admin_hooks.py` verifies the requirements source and actual
 prompt-hook execution in disposable Linux mounts. It does not establish live gateway
-routing, a completed inference task, or native macOS/Windows support.
+routing, a completed inference task, or native macOS/Windows support. Component tests model
+macOS's relative `/etc` → `private/etc` link and reject alternate links or unsafe targets;
+the native first-launch `ug configure --global` → `ug codex` journey remains unverified.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
