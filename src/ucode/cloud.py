@@ -1303,8 +1303,8 @@ def remote_command(
             # The probe passed, so this fallback is a launch-time surprise. Leave the start
             # record, best effort, so a failed run is not mistaken for one that never started.
             steps.append(
-                f'{{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
-                " } 2>/dev/null || true"
+                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
+                " } 2>/dev/null || true; }"
             )
         launch = shlex.join(
             [*env, "script", "-q", "-e", "-c", f"{size}; exec {launch}", "/dev/null"]

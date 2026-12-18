@@ -1120,6 +1120,34 @@ def test_cloud_client_terminal_the_image_lacks_falls_back_to_a_known_one(
 
 
 @_POSIX_ONLY
+@pytest.mark.parametrize("fail_cd", [False, True])
+def test_terminal_launch_never_runs_when_project_setup_fails(tmp_path, fail_cd):
+    project = tmp_path / "project"
+    project.write_text("not a directory")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "started"
+    script = bin_dir / "script"
+    script.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
+    script.chmod(0o755)
+    if fail_cd:
+        mkdir = bin_dir / "mkdir"
+        mkdir.write_text("#!/bin/sh\nexit 0\n")
+        mkdir.chmod(0o755)
+    target = cloud.Target(WORKSPACE, None, None, str(project))
+    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal="a" * 32)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert not marker.exists()
+
+
+@_POSIX_ONLY
 def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
     """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
     script = tmp_path / "client.py"

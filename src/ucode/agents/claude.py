@@ -3427,7 +3427,7 @@ def _merge_claude_settings(base: dict, overlay: dict) -> dict:
 
 
 def _compose_v2_settings(
-    tool_args: list[str], *, server_side_web_search: bool = False
+    tool_args: list[str], *, server_side_web_search: bool = False, include_cloud_hooks: bool = True
 ) -> tuple[dict, list[str]]:
     """Compose caller settings with ucode's Claude settings for a v2 launch."""
     caller_values, remaining = _extract_caller_settings(tool_args)
@@ -3435,7 +3435,7 @@ def _compose_v2_settings(
     for value in caller_values:
         settings = _merge_claude_settings(settings, _load_caller_settings(value))
     settings = _merge_claude_settings(settings, read_json_safe(CLAUDE_SETTINGS_PATH))
-    if bookmarks := cloud_saved.hooks():
+    if include_cloud_hooks and (bookmarks := cloud_saved.hooks()):
         settings = _merge_claude_settings(settings, {"hooks": bookmarks})
     if server_side_web_search:
         _enable_server_side_web_search(settings)
@@ -3464,7 +3464,8 @@ def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
 def effective_launch_settings(cwd: Path | None = None) -> dict:
     """Layer UG launch settings between native user/project and managed policy settings."""
 
-    settings, _ = _compose_v2_settings([])
+    # Inspection must not consume the one-shot marker needed by the eventual launch.
+    settings, _ = _compose_v2_settings([], include_cloud_hooks=False)
     managed = _managed_settings_path()
     paths = native_settings_paths(cwd=cwd)
 
@@ -4200,6 +4201,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
                 f"managed mods. {remedy} Routing continues."
             )
+        bookmark_marker = os.environ.get(cloud_saved.RECORD_ENV)
         try:
             smart_routing_v2.launch_claude(
                 state,
@@ -4222,6 +4224,13 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
+            # Composition may have consumed the marker before setup failed; let the fallback
+            # consume it instead, without re-enabling a marker inherited by a nested agent.
+            if (
+                bookmark_marker
+                and os.environ.get(cloud_saved.RECORD_ENV) == f"hook:{bookmark_marker}"
+            ):
+                os.environ[cloud_saved.RECORD_ENV] = bookmark_marker
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
             print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True
