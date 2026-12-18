@@ -2621,51 +2621,16 @@ class TestSubcommandRouting:
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
     @pytest.mark.parametrize(
-        ("cutoff_in_s", "routed"),
-        # A cutoff that startup already passed: the pick is never requested. One still ahead:
-        # the hook routes as before.
-        [(-1.0, False), (12.0, True)],
+        ("timeout_ms", "cutoff_in_s", "routed"),
+        [
+            pytest.param(10000, -1.0, False, id="native-cutoff-expired"),
+            pytest.param(10000, 12.0, True, id="native-cutoff-ahead"),
+            pytest.param(6000, None, False, id="refresh-reserve-does-not-fit"),
+            pytest.param(12000, None, True, id="refresh-reserve-fits"),
+        ],
     )
-    def test_mod_hook_never_requests_a_pick_past_the_native_cutoff(
-        self, monkeypatch, cutoff_in_s, routed
-    ):
-        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-        with (
-            patch(
-                "ucode.smart_routing.prompt_route._refresh_token_child",
-                return_value="fresh-token",
-            ),
-            patch(
-                "ucode.cli.smart_routing_v2.route_claude_subagent",
-                return_value={"model": "sonnet", "rationale": ""},
-            ) as mock_route,
-        ):
-            result = runner.invoke(
-                app,
-                ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
-                input=json.dumps(
-                    {
-                        "tool_name": "Agent",
-                        "tool_input": {"prompt": "fix it"},
-                        "_routing_timeout_ms": 10000,
-                        # The native caller's absolute cutoff; a hook that started late
-                        # must not request a pick the native side will discard.
-                        "_routing_cutoff_epoch_ms": (time.time() + cutoff_in_s) * 1000,
-                    }
-                ),
-                env={"ENABLE_SMART_ROUTING_V2": "1", "OAUTH_TOKEN": "opaque-token"},
-            )
-        assert result.exit_code == 0, result.output
-        assert bool(mock_route.called) is routed
-
-    @pytest.mark.parametrize(
-        ("timeout_ms", "refreshes"),
-        # Four seconds of budget is less than the full kill reserve, so no refresh starts;
-        # twelve seconds leaves the reserve intact and the refresh gets the rest of ten.
-        [(6000, False), (12000, True)],
-    )
-    def test_mod_spawn_refreshes_only_when_the_kill_reserve_fits(
-        self, monkeypatch, timeout_ms, refreshes
+    def test_mod_spawn_respects_native_cutoff_and_refresh_reserve(
+        self, monkeypatch, timeout_ms, cutoff_in_s, routed
     ):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         refresh_room = []
@@ -2681,21 +2646,25 @@ class TestSubcommandRouting:
                 return_value={"model": "sonnet", "rationale": ""},
             ) as mock_route,
         ):
+            payload = {
+                "tool_name": "Agent",
+                "tool_input": {"prompt": "fix it"},
+                "_routing_timeout_ms": timeout_ms,
+            }
+            if cutoff_in_s is not None:
+                # A hook that started late must not request a pick native will discard.
+                payload["_routing_cutoff_epoch_ms"] = (time.time() + cutoff_in_s) * 1000
             result = runner.invoke(
                 app,
                 ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
-                input=json.dumps(
-                    {
-                        "tool_name": "Agent",
-                        "tool_input": {"prompt": "fix it"},
-                        "_routing_timeout_ms": timeout_ms,
-                    }
-                ),
+                input=json.dumps(payload),
                 env={"ENABLE_SMART_ROUTING_V2": "1", "OAUTH_TOKEN": "opaque-token"},
             )
 
         assert result.exit_code == 0, result.output
-        if refreshes:
+        if cutoff_in_s is not None:
+            assert bool(mock_route.called) is routed
+        elif routed:
             assert len(refresh_room) == 1
             assert 4 < refresh_room[0] <= 5
             assert mock_route.call_args.kwargs["token"] == "fresh-token"

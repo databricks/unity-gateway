@@ -82,26 +82,17 @@ def test_calls_with_no_selection_publish_no_routing_sample(metrics_recorder, out
         return routing.RoutingDecision(model="model-a"), None
 
     call = {"tool_name": "Agent", "tool_input": {"prompt": "task"}}
+    options = {
+        "is_spawn_agent": lambda name: name == "Agent",
+        "decision_fn": decide,
+        "model_id_mapper": lambda model: model,
+        "deadline": time.monotonic() + 5,
+    }
     if outcome == "raises_before_selection":
         with pytest.raises(RuntimeError):
-            routing.resolve_spawn_route(
-                call,
-                is_spawn_agent=lambda name: name == "Agent",
-                decision_fn=decide,
-                model_id_mapper=lambda model: model,
-                deadline=time.monotonic() + 5,
-            )
+            routing.resolve_spawn_route(call, **options)
     else:
-        assert (
-            routing.resolve_spawn_route(
-                call,
-                is_spawn_agent=lambda name: name == "Agent",
-                decision_fn=decide,
-                model_id_mapper=lambda model: model,
-                deadline=time.monotonic() + 5,
-            )
-            is not None
-        )
+        assert routing.resolve_spawn_route(call, **options) is not None
     assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
     assert not metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
 
