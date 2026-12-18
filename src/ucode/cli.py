@@ -179,6 +179,7 @@ from ucode.managed_files import (
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
+    PROVIDER_BUCKET_TOOLS,
     expand_managed_model_sources,
     managed_claude_family_models,
     managed_default_model,
@@ -1411,10 +1412,10 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
-    elif apply_managed and tool == "kilo" and managed is not None:
-        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
-        # would hand the writer no list, and the write would withdraw the one an earlier bare
-        # configure installed.
+    elif apply_managed and tool in PROVIDER_BUCKET_TOOLS and managed is not None:
+        # Kilo's machine-wide allow-list and OpenCode's provider buckets both come from the resolved
+        # managed state. Skipping this would hand the writer no list, and for Kilo the write would
+        # withdraw the one an earlier bare configure installed.
         managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
         state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
@@ -2114,18 +2115,46 @@ def _model_values(value: object) -> list[str]:
     return []
 
 
+def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
+    """Say what the admin's list does when none of its models is servable by ``tool``."""
+    listed = ", ".join(unservable)
+    if tool != "kilo":
+        print_warning(
+            f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
+            f"models ({listed}); using your discovered models instead."
+        )
+        return
+    from ucode.published_agent_config import kilo_allow_list_installed
+
+    if kilo_allow_list_installed():
+        # The machine-wide allow-list denies every Databricks model, so nothing falls back to the
+        # developer's own models.
+        print_warning(
+            "Your workspace's managed config lists no Kilo Code-servable models "
+            f"({listed}); Kilo Code offers no Databricks models until your admin changes the list."
+        )
+    else:
+        # Under --user or UG_SKIP_OS_SETTINGS ug writes no allow-list, so developer models remain.
+        print_warning(
+            "Your workspace's managed config lists no Kilo Code-servable models "
+            f"({listed}); Kilo Code's machine-wide allow-list isn't installed on this machine, so "
+            "your discovered models stay available."
+        )
+
+
 def _status_models(tool: str, state: dict) -> list[str]:
     """Return the effective model allow-list for one configured agent."""
     static_models = _model_values(state.get(f"{tool}_static_models"))
     if tool == "copilot":
         models = [model.id for model in copilot_agent.copilot_catalog(state)]
+    elif tool in PROVIDER_BUCKET_TOOLS:
+        # OpenCode and Kilo offer the provider buckets, which drop what no provider serves. The raw
+        # static list can hold unexpanded wildcards and those models, so it is not what they show.
+        models = _model_values(state.get("opencode_models"))
     elif static_models:
         models = static_models
-    elif tool in ("claude", "codex", "gemini", "opencode"):
+    elif tool in ("claude", "codex", "gemini"):
         models = _model_values(state.get(f"{tool}_models"))
-    elif tool == "kilo":
-        # Kilo shares OpenCode's discovery; its models live under opencode_models.
-        models = _model_values(state.get("opencode_models"))
     elif tool == "antigravity":
         models = list(antigravity_agent.model_catalog(state).values())
     elif tool == "pi":
@@ -2304,6 +2333,12 @@ def status() -> int:
             if provider_service and not effective_state.get(f"{tool}_static_models")
             else _status_models(tool, effective_state)
         )
+        if tool == "kilo" and managed and managed_unservable_models(managed, tool):
+            from ucode.published_agent_config import kilo_allow_list_installed
+
+            if kilo_allow_list_installed():
+                # The machine-wide allow-list denies every Databricks model, the developer's too.
+                models = []
         model_source = "managed" if agent_managed and models else model_freshness
         if models:
             rows.append((f"Models ({len(models)}, {model_source})", ", ".join(models)))
@@ -5444,19 +5479,8 @@ def _launch_tool(
         if managed is not None:
             state = resolve_state(managed, state, tool)
             unservable = managed_unservable_models(managed, tool)
-            if unservable and tool == "kilo":
-                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
-                # falls back to the developer's own models.
-                print_warning(
-                    "Your workspace's managed config lists no Kilo Code-servable models "
-                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
-                    "admin changes the list."
-                )
-            elif unservable:
-                print_warning(
-                    f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
-                    f"models ({', '.join(unservable)}); using your discovered models instead."
-                )
+            if unservable:
+                _warn_unservable_managed_models(tool, unservable)
         elif self_managed_launch:
             print_important(
                 f"{TOOL_SPECS[tool]['display']} is self-managed on this machine; "

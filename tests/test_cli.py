@@ -4280,6 +4280,65 @@ class TestStatus:
         assert "Default model: system.ai.claude-opus-4-8" in output
         assert "Tracing: enabled" in output
 
+    def test_status_shows_kilo_models_as_the_provider_buckets(self):
+        # The raw list holds a wildcard and a gpt-oss model no Kilo provider serves; neither shows.
+        managed = {
+            "enabled_agents": {
+                "kilo": {
+                    "model_config": {
+                        "sources": [
+                            "system.ai.claude-sonnet-5-5",
+                            "system.ai.gpt-oss-120b",
+                            "main.default.*",
+                        ]
+                    }
+                }
+            }
+        }
+        with (
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.load_managed_state", return_value=managed),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        assert "Models (1, managed): system.ai.claude-sonnet-5-5" in output
+        assert "gpt-oss" not in output
+        assert "main.default.*" not in output
+
+    @pytest.mark.parametrize(
+        ("installed", "kilo_models"),
+        [
+            (True, "Models (live): none available"),
+            (False, "Models (1, managed): system.ai.claude-fable-5-2"),
+        ],
+        ids=["allow-list-installed", "no-allow-list"],
+    )
+    def test_status_shows_no_kilo_models_only_when_the_allow_list_denies_them(
+        self, monkeypatch, installed, kilo_models
+    ):
+        # With the machine-wide allow-list installed, Kilo denies the developer's models too. The
+        # OpenCode row shows the same developer models, so only the Kilo panel is checked.
+        managed = {
+            "enabled_agents": {"kilo": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}}
+        }
+        state = {**MINIMAL_STATE, "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]}}
+        monkeypatch.setattr(
+            "ucode.published_agent_config.kilo_allow_list_installed", lambda: installed
+        )
+        with (
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.load_managed_state", return_value=managed),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        kilo_panel = output.rsplit("Kilo", 1)[-1]
+        assert kilo_models in kilo_panel
+        assert ("claude-fable-5-2" in kilo_panel) is not installed
+
     def test_status_shows_copilot_vscode_turned_off_by_managed_config(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
