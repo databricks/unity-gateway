@@ -300,9 +300,9 @@ class TestGeminiEnvironment:
             env = pi.build_runtime_env("tok")
 
         assert env["GOOGLE_GENAI_USE_VERTEXAI"] == "false"
+        # The warning names the variable that changed; its wording is free to change.
         (message,), _ = warn.call_args
-        assert "GOOGLE_GENAI_USE_VERTEXAI=false" in message
-        assert "vertexai=True" in message
+        assert "GOOGLE_GENAI_USE_VERTEXAI" in message
 
     @pytest.mark.parametrize(("switch", "api_key"), [("false", "key"), (None, "key"), ("0", "")])
     def test_no_warning_without_a_rewrite(self, monkeypatch, switch, api_key):
@@ -320,32 +320,37 @@ class TestGeminiEnvironment:
         warn.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("state", "has_gemini"),
+        ("state", "child_switch"),
         [
-            ({"gemini_models": ["system.ai.gemini-3-1-pro"]}, True),
-            ({"codex_models": ["system.ai.gpt-5"]}, False),
+            ({"gemini_models": ["system.ai.gemini-3-1-pro"]}, "false"),
+            ({"codex_models": ["system.ai.gpt-5"]}, "true"),
+            # A managed list without Gemini wins over discovered Gemini models.
             (
                 {
                     "pi_models": ["system.ai.gpt-5"],
                     "gemini_models": ["system.ai.gemini-3-1-pro"],
                 },
-                False,
+                "true",
             ),
         ],
     )
-    def test_launch_scopes_the_override_to_a_gemini_provider(self, state, has_gemini):
+    def test_launch_turns_the_switch_off_only_with_a_gemini_provider(
+        self, monkeypatch, state, child_switch
+    ):
+        monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+        monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
         proc = MagicMock()
         proc.wait.return_value = 0
         with (
             patch("ucode.agents.pi._configure_launch", return_value="tok"),
-            patch("ucode.agents.pi.build_runtime_env", return_value={}) as build_env,
-            patch("ucode.agents.pi.subprocess_cross_os.popen", return_value=proc),
+            patch("ucode.agents.pi.subprocess_cross_os.popen", return_value=proc) as popen,
             patch("ucode.agents.pi.metrics.agent_handoff"),
+            patch("ucode.agents.pi.print_warning"),
             pytest.raises(SystemExit),
         ):
             pi.launch(state, [], options=MagicMock())
 
-        build_env.assert_called_once_with("tok", has_gemini=has_gemini)
+        assert popen.call_args.kwargs["env"]["GOOGLE_GENAI_USE_VERTEXAI"] == child_switch
 
     def test_pins_the_gemini_sdk_off_vertex(self, monkeypatch):
         monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")

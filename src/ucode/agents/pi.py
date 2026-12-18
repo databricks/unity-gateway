@@ -316,8 +316,8 @@ def _configure_launch(state: dict) -> str:
     return token
 
 
-# GOOGLE_GENAI_USE_ENTERPRISE outranks GOOGLE_GENAI_USE_VERTEXAI in the SDK; it reads either as on
-# only when the value is `true` in any case.
+# The google-genai SDK bundled in Pi 1.10.0 reads both: a set GOOGLE_GENAI_USE_ENTERPRISE is used
+# ahead of GOOGLE_GENAI_USE_VERTEXAI, and a value is on only when it lowercases to `true`.
 _GOOGLE_VERTEX_SWITCHES = ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE")
 
 
