@@ -197,9 +197,11 @@ class TestCujOptInConfig(BaseCujTest):
             try:
                 with recorder:
                     try:
-                        published = Workspace.policy(
-                            _list_configs(workspace.client, include_opt_in=True)[0]
+                        configs = _list_configs(workspace.client, include_opt_in=True)
+                        assert len(configs) == 1, (
+                            f"Expected one opt-in config, found {len(configs)}"
                         )
+                        published = Workspace.policy(configs[0])
                         try:
                             yield session, workspace, recorder
                         finally:
@@ -289,12 +291,11 @@ class TestCujOptInConfig(BaseCujTest):
                 yield binary
             finally:
                 try:
-                    leftovers = _existing_machine_files()
                     if AGENTS_STATE_PATH.exists() or WORKSPACE_POLICY_PATH.exists():
                         session.run("-n", str(binary), "revert", binary=Path(sudo), ok=False)
                     leftovers = _existing_machine_files()
                     if leftovers:
-                        session.run("-n", "rm", "-f", *leftovers, binary=Path(sudo), ok=False)
+                        session.run("-n", "rm", "-rf", *leftovers, binary=Path(sudo), ok=False)
                     assert not _existing_machine_files(), "CUJ11 cleanup left machine files"
                 finally:
                     session.binary = original_binary
@@ -388,6 +389,7 @@ class TestCujOptInConfig(BaseCujTest):
         observed = {
             canonical_model(model) for model in completed_task_models(session, CODEX, task.value)
         }
+        assert observed, "No completed Codex task model evidence"
         assert canonical_model(OPT_IN_CODEX_DEFAULT_MODEL) not in observed, observed
         assert not _existing_machine_files(), _existing_machine_files()
 
