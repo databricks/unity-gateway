@@ -7,7 +7,7 @@ import os
 import sys
 import textwrap
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -692,9 +692,12 @@ def prompt_for_percentage(prompt: str, *, default: float | None = None) -> float
 
 
 def prompt_for_selection(
-    prompt: str, options: list[tuple[str, str]], *, searchable: bool = False
+    prompt: str,
+    options: Sequence[tuple[str, str] | tuple[str, str, str]],
+    *,
+    searchable: bool = False,
 ) -> str | None:
-    """Single-select arrow-key picker. `options` is [(value, label), ...].
+    """Single-select arrow-key picker. Options are (value, label[, description]).
 
     The prompt renders above the choices (questionary convention). Returns the
     chosen value, or None if the user cancels (Ctrl-C / empty).
@@ -711,7 +714,23 @@ def prompt_for_selection(
             ("answer", "fg:cyan"),
         ]
     )
-    choices = [questionary.Choice(title=label, value=value) for value, label in options]
+    choices = []
+    for index, option in enumerate(options):
+        if len(option) == 2:
+            value, label = option
+            choices.append(questionary.Choice(title=label, value=value))
+            continue
+        value, label, description = option
+        # Align the second line and any wrapped text with the three-column pointer gutter.
+        detail = textwrap.fill(
+            description,
+            width=max(20, console.width - 1),
+            initial_indent="   ",
+            subsequent_indent="   ",
+        )
+        gap = "\n" if index + 1 < len(options) else ""
+        title = [("fg:ansicyan bold", label), ("dim", f"\n{detail}{gap}")]
+        choices.append(questionary.Choice(title=title, value=value))
     instruction = "(type to filter, arrow keys to move)" if searchable else "(use arrow keys)"
     instruction = _with_scroll_hint(instruction, len(options))
     question = questionary.select(

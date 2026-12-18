@@ -7,6 +7,7 @@ import threading
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -173,6 +174,32 @@ class TestPromptForTools:
             assert prompt_for_tools(
                 [("codex", "Codex"), ("gemini", "Gemini CLI")], preselected=["codex"]
             ) == ["codex"]
+
+
+def test_picker_description_has_its_own_line_and_style(monkeypatch):
+    def inspect_prompt(question):
+        control = next(
+            window.content
+            for window in question.application.layout.find_all_windows()
+            if isinstance(window.content, InquirerControl)
+        )
+        tokens = to_formatted_text(control.text)
+        lines = "".join(text for _, text in tokens).splitlines()
+        assert any(
+            line.endswith("Title") and detail.strip() == "Details"
+            for line, detail in pairwise(lines)
+        )
+        assert next(style for style, text in tokens if "Title" in text) != next(
+            style for style, text in tokens if "Details" in text
+        )
+        return "demo"
+
+    monkeypatch.setattr(questionary.Question, "ask", inspect_prompt)
+    with create_app_session(output=DummyOutput()):
+        assert (
+            prompt_for_selection("Pick", [("demo", "Title", "Details"), ("other", "Other")])
+            == "demo"
+        )
 
 
 class TestPromptYesNoDefault:

@@ -276,8 +276,12 @@ def _choose_demo() -> str:
     choice = prompt_for_selection(
         "Choose a demo",
         [
-            ("compare", "Compare routing off and on   ·  See results in the TUI / Browser"),
-            ("live", "Watch Claude Code fix a bug  ·  See the Smart Routing UX live"),
+            (
+                "compare",
+                "Compare costs and test results",
+                "Run four tasks with routing off and on. See results in the TUI / Browser.",
+            ),
+            ("live", "Watch a task live in Claude Code", "See the Smart Routing UX live."),
         ],
     )
     if choice is None:

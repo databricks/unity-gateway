@@ -1276,10 +1276,10 @@ preferences are ignored and their files are left untouched. See the bundled
 Run `ug smart-router demo` in a terminal. Use ↑ and ↓ to choose a demo and
 press Enter to start.
 
-1. **Compare routing off and on** (default) runs four tasks and shows costs
-   and test results in your terminal and browser. Use Claude Code by default
+1. **Compare costs and test results** (default) runs four tasks with routing
+   off and on. See results in your terminal and browser. Use Claude Code by default
    or pass `--codex` to start the comparison directly.
-2. **Watch Claude Code fix a bug** opens a real, billable Claude session
+2. **Watch a task live in Claude Code** opens a real, billable Claude session
    in a fresh temporary Git project. Claude asks two helpers to investigate an
    invoice pagination bug, fixes it and runs the tests. Watch the model choices
    as Claude works. Normal folder trust and tool permissions apply.
