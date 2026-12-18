@@ -1131,6 +1131,20 @@ v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
+A pinned or headless launch drops the per-prompt route and its prompt-price wait for
+revisions that carry it (for example the opt-in above and `subagent_orch_v3`), except
+`first_prompt_and_subagent_orch_v1`, which keeps both. The hook still supplies the standing
+workflow.
+
+- Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` override, or a Codex
+  `-p`/`--profile`.
+- Headless: Claude `-p`/`--print`, or Codex `exec`, `e` or `review`.
+- Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
+  root or the machine's own config, so its client threads keep the per-prompt route.
+- First-prompt hold: a preset's hold keeps its hook route options on pinned and headless
+  launches, but only a per-prompt-route revision, or the transitional
+  `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in on an unpinned launch, turns the price wait on.
+
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
