@@ -17,22 +17,25 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from utils.managed import use_managed_config_fixture
+from utils.managed import (
+    CLAUDE_MANAGED_SETTINGS_PATH,
+    UNITY_GATEWAY_POLICY_PATH,
+    use_managed_config_fixture,
+)
 
 AGENTS = {"claude": "Claude Code", "codex": "Codex"}
 MANAGED_CODEX_MODEL = "system.ai.gpt-5-6-sol"
-CLAUDE_MANAGED = Path(
-    "/Library/Application Support/ClaudeCode/managed-settings.json"
-    if sys.platform == "darwin"
-    else "/etc/claude-code/managed-settings.json"
-)
+CLAUDE_MANAGED = CLAUDE_MANAGED_SETTINGS_PATH
+CLAUDE_MOD_ROOT = CLAUDE_MANAGED.parent / "ucode-plugins"
 CODEX_REQUIREMENTS = Path("/etc/codex/requirements.toml")
 CODEX_CONFIG = Path("/etc/codex/config.toml")
 CODEX_CATALOG = Path("/etc/codex/ug-model-catalog.json")
-UG_POLICY = Path("/etc/unitygateway/managed-settings.json")
+MDM_OS = "Mac" if sys.platform == "darwin" else "Linux"
+UG_POLICY = UNITY_GATEWAY_POLICY_PATH
 UG_MARKER = Path("/etc/unitygateway/agents-state.json")
 MACHINE_FILES = (
     CLAUDE_MANAGED,
+    CLAUDE_MOD_ROOT,
     CODEX_REQUIREMENTS,
     CODEX_CONFIG,
     CODEX_CATALOG,
@@ -92,7 +95,7 @@ def test_ug_configure_global_skip_installs_without_and_with_agents(
 
     Expected: with Claude and Codex absent the run exits 0, warns once per missing agent, installs
     nothing, and still writes the Claude and Codex machine-wide settings and the ug policy, leaving
-    out only Codex's model catalog, which needs the Codex CLI. With both agents already installed
+    out only Codex's model catalog, which needs the Codex CLI, and records `mdm_os`. With both agents already installed
     the same command warns about neither, leaves each agent's binary path, version, and content
     unchanged, and now builds the Codex model catalog.
     """
@@ -126,6 +129,7 @@ def test_ug_configure_global_skip_installs_without_and_with_agents(
         assert "model_catalog_json" not in tomllib.loads(CODEX_CONFIG.read_text(encoding="utf-8"))
         assert not CODEX_CATALOG.exists()
         assert json.loads(UG_POLICY.read_text(encoding="utf-8"))["workspace"].startswith(workspace)
+        assert json.loads(UG_POLICY.read_text(encoding="utf-8"))["mdm_os"] == MDM_OS, "mdm_os"
         assert set(json.loads(UG_MARKER.read_text(encoding="utf-8"))["agents"]) == set(AGENTS)
 
         session.env["PATH"] = installed_path
@@ -148,11 +152,9 @@ def test_ug_configure_global_skip_installs_without_and_with_agents(
         revert = session.run(
             "-n", str(shared_ug), "revert", binary=Path(sudo), timeout=120, ok=False
         )
-        if revert.returncode != 0:
-            for leftover in MACHINE_FILES:
-                session.run(
-                    "-n", "rm", "-f", str(leftover), binary=Path(sudo), timeout=30, ok=False
-                )
+        # A revert that fails to remove the machine files can still exit 0.
+        survivors = [path for path in MACHINE_FILES if path.exists()]
+        for path in survivors:
+            session.run("-n", "rm", "-rf", str(path), binary=Path(sudo), timeout=30, ok=False)
     assert revert.returncode == 0, f"sudo ug revert failed:\n{revert.stdout}\n{revert.stderr}"
-    for path in MACHINE_FILES:
-        assert not path.exists(), f"{path} survived `ug revert`"
+    assert not survivors, f"`ug revert` left {survivors}"
