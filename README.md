@@ -113,7 +113,12 @@ workspaces. See the [compatibility and upgrade note](#codex-smart-routing-compat
 for upgrade offers and automatic fallback when managed routing is unavailable.
 
 OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
-models that `ug configure` discovers, except gpt-oss.
+models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
+models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
+that list, and `default_model` is the starting model. Gemini CLI and Pi still read only the legacy
+`models` key, so they ignore a static list. A list that names only models Kilo can't serve (for
+example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because Kilo's
+machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own models.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -294,9 +299,12 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 `~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
 `agent_native_config.kilo.managed_config` into its machine-wide managed config
 (`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
-`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config; ug
-keeps its own providers and model out of that file, and removes its keys once the workspace stops
-enabling Kilo. `ug configure --global` writes that file too. Reconfigure refreshes
+`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config. ug
+keeps its own providers and model out of that file. When the managed config lists models, ug also
+writes each `provider.databricks-*` entry's `whitelist` there (the listed models for that provider,
+or an empty list when none is listed; when the list names only models Kilo can't serve, every
+provider gets an empty list), so developers can't use other Databricks models through
+Kilo. ug removes these keys once the workspace stops enabling Kilo or drops the list. `ug configure --global` writes that file too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -304,7 +312,8 @@ an administrator updates those machines with `--global`.
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
 machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
-Desktop MDM provisioning. Kilo Code gets only the admin keys in its machine-wide `kilo.json`.
+Desktop MDM provisioning. Kilo Code gets the admin keys and the model allow-list in its machine-wide
+`kilo.json`.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
@@ -317,7 +326,7 @@ user's first launch writes their per-user settings as usual.
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
 settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
-provider counts). When the workspace publishes a managed config, a `--user` run that
+provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
 registers its MCP servers and skills also fails while a managed file exists for any agent that
 config enables, even if `--agents` names only others.
 On such a workspace `--user` applies that config best effort to your user settings — the

@@ -1411,6 +1411,12 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
+    elif apply_managed and tool == "kilo" and managed is not None:
+        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
+        # would hand the writer no list, and the write would withdraw the one an earlier bare
+        # configure installed.
+        managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
+        state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
     if model_location is not None or provider is not None:
         # The flag names this agent's source outright.
@@ -2039,7 +2045,9 @@ def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
     from ucode.published_agent_config import reconcile_kilo_native_config
 
     try:
-        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+        # The model allow-list written here must name the expanded wildcards, as the per-user write does.
+        expanded, _ = _expand_managed_model_sources(managed, state, "kilo")
+        reconcile_kilo_native_config(resolve_state(expanded, state, "kilo"))
     except RuntimeError as exc:
         print_warning(f"Could not write managed Kilo Code settings: {exc}")
         return False
@@ -5436,7 +5444,15 @@ def _launch_tool(
         if managed is not None:
             state = resolve_state(managed, state, tool)
             unservable = managed_unservable_models(managed, tool)
-            if unservable:
+            if unservable and tool == "kilo":
+                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
+                # falls back to the developer's own models.
+                print_warning(
+                    "Your workspace's managed config lists no Kilo Code-servable models "
+                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
+                    "admin changes the list."
+                )
+            elif unservable:
                 print_warning(
                     f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
                     f"models ({', '.join(unservable)}); using your discovered models instead."

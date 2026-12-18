@@ -257,9 +257,9 @@ Check the tables for the `ug` version that your fleet runs.
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
 | `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
-| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. |
-| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. |
-| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. |
-| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

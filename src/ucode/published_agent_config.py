@@ -62,6 +62,7 @@ from ucode.managed_resolve import (
     claude_legacy_settings_ignored,
     claude_native_settings,
     expand_managed_model_sources,
+    kilo_provider_allow_lists,
     managed_claude_family_models,
     managed_default_model,
     managed_otel_tracing_enabled,
@@ -709,11 +710,26 @@ def _parse_kilo_managed_config(text: str) -> dict:
     return config
 
 
+def _is_ug_allow_list(path: tuple[str, ...], node: object) -> bool:
+    """True for a ``provider.<id>`` entry holding only the model allow-list ug writes there.
+
+    A whitelist filters the models a provider offers without replacing its gateway routing, so it
+    doesn't outrank a developer's own Kilo config the way the reserved keys do.
+    """
+    return (
+        len(path) == 2
+        and path[0] == "provider"
+        and isinstance(node, dict)
+        and set(node) == {"whitelist"}
+    )
+
+
 def kilo_system_config_overrides_gateway() -> bool:
     """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
 
     Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
-    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone.
+    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone, and
+    so does the model allow-list ug writes under each Databricks provider.
     """
     path = managed_files.kilo_system_config_path()
     text = read_managed_file(path) if path is not None else None
@@ -728,7 +744,7 @@ def kilo_system_config_overrides_gateway() -> bool:
         node: object = doc
         for key in entry.path:
             node = node.get(key) if isinstance(node, dict) else None
-        if node is not None:
+        if node is not None and not _is_ug_allow_list(tuple(entry.path), node):
             return True
     return False
 
@@ -738,16 +754,27 @@ def _dump_kilo_managed_config(config: dict) -> str:
 
 
 def compose_kilo_native(manifest: dict) -> ownership.Composed:
-    """The admin's ``agent_native_config.kilo.managed_config`` without the keys ug owns.
+    """The machine-wide Kilo document: the admin's ``managed_config`` without the keys ug owns,
+    plus the model allow-list ug writes under each Databricks provider.
 
-    ug's providers and model live in its isolated Kilo config, so it adds none of its own values.
+    ug's providers and model live in its isolated Kilo config, so the only values ug adds here are
+    the ``whitelist`` entries. Kilo applies this file over user config, so a developer's own
+    Databricks models are filtered to the admin's list; ug sets nothing else under those providers.
     """
-    return ownership.compose(
+    composed = ownership.compose(
         ownership.load_table("kilo").section("managed_config"),
         native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
         ug_values={},
         features=set(),
     )
+    allow_lists = kilo_provider_allow_lists(manifest)
+    if allow_lists is not None:
+        providers = composed.doc.get("provider")
+        if not isinstance(providers, dict):
+            providers = composed.doc["provider"] = {}
+        for provider_id, models in allow_lists.items():
+            providers.setdefault(provider_id, {})["whitelist"] = models
+    return composed
 
 
 def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
