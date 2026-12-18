@@ -1179,17 +1179,20 @@ def save(phase):
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return ""
 recorded = False
+retry = cloud_saved.BookmarkRetry()
 deadline = time.monotonic() + int(lifetime)
 while time.monotonic() < deadline:
     if not session and agent == "codex":
         try:
-            session = cloud_saved._discover_codex_session(directory, parent, parent_start) or ""
+            session = cloud_saved.discover_codex_session(directory, parent, parent_start) or ""
         except Exception:
             pass
-    if session and not recorded:
+    if session and not recorded and retry.ready(time.monotonic()):
         result = save("start")
         if result:
             session, recorded = result, True
+        else:
+            retry.failed(time.monotonic())
     if os.path.exists(exit_record):
         if session:
             save("exit")
@@ -1258,8 +1261,16 @@ def _terminal_client(
     # client is attached when it finishes. Only the status is written to disk, never the
     # session's output; resume needs it to tell an exited agent from a vanished terminal.
     record = _terminal_record(terminal, f"{attempt}.exit" if attempt else "exit")
+    activation = (
+        f"({_terminal_activation(terminal, attempt)}) || {{ "
+        "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do "
+        "tmux detach-client -s agent -E 'exit 1' >/dev/null 2>&1 && break; sleep .1; "
+        "done; exit 1; }; "
+        if attempt
+        else ""
+    )
     script = (
-        f"{watcher} {launch}; rc=$?; "
+        f"{activation}{watcher} {launch}; rc=$?; "
         f'echo "$rc" > {record}.tmp && mv -f {record}.tmp {record}; '
         f'tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
     )
@@ -1346,6 +1357,7 @@ def remote_command(
     require_directory: bool = False,
     bookmark_executable: str | None = None,
     bookmark_python: str | None = None,
+    require_live_terminal: bool = False,
 ) -> str:
     """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
@@ -1420,9 +1432,16 @@ def remote_command(
                 return login_shell(
                     " && ".join([term_step, _TERMINAL_ENV, f"exec {cmd}"]), managed=managed
                 )
-            steps.append(_terminal_activation(terminal, attempt))
             steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
+            if require_live_terminal:
+                message = shlex.quote(
+                    "The Sandbox's terminal support disappeared after the readiness check. "
+                    "Use ug cloud shell to inspect it, or start a fresh launch."
+                )
+                steps.append(f"{{ echo {message} >&2; exit 1; }}")
+                return login_shell(" && ".join(steps), managed=managed)
             steps.append(f"echo {shlex.quote(LIVE_RESUME_UNAVAILABLE)} >&2")
+            steps.append(_terminal_activation(terminal, attempt))
             # The fallback uses the same attempt record as the tmux path.
             exit_record = _terminal_record(terminal, f"{attempt}.exit")
             if watcher:
@@ -2729,6 +2748,11 @@ def _run(
                 # clears the exit record of an earlier launch with that ID.
                 terminal = claim or uuid.uuid4().hex
             else:
+                if claim and not fresh_session:
+                    raise RuntimeError(
+                        "This Sandbox lacks the terminal support needed to safely reopen the "
+                        "conversation. Use ug cloud shell to inspect it, or start a fresh launch."
+                    )
                 terminal = None
                 ui.print_warning_err(LIVE_RESUME_UNAVAILABLE)
         # A forked conversation has its own ID, which the launcher cannot read back, so the
@@ -2801,6 +2825,7 @@ def _run(
                 require_directory=resumed,
                 bookmark_executable=status.executable if status.wrapper_saved_sessions else None,
                 bookmark_python=status.python_executable if status.wrapper_saved_sessions else None,
+                require_live_terminal=bool(claim and not fresh_session),
             )
         else:
             remote = remote_command(
@@ -2812,6 +2837,7 @@ def _run(
                 agent=agent,
                 session=session,
                 require_directory=resumed,
+                require_live_terminal=bool(claim and not fresh_session),
             )
         if headless:
             handed_off = True

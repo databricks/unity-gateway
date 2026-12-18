@@ -3482,9 +3482,10 @@ reopening a saved conversation after exit, rejecting extra arguments on live rea
 refusing to relaunch on a failed terminal probe and failing closed when a terminal vanished
 without an exit record. A new shortcut that is dropped with its deleted Sandbox restores the one it
 replaced. If tmux, python3 (3.6 or newer), terminfo for screen-256color, or a home directory
-of 36 characters or fewer is unavailable, ug warns and runs the original `script` terminal.
-If an assigned terminal's records cannot be written, it refuses the launch rather than risking a
-duplicate writer. When used, the fallback records its exit so a later resume can reopen the transcript.
+of 36 characters or fewer is unavailable, fresh launches warn and use the original `script`
+terminal. Exact claimed resumes instead refuse to launch, and competing tmux launches cannot
+replace the winner's attempt. If an assigned terminal's records cannot be written, it refuses
+the launch rather than risking a duplicate writer. When used, the fallback records its exit so a later resume can reopen the transcript.
 An unknown client TERM is replaced by xterm-256color.
 The session picker tests cover discovery from an empty client cache, stale and invalid
 metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH failures, live

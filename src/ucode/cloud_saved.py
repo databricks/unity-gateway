@@ -94,9 +94,11 @@ def _workspace_client():
     import configparser
 
     from databricks.sdk import WorkspaceClient
+    from databricks.sdk.config import Config
 
     from ucode.cloud_probe import _same_host
     from ucode.state import load_state
+    from ucode.workspace import selector_headers, validate_workspace_id
 
     state = load_state()
     workspace = state.get("workspace")
@@ -113,17 +115,44 @@ def _workspace_client():
         and _same_host(host, workspace)
     ):
         raise RuntimeError("The Sandbox credential does not match its workspace.")
-    # Every source the SDK would otherwise take from the environment is set explicitly.
-    return WorkspaceClient(
+    selected = state.get("workspace_id")
+    if selected is not None:
+        if not isinstance(selected, str) or not selected.strip():
+            raise RuntimeError("The Sandbox workspace selector is invalid.")
+        selected = validate_workspace_id(selected)
+    # The SDK's generated requests can override custom headers with its config workspace ID.
+    # Explicitly setting even the empty value prevents an ambient ID from selecting another workspace.
+    config = Config(
         host=host,
         token=token,
         auth_type="pat",
         profile="DEFAULT",
         config_file=str(config_file),
+        workspace_id=selected or "",
+        custom_headers=selector_headers(selected),
     )
+    return WorkspaceClient(config=config)
 
 
 _PROC = Path("/proc")
+
+
+class BookmarkRetry:
+    """Bound repeated uploads while leaving the final exit update independent."""
+
+    MAX_FAILURES = 12
+    MAX_DELAY_SECONDS = 300
+
+    def __init__(self) -> None:
+        self.failures = 0
+        self.next_attempt = 0.0
+
+    def ready(self, now: float) -> bool:
+        return self.failures < self.MAX_FAILURES and now >= self.next_attempt
+
+    def failed(self, now: float) -> None:
+        self.failures += 1
+        self.next_attempt = now + min(2 ** (self.failures - 1), self.MAX_DELAY_SECONDS)
 
 
 def _process_identity(pid: int) -> tuple[str, int] | None:
@@ -180,7 +209,7 @@ def _is_codex_process(pid: int) -> bool:
     )
 
 
-def _discover_codex_session(directory: str, parent: int, parent_start: str) -> str | None:
+def discover_codex_session(directory: str, parent: int, parent_start: str) -> str | None:
     """Associate only open, root rollouts with this pane's process tree."""
     if not parent_start or _process_start(parent) != parent_start:
         return None
@@ -256,7 +285,7 @@ def save(
     if session:
         session = str(uuid.UUID(session))
     elif agent == "codex" and phase != "exit":
-        session = _discover_codex_session(directory, parent, parent_start) or ""
+        session = discover_codex_session(directory, parent, parent_start) or ""
     if not session:
         return None
 

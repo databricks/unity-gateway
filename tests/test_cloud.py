@@ -1041,7 +1041,15 @@ def short_home():
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _sandbox_shell(tmp_path, *, home, terminal=None, **tools):
+def _sandbox_shell(
+    tmp_path,
+    *,
+    home,
+    terminal=None,
+    require_live_terminal=False,
+    hold_input_for_tmux=False,
+    **tools,
+):
     """Run a launch command in bash against a PATH holding only stub tools.
 
     ``tools`` maps a tool name to its stub body; ``None`` omits the tool. The stub ``script``
@@ -1067,7 +1075,11 @@ def _sandbox_shell(tmp_path, *, home, terminal=None, **tools):
             stub.chmod(0o755)
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
     command = cloud.remote_command(
-        target, ["ug", "codex"], tty=True, terminal=terminal or uuid.uuid4().hex
+        target,
+        ["ug", "codex"],
+        tty=True,
+        terminal=terminal or uuid.uuid4().hex,
+        require_live_terminal=require_live_terminal,
     )
     argv = ["/bin/bash", "-c", shlex.split(command)[2]]
     with subprocess.Popen(
@@ -1078,13 +1090,35 @@ def _sandbox_shell(tmp_path, *, home, terminal=None, **tools):
         stdin=subprocess.PIPE,
         text=True,
     ) as process:
+        stop = threading.Event()
+        closer = None
+        if hold_input_for_tmux:
+            duplicate = os.dup(process.stdin.fileno())
+
+            def close_after_tmux_starts():
+                try:
+                    while not stop.wait(0.01):
+                        if (home / "tmux-ran").exists() or process.poll() is not None:
+                            break
+                finally:
+                    os.close(duplicate)
+
+            closer = threading.Thread(target=close_after_tmux_starts)
+            closer.start()
         try:
-            code = process.wait(timeout=10)
+            stdout, stderr = process.communicate(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait()
+            stop.set()
+            if closer:
+                closer.join()
+            process.communicate()
             raise
-        stdout, stderr = process.communicate()
+        finally:
+            stop.set()
+            if closer:
+                closer.join()
+        code = process.returncode
     result = subprocess.CompletedProcess(argv, code, stdout, stderr)
     result.home = home
     return result
@@ -1165,6 +1199,16 @@ def test_fallback_does_not_start_the_agent_when_the_project_directory_cannot_be_
 
 @_POSIX_ONLY
 @_LINUX_ONLY
+def test_claimed_resume_refuses_fallback_when_terminal_support_disappears(tmp_path, short_home):
+    result = _sandbox_shell(tmp_path, home=short_home(), tmux=None, require_live_terminal=True)
+    assert result.returncode != 0
+    assert "terminal support disappeared after the readiness check" in result.stderr
+    assert "ug cloud shell" in result.stderr and "fresh launch" in result.stderr
+    assert "exec ug codex" not in result.stdout
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
 @pytest.mark.parametrize("with_tmux", [False, True])
 def test_terminal_launch_refuses_when_attempt_activation_fails(tmp_path, short_home, with_tmux):
     home = short_home()
@@ -1173,16 +1217,35 @@ def test_terminal_launch_refuses_when_attempt_activation_fails(tmp_path, short_h
     state.mkdir()
     (state / f"{terminal}.attempt").write_text(old)
     (state / f"{terminal}.{old}.exit").write_text("0")
-    tools = {"mv": "exit 1"}
-    if not with_tmux:
-        tools["tmux"] = None
-    result = _sandbox_shell(tmp_path, home=home, terminal=terminal, **tools)
+    if with_tmux:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        mv = bin_dir / "mv"
+        mv.write_text("#!/bin/sh\nexit 1\n")
+        mv.chmod(0o755)
+        tmux = bin_dir / "tmux"
+        tmux.write_text("#!/bin/sh\nexit 0\n")
+        tmux.chmod(0o755)
+        marker = tmp_path / "agent-started"
+        launch = shlex.join([sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
+        argv = cloud._terminal_client(terminal, launch, False, "", attempt=uuid.uuid4().hex)
+        pane = argv[argv.index("new-session") + 3]
+        result = subprocess.run(
+            shlex.split(pane),
+            env={**os.environ, "TMUX_TMPDIR": str(state), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert not marker.exists()
+    else:
+        result = _sandbox_shell(tmp_path, home=home, terminal=terminal, tmux=None, mv="exit 1")
+        assert "exec ug codex" not in result.stdout
     assert (state / f"{terminal}.attempt").read_text() == old
     assert result.returncode != 0
     assert "Could not update terminal records" in result.stderr
     assert "disk space or permissions" in result.stderr
     assert "ug cloud shell" in result.stderr
-    assert "exec ug codex" not in result.stdout
 
 
 @_POSIX_ONLY
@@ -1190,10 +1253,23 @@ def test_terminal_launch_refuses_when_attempt_activation_fails(tmp_path, short_h
 def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path, short_home):
     """The control for the fallback cases: with every tool present the terminal client runs."""
     monkeypatch.setenv("TERM", "xterm-256color")
-    result = _sandbox_shell(tmp_path, home=short_home())
+    result = _sandbox_shell(tmp_path, home=short_home(), hold_input_for_tmux=True)
     assert result.returncode == 0, result.stderr
     assert "Live resume unavailable" not in result.stderr and result.stdout == ""
     assert (result.home / "tmux-ran").exists()  # The client reached tmux, not the fallback.
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+def test_sandbox_shell_gives_fallback_reader_eof(tmp_path, short_home):
+    result = _sandbox_shell(
+        tmp_path,
+        home=short_home(),
+        tmux=None,
+        script="if read value; then exit 42; else printf eof; exit 17; fi",
+    )
+    assert result.returncode == 17
+    assert result.stdout == "eof"
 
 
 @_POSIX_ONLY
@@ -1252,13 +1328,19 @@ def test_terminal_launch_never_runs_when_project_setup_fails(tmp_path, fail_cd):
 def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
     state = tmp_path / "state"
     state.mkdir()
-    calls = tmp_path / "calls"
+    calls, started = tmp_path / "calls", tmp_path / "started"
+    release, finished = tmp_path / "release", tmp_path / "finished"
     helper = tmp_path / "helper"
     helper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
-        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
-        "if sys.argv[-4] in ('start', 'probe'): time.sleep(2)\n"
+        "from pathlib import Path\n"
+        "phase = sys.argv[-4]\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(phase + '\\n')\n"
+        "if phase == 'start':\n"
+        "    Path(os.environ['STARTED']).touch()\n"
+        "    while not Path(os.environ['RELEASE']).exists(): time.sleep(.05)\n"
+        "    Path(os.environ['FINISHED']).touch()\n"
         "raise SystemExit(1)\n"
     )
     helper.chmod(0o755)
@@ -1271,38 +1353,39 @@ def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
     watcher = cloud._bookmark_watcher(
         sys.executable, str(helper), uuid.uuid4().hex, terminal, agent, "/src/app", session, attempt
     )
-    argv = cloud._terminal_client(terminal, "sh -c 'exit 23'", False, "", watcher, attempt)
-    pane = argv[argv.index("new-session") + 3]
-    subprocess.run(
-        ["/bin/sh", "-c", cloud._terminal_activation(terminal, attempt)],
-        env={**os.environ, "TMUX_TMPDIR": str(state)},
-        check=True,
-        timeout=5,
-    )
-    begin = time.monotonic()
-    result = subprocess.run(
-        shlex.split(pane),
-        env={
-            **os.environ,
-            "TMUX_TMPDIR": str(state),
-            "PATH": f"{tmp_path}:/usr/bin:/bin",
-            "CALLS": str(calls),
-        },
-        capture_output=True,
-        timeout=5,
-    )
-    assert result.returncode == 23
-    assert time.monotonic() - begin < 1.5
-    assert (state / f"{terminal}.{attempt}.exit").read_text().strip() == "23"
     if session:
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline and (
-            not calls.exists() or len(calls.read_text().splitlines()) < 2
-        ):
-            time.sleep(0.1)
-        assert calls.read_text().splitlines() == ["start", "exit"]
+        program = "import os,time; from pathlib import Path; p=Path(os.environ['STARTED']);\nwhile not p.exists(): time.sleep(.05)\nraise SystemExit(23)"
+        launch = shlex.join([sys.executable, "-c", program])
     else:
-        assert not calls.exists()
+        launch = "sh -c 'exit 23'"
+    argv = cloud._terminal_client(terminal, launch, False, "", watcher, attempt)
+    pane = argv[argv.index("new-session") + 3]
+    env = {
+        **os.environ,
+        "TMUX_TMPDIR": str(state),
+        "PATH": f"{tmp_path}:/usr/bin:/bin",
+        "CALLS": str(calls),
+        "STARTED": str(started),
+        "RELEASE": str(release),
+        "FINISHED": str(finished),
+    }
+    try:
+        result = subprocess.run(shlex.split(pane), env=env, capture_output=True, timeout=10)
+        assert result.returncode == 23
+        assert (state / f"{terminal}.{attempt}.exit").read_text().strip() == "23"
+        if session:
+            assert started.exists() and not finished.exists()
+            release.touch()
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and (
+                not calls.exists() or len(calls.read_text().splitlines()) < 2
+            ):
+                time.sleep(0.1)
+            assert calls.read_text().splitlines() == ["start", "exit"]
+        else:
+            assert not calls.exists()
+    finally:
+        release.touch()
 
 
 @_POSIX_ONLY
@@ -1470,6 +1553,60 @@ def test_bookmark_watcher_has_a_bounded_lifetime(tmp_path):
 
 @_POSIX_ONLY
 @_LINUX_ONLY
+def test_bookmark_watcher_still_attempts_exit_after_retry_budget(tmp_path):
+    calls, exit_record = tmp_path / "calls", tmp_path / "exit"
+    helper = tmp_path / "helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os,sys\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
+        "raise SystemExit(1)\n"
+    )
+    helper.chmod(0o755)
+    script = (
+        "from ucode import cloud_saved; cloud_saved.BookmarkRetry.MAX_FAILURES = 1\n"
+        + cloud._BOOKMARK_WATCHER
+    )
+    watcher = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+            str(helper),
+            uuid.uuid4().hex,
+            uuid.uuid4().hex,
+            "claude",
+            "/src/app",
+            str(uuid.uuid4()),
+            uuid.uuid4().hex,
+            str(cloud._BOOKMARK_LIFETIME_SECONDS),
+            str(exit_record),
+            str(os.getpid()),
+        ],
+        env={**os.environ, "CALLS": str(calls)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and (
+            not calls.exists() or not calls.read_text().splitlines()
+        ):
+            time.sleep(0.05)
+        assert calls.read_text().splitlines() == ["start"]
+        exit_record.touch()
+        assert watcher.wait(timeout=10) == 0
+        assert calls.read_text().splitlines() == ["start", "exit"]
+    finally:
+        if watcher.poll() is None:
+            watcher.kill()
+            watcher.wait()
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
 def test_bookmark_watcher_finishes_after_parent_exits(tmp_path):
     calls, exit_record = tmp_path / "calls", tmp_path / "exit"
     helper = tmp_path / "helper"
@@ -1570,8 +1707,8 @@ def test_codex_discovery_reads_open_descendant_rollout(monkeypatch, tmp_path):
         assert child.stdout.readline().strip() == "ready"
         started = cloud_saved._process_start(os.getpid())
         assert started
-        assert cloud_saved._discover_codex_session(str(tmp_path), os.getpid(), started) == session
-        assert cloud_saved._discover_codex_session(str(tmp_path), os.getpid(), "recycled") is None
+        assert cloud_saved.discover_codex_session(str(tmp_path), os.getpid(), started) == session
+        assert cloud_saved.discover_codex_session(str(tmp_path), os.getpid(), "recycled") is None
     finally:
         child.terminate()
         child.wait(timeout=5)
@@ -1751,6 +1888,126 @@ sys.exit(17)
             subprocess.run(
                 [*cloud.tmux_argv(key), "kill-server"], capture_output=True, timeout=5, env=tmux_env
             )
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
+def test_tmux_activation_failure_reports_error_status(monkeypatch, tmp_path, short_home):
+    home = short_home()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mv = bin_dir / "mv"
+    mv.write_text("#!/bin/sh\nexit 1\n")
+    mv.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("TMUX", raising=False)
+    terminal = uuid.uuid4().hex
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
+    command = cloud.remote_command(
+        target, ["/bin/sh", "-c", "exit 77"], tty=True, terminal=terminal, agent="claude"
+    )
+    log = tmp_path / "terminal.log"
+    try:
+        with log.open("wb") as output:
+            process = subprocess.Popen(
+                ["bash", "-c", shlex.split(command)[2]],
+                stdin=subprocess.PIPE,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                assert process.wait(timeout=10) == 1
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+        assert "Could not update terminal records" in log.read_text(errors="replace")
+    finally:
+        subprocess.run(
+            [*cloud.tmux_argv(terminal), "kill-server"],
+            capture_output=True,
+            timeout=5,
+            env={**os.environ, "TMUX_TMPDIR": str(home / ".ug-cloud")},
+        )
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
+def test_concurrent_claim_loser_does_not_replace_the_running_attempt(
+    monkeypatch, tmp_path, short_home
+):
+    home = short_home()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("TMUX", raising=False)
+    state = home / ".ug-cloud"
+    state.mkdir()
+    terminal, old = uuid.uuid4().hex, uuid.uuid4().hex
+    (state / f"{terminal}.attempt").write_text(old)
+    (state / f"{terminal}.{old}.exit").write_text("0")
+    release = tmp_path / "release"
+    ready_a, ready_b = tmp_path / "ready-a", tmp_path / "ready-b"
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
+    program = (
+        "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); "
+        "p=pathlib.Path(sys.argv[2]);\nwhile not p.exists(): time.sleep(.05)\nraise SystemExit(17)"
+    )
+
+    def command(ready):
+        return cloud.remote_command(
+            target,
+            [sys.executable, "-I", "-c", program, str(ready), str(release)],
+            tty=True,
+            terminal=terminal,
+            agent="codex",
+        )
+
+    # Both clients have selected the ended claim before either starts a session.
+    commands = [command(ready_a), command(ready_b)]
+    processes = []
+    try:
+        first = subprocess.Popen(
+            ["bash", "-c", shlex.split(commands[0])[2]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        processes.append(first)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not ready_a.exists() and first.poll() is None:
+            time.sleep(0.05)
+        assert ready_a.exists() and first.poll() is None
+        attempt = (state / f"{terminal}.attempt").read_text()
+        assert attempt != old
+        second = subprocess.Popen(
+            ["bash", "-c", shlex.split(commands[1])[2]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        processes.append(second)
+        assert second.wait(timeout=10) != 0
+        assert not ready_b.exists()
+        assert (state / f"{terminal}.attempt").read_text() == attempt
+        release.touch()
+        assert first.wait(timeout=10) == 17
+        assert (state / f"{terminal}.{attempt}.exit").read_text().strip() == "17"
+    finally:
+        release.touch()
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        subprocess.run(
+            [*cloud.tmux_argv(terminal), "kill-server"],
+            capture_output=True,
+            timeout=5,
+            env={**os.environ, "TMUX_TMPDIR": str(state)},
+        )
 
 
 def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkeypatch):
@@ -1965,6 +2222,22 @@ def test_probe_reporting_no_live_terminal_warns_and_launches_without_tmux(fake, 
     assert cloud.LIVE_RESUME_UNAVAILABLE in " ".join(result.output.split())
     assert "new-session" not in fake.session_argv[-1]
     assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] is None
+
+
+def test_exact_claim_refuses_when_probe_reports_no_live_terminal(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [_persistent(stopped=False)]
+    fake.terminal_status = _ok("ended\n")
+    original = fake._probe
+
+    def script_only(command):
+        return _ok("UG_TERMINAL=script\n" + original(command).stdout)
+
+    monkeypatch.setattr(fake, "_probe", script_only)
+    result = invoke("--profile", "test", "--id", "existing", "codex", "resume", str(uuid.uuid4()))
+    assert result.exit_code != 0 and fake.session_argv is None
+    assert "terminal support" in plain(result.output)
+    assert "ug cloud shell" in plain(result.output)
 
 
 @pytest.mark.parametrize("explicit_resume", [False, True])

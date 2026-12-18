@@ -197,8 +197,9 @@ to the same conversation. Sessions created by older launchers
 also use this path. Images missing a requirement, or runs where the shortcut cannot be saved, show a warning and use
 the original `script` terminal where a disconnect can interrupt the task. The requirements are
 `tmux`, Python 3.6 or newer, terminfo for `screen-256color`, a writable `~/.ug-cloud` and a home
-directory path of 36 characters or fewer. A new Sandbox is deleted if its terminal fails before
-the agent starts, and the shortcut it replaced is put back. A new launch that replaces the
+directory path of 36 characters or fewer. An exact claimed resume refuses to launch without terminal
+support rather than falling back, so another opener cannot start a second writer. A new Sandbox is
+deleted if its terminal fails before the agent starts, and the shortcut it replaced is put back. A new launch that replaces the
 shortcut of a still-running agent in the same Sandbox says how to reach that agent. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 

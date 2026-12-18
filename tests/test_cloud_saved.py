@@ -16,6 +16,18 @@ from ucode import cloud_saved
 _LINUX_ONLY = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux Sandbox /proc")
 
 
+def test_bookmark_retry_backs_off_and_stops_after_its_budget():
+    retry = cloud_saved.BookmarkRetry()
+    now = 0.0
+    for delay in (1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300):
+        assert retry.ready(now)
+        retry.failed(now)
+        assert retry.next_attempt == now + delay
+        assert not retry.ready(now + delay - 0.01)
+        now += delay
+    assert not retry.ready(now + 1_000_000)
+
+
 def _attempt(home, terminal, attempt):
     state = home / ".ug-cloud"
     state.mkdir(parents=True, exist_ok=True)
@@ -149,13 +161,13 @@ def test_codex_session_requires_open_root_rollout_in_pane_tree(monkeypatch, tmp_
     (proc / "200" / "fd" / "3").symlink_to(otherfile)
     (proc / "100" / "fd" / "3").symlink_to(otherfile)
     (proc / "100" / "cmdline").write_bytes(b"cat\0")
-    assert cloud_saved._discover_codex_session(str(alias), 100, "123") is None
+    assert cloud_saved.discover_codex_session(str(alias), 100, "123") is None
     (proc / "101" / "fd" / "3").symlink_to(rootfile)
     (proc / "101" / "fd" / "4").symlink_to(childfile)
-    assert cloud_saved._discover_codex_session(str(alias), 100, "123") == root
+    assert cloud_saved.discover_codex_session(str(alias), 100, "123") == root
     (proc / "101" / "fd" / "5").symlink_to(otherfile)
-    assert cloud_saved._discover_codex_session(str(alias), 100, "123") is None
-    assert cloud_saved._discover_codex_session(str(alias), 100, "old-pid") is None
+    assert cloud_saved.discover_codex_session(str(alias), 100, "123") is None
+    assert cloud_saved.discover_codex_session(str(alias), 100, "old-pid") is None
 
 
 @_LINUX_ONLY
@@ -175,7 +187,7 @@ def test_codex_discovery_rejects_recycled_descendant_pid(monkeypatch, tmp_path):
         return True
 
     monkeypatch.setattr(cloud_saved, "_is_codex_process", recycled)
-    assert cloud_saved._discover_codex_session(str(tmp_path), 100, "123") is None
+    assert cloud_saved.discover_codex_session(str(tmp_path), 100, "123") is None
 
 
 def test_overlapping_attempts_serialize_and_preserve_title(monkeypatch, tmp_path):
@@ -263,6 +275,39 @@ def test_missing_title_source_is_safe(monkeypatch, tmp_path):
     assert json.loads(client.workspace.upload.call_args.args[1])["title"] == ""
 
 
+@pytest.mark.parametrize(
+    "workspace_id", ["111", "bad-id", "", 111, "1b4e28ba-2fa1-11d2-883f-0016d3cca427"]
+)
+def test_bookmark_client_binds_saved_workspace_selector(monkeypatch, tmp_path, workspace_id):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = https://test.cloud.databricks.com\ntoken = mounted-token\nworkspace_id = 999\n"
+    )
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("DATABRICKS_WORKSPACE_ID", "888")
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com",
+            "profile": "DEFAULT",
+            "use_pat": True,
+            "workspace_id": workspace_id,
+        },
+    )
+    monkeypatch.setattr("databricks.sdk.config.Config._resolve_host_metadata", lambda self: None)
+    if workspace_id != "111":
+        with pytest.raises(RuntimeError):
+            cloud_saved._workspace_client()
+    else:
+        config = cloud_saved._workspace_client().config
+        assert config.workspace_id == "111"
+        assert config._custom_headers == {
+            "X-Databricks-Org-Id": "111",
+            "X-Databricks-Workspace-Id": "111",
+        }
+
+
 def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment(
     monkeypatch, tmp_path
 ):
@@ -275,6 +320,7 @@ def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("DATABRICKS_HOST", "https://other.cloud.databricks.com")
     monkeypatch.setenv("DATABRICKS_TOKEN", "ambient-token")
+    monkeypatch.setenv("DATABRICKS_WORKSPACE_ID", "999")
     monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "other")
     monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "elsewhere.cfg"))
     monkeypatch.setenv("DATABRICKS_CLIENT_ID", "ambient-client")
@@ -291,6 +337,8 @@ def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment
     config = cloud_saved._workspace_client().config
     assert config.host == "https://test.cloud.databricks.com"
     assert config.token == "mounted-token"
+    assert not config.workspace_id
+    assert config._custom_headers == {}
     # A credential for a different workspace than the Sandbox was validated for is refused.
     monkeypatch.setattr(
         "ucode.state.load_state",
