@@ -459,11 +459,6 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
-Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon, Carbon, Hydrogen, and Neon
-(1,048,576 tokens, text and image inputs, `low`/`medium`/`high`/`xhigh` reasoning with `medium` as
-the default, including suffixed variants) and Gemini 3.5 Flash (200,000 tokens, text-only input,
-`low`/`high` with `low` as the default). Native metadata takes precedence. Provider acceptance is
-not established by these component checks.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
@@ -497,6 +492,12 @@ The same arclet also validated two 50/50 pay-per-token destinations (GPT-6 Luna 
 the shared catalog passed native validation and completed the hidden-file task with `medium`
 on the wire. The mixed primary/error/budget-fallback regression failed against the previous
 implementation (`none` instead of shared `high`).
+
+Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon, Carbon, Hydrogen, and Neon
+(1,048,576 tokens, text and image inputs, `low`/`medium`/`high`/`xhigh` reasoning with `medium` as
+the default, including suffixed variants) and Gemini 3.5 Flash (200,000 tokens, text-only input,
+`low`/`high` with `low` as the default). Native metadata takes precedence. Provider acceptance is
+not established by these component checks.
 
 `mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer.
 On Windows it also repairs a temporary package file with a protected ACL, requiring Users read/execute
