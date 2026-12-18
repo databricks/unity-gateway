@@ -362,6 +362,17 @@ then `just lint`. These component checks do not establish live agent or gateway 
 - Preserve existing Rich UI conventions, including `print_warning`, `print_err`, `print_success`, `print_section`, and `spinner`.
 - Avoid broad refactors while fixing a narrow bug.
 
+## Live sessions and config file edits
+
+When changing how `ug` creates, edits, or removes agent config files, plugins, skills, or binaries,
+consider the effect on already-running agent sessions. Agents may re-read, watch, hot-reload, or
+concurrently write those files mid-session (for example, Codex re-validates `requirements.toml`
+provider settings on each turn and blocks open chats if they change, and Claude Code hot-reloads
+settings/MCPs and writes `~/.claude.json` concurrently). Keep volatile or version-stamped values
+out of files that running sessions strictly validate, preserve atomic writes and coupled-file
+ordering, and keep `ug configure --preserve-sessions` aligned when adding or changing disruptive
+writers.
+
 ## Fields `ug` manages
 
 This is the allow list of fields `ug` owns. Every field not listed is left
