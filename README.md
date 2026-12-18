@@ -1142,8 +1142,9 @@ workflow.
 - Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
   root or the machine's own config, so its client threads keep the per-prompt route.
 - First-prompt hold: a preset's hold keeps its hook route options on pinned and headless
-  launches, but only a per-prompt-route revision, or the transitional
-  `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in on an unpinned launch, turns the price wait on.
+  launches, but only a per-prompt-route revision or the transitional
+  `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in turns the price wait on. The opt-in applies to
+  pinned launches too: they wait for prices and route each prompt.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.

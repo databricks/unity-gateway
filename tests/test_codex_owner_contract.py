@@ -2119,11 +2119,10 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
 
 
-def test_pinned_or_headless_launches_never_route_and_never_pin(monkeypatch):
+def test_claude_launch_without_route_options_routes_no_prompt_and_pins_nothing(monkeypatch):
     """A Claude launch without route options routes no prompt and pins no pick.
 
-    The same launch shape a pinned or headless session registers: a Claude
-    root keeps its standing delivery, no instruction of any kind here.
+    The root keeps its standing delivery and gets no instruction of any kind.
     """
     _prompt_route_revision_on(monkeypatch)
     _priced_root(monkeypatch, AGENT_CLAUDE)
