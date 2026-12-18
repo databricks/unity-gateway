@@ -29,6 +29,7 @@ test('capture matching checks only top-level streaming request fields', () => {
   expect(match({model: 'sonnet', body: {smart_router_recipe_name: 'task_v3'}})).toBe(true);
   expect(match({model: 'sonnet', body: {smart_router_recipe_name: 'other'}})).toBe(false);
   expect(captureMatcher('{bad')).toBeUndefined();
+  expect(captureMatcher('{"model":"claude-sonnet-5-5","stream":false}')).toBeUndefined();
   expect(providerFromHeaders('databricks-model-provider-service: system.ai.provider')).toBe('system.ai.provider');
 });
 
@@ -36,4 +37,10 @@ test('dispatch capture starts at the supported native patch', () => {
   expect(supportsDispatch('2.1.320')).toBe(false);
   expect(supportsDispatch('2.1.321')).toBe(true);
   expect(supportsDispatch(undefined)).toBe(false);
+});
+
+
+test('unreadable settings never classify a non-alias model', () => {
+  const route = classifyRoute({flags: {}, model: 'system.ai.model', selected: 'system.ai.model', settings: {}, unreadable: true, legacyWire: false});
+  expect(route.legacy).toBeUndefined();
 });

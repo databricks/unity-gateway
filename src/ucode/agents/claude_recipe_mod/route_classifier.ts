@@ -1,6 +1,7 @@
 import {DEFAULT_MODEL_FIELD, RECIPE_FIELD} from './constants.ts';
 
 const FAMILY_ALIAS = /^(opus|sonnet|haiku|fable)(\[1m\])?$/;
+const ENGINE_FETCH_MIN_PATCH = 321;
 
 type RouteInput = {
   flags: Record<string, unknown> | null;
@@ -52,7 +53,7 @@ export function classifyRoute({flags, model, selected, settings, provider, alias
       if (isFamilyAlias(selected)) {
         targetModel = aliasTarget || selected;
         legacy = unreadable ? undefined : aliasTarget ? isLegacyRoute(aliasTarget) : true;
-      } else {
+      } else if (!unreadable) {
         const overrides = settings.modelOverrides as Record<string, unknown> | undefined;
         const override = overrides?.[selected] ?? overrides?.[family];
         targetModel = typeof override === 'string' && override ? override : selected;
@@ -67,5 +68,5 @@ export function supportsDispatch(version: string | undefined): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
   if (!match) return false;
   const major = Number(match[1]), minor = Number(match[2]), patch = Number(match[3]);
-  return major > 2 || major === 2 && (minor > 1 || minor === 1 && patch >= 321);
+  return major > 2 || major === 2 && (minor > 1 || minor === 1 && patch >= ENGINE_FETCH_MIN_PATCH);
 }

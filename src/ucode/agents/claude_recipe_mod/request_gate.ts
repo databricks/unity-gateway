@@ -34,8 +34,9 @@ export class RequestGate {
   }
 
   private canShareBody(body: string, unchanged: boolean, waiter: Waiter): boolean {
-    return !(this.state.kind === 'degraded' && this.state.notice && this.preparing) &&
-      this.waiters[0] === waiter && this.building.has(body) &&
+    // A pending notice has one claimant until its body is prepared.
+    const noticePending = this.state.kind === 'degraded' && this.state.notice && this.preparing > 0;
+    return !noticePending && this.waiters[0] === waiter && this.building.has(body) &&
       (this.building.size === 1 || (unchanged && !this.preparing));
   }
 
@@ -163,14 +164,22 @@ export class PendingCaptures<T> {
     return holder.release;
   }
 
+  has(agent: string): boolean {
+    return this.pending.has(agent);
+  }
+
   releaseMatching(agent: string, matches: (value: T) => boolean): void {
     const found = this.pending.get(agent)?.filter(item => matches(item.value));
     if (found?.length === 1) found[0]!.release();
   }
 
   clear(): void {
-    for (const entries of [...this.pending.values()]) for (const holder of entries) holder.release();
+    let failed = false, firstError: unknown;
+    for (const entries of [...this.pending.values()]) for (const holder of entries) {
+      try { holder.release(); } catch (error) { if (!failed) { failed = true; firstError = error; } }
+    }
     this.pending.clear();
+    if (failed) throw firstError;
   }
 }
 

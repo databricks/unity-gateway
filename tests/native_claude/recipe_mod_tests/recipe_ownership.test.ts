@@ -19,7 +19,8 @@ test('failed writes restore ownership without overwriting a newer write', async 
   reject(new Error('denied')); expect((await failed).message).toBe('denied');
   expect(ownership.owns('new')).toBe(true);
   await ownership.write('caller', false, async () => {}); expect(ownership.owns('caller')).toBe(false);
-  ownership.clear(); expect(ownership.owns('new')).toBe(false);
+  await ownership.write('owned', true, async () => {}); expect(ownership.owns('owned')).toBe(true);
+  ownership.clear(); expect(ownership.owns('owned')).toBe(false);
 });
 
 
@@ -30,4 +31,18 @@ test('a pending update preserves the previous owned body until it completes', as
   expect(ownership.owns('old')).toBe(true); expect(ownership.owns('new')).toBe(true);
   hold.open(); await pending;
   expect(ownership.owns('old')).toBe(false); expect(ownership.owns('new')).toBe(true);
+});
+
+for (const caller of ['caller', null, 7] as const) test(`restores caller recipe ${caller} through successive UG writes`, async () => {
+  const ownership = new RecipeOwnership(), prior = {smart_router_recipe_name: caller, other: 'keep'};
+  await ownership.write('ug-first', true, async () => {}, 'caller-body', prior);
+  await ownership.write('ug-second', true, async () => {}, 'ug-first', {smart_router_recipe_name: 'task_v3'});
+  const body: Record<string, unknown> = {smart_router_recipe_name: 'task_v3', other: 'keep'};
+  ownership.restore('ug-second', body); expect(body).toEqual(prior);
+});
+
+test('removes only an owned recipe when the caller supplied none', async () => {
+  const ownership = new RecipeOwnership(); await ownership.write('ug', true, async () => {}, undefined, {other: 'keep'});
+  const body: Record<string, unknown> = {smart_router_recipe_name: 'task_v3', other: 'keep'};
+  ownership.restore('ug', body); expect(body).toEqual({other: 'keep'});
 });

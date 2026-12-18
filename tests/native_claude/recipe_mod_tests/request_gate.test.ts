@@ -70,7 +70,7 @@ for (const external of [false, true]) test(`${external ? 'caller' : 'gate'} dead
   const gate = new RequestGate(), clock = timers(), deadline = new AbortController();
   const holder = (await gate.enter('uc', clock))!;
   const waiting = gate.enter('legacy', {...clock, deadline: external ? deadline.signal : undefined}).catch(error => error);
-  if (external) deadline.abort(); else clock.fire(GATE_PROTECTED_WAIT_MS);
+  if (external) deadline.abort(); else {clock.fire(GATE_WAIT_MS); await Promise.resolve(); clock.fire(GATE_PROTECTED_WAIT_MS);}
   expect(await waiting).toBe(PROTECTED_CONFLICT);
   holder.release();
 });
@@ -163,6 +163,7 @@ test('only a uniquely matching capture releases a holder', () => {
   const captures = new PendingCaptures<string>(); let released = 0;
   const first = captures.hold('child', 'model', () => {released++;});
   const second = captures.hold('child', 'model', () => {released++;});
+  expect(captures.has('child')).toBe(true); expect(captures.has('other')).toBe(false);
   captures.releaseMatching('child', model => model === 'model');
   expect(released).toBe(0);
   first();
@@ -170,7 +171,7 @@ test('only a uniquely matching capture releases a holder', () => {
   expect(released).toBe(2);
   second();
   const third = captures.hold('child', 'model', () => {released++;});
-  captures.clear(); third(); expect(released).toBe(3);
+  captures.clear(); expect(captures.has('child')).toBe(false); expect(released).toBe(3); third(); expect(released).toBe(3);
 });
 
 
@@ -216,4 +217,13 @@ test('later contention does not rearm a consumed degradation notice', async () =
   await Promise.resolve(); await Promise.resolve(); third.ready();
   const fourth = (await next)!; expect(fourth.notice).toBe(false);
   fourth.release(); third.release(); second.release(); first.release();
+});
+
+
+test('clearing releases remaining holders before rethrowing a failure', () => {
+  const captures = new PendingCaptures<string>(); let released = 0;
+  captures.hold('first', 'one', () => {throw new Error('denied');});
+  captures.hold('second', 'two', () => {released++;});
+  expect(() => captures.clear()).toThrow('denied'); expect(released).toBe(1);
+  captures.releaseMatching('second', () => true); expect(released).toBe(1);
 });

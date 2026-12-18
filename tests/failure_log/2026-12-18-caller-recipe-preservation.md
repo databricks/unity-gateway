@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-Legacy classification removed a caller-owned recipe. It now removes only a recipe in an unchanged body written by UG; concurrency cases distinguish caller-owned and UG-written bodies.
+A UC step could replace a caller recipe and a later legacy step then discarded it. The provenance helper now restores the original value while preserving pending-write safety.
