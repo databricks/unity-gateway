@@ -31,7 +31,7 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_DEFAULT_CONTEXT_WINDOW = 1_048_576
+_DEFAULT_CONTEXT_WINDOW = 200_000
 
 
 def _reasoning_levels(efforts) -> list[dict]:
@@ -41,8 +41,8 @@ def _reasoning_levels(efforts) -> list[dict]:
 
 
 # Known hosted-model capabilities, following universe#2591694. These are not
-# universal non-GPT defaults: an arbitrary UC service need not support images
-# or the same reasoning efforts. The reasoning efforts
+# universal non-GPT defaults: an arbitrary UC service need not support images,
+# a million-token context, or the same reasoning efforts. The reasoning efforts
 # come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
 _HOSTED_MODALITIES = {
     "glm-5-2": ["text"],

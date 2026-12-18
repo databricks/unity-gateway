@@ -815,7 +815,7 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == 1_048_576
+    assert first["context_window"] == first["max_context_window"] == 200_000
     assert first["default_reasoning_level"] == "medium"
     assert [level["effort"] for level in first["supported_reasoning_levels"]] == [
         "low",
