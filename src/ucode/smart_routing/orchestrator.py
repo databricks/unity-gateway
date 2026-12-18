@@ -2199,7 +2199,13 @@ def record_owner_pick(
                 value = {
                     "model": decision.model,
                     "rationale": decision.rationale,
-                    "explanation": decision.explanation,
+                    # A guarded decision stores no explanation at all, like the
+                    # session-log record: a reused pick cannot bring one back.
+                    **(
+                        {"explanation": decision.explanation}
+                        if decision.explanation is not None
+                        else {}
+                    ),
                     "route_options": decision.route_options,
                     **(
                         {"reasoning_effort": decision.reasoning_effort}

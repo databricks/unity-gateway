@@ -2717,6 +2717,14 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
+    persisted: list[routing.RoutingDecision] = []
+    record_owner_pick = orchestrator.record_owner_pick
+
+    def capture_owner_pick(payload, decision, **kwargs):
+        persisted.append(decision)
+        return record_owner_pick(payload, decision, **kwargs)
+
+    monkeypatch.setattr(orchestrator, "record_owner_pick", capture_owner_pick)
     payload = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "PRIVATE-MARKER-735"),
@@ -2760,6 +2768,14 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     assert "explanation_summary" not in output
     assert output["decision_id"] == record["decision_id"]
     assert output["decision_file"] == str(session_log.session_log_path("claude", "s1"))
+    # The pick file is a persisted record too: it stores the guarded decision,
+    # so a later spawn that reuses the pick never brings the explanation back.
+    assert persisted and persisted[0].explanation is None and persisted[0].rationale == ""
+    pick = orchestrator._session_file(payload, "pick")
+    if pick is not None and pick.exists():
+        assert "explanation" not in json.loads(pick.read_text())
+    reused = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+    assert reused is None or reused.explanation is None
 
 
 def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established(

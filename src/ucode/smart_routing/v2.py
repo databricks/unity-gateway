@@ -1563,6 +1563,11 @@ def _route_claude_subagent(
                 claude_route=True,
             ),
         )
+        if payload.get("tool_input") is not brief_input:
+            # The pick file is a persisted record like the logs: a composed
+            # brief's decision text derives from the user's request, so the
+            # pick stores the guarded decision a later spawn reuses.
+            candidate = replace(candidate, rationale="", raw_rationale=None, explanation=None)
         pinned = orchestrator.record_owner_pick(
             payload,
             candidate,

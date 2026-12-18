@@ -668,13 +668,7 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
 
 
 def stored_explanation(value: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """A persisted pick's explanation, re-checked for the request reading it.
-
-    The pick file was written with a live-validated dict, but a later spawn
-    reads it as plain state: re-check the summary's shape and drop identities
-    naming another request, the same way a live response is checked, so a
-    stale or malformed file cannot crash the receipt or hand a later spawn
-    another request's reasoning."""
+    """Re-validate a persisted pick's explanation for the reading request."""
     if not isinstance(value, dict) or not _safe_explanation_text(value.get("summary"), 2000):
         return None
     return value if _explanation_matches_request_ids(value, payload) else None
