@@ -4123,6 +4123,8 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"
     discovery_catalog = _refresh_gateway_models_cache(state, options.claude_gateway_catalog)
+    # Every launch path, relayed ones included, honors the server-side web search choice.
+    server_side_search = use_server_side_web_search(state)
     if relayed and not options.launch_smart_routing:
         # The relayed settings don't pin a picked or launch-only model, so pass it the way the
         # gateway path does: Claude Code's own `--model`, unless the caller forwarded one.
@@ -4130,10 +4132,12 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         if relayed_start_model:
             relayed_start_model = maybe_add_gpt_1m_suffix(relayed_start_model)
         _launch_relayed(
-            state, binary, [*_launch_model_args(tool_args, relayed_start_model), *tool_args]
+            state,
+            binary,
+            [*_launch_model_args(tool_args, relayed_start_model), *tool_args],
+            server_side_web_search=server_side_search,
         )
         return
-    server_side_search = use_server_side_web_search(state)
     launch_default_model = state.get("_claude_launch_default_model")
     if isinstance(launch_default_model, str) and launch_default_model:
         os.environ["ANTHROPIC_DEFAULT_MODEL"] = launch_default_model
