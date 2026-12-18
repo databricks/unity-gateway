@@ -1155,10 +1155,18 @@ def remote_command(
                 f'{{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
                 " } 2>/dev/null || true"
             )
+            # The fallback agent ends with its SSH session, so the shell's own exit, including a
+            # hangup, is the exit record that keeps a later resume from failing closed.
+            exit_record = _terminal_record(terminal, "exit")
+            steps.append(
+                f'trap \'rc=$?; {{ echo "$rc" > {exit_record}.tmp && mv -f {exit_record}.tmp {exit_record}; }}'
+                " 2>/dev/null' EXIT"
+            )
         launch = shlex.join(
             [*env, "script", "-q", "-e", "-c", f"{size}; exec {launch}", "/dev/null"]
         )
-    steps.append(f"exec {launch}")
+    # Not exec'd with a terminal: the EXIT trap above has to outlive the launch.
+    steps.append(launch if terminal and tty else f"exec {launch}")
     return login_shell(" && ".join(steps), managed=managed)
 
 

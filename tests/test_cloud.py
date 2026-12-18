@@ -948,7 +948,24 @@ def test_resume_does_not_risk_a_duplicate_or_drop_arguments(fake, monkeypatch, r
     assert fake.created_names == fake.deleted == []
 
 
-def _sandbox_shell(tmp_path, *, home=None, **tools):
+@pytest.fixture
+def short_home():
+    """Makes short, throwaway home directories under /tmp and removes them afterwards.
+
+    The live terminal needs a socket path that fits, which pytest's tmp_path can exceed.
+    """
+    made = []
+
+    def make():
+        made.append(Path(tempfile.mkdtemp(prefix="ug", dir="/tmp")))
+        return made[-1]
+
+    yield make
+    for path in made:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _sandbox_shell(tmp_path, *, home, **tools):
     """Run a launch command in bash against a PATH holding only stub tools.
 
     ``tools`` maps a tool name to its stub body; ``None`` omits the tool. The stub ``script``
@@ -956,7 +973,7 @@ def _sandbox_shell(tmp_path, *, home=None, **tools):
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("mkdir", "env", "chmod"):
+    for tool in ("mkdir", "env", "chmod", "mv"):
         (bin_dir / tool).symlink_to(shutil.which(tool))
     stubs = {
         "tmux": "exit 0",
@@ -972,9 +989,6 @@ def _sandbox_shell(tmp_path, *, home=None, **tools):
             stub.chmod(0o755)
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
     command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
-    # A short HOME: the live terminal needs a socket path that fits, and pytest's tmp_path
-    # alone would force the fallback whatever tool is missing.
-    home = home or Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
     result = subprocess.run(
         ["/bin/bash", "-c", shlex.split(command)[2]],
         env={"PATH": str(bin_dir), "HOME": str(home)},
@@ -1000,32 +1014,34 @@ def _sandbox_shell(tmp_path, *, home=None, **tools):
     ids=["no-python", "unwritable-state", "long-home", "no-tmux", "no-terminfo", "python-too-old"],
 )
 def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
-    monkeypatch, tmp_path, tools
+    monkeypatch, tmp_path, short_home, tools
 ):
     monkeypatch.setenv("TERM", "xterm-256color")
     tools = dict(tools)
-    home = None
+    home = short_home()
     if (kind := tools.pop("__home", None)) == "unwritable":
         # The directory exists, so `mkdir -p` succeeds, but nothing can be created in it.
-        home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
         (home / ".ug-cloud").mkdir(mode=0o500)
     elif kind == "long":
-        home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp")) / ("h" * 40)
+        home = home / ("h" * 40)
         home.mkdir()
     result = _sandbox_shell(tmp_path, home=home, **tools)
     assert result.returncode == 17, result.stderr
     assert "exec ug codex" in result.stdout
     assert cloud.LIVE_RESUME_UNAVAILABLE in result.stderr
     # The fallback leaves a start record when it can, so a failed run is not "never started".
-    records = list((result.home / ".ug-cloud").glob("*.started"))
-    assert bool(records) is (kind != "unwritable")
+    started = list((result.home / ".ug-cloud").glob("*.started"))
+    exited = list((result.home / ".ug-cloud").glob("*.exit"))
+    assert bool(started) is bool(exited) is (kind != "unwritable")
+    # The fallback agent's own exit is recorded, so a later resume reopens the transcript.
+    assert all(path.read_text().strip() == "17" for path in exited)
 
 
 @_POSIX_ONLY
-def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path):
+def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path, short_home):
     """The control for the fallback cases: with every tool present the terminal client runs."""
     monkeypatch.setenv("TERM", "xterm-256color")
-    result = _sandbox_shell(tmp_path)
+    result = _sandbox_shell(tmp_path, home=short_home())
     assert result.returncode == 0, result.stderr
     assert "Live resume unavailable" not in result.stderr and result.stdout == ""
 
@@ -1036,13 +1052,16 @@ def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path
     [("xterm-ghostty", False, "xterm-256color"), ("xterm-kitty", True, "xterm-kitty")],
 )
 def test_cloud_client_terminal_the_image_lacks_falls_back_to_a_known_one(
-    monkeypatch, tmp_path, term, known, expected
+    monkeypatch, tmp_path, short_home, term, known, expected
 ):
     """The local terminal can be one the image has no terminfo for, such as xterm-ghostty."""
     monkeypatch.setenv("TERM", term)
     # No tmux, so the original terminal runs and prints the TERM it was given.
     result = _sandbox_shell(
-        tmp_path, tmux=None, infocmp=f'test "$1" != {term}' if not known else "exit 0"
+        tmp_path,
+        home=short_home(),
+        tmux=None,
+        infocmp=f'test "$1" != {term}' if not known else "exit 0",
     )
     assert result.stdout.startswith(f"{expected}|"), result.stderr
 
