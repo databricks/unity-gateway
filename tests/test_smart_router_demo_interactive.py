@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 import typer
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 from typer.testing import CliRunner
 
 from ucode import cli, managed_files, state
@@ -30,9 +33,16 @@ def terminal(monkeypatch):
     monkeypatch.setattr(interactive, "on_routing_readiness", lambda project: (True, ""))
 
 
-@pytest.mark.parametrize("args,answer", [([], "2\n"), (["--interactive"], "")])
+def invoke_with_keys(args, keys):
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        # Cancel if a regression leaves the picker waiting for another key.
+        pipe.send_text(keys + "\x03")
+        return CliRunner().invoke(cli.app, DEMO + args)
+
+
+@pytest.mark.parametrize("args,keys", [([], "\x1b[B\r"), (["--interactive"], "")])
 @pytest.mark.parametrize("scope", [None, "global", "user"], ids=["bare", "global", "user"])
-def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, answer, scope):
+def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, keys, scope):
     monkeypatch.setattr(state, "load_full_state", lambda: {"config_scope": scope} if scope else {})
     root = Path(__file__).resolve().parents[1]
     if (root / "PKG-INFO").is_file() and not (root / "demo/smart-router").exists():
@@ -60,7 +70,7 @@ def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, answer,
         launches.append(Path.cwd())
 
     monkeypatch.setattr(cli, "_launch_tool", launch)
-    result = CliRunner().invoke(cli.app, DEMO + args, input=answer)
+    result = invoke_with_keys(args, keys)
     assert result.exit_code == 0, (result.output, result.exception)
     assert len(launches) == 1 and launches[0].is_relative_to(tmp_path.resolve())
     assert Path.cwd() == original
@@ -69,7 +79,8 @@ def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, answer,
     assert "parent" in os.environ["UG_HEADERS"]
 
 
-def test_menu_default_keeps_comparison(terminal, monkeypatch):
+@pytest.mark.parametrize("keys", ["\r", "\x1b[B\x1b[A\r"], ids=["enter", "down-up-enter"])
+def test_menu_selects_comparison(terminal, monkeypatch, keys):
     began = []
 
     def begin(client, harnesses, **kwargs):
@@ -77,9 +88,15 @@ def test_menu_default_keeps_comparison(terminal, monkeypatch):
         raise typer.Exit()
 
     monkeypatch.setattr(demo, "_begin_workspace", begin)
-    result = CliRunner().invoke(cli.app, DEMO, input="invalid\n\n")
+    result = invoke_with_keys([], keys)
     assert result.exit_code == 0, (result.output, result.exception)
     assert began == [("claude",)]
+
+
+def test_cancel_menu_stops_before_workspace_access(terminal, monkeypatch):
+    monkeypatch.setattr(preflight, "WorkspaceGateway", lambda: pytest.fail("accessed workspace"))
+    result = invoke_with_keys([], "\x03")
+    assert result.exit_code != 0
 
 
 @pytest.mark.parametrize(

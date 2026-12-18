@@ -15,8 +15,9 @@ usage include debug only when its preview and Isaac executable are available.
 
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
-verification, usage accounting and reports. The menu and direct live launch tests
-prepare a real TinyLedger project and check Claude handoff and session isolation.
+verification, usage accounting and reports. Menu tests use real arrow keys,
+Enter and Ctrl-C. The live launch tests prepare a real TinyLedger project and
+check Claude handoff and session isolation.
 `native_claude/mod_tests/savings.test.ts` checks automatic usage after helpers
 finish, inline costs when the pane cannot open and cancellation on interruption
 or follow-up. Gateway responses and agent work are synthetic. CI also runs all

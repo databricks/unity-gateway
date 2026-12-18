@@ -22,6 +22,7 @@ from rich.text import Text
 from typer import _click
 
 from ucode.config_io import APP_DIR
+from ucode.ui import prompt_for_selection
 
 if TYPE_CHECKING:
     from ucode.smart_routing.demo.content import DemoSource
@@ -269,30 +270,19 @@ def _check_target(client: WorkspaceGateway, workspace: str | None, profile: str 
 
 
 def _choose_demo() -> str:
-    choices = (
-        (
-            "compare",
-            "Compare costs and test results",
-            "Run four tasks with routing off and on. Follow along in your browser.",
-        ),
-        (
-            "live",
-            "Watch a task live in Claude Code",
-            "See which models investigate a bug, then review usage and keep coding.",
-        ),
-    )
     console = _console()
     console.print("\n[bold]Smart Routing demo[/bold]")
     console.print("Both demos use billable models in your workspace.\n", style="dim")
-    for number, (_, title, description) in enumerate(choices, start=1):
-        console.print(f"  [bold cyan]{number}[/]  [bold]{title}[/]")
-        console.print(f"     {description}\n", style="dim")
-    numbers = [str(i) for i in range(1, len(choices) + 1)]
-    while True:
-        choice = typer.prompt("Choose a demo", default="1", err=True).strip()
-        if choice in numbers:
-            return choices[int(choice) - 1][0]
-        console.print(f"Enter a number from 1 to {len(choices)}.", style="yellow")
+    choice = prompt_for_selection(
+        "Choose a demo",
+        [
+            ("compare", "Compare routing off and on   ·  See results in the TUI / Browser"),
+            ("live", "Watch Claude Code fix a bug  ·  See the Smart Routing UX live"),
+        ],
+    )
+    if choice is None:
+        raise KeyboardInterrupt
+    return choice
 
 
 @demo_app.callback()
