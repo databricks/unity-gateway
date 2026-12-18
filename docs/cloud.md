@@ -85,7 +85,9 @@ transcript export is not included.
 Start a task with `ug cloud claude` or `ug cloud codex`. If you lose your connection or
 switch computers, sign in to the same Databricks workspace with your account and run
 `ug cloud resume`. You'll see both agents' active sessions, even on a computer that has
-never run the task. Type part of the title and press Enter to reconnect. Press Ctrl-C
+never run the task. A computer that has never used ug needs a configured ug workspace
+(`ug configure`) or `--profile` or `--workspace` before `resume`. Type part of the title,
+including words past where the list clips it, and press Enter to reconnect. Press Ctrl-C
 to leave every connection as it is.
 
 UG reads the title each agent displays in its live terminal, so changes made with `/rename`
@@ -94,7 +96,9 @@ titles are disabled, the picker shows the Sandbox ID. Sessions with the same tit
 still separate. UG reconnects by terminal ID and doesn't save titles or read transcripts
 to build the list.
 
-UG checks only running Sandboxes over SSH. Each new terminal records which agent you
+UG checks only running Sandboxes over SSH, each for a short time. If one can't be reached, the
+list notes it. When nothing else is found, UG asks whether to reopen a conversation saved on
+this computer instead of stopping. Each new terminal records which agent you
 started and its launch directory. For older terminals that lack these
 details, UG needs a matching local record. Cached entries alone never appear in the list.
 To narrow the list, run `ug cloud --directory /path/to/project resume`.

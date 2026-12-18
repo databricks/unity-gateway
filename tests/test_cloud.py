@@ -1873,7 +1873,11 @@ def test_picker_discovers_sessions_with_an_empty_cache(fake, monkeypatch, tmp_pa
     assert first in fake.session_argv[-1] and second not in fake.session_argv[-1]
     assert "attach-session" in fake.session_argv[-1] and "new-session" not in fake.session_argv[-1]
     cached = cloud.read_json_safe(cloud.session_path(fake.target(directory=directory), agent))
-    assert cached == saved
+    # Reopening a session refreshes when it was last opened, and nothing else.
+    assert cached["opened_at"] >= saved["opened_at"]
+    assert {k: v for k, v in cached.items() if k != "opened_at"} == {
+        k: v for k, v in saved.items() if k != "opened_at"
+    }
     assert fake.created_names == fake.deleted == []
 
 
@@ -2031,6 +2035,111 @@ def test_picker_keeps_reachable_sessions_when_another_probe_fails(fake, monkeypa
     assert result.exit_code == 0, result.output
     assert list(displayed) == [first]
     assert "other" in result.output and "sensitive" not in result.output
+
+
+def _stub_pick(monkeypatch, answer=None):
+    """A picker double that records the prompt and options, then answers with ``answer``."""
+    shown = {}
+
+    def pick(prompt, options, **kwargs):
+        shown.update(prompt=prompt, options=options, kwargs=kwargs)
+        return answer(options) if callable(answer) else answer
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
+    return shown
+
+
+def _unreachable_other(fake):
+    """A shortcut in `existing` and a running Sandbox `other` whose probe returns garbage."""
+    terminal = _open_session(fake, "codex")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {"f" * 32: "garbage"}
+    fake.terminal_sandboxes["f" * 32] = ("other",)
+    fake.session_argv = None
+    return terminal
+
+
+def test_unreachable_sandbox_offers_the_local_shortcut_instead_of_blocking(fake, monkeypatch):
+    interactive(monkeypatch)
+    _unreachable_other(fake)
+    shown = _stub_pick(monkeypatch, lambda options: options[0][0])
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert "other" in shown["prompt"] and "sensitive" not in shown["prompt"]
+    assert [value for value, _ in shown["options"]] == ["codex"]
+    assert "resume --last" in fake.session_argv[-1]
+    assert fake.created_names == fake.deleted == []
+
+
+def test_declining_the_local_shortcut_after_a_failed_probe_starts_nothing(fake, monkeypatch):
+    interactive(monkeypatch)
+    _unreachable_other(fake)
+    _stub_pick(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.session_argv is None and fake.created_names == fake.deleted == []
+
+
+def test_failed_probe_without_a_local_shortcut_still_stops(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [_running("other")]
+    fake.terminal_states = {"f" * 32: "garbage"}
+    fake.terminal_sandboxes["f" * 32] = ("other",)
+    shown = _stub_pick(monkeypatch, "codex")
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "Could not check sessions in other" in result.output
+    assert not shown and fake.session_argv is None
+
+
+def test_bare_resume_follows_real_launch_order_not_agent_order(fake, monkeypatch):
+    """Two real launches write the shortcuts; the later one wins whichever agent it is."""
+    interactive(monkeypatch)
+    for agent in ("claude", "codex", "claude", "codex"):
+        assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+        session = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["session"]
+        fake.transcripts[f"{session}.jsonl"] = "/saved/conversation.jsonl\n"
+        assert "opened_at" in cloud.read_json_safe(cloud.session_path(fake.target(), agent))
+        fake.rows = [_running("existing")]
+        fake.session_argv = None
+        assert invoke("--profile", "test", "resume").exit_code == 0
+        expected = "resume --last" if agent == "codex" else f"--resume {session}"
+        assert expected in fake.session_argv[-1], agent
+
+
+def test_bare_resume_orders_records_from_before_opened_at_by_file_time(fake, monkeypatch):
+    interactive(monkeypatch)
+    target, session = _save_claude_pointer(fake)
+    claude, codex = (cloud.session_path(target, agent) for agent in ("claude", "codex"))
+    cloud.atomic_write_json(codex, {"sandbox": "existing"})
+    os.utime(claude, (1_700_000_000, 1_700_000_000))
+    os.utime(codex, (1_700_000_100, 1_700_000_100))
+    assert invoke("--profile", "test", "--directory", target.directory, "resume").exit_code == 0
+    assert "resume --last" in fake.session_argv[-1]
+    # Reopening rewrote the record with a timestamp; restore the old shape.
+    cloud.atomic_write_json(codex, {"sandbox": "existing"})
+    os.utime(claude, (1_700_000_000, 1_700_000_000))
+    os.utime(codex, (1_600_000_000, 1_600_000_000))
+    assert invoke("--profile", "test", "--directory", target.directory, "resume").exit_code == 0
+    assert f"--resume {session}" in fake.session_argv[-1]
+
+
+def test_picker_search_matches_the_end_of_a_long_title_that_display_clips(fake, monkeypatch):
+    import questionary
+
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "codex")
+    title = "Review the quarterly reminders " + "very long middle " * 5 + "ENDING-MARKER"
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: f"agent:0:{title}"}
+    shown = _stub_pick(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    [(_, label)] = shown["options"]
+    assert "…" in label and "ENDING-MARKER" not in str(label)
+    control = questionary.prompts.common.InquirerControl(
+        [questionary.Choice(title=label, value="x")]
+    )
+    control.search_filter = "ending-marker"
+    assert control.filtered_choices and control.found_in_search
 
 
 @pytest.mark.parametrize(

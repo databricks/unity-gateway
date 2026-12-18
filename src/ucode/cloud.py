@@ -2266,7 +2266,7 @@ def _run(
                         "directory": t.directory,
                         "session": session,
                         "terminal": terminal,
-                        "opened_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                        "opened_at": datetime.now(UTC).isoformat(timespec="microseconds"),
                     },
                 )
             except (RuntimeError, OSError) as exc:
@@ -2537,8 +2537,11 @@ def _discover_sessions(t: Target, sid: str) -> list[tuple[dict, _TerminalState]]
     return sessions
 
 
-def _agent_title(saved: dict, title: str) -> str:
-    """Keep display text only. Never save it, pass it to a shell or use it for selection."""
+def _agent_title(saved: dict, title: str, *, clip: bool = True) -> str:
+    """Keep display text only. Never save it, pass it to a shell or use it for selection.
+
+    The full sanitized title is what search matches; ``clip`` shortens it for display only.
+    """
     if not title.isprintable():
         return ""
     directory = Path(saved["directory"]).name
@@ -2549,7 +2552,7 @@ def _agent_title(saved: dict, title: str) -> str:
     if title in {"Claude Code", "Codex", directory}:
         return ""
     title = redact(title)
-    return title if len(title) <= 64 else title[:63] + "…"
+    return title[:63] + "…" if clip and len(title) > 64 else title
 
 
 def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
@@ -2566,31 +2569,73 @@ def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     return " · ".join(parts)
 
 
-def _most_recent_agent(t: Target, rows: list[dict]) -> str:
-    """The agent whose saved conversation for this workspace, profile and directory is newest.
+def _opened_at(path: Path, saved: dict) -> float:
+    """When a shortcut was last opened. Records from before ``opened_at`` fall back to mtime."""
+    try:
+        opened = datetime.fromisoformat(str(saved["opened_at"]))
+        return (opened if opened.tzinfo else opened.replace(tzinfo=UTC)).timestamp()
+    except (KeyError, ValueError):
+        pass
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _local_shortcuts(t: Target, rows: list[dict]) -> list[tuple[str, str]]:
+    """``(agent, sandbox)`` of each saved conversation for this workspace, profile and directory,
+    newest first.
 
     A pointer whose Sandbox no longer exists is skipped (and dropped, like `choose_previous`
     does), so resume falls back to the other agent instead of failing on a stale pointer.
     """
     existing = {sandbox_id(row) for row in rows}
-    newest: tuple[str, str] | None = None
+    found = []
     for agent in _AGENTS:
-        saved = read_json_safe(session_path(t, agent))
+        path = session_path(t, agent)
+        saved = read_json_safe(path)
         sid = saved.get("sandbox")
         if not isinstance(sid, str):
             continue
         if sid not in existing:
-            session_path(t, agent).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             continue
-        opened = str(saved.get("opened_at") or "")
-        if newest is None or opened > newest[0]:
-            newest = (opened, agent)
-    if newest is None:
-        raise RuntimeError(
-            "No active cloud sessions or saved shortcuts for this workspace, profile and directory. "
-            "Run ug cloud claude or ug cloud codex to start one."
+        found.append((_opened_at(path, saved), agent, sid))
+    return [(agent, sid) for _, agent, sid in sorted(found, reverse=True)]
+
+
+def _most_recent_agent(t: Target, rows: list[dict]) -> str:
+    """The agent whose saved conversation for this workspace, profile and directory is newest."""
+    if shortcuts := _local_shortcuts(t, rows):
+        return shortcuts[0][0]
+    raise RuntimeError(
+        "No active cloud sessions or saved shortcuts for this workspace, profile and directory. "
+        "Run ug cloud claude or ug cloud codex to start one."
+    )
+
+
+def _offer_local_shortcut(t: Target, rows: list[dict], failed: list[str]) -> str | None:
+    """Incomplete discovery with nothing found: let the user choose a local shortcut or stop.
+
+    Opening a shortcut is safe without knowing the unreachable Sandboxes' sessions, because the
+    launch itself checks that Sandbox's terminal before it starts anything.
+    """
+    shortcuts = _local_shortcuts(t, rows)
+    unreachable = ", ".join(failed)
+    if not shortcuts:
+        raise RuntimeError(f"Could not check sessions in {unreachable}. Check SSH and retry.")
+    options = [
+        (
+            agent,
+            f"Reopen the latest {'Claude Code' if agent == 'claude' else 'Codex'} "
+            f"conversation saved on this computer ({sid})",
         )
-    return newest[1]
+        for agent, sid in shortcuts
+    ]
+    return ui.prompt_for_selection(
+        f"Could not check sessions in {unreachable}; a running session there is not listed",
+        options,
+    )
 
 
 def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
@@ -2621,10 +2666,9 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
                 if not filter_directory or saved["directory"] == t.directory:
                     choices[f"{sid}:{saved['terminal']}"] = (saved, state)
     if failed:
-        message = f"Could not check sessions in {', '.join(failed)}. Check SSH and retry."
         if not choices:
-            raise RuntimeError(message)
-        _say(message)
+            return _offer_local_shortcut(t, rows, failed)
+        _say(f"Could not check sessions in {', '.join(failed)}. Check SSH and retry.")
     if not choices:
         return _most_recent_agent(t, rows)
     recent = sorted(
@@ -2633,10 +2677,12 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         reverse=True,
     )
     counts = Counter(saved["sandbox"] for saved, _ in choices.values())
-    options = []
+    options: list[tuple[str, str]] = []
     for key in recent:
         saved, state = choices[key]
-        options.append((key, _session_label(saved, state, shared=counts[saved["sandbox"]] > 1)))
+        label = _session_label(saved, state, shared=counts[saved["sandbox"]] > 1)
+        full_title = _agent_title(saved, state.title, clip=False)
+        options.append((key, ui.SearchableLabel(label, full_title)))
     selected = ui.prompt_for_selection("Resume a cloud session", options, searchable=True)
     return choices[selected][0] if selected is not None else None
 
