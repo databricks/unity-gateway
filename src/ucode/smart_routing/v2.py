@@ -682,7 +682,14 @@ def _refresh_savings_prices(
             timeout=metadata_timeout,
         )
         hosted = {name for name in model_services if name.startswith("system.ai.")}
-        hosted.update(aliases.values())
+        for name in aliases.values():
+            hosted.add(name)
+            if name.startswith("system.ai.databricks-"):
+                # A destination can carry the legacy ``databricks-`` alias the
+                # rates API does not list (``system.ai.databricks-claude-*``);
+                # query the alias-stripped spelling, which model_key equates,
+                # so the service resolves the hosted model's real rates.
+                hosted.add(f"system.ai.{name.removeprefix('system.ai.databricks-')}")
         rates_timeout = (
             deadline - time.monotonic() if deadline is not None else routing.REQUEST_TIMEOUT_S
         )
