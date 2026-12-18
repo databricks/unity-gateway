@@ -1,7 +1,7 @@
 - date: 2026-12-18
 - test: `tests/integration/test_ug_configure_managed_models.py::test_managed_fixture_claude_smart_routing_banner` and 21 other managed/cujs Claude lanes
 - kind: third-party app defect
-- PR: pending
+- PR: #2573
 
 Claude Code 2.1.353 renamed the workspace-trust dialog header from "Accessing workspace:" to
 "Trust this folder?" (CI run 50398361083). `AgentTerminal.boot` no longer recognized the
