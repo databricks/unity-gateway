@@ -617,6 +617,33 @@ def test_late_refusal_still_denies_the_spawn(monkeypatch):
     assert declined.wait(5)
 
 
+def test_stalled_late_refusal_fails_open(monkeypatch):
+    release = threading.Event()
+
+    def stalled_decline(*_args, **_kwargs):
+        # The gate's check hangs past the grace, as on stuck file or lock I/O.
+        release.wait(5)
+        return "declined"
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", stalled_decline)
+    monkeypatch.setattr(codex_routing, "LATE_DECLINE_GRACE_S", 0.2)
+    started = time.monotonic()
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.1,
+    )
+    release.set()
+    assert time.monotonic() - started < 2
+    assert (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
 def test_late_pick_keeps_the_spawn(monkeypatch):
     decided = threading.Event()
 

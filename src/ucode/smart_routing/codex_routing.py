@@ -36,6 +36,9 @@ from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.routing import RoutingDecision
 from ucode.smart_routing.session_env import session_revision
 
+# How long a spawn whose pick settled in budget waits for the price gate's late check.
+LATE_DECLINE_GRACE_S = 1.0
+
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
 REQUEST_TIMEOUT_S = routing.REQUEST_TIMEOUT_S
@@ -301,10 +304,12 @@ def route_pre_tool_use(
     # The selector can still finish on its worker after a timeout. A refusal whose pick
     # settled in budget is enforced once the gate's check lands, the way the Claude route
     # never drops one; a pick the budget dropped is no answer, so its refusal is not.
+    gate_landed = True
     if output is None and answered and not decided.is_set():
-        # The boundary only waits out the gate's check, never a pick the budget dropped.
-        decided.wait()
-    if decline and answered:
+        # The boundary only waits out the gate's check, never a pick the budget dropped, and
+        # only for a short grace: a check stalled on file or lock I/O fails open.
+        gate_landed = decided.wait(LATE_DECLINE_GRACE_S)
+    if decline and answered and gate_landed:
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)
