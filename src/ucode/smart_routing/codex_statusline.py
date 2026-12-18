@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
 from ucode.constants import AGENT_CODEX, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import codex_savings
 from ucode.smart_routing.config import subagent_model_visible
 from ucode.smart_routing.session_env import (
@@ -255,6 +258,25 @@ def render(state: dict[str, Any]) -> dict:
     if isinstance(used, (int, float)) and not isinstance(used, bool):
         remaining = max(0, min(100, round(100 - used)))
         children.append(_text(f"{remaining}% context left", "status-usage"))
+    items = _object(_object(state).get("config")).get("statusline_items")
+    if isinstance(items, list) and "git-branch" in items and isinstance(cwd, str) and cwd:
+        try:
+            git = shutil.which("git")
+            if git:
+                result = subprocess_cross_os.run(
+                    [git, "rev-parse", "--abbrev-ref", "HEAD"],
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=0.5,
+                    check=True,
+                )
+                branch = result.stdout.strip()
+                if branch and branch != "HEAD":
+                    children.append(_text(branch, "status-path"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     separated: list = []
     for child in children:
         if separated:
