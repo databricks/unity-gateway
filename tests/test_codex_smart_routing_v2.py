@@ -3349,3 +3349,39 @@ def test_skip_env_var_gates_the_routing_catalog_fallback(
     assert bool(calls) is (custom or builds)
     if calls:
         assert calls[0][0][1] == (custom_catalog if custom else None)
+
+
+def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
+    from ucode.smart_routing import codex_statusline
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    session = codex_interposer._Session(target_model=None, log=lambda _: None)
+    session.session_controls = controls
+    state = {"thread": {"id": "root"}}
+    start = {
+        "method": "thread/started",
+        "params": {
+            "thread": {
+                "id": "child",
+                "parentThreadId": "root",
+                "agentNickname": "Scout",
+                "model": "child-model",
+            }
+        },
+    }
+    session.on_engine_frame(json.dumps(start))
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    assert "1 subagent: Scout" in json.dumps(codex_statusline.render(state))
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    assert "subagents:" not in json.dumps(codex_statusline.render(state))

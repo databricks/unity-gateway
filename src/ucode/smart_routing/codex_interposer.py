@@ -16,6 +16,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
+from ucode.config_io import atomic_write_json
 from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.attachment_context import routing_payload_within
@@ -97,6 +98,7 @@ class _Session:
         route_decision: RouteDecisionFn | None = None,
         switch_message_fn: SwitchMessageFn | None = None,
         record_user_instruction: Callable[[str | None], None] | None = None,
+        session_controls: Path | None = None,
     ) -> None:
         self.target = target_model
         self.available_models = list(available_models or [])
@@ -105,6 +107,8 @@ class _Session:
         self.route_decision = route_decision
         self.switch_message_fn = switch_message_fn
         self.record_user_instruction = record_user_instruction
+        self.session_controls = session_controls
+        self.subagents: dict[str, dict] = {}
         self.thread_id: str | None = None
         self.settings: dict | None = None
         self.first_turn_seen = False
@@ -393,10 +397,38 @@ class _Session:
         with self._lock:
             return self._on_engine_frame_locked(msg)
 
+    def _observe_subagents(self, method: object, params: dict) -> None:
+        if self.session_controls is None:
+            return
+        thread = params.get("thread")
+        if method == "thread/started" and isinstance(thread, dict):
+            child, parent = thread.get("id"), thread.get("parentThreadId")
+            if not isinstance(child, str) or not child or not isinstance(parent, str) or not parent:
+                return
+            self.subagents[child] = {
+                "parent": parent,
+                "name": thread.get("agentNickname") or thread.get("agentRole") or child,
+                "model": thread.get("model"),
+                "started": time.time(),
+                "running": False,
+            }
+        elif method in (TURN_STARTED, TURN_COMPLETED):
+            child = params.get("threadId")
+            if not isinstance(child, str) or child not in self.subagents:
+                return
+            self.subagents[child]["running"] = method == TURN_STARTED
+        else:
+            return
+        try:
+            atomic_write_json(self.session_controls.with_suffix(".subagents.json"), self.subagents)
+        except (OSError, RuntimeError):
+            self.log("[STATUS] Could not update subagent status")
+
     def _on_engine_frame_locked(self, msg: dict) -> list[dict]:
         params = msg.get("params")
         if not isinstance(params, dict):
             params = {}
+        self._observe_subagents(msg.get("method"), params)
         result = msg.get("result")
         if not isinstance(result, dict):
             result = {}
@@ -762,6 +794,7 @@ async def _handle_tui(
         route_decision,
         switch_message_fn,
         record_user_instruction=record_user_instruction,
+        session_controls=session_controls,
     )
     async with connect(uri, max_size=None, additional_headers=upstream_headers) as upstream:
         savings = None
