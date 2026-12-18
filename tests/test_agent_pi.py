@@ -676,6 +676,9 @@ _DOCUMENTED_LEVELS = {
     "gpt-5.6-sol": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gpt-5.6-terra": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gpt-6-astra": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
+    "gpt-6.2-astra": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
+    "gpt-6.3-astra": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
+    "gpt-6.2-sol": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
     "gpt-6-luna": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gpt-6-sol": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gpt-6.1-sol": {**_NONE_THROUGH_XHIGH, "max": "max"},
@@ -825,6 +828,25 @@ class TestModelEntries:
     def test_adaptive_claude_models_force_adaptive_thinking(self):
         assert _entry("system.ai.claude-haiku-5-5")["compat"] == {"forceAdaptiveThinking": True}
         assert "compat" not in _entry("system.ai.claude-sonnet-4-5")
+
+    def test_prefix_bound_claude_models_ask_pi_to_drop_mismatched_thinking(self):
+        assert _entry("system.ai.claude-fable-5-2")["compat"] == {
+            "forceAdaptiveThinking": True,
+            "supportsMidConvoEffort": True,
+        }
+
+    @pytest.mark.parametrize(
+        "model_id",
+        [
+            "system.ai.claude-fable-5",
+            "system.ai.claude-fable-5-1",
+            "system.ai.claude-opus-5",
+            "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-4-6",
+        ],
+    )
+    def test_other_claude_models_keep_request_level_effort(self, model_id):
+        assert "supportsMidConvoEffort" not in _entry(model_id).get("compat", {})
 
     @pytest.mark.parametrize(
         "model_id",
