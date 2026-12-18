@@ -417,6 +417,8 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     # The stacked recipe change installs this module in the real plugin.
     gate = Path(claude.__file__).with_name("claude_recipe_mod") / "request_gate.ts"
     shutil.copyfile(gate, plugin / "hooks" / gate.name)
+    classifier = gate.with_name("route_classifier.ts")
+    shutil.copyfile(classifier, plugin / "hooks" / classifier.name)
     shutil.copytree(Path(__file__).with_name("recipe_mod_tests"), plugin / "tests")
     for command in ("validate", "test"):
         result = subprocess.run(
