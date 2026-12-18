@@ -559,7 +559,7 @@ def test_launch_config_passes_existing_model_visibility_to_footer(tmp_path, monk
 
 def test_footer_preserves_configured_git_branch(tmp_path, monkeypatch):
     git = shutil.which("git")
-    assert git
+    assert git, "Git is required for this test"
     subprocess.run(
         [git, "init", "-q", "--initial-branch=footer-branch", str(tmp_path)],
         check=True,
@@ -631,12 +631,25 @@ def test_footer_branch_lookup_is_bounded_and_failure_is_silent(tmp_path, monkeyp
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
     monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    git_variables = (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    )
+    for key in git_variables:
+        monkeypatch.setenv(key, "inherited")
+    monkeypatch.setenv("FOOTER_TEST_MARKER", "preserved")
     calls = []
 
     def timed_out(args, **kwargs):
         calls.append((args, kwargs))
         raise subprocess.TimeoutExpired(args, kwargs["timeout"])
 
+    monkeypatch.setattr(statusline.shutil, "which", lambda _: sys.executable)
     monkeypatch.setattr("ucode.os_compatibility.subprocess_cross_os.run", timed_out)
     state = {
         "config": {"statusline_items": ["git-branch", "git-branch"]},
@@ -648,6 +661,9 @@ def test_footer_branch_lookup_is_bounded_and_failure_is_silent(tmp_path, monkeyp
     assert calls[0][1]["cwd"] == str(tmp_path)
     assert 0 < calls[0][1]["timeout"] <= 1
     assert not calls[0][1].get("shell", False)
+    env = calls[0][1]["env"]
+    assert all(key not in env for key in git_variables)
+    assert env["FOOTER_TEST_MARKER"] == "preserved"
     state["config"] = {"statusline_items": ["model"]}
     statusline.render(state)
     assert len(calls) == 1
@@ -655,7 +671,7 @@ def test_footer_branch_lookup_is_bounded_and_failure_is_silent(tmp_path, monkeyp
 
 def test_footer_omits_branch_for_unborn_and_detached_head(tmp_path, monkeypatch):
     git = shutil.which("git")
-    assert git
+    assert git, "Git is required for this test"
     subprocess.run([git, "init", "-q", str(tmp_path)], check=True, capture_output=True)
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
@@ -688,3 +704,46 @@ def test_footer_omits_branch_for_unborn_and_detached_head(tmp_path, monkeypatch)
         [git, "-C", str(tmp_path), "checkout", "-q", "--detach"], check=True, capture_output=True
     )
     assert _labels(statusline.render(state)) == f"smart router ON · Codex · {tmp_path.name}"
+
+
+def test_footer_branch_uses_workspace_not_inherited_git_dir(tmp_path, monkeypatch):
+    git = shutil.which("git")
+    assert git, "Git is required for this test"
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    for repo, branch in ((repo_a, "branch-a"), (repo_b, "branch-b")):
+        subprocess.run(
+            [git, "init", "-q", f"--initial-branch={branch}", str(repo)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                git,
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+            check=True,
+            capture_output=True,
+        )
+    monkeypatch.setenv("GIT_DIR", str(repo_a / ".git"))
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    state = {
+        "config": {"statusline_items": ["git-branch"]},
+        "thread": {"workspace": {"cwd": str(repo_b)}},
+    }
+    labels = _labels(statusline.render(state))
+    assert "branch-b" in labels
+    assert "branch-a" not in labels
