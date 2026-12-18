@@ -2610,6 +2610,172 @@ class TestAddMcpCommand:
         assert configured == [("claude", "system-ai-github")]
         assert saved_states[-1]["mcp_servers"][0]["clients"] == ["claude"]
 
+    EXA_URL = f"{WS}/ai-gateway/mcp-services/system.ai.exa"
+
+    def _exa(self, clients):
+        return {"name": "system-ai-exa", "url": self.EXA_URL, "auth": "proxy", "clients": clients}
+
+    def _config_only_agents(self, monkeypatch, tmp_path, state, clients):
+        """Agents without their CLIs on PATH, so registration writes the real user config under
+        `CODEX_HOME` / `CLAUDE_CONFIG_DIR` in ``tmp_path``; the proxy (not native OAuth) is used."""
+        _stub_location_base(monkeypatch, state)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: list(clients))
+        monkeypatch.setattr(
+            mcp.shutil, "which", lambda binary: None if binary in clients else f"/tools/{binary}"
+        )
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "save_state", lambda saved: None)
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+        (tmp_path / "codex-home").mkdir()
+        (tmp_path / "claude-home").mkdir()
+        monkeypatch.setattr(
+            mcp, "list_mcp_services", lambda *a, **kw: (["system.ai.exa", "system.ai.slack"], None)
+        )
+
+    def _codex_servers(self) -> dict:
+        import tomllib
+
+        return tomllib.loads(mcp.codex.user_mcp_config_path().read_text()).get("mcp_servers", {})
+
+    def test_explicit_readd_restores_missing_codex_entry(self, tmp_path, monkeypatch):
+        """Something outside ug rewrote Codex's config without ug's server while ug state still
+        lists it; re-running `ug mcp add` for that server puts the entry back."""
+        self._config_only_agents(
+            monkeypatch,
+            tmp_path,
+            {"workspace": WS, "available_tools": ["codex"], "mcp_servers": [self._exa(["codex"])]},
+            ["codex"],
+        )
+        config = mcp.codex.user_mcp_config_path()
+        config.write_text('model_provider = "databricks"\n')
+
+        assert mcp.add_mcp_command(location="system.ai", services={"exa"}, agents={"codex"}) == 0
+
+        argv = mcp.build_mcp_proxy_argv(self.EXA_URL, WS, None)
+        assert self._codex_servers()["system-ai-exa"]["command"] == argv[0]
+        assert self._codex_servers()["system-ai-exa"]["args"] == argv[1:]
+        assert 'model_provider = "databricks"' in config.read_text()
+
+    def test_explicit_readd_replaces_stale_claude_command(self, tmp_path, monkeypatch):
+        """An entry that points at a removed ug executable is rewritten to the current one."""
+        self._config_only_agents(
+            monkeypatch,
+            tmp_path,
+            {
+                "workspace": WS,
+                "available_tools": ["claude"],
+                "mcp_servers": [self._exa(["claude"])],
+            },
+            ["claude"],
+        )
+        config = claude.claude_code_config_path()
+        stale = {"type": "stdio", "command": "/removed/venv/bin/ug", "args": ["mcp-proxy"]}
+        mine = {"type": "stdio", "command": "my-tool", "args": []}
+        config.write_text(json.dumps({"mcpServers": {"system-ai-exa": stale, "mine": mine}}))
+
+        assert mcp.add_mcp_command(location="system.ai", services={"exa"}) == 0
+
+        servers = json.loads(config.read_text())["mcpServers"]
+        argv = mcp.build_mcp_proxy_argv(self.EXA_URL, WS, None)
+        assert servers["system-ai-exa"] == claude.user_stdio_mcp_entry(argv)
+        assert servers["mine"] == mine
+
+    def test_explicit_readd_only_reapplies_selected_names_and_agents(self, monkeypatch):
+        slack = {
+            "name": "system-ai-slack",
+            "url": f"{WS}/ai-gateway/mcp-services/system.ai.slack",
+            "auth": "proxy",
+            "clients": ["claude", "codex"],
+        }
+        skills = {
+            "name": mcp.SKILLS_MCP_SERVER_NAME,
+            "kind": mcp.SKILLS_MCP_KIND,
+            "url": f"{WS}/ai-gateway/skills/?schema=main.default",
+            "auth": "env:OAUTH_TOKEN",
+            "clients": ["claude", "codex"],
+        }
+        state = {
+            "workspace": WS,
+            "available_tools": ["claude", "codex"],
+            "mcp_servers": [self._exa(["claude", "codex"]), slack, skills],
+        }
+        _stub_location_base(monkeypatch, state)
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp, "list_mcp_services", lambda *a, **kw: (["system.ai.exa", "system.ai.slack"], None)
+        )
+        configured: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: configured.append((client, name)) or [],
+        )
+        monkeypatch.setattr(
+            mcp, "remove_client_mcp_server", lambda *a, **kw: pytest.fail("removed a server")
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda saved: None)
+
+        assert mcp.add_mcp_command(location="system.ai", services={"exa"}, agents={"codex"}) == 0
+
+        assert configured == [("codex", "system-ai-exa")]
+
+    def test_v2_explicit_readd_repairs_existing_registration(self, monkeypatch):
+        url = f"{WS}/api/2.0/mcp/functions/main/tools"
+        saved = {"name": "main-tools", "url": url, "auth": "proxy", "clients": ["claude"]}
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [saved]})
+        monkeypatch.setattr(mcp, "_resolve_mcp_selection", lambda *a, **kw: ("main-tools", url))
+        configured: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            mcp,
+            "configure_client_mcp_server",
+            lambda client, name, *a, **kw: configured.append((client, name)) or [],
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda saved_state: None)
+
+        assert mcp.add_mcp_command(services={"uc-functions:main.tools"}) == 0
+
+        assert configured == [("claude", "main-tools")]
+
+    def test_explicit_readd_keeps_managed_entries_excluded(self, monkeypatch):
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [self._exa(["claude"])]})
+        monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: (["system.ai.exa"], None))
+        monkeypatch.setattr(
+            mcp, "managed_mcp_server_names", lambda state, clients: {"system-ai-exa"}
+        )
+        monkeypatch.setattr(
+            mcp, "configure_client_mcp_server", lambda *a, **kw: pytest.fail("reapplied")
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda saved: None)
+
+        assert mcp.add_mcp_command(location="system.ai", services={"exa"}) == 0
+
+    def test_explicit_readd_registration_failure_propagates(self, monkeypatch):
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [self._exa(["claude"])]})
+        monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: (["system.ai.exa"], None))
+
+        def fail(*a, **kw):
+            raise RuntimeError("claude mcp add failed")
+
+        monkeypatch.setattr(mcp, "configure_client_mcp_server", fail)
+        saved: list[dict] = []
+        monkeypatch.setattr(mcp, "save_state", lambda state: saved.append(state))
+
+        with pytest.raises(RuntimeError, match="claude mcp add failed"):
+            mcp.add_mcp_command(location="system.ai", services={"exa"})
+        assert saved == []
+
+    def test_replace_mode_configure_still_skips_unchanged_servers(self, monkeypatch):
+        """Only an explicit additive `mcp add` re-applies; configure keeps its no-op shortcut."""
+        _stub_location_base(monkeypatch, {**CLAUDE_STATE, "mcp_servers": [self._exa(["claude"])]})
+        monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **kw: (["system.ai.exa"], None))
+        monkeypatch.setattr(
+            mcp, "configure_client_mcp_server", lambda *a, **kw: pytest.fail("reapplied")
+        )
+        monkeypatch.setattr(mcp, "save_state", lambda saved: pytest.fail("saved"))
+
+        assert mcp.configure_mcp_command(location="system.ai") == 0
+
     def test_agents_not_configured_raises(self, monkeypatch):
         """`--agents` naming an agent that isn't configured for MCP is a clear error
         (the CLI sets agents up first, so this guards the library entry point)."""
