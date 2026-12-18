@@ -1530,12 +1530,15 @@ def _route_claude_subagent(
         return None
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
+    accepted = False
+
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
-        # A refusal is enforced even when it lands late. Every other outcome is a visible
-        # effect, so it leaves only while the budget holds.
-        return output if refusal else commit(deadline, lambda: output)
+        # A refusal is enforced even when it lands late, and an accepted pick is never dropped
+        # after its audit write. Any other outcome is a visible effect, so it leaves only while
+        # the budget holds.
+        return output if refusal or accepted else commit(deadline, lambda: output)
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1729,7 +1732,7 @@ def _route_claude_subagent(
                 explanation=None,
             )
 
-        def audit() -> tuple[dict[str, Any] | None, str | None]:
+        def audit(lock_timeout: float | None) -> tuple[dict[str, Any] | None, str | None]:
             routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,
@@ -1744,13 +1747,19 @@ def _route_claude_subagent(
                 logged,
                 route.routed_model,
                 routing_ms=routing_ms,
+                lock_timeout=lock_timeout,
             )
 
-        # A pick that outlived the budget leaves no audit row and no rewrite. The row is written
-        # only after the budget check, so it records a pick that was still in budget.
-        if not decline and commit(deadline, lambda: True) is None:
-            return complete(None)
-        explanation, decision_id = audit()
+        if decline:
+            explanation, decision_id = audit(None)
+        else:
+            # The pick is accepted inside the budget first. Its audit row then waits no longer than
+            # the budget left, and an accepted pick is returned even if that row is skipped.
+            audited: list[tuple[dict[str, Any] | None, str | None]] = []
+            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
+                return complete(None)
+            accepted = True
+            explanation, decision_id = audited[0]
     if decline:
         return complete(
             orchestrator.deny_output(decline) if hook_output else {"deny": decline},

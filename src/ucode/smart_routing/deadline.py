@@ -93,11 +93,16 @@ def commit[T](
     action: Callable[[], T],
     *,
     lock: Callable[[float | None], AbstractContextManager[Any]] | None = None,
+    record: Callable[[T, float | None], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> T | None:
-    """The only path to a visible side effect of a bounded call. The lock is taken first and the
-    deadline re-checked; ``action`` runs only while the budget holds, and its result is returned
-    only if the budget still holds once it finishes, since the action may block on its own lock."""
+    """The only path to a visible effect of a bounded call.
+
+    Acceptance is decided first, inside the budget: the lock is taken, the deadline checked, the
+    result computed, and the deadline checked again. Only an accepted result is returned. The
+    ``record`` log writes then run with the budget left as their lock timeout, so a held log
+    skips its record and never delays the reply past the deadline.
+    """
     timeout = None if deadline is None else max(0.0, deadline - clock())
     try:
         with lock(timeout) if lock is not None else nullcontext():
@@ -106,9 +111,11 @@ def commit[T](
             result = action()
             if deadline is not None and clock() >= deadline:
                 return None
-            return result
     except TimeoutError:
         return None
+    if record is not None:
+        record(result, None if deadline is None else max(0.0, deadline - clock()))
+    return result
 
 
 def report_selection(

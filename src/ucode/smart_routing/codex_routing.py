@@ -182,7 +182,7 @@ def route_pre_tool_use(
     if audit_decision:
         started = time.monotonic()
 
-        def record(payload, task, decision, requested):
+        def record(payload, task, decision, requested, lock_timeout):
             nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
@@ -209,7 +209,13 @@ def route_pre_tool_use(
                 )
             explanation = logged.explanation
             decision_id = session_log.append_decision(
-                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
+                AGENT_CODEX,
+                payload,
+                task,
+                logged,
+                requested,
+                routing_ms=routing_ms,
+                lock_timeout=lock_timeout,
             )
 
     orchestrator.note_spawn(payload, agent=AGENT_CODEX)

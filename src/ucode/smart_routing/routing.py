@@ -1191,7 +1191,8 @@ def route_spawn_tool(
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
     model_id_mapper: Callable[[str], str],
     notice_config: SubagentNoticeConfig,
-    record_decision: Callable[[dict[str, Any], str, RoutingDecision, str], None] | None = None,
+    record_decision: Callable[[dict[str, Any], str, RoutingDecision, str, float | None], None]
+    | None = None,
     deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one subagent-spawn call, omitting the notice when the config hides it."""
@@ -1239,12 +1240,13 @@ def route_spawn_tool(
             result["systemMessage"] = routing_message
         return result
 
+    def record(_result: dict[str, Any], lock_timeout: float | None) -> None:
+        if record_decision is not None:
+            record_decision(payload, route.task, route.decision, route.routed_model, lock_timeout)
+
     # The native caller discards a pick past the cutoff, so the hook records and prints nothing
-    # for one that lands after its own deadline either. The record follows the in-time commit.
-    result = commit(deadline, publish)
-    if result is not None and record_decision is not None:
-        record_decision(payload, route.task, route.decision, route.routed_model)
-    return result
+    # for one that lands after its own deadline either.
+    return commit(deadline, publish, record=record)
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

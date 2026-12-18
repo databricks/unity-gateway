@@ -2143,6 +2143,7 @@ for (const [name, finishedAt, applied] of [
 for (const [name, rootWaitMs, releaseMs] of [
   ['a stalled hook start releases the spawn at the cutoff', 5000, 5000],
   ['a stalled hook start with under two seconds left releases at the cutoff', 9000, 1000],
+  ['a root wait past the cutoff releases the spawn at once', 12000, -2000],
 ] as const) {
 test(name, async () => {
   let hook: any;

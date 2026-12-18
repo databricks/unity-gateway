@@ -551,22 +551,24 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             "rationale": route.decision.rationale,
         }
 
-    # The rewrite is applied, and so recorded, only if it settles in time. A late pick is
-    # neither recorded nor applied, as in the Claude and Codex paths.
-    published = commit(deadline, applied)
+    def record(_applied: dict, lock_timeout: float | None) -> None:
+        session_log.append_decision(
+            COWORK_HARNESS,
+            payload,
+            route.task,
+            route.decision,
+            route.routed_model,
+            routing_ms=round((time.monotonic() - started) * 1000),
+            display_model=display_model,
+            candidate_display_names=config.get("model_display_names"),
+            lock_timeout=lock_timeout,
+        )
+        session_log.append_cowork_display(payload, lock_timeout)
+
+    # A late pick is neither applied nor recorded. The record waits no longer than the budget.
+    published = commit(deadline, applied, record=record)
     if published is None:
         return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
-    session_log.append_decision(
-        COWORK_HARNESS,
-        payload,
-        route.task,
-        route.decision,
-        route.routed_model,
-        routing_ms=round((time.monotonic() - started) * 1000),
-        display_model=display_model,
-        candidate_display_names=config.get("model_display_names"),
-    )
-    session_log.append_cowork_display(payload)
     return published
 
 

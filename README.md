@@ -1230,7 +1230,7 @@ Spawns that name a model are no longer routed: a subagent spawn that names a mod
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
 
-Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers root publication, authentication, validation and attachment lookup.
+Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
 - A pick that arrives late is dropped, and the spawn keeps its original settings.
 - With no answer by the deadline, the spawn keeps its original settings.
 - In Claude Code, a late refusal is still enforced. Codex and Cowork have no late refusal: a decline that arrives after the budget leaves the spawn unchanged, like any other late pick.

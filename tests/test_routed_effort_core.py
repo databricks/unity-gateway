@@ -213,7 +213,9 @@ def test_spawn_output_and_notice_report_the_gated_effort():
         ),
         model_id_mapper=lambda selected: selected,
         notice_config=routing.SubagentNoticeConfig(name_field="task_name", prompt_field="message"),
-        record_decision=lambda _payload, _task, decision, _model: records.append(decision),
+        record_decision=lambda _payload, _task, decision, _model, _timeout: records.append(
+            decision
+        ),
     )
     # The record, the rewritten spawn input and the notice all carry the gated
     # level, never the raw router `max`.
