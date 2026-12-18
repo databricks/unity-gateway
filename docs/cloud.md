@@ -78,9 +78,10 @@ Sandbox is in Beta and is not currently charged. Once charges apply,
 even while it is stopped. Save anything you want to keep elsewhere before running
 `ug cloud delete ID`.
 
-Persistent storage depends on the workspace being eligible for it. If the service rejects the
-request, the launch stops with the service's reason and a suggestion to use `--ephemeral`. UG
-never switches to temporary storage on its own.
+Persistent storage depends on the workspace being eligible for it. When the service refuses
+persistent storage for that reason, UG retries the create once with temporary storage and prints
+a warning that the Sandbox is ephemeral and its files and history are lost when it stops. Any other
+create error stops the launch and never falls back to temporary storage.
 
 To use temporary storage, run `ug cloud --ephemeral` or `ug cloud --ephemeral codex`.
 Set `UG_CLOUD_EPHEMERAL=1` to make this your default, including for custom images.

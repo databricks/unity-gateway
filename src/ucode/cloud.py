@@ -419,7 +419,18 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     ]
 
 
-_PERSISTENCE_REJECTION_RE = re.compile(r"persist", re.IGNORECASE)
+# The Sandbox service's own refusals of persistent storage for an ineligible workspace or Sandbox
+# kind (FeatureChecker.checkPersistentVolumeAccess and RequestValidationHelper in ESM). Matched
+# narrowly: any other error that merely mentions persistence is not an eligibility decision. The
+# transient "Cannot verify persistent volume eligibility. Retry later." is deliberately absent.
+_PERSISTENCE_INELIGIBLE_MESSAGES = (
+    "Persistent volumes are not enabled for this workspace",
+    "spec.storage.persistence_enabled=true is not supported for this sandbox",
+)
+
+
+class PersistentStorageUnavailable(RuntimeError):
+    """The service refused persistent home storage for this workspace; nothing was created."""
 
 
 def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
@@ -463,17 +474,11 @@ def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
             returncode = process.wait(timeout=30)
             if returncode:
                 failure = _create_failure(recent, returncode)
-                if persistent and _PERSISTENCE_REJECTION_RE.search(failure):
-                    # Eligibility is a service decision; never fall back to temporary storage
-                    # without the user choosing it.
-                    raise RuntimeError(
-                        f"The service did not allow persistent home storage: {failure}\n"
-                        "Run with --ephemeral to use temporary storage instead. Files and "
-                        "conversations are then lost when the Sandbox stops."
-                    )
                 if t.image_uri:
                     # The service's own reason (unknown schema, no access, bad tag) is the useful part.
                     failure = f"Could not create a Sandbox from image {t.image_uri}: {failure}"
+                if persistent and any(m in failure for m in _PERSISTENCE_INELIGIBLE_MESSAGES):
+                    raise PersistentStorageUnavailable(failure)
                 raise RuntimeError(failure)
             output.seek(0)
             return output.read()
@@ -1896,6 +1901,7 @@ def _run(
     session: str | None = None
     resumed = False
     created_name: str | None = None
+    downgraded = False  # The service refused persistent storage, so the Sandbox is ephemeral.
     owned: str | None = None  # Created by this run: deleted unless handed to the agent.
     handed_off = False
     reached = False  # The Sandbox was contacted, so its shell/delete hints are meaningful.
@@ -1937,16 +1943,18 @@ def _run(
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
         if not sid:
             persistent = not headless and not t.ephemeral
-            if persistent:
-                typer.echo(
-                    "Home storage persists across stops. Once Sandbox charges apply, it is billed until "
-                    "you delete the Sandbox. Use ug cloud --ephemeral for temporary storage.",
-                    err=True,
-                )
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
             try:
                 with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
-                    data = json.loads(create_sandbox(t, created_name, persistent=persistent))
+                    try:
+                        raw = create_sandbox(t, created_name, persistent=persistent)
+                    except PersistentStorageUnavailable:
+                        # Only the service's eligibility refusal gets here, and it created
+                        # nothing. Other failures never fall back to temporary storage.
+                        persistent = False
+                        downgraded = True
+                        raw = create_sandbox(t, created_name, persistent=False)
+                    data = json.loads(raw)
             except BaseException as exc:
                 # Any failure after the create request may still have made a Sandbox.
                 owned = _reconcile_created(t, created_name)
@@ -1965,6 +1973,17 @@ def _run(
                     "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
                 )
             owned = sid
+            if downgraded:
+                ui.print_warning_err(
+                    "This workspace doesn't allow persistent Sandbox storage, so this Sandbox is "
+                    "ephemeral: its files and history are lost when it stops."
+                )
+            elif persistent:
+                typer.echo(
+                    "Home storage persists across stops. Once Sandbox charges apply, it is billed "
+                    "until you delete the Sandbox. Use ug cloud --ephemeral for temporary storage.",
+                    err=True,
+                )
             typer.echo(
                 f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
             )
