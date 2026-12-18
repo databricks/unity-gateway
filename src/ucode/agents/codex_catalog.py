@@ -26,9 +26,16 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_GPT_FALLBACK_EFFORTS = ("low", "medium", "high")
+_FALLBACK_EFFORTS = ("low", "medium", "high")
 _PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
 _DEFAULT_CONTEXT_WINDOW = 200_000
+
+
+def _reasoning_levels(efforts) -> list[dict]:
+    return [
+        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
+    ]
+
 
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
@@ -55,8 +62,8 @@ _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
     "max_context_window": _DEFAULT_CONTEXT_WINDOW,
-    "default_reasoning_level": "none",
-    "supported_reasoning_levels": [{"effort": "none", "description": "Default model behavior"}],
+    "default_reasoning_level": "medium",
+    "supported_reasoning_levels": _reasoning_levels(_FALLBACK_EFFORTS),
     "default_reasoning_summary": "none",
     "supports_image_detail_original": False,
     "supports_search_tool": False,
@@ -90,12 +97,6 @@ def _model_key(slug: str) -> str:
     )
 
 
-def _reasoning_levels(efforts) -> list[dict]:
-    return [
-        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
-    ]
-
-
 def _fallback_metadata(
     name: str, model_id: str, bundled_models: list[dict], warn: Callable[[str], None] | None
 ) -> dict:
@@ -114,10 +115,12 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(_PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and key.startswith(_PRE_REASONING_GPT_PREFIXES):
         model.update(
-            default_reasoning_level="medium",
-            supported_reasoning_levels=_reasoning_levels(_GPT_FALLBACK_EFFORTS),
+            default_reasoning_level="none",
+            supported_reasoning_levels=[
+                {"effort": "none", "description": "Default model behavior"}
+            ],
         )
     capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
     gemini_capabilities = _GEMINI_CAPABILITIES.get(key)

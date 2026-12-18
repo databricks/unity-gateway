@@ -201,13 +201,19 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
-def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
+@pytest.mark.parametrize(
+    "target,expected_default",
+    [("gpt-4o", "none"), ("unknown-deployment", "medium"), ("eu/unknown-deployment", "medium")],
+)
+def test_destination_identity_overrides_misleading_gpt_service_name(
+    bundled, target, expected_default
+):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == "none"
+    assert model["default_reasoning_level"] == expected_default
+    assert model["input_modalities"] == ["text"]
     assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
@@ -389,7 +395,7 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
+@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "gemini-4-hydrogen"])
 def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
@@ -521,7 +527,9 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
         get_token=lambda: "token",
     )
 
-    assert result["models"][0]["default_reasoning_level"] == "none"
+    assert result["models"][0]["default_reasoning_level"] == "medium"
+    assert result["models"][0]["input_modalities"] == ["text"]
+    assert result["models"][0]["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert len(warnings) == 1
     assert "Could not resolve Codex metadata" in warnings[0]
     assert (reason or "backing model identities") in warnings[0]
@@ -607,9 +615,11 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
     assert first["context_window"] == first["max_context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
-    assert first["default_reasoning_level"] == "none"
+    assert first["default_reasoning_level"] == "medium"
     assert first["supported_reasoning_levels"] == [
-        {"effort": "none", "description": "Default model behavior"}
+        {"effort": "low", "description": "Low reasoning"},
+        {"effort": "medium", "description": "Medium reasoning"},
+        {"effort": "high", "description": "High reasoning"},
     ]
     assert first["default_reasoning_summary"] == "none"
     assert first["supports_search_tool"] is False
@@ -709,7 +719,12 @@ def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, n
     assert model["context_window"] == model["max_context_window"] == 200_000
     assert model["auto_compact_token_limit"] == 175_000
     assert model["input_modalities"] == ["text"]
-    assert model["default_reasoning_level"] == "none"
+    assert model["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
+    ]
     assert model["supports_search_tool"] is False
 
 
@@ -732,7 +747,12 @@ def test_additional_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bun
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
     assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
-    assert model["default_reasoning_level"] == "none"
+    assert model["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
+    ]
 
 
 @pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon", "gemini-3-5-flash"])
