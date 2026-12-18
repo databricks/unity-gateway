@@ -115,10 +115,15 @@ for upgrade offers and automatic fallback when managed routing is unavailable.
 OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
 models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
 models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
-that list, and `default_model` is the starting model. Gemini CLI and Pi still read only the legacy
-`models` key, so they ignore a static list. A list that names only models Kilo can't serve (for
-example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because Kilo's
-machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own models.
+that list, and `default_model` is the starting model. A list that names only models Kilo can't
+serve (for example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because
+Kilo's machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own
+models.
+
+Gemini CLI, Pi and Antigravity apply the managed static list too, keeping only the models each can
+serve: Gemini CLI and Antigravity take Gemini models, Pi takes Claude, GPT and Gemini models (no
+open-weight models). When none of the listed models is servable, the developer's discovered models
+stay in use. `default_model` starts the session on those agents as well.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.

@@ -8,6 +8,7 @@ import pytest
 
 from tests.conftest import CUSTOM_OAUTH_PROFILE, custom_oauth_launch_state
 from ucode.agents import gemini
+from ucode.managed_resolve import resolve_state
 from ucode.telemetry import client_platform
 
 WS = "https://example.databricks.com"
@@ -149,6 +150,23 @@ class TestGeminiDefaultModel:
             "gemini_models": ["gemini-2"],
         }
         assert gemini.default_model(state) == "admin-chosen-default"
+
+    def test_managed_static_list_starts_the_session_on_its_first_gemini_model(self):
+        # Discovery's first model used to start the session even when the admin listed others.
+        managed = {
+            "enabled_agents": {
+                "gemini": {
+                    "model_config": {
+                        "sources": ["system.ai.claude-opus-5", "system.ai.gemini-3-1-pro"]
+                    }
+                }
+            }
+        }
+        state = {"workspace": WS, "gemini_models": ["system.ai.gemini-3-flash"]}
+
+        resolved = resolve_state(managed, state, "gemini")
+
+        assert gemini.default_model(resolved) == "system.ai.gemini-3-1-pro"
 
 
 class TestGeminiVersionGating:

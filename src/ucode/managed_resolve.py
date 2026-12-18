@@ -45,6 +45,10 @@ _CLAUDE_FAMILY_SLOTS = {
 # Agents whose workspace model list is bucketed by provider (see `_bucket_by_provider`).
 PROVIDER_BUCKET_TOOLS = ("opencode", "kilo")
 
+# Agents whose writers route only some model families, so the admin's static list keeps just the
+# models each can serve (see `_servable_models`).
+FAMILY_FILTERED_TOOLS = ("gemini", "pi", "antigravity")
+
 # The provider bucket each `_bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
 # ug writes for it.
 _BUCKET_PROVIDER_IDS = {
@@ -140,6 +144,8 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             overrides[f"{tool}_models"] = models
     if tool in SCHEMA_MODEL_CATALOGS:
         static_models = managed_static_models(managed, tool)
+        if tool in FAMILY_FILTERED_TOOLS and static_models:
+            static_models = _servable_models(tool, static_models)
         if static_models:
             overrides[f"{tool}_static_models"] = static_models
     default_model = _str(_agent_model_config(managed, tool).get("default_model"))
@@ -204,21 +210,38 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
 
         listed = managed_static_models(managed, tool) or []
         return [] if any(classify_copilot_model(m) for m in listed) else listed
-    if tool not in ("opencode", "kilo", "pi"):
+    if tool not in ("opencode", "kilo", *FAMILY_FILTERED_TOOLS):
         return []
     models = _manifest_models(managed, tool)
+    if tool in FAMILY_FILTERED_TOOLS:
+        # Names to report when nothing in the list is servable: the static list, or the legacy key
+        # when the static list is absent, unless the legacy key holds servable models.
+        if isinstance(models, list) and _servable_models(tool, models):
+            return []
+        return static_model_list(_agent_model_config(managed, tool)) or (
+            models if isinstance(models, list) else []
+        )
     if not isinstance(models, list):
         return []
-    servable = (
-        _bucket_by_provider(models)
-        if tool in ("opencode", "kilo")
-        else [
-            m
-            for m in models
-            if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
-        ]
-    )
+    servable = _bucket_by_provider(models) if tool in ("opencode", "kilo") else None
     return [] if servable else models
+
+
+def _servable_models(tool: str, models: list[str]) -> list[str]:
+    """The models in ``models`` that ``tool``'s writer can route, in the admin's order.
+
+    Gemini CLI and Antigravity speak only the Gemini API; Pi has Claude, GPT and Gemini providers
+    and no open-weight one. Families come from name classification, as discovery buckets them.
+    """
+    if tool == "antigravity":
+        from ucode.agents.antigravity import is_agent_model
+
+        return [m for m in models if classify_model_family(m) == "gemini" and is_agent_model(m)]
+    if tool == "gemini":
+        return [m for m in models if classify_model_family(m) == "gemini"]
+    return [
+        m for m in models if classify_model_family(m) in (*ANTHROPIC_FAMILIES, "codex", "gemini")
+    ]
 
 
 def _manifest_models(managed: dict, tool: str) -> dict | list | None:
@@ -238,6 +261,10 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
         listed = static_model_list(model_config)
         if listed:
             return listed
+    if tool in FAMILY_FILTERED_TOOLS:
+        servable = _servable_models(tool, static_model_list(model_config))
+        if servable:
+            return servable
     manifest_models = model_config.get("models")
     if isinstance(manifest_models, list):
         listed = [model for model in (_str(item) for item in manifest_models) if model]
@@ -303,8 +330,9 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     Lets the launch path skip Databricks model discovery, whose whole purpose is to find the models
     the config has now specified. Any of the following counts: a provider (the agent routes by
     header and pins no Databricks model), a ``default_model``, or at least one entry in the
-    legacy ``models`` key. A static list (``sources``/``model_services``) alone doesn't count:
-    Claude still needs discovery to pick a default when the config names none.
+    legacy ``models`` key. A static list (``sources``/``model_services``) alone doesn't count for
+    Claude, which still needs discovery to pick a default when the config names none. For OpenCode,
+    Kilo, Gemini CLI, Pi and Antigravity a static list counts once the agent can serve some of it.
     """
     model_config = _agent_model_config(managed or {}, tool)
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
@@ -313,6 +341,10 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     if isinstance(listed, list) and _bucket_by_provider(listed):
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
+    if tool in FAMILY_FILTERED_TOOLS:
+        # Only models the agent can serve replace discovery; an unservable list leaves it in place.
+        family_models = _manifest_models(managed or {}, tool)
+        return isinstance(family_models, list) and bool(_servable_models(tool, family_models))
     models = model_config.get("models")
     if isinstance(models, dict):
         return any(_str(value) for value in models.values())

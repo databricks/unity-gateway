@@ -111,6 +111,24 @@ class TestModelNames:
     def test_default_model_is_newest_databricks_model(self):
         assert antigravity.default_model(_state()) == "system.ai.gemini-4-argon"
 
+    def test_managed_models_are_the_catalog_in_the_admins_order(self):
+        managed = ["system.ai.gemini-3-1-pro", "system.ai.gemini-3-flash"]
+        state = _state(antigravity_models=managed)
+
+        assert antigravity.model_catalog(state) == {
+            antigravity.agy_model_name(model): model for model in managed
+        }
+
+    def test_managed_models_antigravity_cannot_run_fall_back_to_discovery(self):
+        state = _state(antigravity_models=["system.ai.gemini-3-1-flash-image"])
+
+        assert antigravity.model_catalog(state) == antigravity.model_catalog(_state())
+
+    def test_managed_default_model_starts_the_session(self):
+        state = _state(antigravity_default_model="system.ai.gemini-3-1-pro")
+
+        assert antigravity.default_model(state) == "system.ai.gemini-3-1-pro"
+
     @pytest.mark.parametrize(
         ("requested", "expected"),
         [
@@ -538,6 +556,22 @@ class TestLaunch:
         assert env["AGY_LLM_GATEWAY_MODELS"].split(",")[0] == expected
         assert captured["proxy"]["allowed_path_prefixes"] == ("/ai-gateway/gemini/",)
         assert captured["proxy"]["workspace"] == WS
+
+    def test_managed_default_model_leads_the_launch(self, monkeypatch):
+        captured = self._launch(
+            monkeypatch,
+            _state(antigravity_default_model="system.ai.gemini-3-1-pro"),
+            ["-p", "hi"],
+        )
+
+        # The managed default is not the newest discovered model, so it must be what starts.
+        assert captured["argv"] == [
+            "/opt/bin/agy",
+            "--model",
+            "gemini-3.1-pro-low-thinking",
+            "-p",
+            "hi",
+        ]
 
     def test_ug_model_option_selects_and_leads_the_catalog(self, monkeypatch):
         captured = self._launch(

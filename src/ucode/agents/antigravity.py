@@ -202,29 +202,44 @@ def agy_model_name(model: str) -> str:
     return _PREVIEW_NAMES.get(name, name)
 
 
-def _is_agent_model(model: str) -> bool:
+def is_agent_model(model: str) -> bool:
+    """Whether Antigravity runs its agent loop for ``model``; image and other non-agent Gemini
+    endpoints are left out of its catalog."""
     return "gemini-" in model and not any(m in model for m in _NON_AGENT_MODEL_MARKERS)
+
+
+def _catalog_from(models: object) -> dict[str, str]:
+    catalog: dict[str, str] = {}
+    if not isinstance(models, list):
+        return catalog
+    for model in models:
+        if isinstance(model, str) and is_agent_model(model):
+            catalog.setdefault(agy_model_name(model), model)
+    return catalog
 
 
 def model_catalog(state: dict, provider: str | None = None) -> dict[str, str]:
     """``{antigravity_name: gateway_model}`` for this launch, in the order to offer them.
 
     Under a Model Provider Service the gateway model is the service's target, whose name
-    Antigravity already knows (the persisted target leads). Otherwise it is each discovered
-    Databricks Gemini endpoint; when two endpoints map to one name, the first (newest) wins.
+    Antigravity already knows (the persisted target leads). Otherwise it is the managed config's
+    Gemini models when it names any Antigravity can run, else each discovered Databricks Gemini
+    endpoint; when two endpoints map to one name, the first (newest) wins.
     """
     if provider:
         model = persisted_provider_model(state)
         return {model: model} if model else {}
-    catalog: dict[str, str] = {}
-    for model in state.get("gemini_models") or []:
-        if isinstance(model, str) and _is_agent_model(model):
-            catalog.setdefault(agy_model_name(model), model)
-    return catalog
+    return _catalog_from(state.get("antigravity_models")) or _catalog_from(
+        state.get("gemini_models")
+    )
 
 
 def default_model(state: dict) -> str | None:
-    """The Databricks model `ug antigravity` starts on: the newest discovered Gemini model."""
+    """The Databricks model `ug antigravity` starts on: the managed config's default when it names
+    one, else the newest model in the catalog."""
+    managed = state.get("antigravity_default_model")
+    if isinstance(managed, str) and managed:
+        return managed
     return next(iter(model_catalog(state).values()), None)
 
 

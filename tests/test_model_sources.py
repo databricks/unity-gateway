@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 import ucode.databricks as db_mod
+from ucode import managed_resolve
 from ucode.agents import model_sources
 
 WS = "https://example.databricks.com"
@@ -136,7 +137,7 @@ class TestSchemaWildcardOutcomes:
 class TestOpenCodeFamilySchemaWildcards:
     """Kilo and OpenCode expand a schema wildcard to every model the schema lists, as discovery does."""
 
-    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    @pytest.mark.parametrize("tool", ["opencode", "kilo", "gemini", "pi", "antigravity"])
     def test_schema_wildcard_expands_to_the_schema_models(self, monkeypatch, tool):
         entries = [
             db_mod.ModelServiceEntry("main.default.claude-sonnet-5-5"),
@@ -158,3 +159,28 @@ class TestOpenCodeFamilySchemaWildcards:
 
     def test_kilo_and_opencode_are_expandable_tools(self):
         assert {"kilo", "opencode"} <= set(model_sources.SCHEMA_MODEL_CATALOGS)
+
+    @pytest.mark.parametrize("tool", ["gemini", "pi", "antigravity"])
+    def test_a_provider_wildcard_expands_for_the_tool(self, monkeypatch, tool):
+        # The managed expansion only runs for tools with a schema catalog, so a 4-part provider
+        # wildcard reaches the generic provider listing only through that gate.
+        monkeypatch.setattr(
+            model_sources,
+            "get_model_provider_service",
+            lambda *_a, **_k: ({"provider_type": "x"}, None),
+        )
+        monkeypatch.setattr(
+            model_sources,
+            "list_provider_service_models",
+            lambda *_a, **_k: (["gemini-3-1-pro", "claude-opus-5"], None),
+        )
+        managed = {"enabled_agents": {tool: {"model_config": {"sources": ["main.default.svc.*"]}}}}
+
+        expanded, _live = managed_resolve.expand_managed_model_sources(
+            managed, tool, WS, lambda: "token"
+        )
+
+        assert managed_resolve.managed_static_models(expanded, tool) == [
+            "main.default.svc.gemini-3-1-pro",
+            "main.default.svc.claude-opus-5",
+        ]
