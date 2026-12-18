@@ -5,6 +5,7 @@ import {
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const SESSION_CHANGED_MESSAGE = 'The session changed, so this feedback report ended. Nothing was uploaded.';
+const PREPARATION_CANCELLED_MESSAGE = 'Feedback preparation was cancelled. Nothing was uploaded; retry /isaac-feedback.';
 const PROMPT_PREVIEW_INPUT_LIMIT = 2000;
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
@@ -288,6 +289,13 @@ async function submitFeedback(
   if (state.formRequest === formRequest) state.submitted = false;
 }
 
+function cancelManualFeedback(state: FeedbackState): void {
+  if (state.turnOff) return;
+  // Supersede pending preparation without changing which pane the request owns.
+  state.formRequest = { paneId: state.formRequest?.paneId };
+  state.submitted = false;
+}
+
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
   const id = state.paneId ?? FEEDBACK_PANE;
   if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
@@ -451,6 +459,7 @@ export function registerIsaacFeedback(
   });
   on('ui.close', ($, e, next) => {
     if (e.id === (state.paneId ?? FEEDBACK_PANE)) {
+      if (e.origin.kind === 'person') cancelManualFeedback(state);
       // Closing an unplaced form must keep its target available for retry.
       if (state.formPlaced) {
         state.pendingTarget = undefined;
@@ -542,13 +551,16 @@ export function registerIsaacFeedback(
       state.formRequest = {};
       const error = await submitFeedback(
         $, state, isaacExecutable, isaacFeedbackDirectory, message,
-        'Feedback preparation was cancelled. Nothing was uploaded; retry /isaac-feedback.',
+        PREPARATION_CANCELLED_MESSAGE,
       );
       return error ? { text: error } : {};
     }
     const sessionEpoch = state.sessionEpoch;
     try {
-      if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory) !== 'failed') return {};
+      const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory);
+      if (result === 'placed') return {};
+      // A newer report supplies its own result.
+      if (result === 'superseded') return state.formRequest ? {} : { text: PREPARATION_CANCELLED_MESSAGE };
     } catch {
       // An unavailable form must not submit feedback or leave a delayed question.
     }
@@ -594,7 +606,10 @@ export function registerIsaacFeedback(
         Text({ children: ['What is your feedback about?'] }),
         Button({ key: 'routing', label: 'Smart routing (with session details)', autoFocus: true, onPress: () => choose('smart-routing') }),
         Button({ key: 'other', label: 'Other (text only)', onPress: () => choose('other') }),
-        Button({ key: 'cancel', label: 'Cancel', onPress: () => closeFeedbackForm($, state) }),
+        Button({ key: 'cancel', label: 'Cancel', onPress: () => {
+          cancelManualFeedback(state);
+          return closeFeedbackForm($, state);
+        } }),
       ] });
     }
     return Box({
@@ -622,6 +637,7 @@ export function registerIsaacFeedback(
         }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
           if (state.submitted && state.paneId === 'auto-main') state.cancelRoutingOff?.();
+          cancelManualFeedback(state);
           return closeFeedbackForm($, state);
         } }),
       ],

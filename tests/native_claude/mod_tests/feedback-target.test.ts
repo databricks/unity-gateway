@@ -21,6 +21,7 @@ function feedbackSession(on: On, settings: {
   historyTarget?: string | null | (() => Promise<string | null>);
   sessionId?: () => Promise<string>;
   logs?: unknown[];
+  otherUploads?: { category: string; text?: string }[];
   open?: (id: string) => Promise<void>;
   close?: (id: string) => void;
   inspect?: () => { exitCode: number; stdout: string; stderr: string };
@@ -49,6 +50,10 @@ function feedbackSession(on: On, settings: {
   on('ui.toast', () => ({ value: undefined }));
   on('process.run', async ($, e) => {
     if (e.argv.includes('--with-evidence')) uploads.push(e.argv);
+    const categoryIndex = e.argv.indexOf('--category');
+    if (categoryIndex >= 0 && e.argv[categoryIndex + 1] === 'other') {
+      settings.otherUploads?.push({ category: 'other', text: e.init?.stdin });
+    }
     if (e.argv.includes('--inspect-target') && settings.inspect) return { value: settings.inspect() };
     return { value: { exitCode: 0, stdout: e.argv.includes('--inspect-target')
       ? JSON.stringify({ message_id: typeof historyTarget === 'function' ? await historyTarget() : historyTarget }) : '', stderr: '' } };
@@ -127,7 +132,7 @@ test('cancelling feedback lets the next report select a new task', { options }, 
 
 for (const boundary of [
   { name: 'externally closing feedback lets the next report select a new task',
-    event: 'ui.close', input: { id: PANE.requestId }, rejectClose: false },
+    event: 'ui.close', input: { id: PANE.requestId, origin: { kind: 'person' } }, rejectClose: false },
   { name: 'session cleanup continues if closing the feedback form fails',
     event: 'session.end', input: { reason: 'clear' }, rejectClose: true },
 ]) {
@@ -148,7 +153,7 @@ for (const boundary of [
         open: async () => ({ isPlaced: true }),
         close: async (input: any) => {
           if (boundary.rejectClose) throw new Error('Pane already closed');
-          return emit('ui.close', input);
+          return emit('ui.close', { ...input, origin: { kind: 'plugin' } });
         },
         invalidate: () => {}, log: () => {}, toast: () => {},
         resolve: formComponents,
@@ -342,7 +347,8 @@ test('feedback previews exclude text beyond the examined input prefix', { option
 });
 
 test('submitting Other feedback ends a pending report before the next task report', { options }, async ($, on) => {
-  const targets = feedbackSession(on, { failure: 'unplaced' });
+  const otherUploads: { category: string; text?: string }[] = [];
+  const targets = feedbackSession(on, { failure: 'unplaced', otherUploads });
   await prompt($, ORIGINAL);
   await $.command.run({ command: 'isaac-feedback', args: '' });
   await prompt($, LATER);
@@ -352,6 +358,7 @@ test('submitting Other feedback ends a pending report before the next task repor
   await form.redraw();
   await form.input({ key: 'reason', text: 'A general product suggestion' });
   await form.unmount();
+  expect(otherUploads).toEqual([{ category: 'other', text: 'A general product suggestion' }]);
   await submit($);
   expect(targets()).toEqual([LATER]);
 });

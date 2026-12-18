@@ -3,8 +3,10 @@
 - kind: change detector
 - PR: #2484
 
-CI run 50151597334 expected `ug configure --user` to refuse the managed workspace.
-#2455 intentionally applies the resolved configuration to per-user settings, so the
-command succeeded and the stale exit-code assertion failed. Require success, SP2's
-resolved override policy, saved user scope and user agent files while preserving
-the checks against machine writes and unresolved override data.
+This is a historical validation record from this PR's CI run 50151597334. It
+expected `ug configure --user` to refuse the managed workspace, but #2455
+intentionally applies the resolved configuration to per-user settings. The
+corrected test is already in this PR's base: it checks success, SP2's resolved
+override policy, saved user scope and user agent files, while retaining the
+checks against machine writes and unresolved override data. This record adds no
+configure-scope behavior change.

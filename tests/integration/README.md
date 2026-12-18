@@ -1001,7 +1001,8 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    open, narrow the terminal, and edit long feedback; the earlier-task notice,
    preview, input and Cancel button must stay visible. Verify the received text.
 3. Use Cancel and physical Escape, then start a new report; it must select the
-   latest task. Clear with a form open and check that the old pane closes. Resume
+   latest task. Cancelling a manual report during preparation must prevent upload.
+   Clear with a form open and check that the old pane closes. Resume
    another session and check its own history. An empty-session retry must retain
    its empty target after a later task.
 4. Leave Auto after failed manual feedback; the report must select the current
@@ -1011,7 +1012,8 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    A different manual-model choice must select the latest task and that model.
 5. Reselect Auto while a turn-off or unplaced report is pending, then open and
    submit new feedback. The abandoned report must not block it or leave a late
-   pane. A placed manual report, including one reusing a failed Auto target, must
+   pane. A manual form cancelled before opening must show retry guidance.
+   A placed manual report, including one reusing a failed Auto target, must
    keep its original task through `/auto`, `/model auto` and native Auto reselection
    after later work. Submitting it must leave routing enabled.
 6. Refuse a form in an empty session, reselect Auto, start task A and refuse its
@@ -1023,20 +1025,9 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    is turned off. A session launched without routing uses the existing feedback
    skill without loading the router plugin.
 
-The [component coverage](../README.md#routing-off-feedback-coverage) uses controlled
-boundaries for failed environment preparation, preview bounds, overlapping or
-delayed placement, rejected closure and late history after Auto reselection.
-It also checks that abandoned submissions cannot clear a newer submission's busy
-state, Auto reselection preserves direct-text manual feedback, and manual form closure
-does not cancel a separate pending Auto preparation. Replacing a placed Auto report
-releases its routing-off request and eligible failed-validation fallback without
-discarding the manual report. Superseded Auto preparation must release
-its request and report retry guidance. A late form must close after its replacement
-submits, cancels or completes a direct-text report, and remain absent after Clear.
-Initial target lookup prefers a prompt observed while history inspection was pending;
-session changes report that preparation ended without an upload.
-These timing checks and the gateway toggle journey do not establish native form
-behavior or receiving-side task attribution.
+See the [component coverage](../README.md#routing-off-feedback-coverage) for
+controlled feedback lifecycle and race checks. Those checks and the gateway
+toggle journey do not establish native form behavior or receiving-side task attribution.
 
 The existing unit tests keep their fixtures. Integration has an independent
 pytest configuration and uses `--confcutdir` so those fixtures cannot leak in.

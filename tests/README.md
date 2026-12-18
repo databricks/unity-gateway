@@ -2173,6 +2173,8 @@ cover these feedback behaviors:
   releasing a newer submission. A late form closes after its replacement submits,
   cancels or finishes a direct-text report, and Clear leaves no pane behind.
   Session changes report that preparation ended without an upload.
+  Manual Cancel and person-origin closure during preparation prevent upload and
+  allow a new report. A manual form abandoned before placement returns retry guidance.
   Superseded Auto preparation reports retry guidance; cancelling or externally closing
   a manual replacement cannot cancel a separate pending Auto preparation.
   Replacing a placed Auto report releases its routing-off request and any eligible
@@ -2188,7 +2190,8 @@ cover these feedback behaviors:
 - Form content: earlier-task notices update after later prompts. Preview collection
   stops after a 2,000-code-unit input prefix and displays at most 120 Unicode code
   points without splitting astral characters. Text blocks retain separators and
-  control characters are normalized. Other feedback ends the pending report.
+  control characters are normalized. Other feedback sends its category and text
+  and ends the pending report.
 
 The native component runner executes the production mod with controlled UI
 placement and Isaac-process boundaries. Host closure, rejected promises and Auto
