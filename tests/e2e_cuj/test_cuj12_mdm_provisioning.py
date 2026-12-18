@@ -141,11 +141,9 @@ class TestCujMdmProvisioning(BaseCujTest):
         sudo = str(_sudo())
 
         def redact(text: str | bytes | None) -> str:
-            if text is None:
-                return ""
             if isinstance(text, bytes):
                 text = text.decode("utf-8", errors="replace")
-            return text.replace(admin_secret, "<redacted>") if admin_secret else text
+            return session.redact(text or "")
 
         try:
             # The script's interface takes the SP secret as an argument; it is redacted from the record.
@@ -154,6 +152,10 @@ class TestCujMdmProvisioning(BaseCujTest):
                     [
                         sudo,
                         "-n",
+                        "timeout",
+                        "-k",
+                        "10",
+                        str(PROVISION_TIMEOUT - 20),
                         "env",
                         f"UG_REF={ref}",
                         "/bin/bash",
