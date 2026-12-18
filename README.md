@@ -1273,15 +1273,32 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router demo and doctor
 
-Run a side-by-side comparison in your configured Unity Gateway workspace.
-Use Claude Code by default or add `--codex`. Both require a configured, supported
-agent with Databricks-hosted models. Use `--profile NAME` or `--workspace URL`
-to require a specific installed target. A mismatch stops before sign-in. Use
-`ug configure` to switch workspaces.
+Run `ug smart-router demo` in a terminal and choose an experience.
+
+1. **Compare costs and test results** (Enter) runs four tasks with routing off
+   and on, with a live browser report. Use Claude Code by default or pass
+   `--codex` to start the comparison directly.
+2. **Watch a task live in Claude Code** opens a real, billable Claude session
+   in a fresh temporary Git project. Claude asks two helpers to investigate an
+   invoice pagination bug, fixes it and runs the tests. Watch the model choices
+   as Claude works. Normal folder trust and tool permissions apply.
+
+Use `ug smart-router demo --interactive` to go straight to the live task.
+After the task, the Smart Router usage panel opens automatically. Press Esc to
+keep coding. When Claude can't place the panel, the summary appears inline.
+Run `/smart-router usage` for details. Estimates compare recorded tokens at
+the routed and baseline rates when prices are available. This single session
+has no demo cost cap, separate access probes, second run or browser report.
+
+Both experiences use your configured Unity Gateway workspace. The comparison
+requires a supported agent with Databricks-hosted models. Use `--profile NAME`
+or `--workspace URL` to require a specific installed target. A mismatch stops
+before sign-in. Use `ug configure` to switch workspaces.
 
 ```sh
 ug smart-router doctor --all-harnesses
 ug smart-router demo
+ug smart-router demo --interactive
 ug smart-router demo --codex
 ug smart-router demo tasks
 ug smart-router demo --tasks t2,t3
@@ -1295,7 +1312,7 @@ machine-readable results. When the gateway returns alternatives, they are
 options for meeting recipe requirements. The recipe can accept a subset.
 Eligibility alone cannot establish model invocation permissions.
 
-**Demo preflight** discovers the worker pool independently of the installed
+**Comparison preflight** discovers the worker pool independently of the installed
 picker. It checks visible `system.ai` services with `routes:validate` in batches
 of up to 50 and keeps the recipe's eligible options for the selected agent.
 There is no provider allowlist. It snapshots USD rates and sends tiny **billable**
@@ -1326,7 +1343,7 @@ sandbox. `--yes` confirms execution and probe costs for unattended runs.
 The demo reuses the installed configuration. Interactive sign-in may save
 or refresh authentication credentials.
 
-**Follow a run** · Interactive demos open a local browser view that refreshes
+**Follow a run** · Terminal comparisons open a local browser view that refreshes
 during execution and becomes an offline summary. Use `--no-open` for the terminal
 only. JSON and noninteractive runs open the browser only with `--open`. Expand any ticket to see the
 router's rationale, worker and review costs and verification results.
@@ -1338,7 +1355,7 @@ ug smart-router demo report --open
 ug smart-router demo report RUN_ID --json
 ```
 
-Runs live under `~/.ucode/smart-router/demo/<run-id>/`. Keep raw transcripts,
+Comparison runs live under `~/.ucode/smart-router/demo/<run-id>/`. Keep raw transcripts,
 working copies and JSON diagnostics private. The standalone `report.html`
 includes task names, model selections, router rationales and measurements.
 Development checkouts use the local contents of `demo/smart-router/`.

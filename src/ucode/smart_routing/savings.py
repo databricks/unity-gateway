@@ -212,18 +212,28 @@ def _price_usage_entry(
     native_responses = entry.get("native_responses", False)
     if type(native_responses) is not bool:
         return None
+    priced_model = cached.get(model_key(served))
     if native_responses and usage.get("cache_creation_input_tokens"):
-        priced_model = cached.get(model_key(served))
         if priced_model is None or not uses_base_cache_writes(
             priced_model[0].billing_model or served, native_responses=True
         ):
             # Responses lacks a cache-write TTL. Only a confirmed hosted GPT
             # backing model establishes base writes, including for a custom service.
             return None
-    # Hosted GPT translations bill base cache writes. Preserve explicit TTL splits.
-    tokens = TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not (native_responses or uses_base_cache_writes(served))
+    # Claude can report a UC service name instead of the hosted GPT alias.
+    # Only the verified backing model from the price cache establishes the
+    # translation in that case. Preserve any explicit TTL split in the usage.
+    billing_model = priced_model[0].billing_model if priced_model else None
+    base_writes = (
+        native_responses
+        or uses_base_cache_writes(served)
+        or (
+            billing_model is not None
+            and billing_model.startswith("system.ai.")
+            and uses_base_cache_writes(billing_model, native_responses=True)
+        )
     )
+    tokens = TokenUsage.from_message_usage(usage, uncovered_writes_1h=not base_writes)
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):
         return None
@@ -250,7 +260,7 @@ def _price_usage_entry(
     if not isinstance(baseline, str) or not baseline:
         return None
     served_key, baseline_key = model_key(served), model_key(baseline)
-    served_price, baseline_price = cached.get(served_key), cached.get(baseline_key)
+    served_price, baseline_price = priced_model, cached.get(baseline_key)
     if served_price is None or baseline_price is None:
         return None
     actual = token_cost(served_price[0], tokens)

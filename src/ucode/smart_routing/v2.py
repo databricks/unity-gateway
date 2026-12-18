@@ -50,6 +50,7 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     LOOPBACK_HOST,
@@ -1081,6 +1082,12 @@ def _write_routed_claude_plugin(plugin_dir: Path, model_ids: list[str] | None = 
                     "title": "Isaac feedback directory",
                     "description": "Absolute directory for locally captured feedback",
                 },
+                "interactiveDemo": {
+                    "type": "string",
+                    "default": "",
+                    "title": "Live demo",
+                    "description": "Show routing decisions and open usage after the demo turn",
+                },
                 "startupValidation": {
                     "type": "string",
                     "default": "",
@@ -1764,6 +1771,7 @@ def launch_claude(
     orchestrator_root_model: str | None = None,
     relayed: bool = False,
     discovery_catalog: AnthropicModelCatalog | None = None,
+    interactive_demo: bool = False,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
@@ -2052,6 +2060,9 @@ def launch_claude(
                     baseline_session_start=route_first_prompt,
                 ),
             }
+            if interactive_demo:
+                mod_options["interactiveDemo"] = "1"
+                mod_options[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] = "1"
             # The managed recipe mod, which alone writes the extra body, reads its recipe here:
             # pluginConfigs are the user tier's options and need not reach a policy-tier mod.
             env[routing.ROUTER_NAME_ENV_VAR] = (

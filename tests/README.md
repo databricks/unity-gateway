@@ -15,9 +15,12 @@ usage include debug only when its preview and Isaac executable are available.
 
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
-verification, usage accounting and reports. Gateway responses and agents are
-synthetic. CI also runs all unsolved and solved sample tasks through the offline
-validator. See [integration coverage](integration/README.md) for live gaps.
+verification, usage accounting and reports. The menu and direct live launch tests
+prepare a real TinyLedger project and check Claude handoff and session isolation.
+`native_claude/mod_tests/savings.test.ts` checks automatic usage after helpers
+finish, inline costs when the pane cannot open and cancellation on interruption
+or follow-up. Gateway responses and agent work are synthetic. CI also runs all
+unsolved and solved sample tasks through the offline validator. See [integration coverage](integration/README.md) for live gaps.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

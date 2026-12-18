@@ -14,6 +14,9 @@ stay within 4,096 tokens.
 Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
+For `demo --interactive`, verify native Claude routing decisions, the sample fix
+and passing tests, automatic usage in wide and narrow terminals and the ability
+to continue in the same session. No automated live test covers this flow.
 Offline checks cannot establish actual spend or quality on customer workloads.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in

@@ -19,6 +19,7 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
+from typer import _click
 
 from ucode.config_io import APP_DIR
 
@@ -28,9 +29,7 @@ if TYPE_CHECKING:
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 demo_app = typer.Typer(add_completion=False, invoke_without_command=True, no_args_is_help=False)
-app.add_typer(
-    demo_app, name="demo", help="Demo only: compare the same project tasks with routing OFF and ON."
-)
+app.add_typer(demo_app, name="demo", help="Compare routing costs or watch a live Claude Code task.")
 
 
 def demo_root() -> Path:
@@ -269,14 +268,48 @@ def _check_target(client: WorkspaceGateway, workspace: str | None, profile: str 
         )
 
 
+def _choose_demo() -> str:
+    choices = (
+        (
+            "compare",
+            "Compare costs and test results",
+            "Run four tasks with routing off and on. Follow along in your browser.",
+        ),
+        (
+            "live",
+            "Watch a task live in Claude Code",
+            "See which models investigate a bug, then review usage and keep coding.",
+        ),
+    )
+    console = _console()
+    console.print("\n[bold]Smart Routing demo[/bold]")
+    console.print("Both demos use billable models in your workspace.\n", style="dim")
+    for number, (_, title, description) in enumerate(choices, start=1):
+        console.print(f"  [bold cyan]{number}[/]  [bold]{title}[/]")
+        console.print(f"     {description}\n", style="dim")
+    numbers = [str(i) for i in range(1, len(choices) + 1)]
+    while True:
+        choice = typer.prompt("Choose a demo", default="1", err=True).strip()
+        if choice in numbers:
+            return choices[int(choice) - 1][0]
+        console.print(f"Enter a number from 1 to {len(choices)}.", style="yellow")
+
+
 @demo_app.callback()
 def demo(
     ctx: typer.Context,
+    interactive: Annotated[
+        bool,
+        typer.Option(
+            "--interactive",
+            help="Watch Claude Code solve one task with Smart Routing and show usage when it finishes.",
+        ),
+    ] = False,
     open_browser: Annotated[
         bool | None,
         typer.Option(
             "--open/--no-open",
-            help="Open the live report in your browser. On by default for interactive demos.",
+            help="Open the live report in your browser. On by default for terminal comparisons.",
         ),
     ] = None,
     workspace: Annotated[
@@ -321,13 +354,39 @@ def demo(
     from ucode.smart_routing.demo.report import print_results
 
     if ctx.invoked_subcommand:
+        if interactive:
+            raise typer.BadParameter(
+                "--interactive starts a session and cannot be used with a demo subcommand."
+            )
         return
+    supplied = {
+        key
+        for key in ctx.params
+        if ctx.get_parameter_source(key) == _click.core.ParameterSource.COMMANDLINE
+    }
+    terminal = (interactive or not supplied) and sys.stdin.isatty() and sys.stdout.isatty()
+    mode = "live" if interactive else "compare"
+    if terminal and not supplied:
+        mode = _choose_demo()
+    if mode == "live":
+        unsupported = supplied - {"interactive", "profile", "workspace", "yes"}
+        if unsupported:
+            raise typer.BadParameter(
+                "The live Claude Code demo accepts only --workspace, --profile and --yes with --interactive."
+            )
+        if not terminal:
+            raise typer.BadParameter("--interactive needs an interactive terminal.")
     if open_browser is None:
         open_browser = sys.stdin.isatty() and not machine
     try:
         harness = "codex" if codex else "claude"
         client = WorkspaceGateway()
         _check_target(client, workspace, profile)
+        if mode == "live":
+            from ucode.smart_routing.demo.interactive import start
+
+            start(ctx, client.state, _console())
+            return
         if (
             _begin_workspace(
                 client,

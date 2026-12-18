@@ -26,6 +26,7 @@ class LaunchOptions:
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )
+    interactive_demo: bool = False
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

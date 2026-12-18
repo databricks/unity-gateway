@@ -4216,8 +4216,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
                 discovery_catalog=discovery_catalog,
+                interactive_demo=options.interactive_demo,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
+            if options.interactive_demo:
+                raise RuntimeError(f"Cannot start the live Smart Routing demo: {exc}") from exc
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
             print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True

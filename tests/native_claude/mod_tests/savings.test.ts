@@ -339,6 +339,64 @@ for (const scenario of ['full history', 'retired session', 'clock never settles'
   });
 }
 
+const liveDemo = { ...options, interactiveDemo: '1' };
+
+test('the live task opens usage once after the main turn and its helpers finish', { options: liveDemo }, async ($, on) => {
+  let running = true;
+  on('command.run', { command: 'usage' }, () => ({ text: 'native usage' }));
+  on('agent.list', () => ({ value: running ? [{ id: 'worker', description: 'export', type: 'worker', status: 'running' }] : [] }));
+  const { state, clock, row } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+  await $.prompt.submit({ text: 'Preview exports' });
+  await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'results', isAborted: false });
+  await clock.advance(2000);
+  expect(state.openedPanes).toBe(0);
+  running = false;
+  await $.turn.step({ turnId: 'after-worker', index: 0, messageCount: 2, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'fixed', isAborted: false });
+  await clock.advance(2000);
+  expect(state.openedPanes).toBe(1);
+  expect(JSON.stringify(await row.drawn())).toContain('Actual estimated cost:');
+  await row.press({ key: 'native-usage' });
+  expect(state.closedPanes).toBe(1);
+  await $.prompt.submit({ text: 'Follow-up question' });
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(3000);
+  expect(state.openedPanes).toBe(1);
+});
+
+for (const saved of [true, false]) {
+  test(`a narrow terminal shows the live usage inline, saved=${saved}`, { options: liveDemo }, async ($, on) => {
+    on('agent.list', () => ({ value: [] }));
+    const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false, saved });
+    state.placePane = false;
+    await $.prompt.submit({ text: 'Fix pagination' });
+    await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+    await $.turn.complete({ answer: 'fixed', isAborted: false });
+    await clock.advance(2000);
+    const report = state.logs.join(' ');
+    expect(report).toContain(saved ? 'savings' : 'extra cost');
+    expect(report).toContain(saved ? '$0.1200' : '$0.4800');
+    expect(report).toContain('$0.3000');
+    expect(report).toContain('claude-sonnet-4-6');
+    expect(report).toContain('/smart-router usage');
+  });
+}
+
+for (const mode of ['normal', 'abort', 'new prompt', 'manual usage']) {
+  test(`usage never takes focus automatically after ${mode}`, { options: mode === 'normal' ? options : liveDemo }, async ($, on) => {
+    on('agent.list', () => ({ value: [] }));
+    const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+    await $.prompt.submit({ text: 'Preview exports' });
+    await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+    await $.turn.complete({ answer: 'done', isAborted: mode === 'abort' });
+    if (mode === 'new prompt') await $.prompt.submit({ text: 'Continue' });
+    if (mode === 'manual usage') await $.command.run({ command: 'smart-router', args: 'usage' });
+    await clock.advance(3000);
+    expect(state.openedPanes).toBe(mode === 'manual usage' ? 1 : 0);
+  });
+}
+
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {
     usageFile: 'missing', expectEstimate: false,

@@ -1507,6 +1507,21 @@ class TestV2Launch:
 
         claude.exec_or_spawn.assert_not_called()
 
+    def test_live_demo_stops_if_claude_cannot_route(self, monkeypatch):
+        def fail(*args, **kwargs):
+            assert kwargs["interactive_demo"]
+            raise v2.ClaudeRoutingSetupError("No eligible models")
+
+        monkeypatch.setattr(v2, "launch_claude", fail)
+        monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
+        monkeypatch.setattr(claude, "exec_or_spawn", lambda *_: pytest.fail("unrouted launch"))
+        with pytest.raises(RuntimeError, match="No eligible models"):
+            claude.launch(
+                {},
+                ["Fix pagination"],
+                options=LaunchOptions(launch_smart_routing=True, interactive_demo=True),
+            )
+
     def test_setup_failure_launches_claude_unrouted_with_a_warning(self, monkeypatch):
         error = v2.ClaudeRoutingSetupError("Smart routing could not start its socket")
         monkeypatch.setattr(v2, "launch_claude", Mock(side_effect=error))
@@ -3146,7 +3161,16 @@ class TestV2HeadlessClaude:
     """Print-mode launches route the prompt before launch instead of through the PTY."""
 
     @staticmethod
-    def _launch(monkeypatch, tmp_path, tool_args, *, stdin=None, route=None, exit_code=0):
+    def _launch(
+        monkeypatch,
+        tmp_path,
+        tool_args,
+        *,
+        stdin=None,
+        route=None,
+        exit_code=0,
+        interactive_demo=False,
+    ):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
@@ -3204,6 +3228,7 @@ class TestV2HeadlessClaude:
             v2.launch_claude(
                 {"workspace": "https://example.com"},
                 tool_args,
+                interactive_demo=interactive_demo,
                 binary="claude",
                 user_settings_path=tmp_path / "settings.json",
                 launch_model=None,
@@ -3287,6 +3312,18 @@ class TestV2HeadlessClaude:
         else:
             delivery.assert_not_called()
             assert launched["stdin_bytes"] == b"fix the parser\n"
+
+    @pytest.mark.parametrize("live", [True, False])
+    def test_live_demo_alone_enables_usage_and_routing_cards(self, tmp_path, monkeypatch, live):
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR, "0")
+        launched, prompts = self._launch(
+            monkeypatch, tmp_path, ["fix pagination"], interactive_demo=live
+        )
+        options = launched["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
+        assert not prompts
+        assert (options.get("interactiveDemo") == "1") is live
+        assert options[v2.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] == ("1" if live else "0")
 
     def test_interactive_orchestrated_launch_skips_answer_delivery(self, tmp_path, monkeypatch):
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
