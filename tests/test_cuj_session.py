@@ -62,6 +62,63 @@ def test_integration_session_redacts_relay_token_from_runner_env(tmp_path, monke
     assert session.redact("token=claude-relay-token") == "token=<redacted>"
 
 
+def test_integration_session_redacts_the_copilot_app_login_and_its_account(tmp_path, monkeypatch):
+    login = {
+        "token": "inert-app-token",
+        "account_id": "inert-account-id",
+        "login": "inert-login",
+        "host": "github.com",
+        "client_id": "inert-client",
+        "scope": "copilot",
+    }
+    monkeypatch.setenv("UG_INTEGRATION_COPILOT_APP_LOGIN", json.dumps(login))
+    session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
+
+    assert "UG_INTEGRATION_COPILOT_APP_LOGIN" not in session.env
+    redacted = session.redact("Continue as @inert-login (inert-account-id) with inert-app-token")
+    assert redacted == "Continue as @<redacted> (<redacted>) with <redacted>"
+
+
+def test_copilot_app_login_must_carry_every_field():
+    from tests.integration.utils.copilot_app import parse_login
+
+    login = {
+        "token": " inert-app-token ",
+        "account_id": "inert-account-id",
+        "login": "inert-login",
+        "host": "github.com",
+        "client_id": "inert-client",
+        "scope": "copilot",
+    }
+    assert parse_login(json.dumps(login))["token"] == "inert-app-token"
+    for broken in ("", "not json", "[]", json.dumps({**login, "scope": ""})):
+        with pytest.raises(AssertionError, match="must be a JSON object"):
+            parse_login(broken)
+
+
+def test_copilot_app_download_with_the_wrong_digest_is_not_cached(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    from tests.integration.utils import copilot_app
+
+    body = b"inert app build"
+    release = {"version": "1.8.0", "asset": "app.zip", "sha256": hashlib.sha256(body).hexdigest()}
+    monkeypatch.setattr(
+        copilot_app.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"truncated")
+    )
+    with pytest.raises(AssertionError, match="not the release's"):
+        copilot_app._download(tmp_path, release)
+    assert not (tmp_path / f"{release['sha256']}-app.zip").exists()
+
+    monkeypatch.setattr(
+        copilot_app.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(body)
+    )
+    path, downloaded = copilot_app._download(tmp_path, release)
+    assert downloaded and path.read_bytes() == body
+    assert copilot_app._download(tmp_path, release) == (path, False)
+
+
 @pytest.mark.parametrize("name", ["DATABRICKS_BEARER", "UG_INTEGRATION_CODEX_ACCESS_TOKEN"])
 @pytest.mark.parametrize("padding", ["", " \t\r\n"])
 def test_integration_session_redacts_credentials_from_runner_env(
@@ -108,3 +165,19 @@ def test_forget_claude_auto_main_model_keeps_other_mod_state(tmp_path):
     assert json.loads((store / "router.json").read_text()) == {"open": True}
     assert json.loads((store / "other.json").read_text()) == {"open": False}
     assert session.forget_claude_auto_main_model() == 0
+
+
+def test_copilot_app_failures_do_not_name_the_account(tmp_path, monkeypatch):
+    from tests.integration.utils import copilot_app
+
+    login = {"token": "inert-app-token", "account_id": "inert-account-id", "login": "inert-login"}
+    monkeypatch.setenv("UG_INTEGRATION_COPILOT_APP_LOGIN", json.dumps(login))
+    session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
+    desktop = copilot_app.AppDesktop(session, "1.8.0")
+    monkeypatch.setattr(desktop, "tree", lambda: [["AXButton", "Continue as @inert-login"]])
+    monkeypatch.setattr(desktop, "screenshot", lambda name: None)
+
+    with pytest.raises(AssertionError) as failure:
+        desktop.fail("Pressing the push button 'Continue as @inert-login' failed")
+    assert "inert-login" not in str(failure.value)
+    assert "inert-login" not in "".join(p.read_text() for p in session.artifacts.iterdir())

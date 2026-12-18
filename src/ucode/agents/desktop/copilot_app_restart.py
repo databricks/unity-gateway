@@ -11,7 +11,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ _EXIT_POLL_S = 0.1
 _RELAUNCH_RETRY_S = 2.0
 _LAUNCH_CHECK_S = 3.0
 _COMMAND_TIMEOUT_S = 10.0
-_PLATFORMS = ("linux", "darwin", "win32")
+_PLATFORMS = ("linux", "darwin")
 _TURN_STARTS = frozenset({"user.message", "assistant.turn_start"})
 # The extension that starts this has the Copilot runtime's environment, with the runtime's own
 # settings and credentials; the relaunched app gets only the user's session environment.
@@ -143,12 +142,6 @@ def _run(argv: list[str]) -> bool:
 
 
 def _launch(argv: list[str], env: Mapping[str, str]) -> bool:
-    if sys.platform == "win32":
-        detach: dict[str, Any] = {
-            "creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        }
-    else:
-        detach = {"start_new_session": True}
     try:
         process = subprocess_cross_os.popen(
             argv,
@@ -157,7 +150,7 @@ def _launch(argv: list[str], env: Mapping[str, str]) -> bool:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            **detach,
+            start_new_session=True,
         )
     except OSError:
         return False
@@ -191,10 +184,6 @@ def restart_app(
     if target.platform == "darwin":
         if not run(["/usr/bin/osascript", "-e", f'quit app id "{target.app}"']):
             terminate(target.pid)
-    elif target.platform == "win32":
-        # Without /F, taskkill closes the app's window as its close button does, which can leave
-        # the app running in the tray.
-        run(["taskkill", "/PID", str(target.pid)])
     else:
         terminate(target.pid)
     deadline = clock() + EXIT_TIMEOUT_S
