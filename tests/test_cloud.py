@@ -2281,6 +2281,24 @@ def test_codex_resume_does_not_claim_an_ambiguous_argument(fake, options):
     assert selected is None
 
 
+@pytest.mark.parametrize(
+    ("agent", "resume_args"), [("claude", ["--resume"]), ("codex", ["resume"])]
+)
+def test_explicit_live_resume_points_to_picker_instead_of_dropping_id(
+    fake, monkeypatch, agent, resume_args
+):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    session = str(uuid.uuid4())
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "--id", "existing", agent, *resume_args, session)
+    assert result.exit_code != 0
+    assert "ug cloud" in plain(result.output) and "resume" in plain(result.output)
+    assert "without additional arguments" not in plain(result.output)
+    assert fake.session_argv is None
+
+
 def test_reopening_a_conversation_another_computer_is_running_attaches_to_it(fake, monkeypatch):
     interactive(monkeypatch)
     row, bookmark, session, claim = _saved_codex(fake, stopped=False)
@@ -2392,6 +2410,37 @@ def test_shortcut_to_a_stopped_sandbox_restarts_it_like_the_picker(fake, monkeyp
     assert fake.started == ["existing"]
 
 
+def test_saved_shortcut_reports_failed_sandbox_lookup(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    cloud.atomic_write_json(
+        cloud.session_path(fake.target(), "codex"),
+        {
+            "sandbox": "existing",
+            "session": str(uuid.uuid4()),
+            "saved": True,
+            "key": cloud_saved.namespace(row),
+        },
+    )
+    lookup = cloud.list_sandboxes
+    calls = 0
+
+    def list_then_fail(target):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return lookup(target)
+        raise RuntimeError("Sandbox list unavailable")
+
+    monkeypatch.setattr(cloud, "list_sandboxes", list_then_fail)
+    result = invoke("--profile", "test", "resume", "codex")
+    assert result.exit_code != 0
+    assert "Sandbox list unavailable" in plain(result.output)
+    assert "changed or no longer exists" not in plain(result.output)
+    assert fake.session_argv is None
+
+
 def test_exact_codex_resume_keeps_its_native_id_for_the_printed_shortcut(fake, monkeypatch):
     interactive(monkeypatch)
     row, bookmark, session, claim = _saved_codex(fake, stopped=False)
@@ -2440,11 +2489,11 @@ def test_bookmark_listing_is_one_parallel_pass_under_one_deadline(fake, monkeypa
     rows = [_persistent(stopped=False) | {"name": f"sandboxes/box{i}"} for i in range(6)]
     fake.rows = rows
     monkeypatch.setattr(cloud, "_BOOKMARK_DEADLINE_SECONDS", 0.3)
-    monkeypatch.setattr(cloud, "_workspace_user", lambda t: "test@example.org")
+    monkeypatch.setattr(cloud, "_workspace_user", lambda t, **kwargs: "test@example.org")
     release = threading.Event()
     started = []
 
-    def slow(t, root):
+    def slow(t, root, **kwargs):
         started.append(root)
         release.wait(5)
         return []
@@ -2456,6 +2505,54 @@ def test_bookmark_listing_is_one_parallel_pass_under_one_deadline(fake, monkeypa
     release.set()
     assert records == [] and failed and elapsed < 2
     assert len(started) >= 4  # Listed together, not one after another.
+
+
+@_POSIX_ONLY
+def test_bookmark_deadline_does_not_leave_a_cli_worker_blocking_exit(tmp_path):
+    cli = tmp_path / "databricks"
+    marker = tmp_path / "export-started"
+    cli.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['current-user', 'me']:\n"
+        "    print(json.dumps({'userName': 'test@example.org'}))\n"
+        "elif args[:2] == ['workspace', 'list']:\n"
+        "    print(json.dumps([{'object_type': 'FILE', 'size': 100, "
+        "'path': args[2] + '/' + 'a' * 32 + '.json'}]))\n"
+        "elif args[:2] == ['workspace', 'export']:\n"
+        f"    pathlib.Path({str(marker)!r}).touch()\n"
+        "    time.sleep(8)\n"
+    )
+    cli.chmod(0o755)
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import sys\n"
+        "from ucode import cloud\n"
+        "cloud.databricks_cli_path = lambda: sys.argv[1]\n"
+        "cloud._BOOKMARK_DEADLINE_SECONDS = 2.0\n"
+        "target = cloud.Target('https://test.cloud.databricks.com', None, None, '/tmp')\n"
+        "row = {'name': 'sandboxes/existing', 'create_time': '2026-12-17T01:00:00Z', "
+        "'spec': {'storage': {'persistence_enabled': True}}, "
+        "'status': {'state': 'SANDBOX_STATE_RUNNING'}}\n"
+        "records, failed = cloud._saved_sessions(target, [row])\n"
+        "assert records == [] and failed\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(driver), str(cli)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        _, stderr = proc.communicate(timeout=6)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        pytest.fail("A timed-out bookmark export kept the process alive")
+    assert marker.exists(), "The slow export did not start"
+    assert proc.returncode == 0, stderr
 
 
 def test_saved_picker_cancel_does_not_connect_or_start_compute(fake, monkeypatch):

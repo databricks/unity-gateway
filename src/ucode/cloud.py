@@ -276,7 +276,7 @@ def apply_environment(t: Target) -> None:
     os.environ.update(env)
 
 
-def checked(t: Target, args: list[str], *, timeout: int = 300) -> str:
+def checked(t: Target, args: list[str], *, timeout: float = 300) -> str:
     result = run(
         args, env=t.env(), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
     )
@@ -2369,12 +2369,12 @@ def _run(
             # A reused Sandbox keeps its own storage policy. Metadata lookup is optional, except
             # when a saved conversation must still belong to the same Sandbox generation.
             row: dict = {}
+            expected_key = (t.selected or {}).get("key") or saved_local.get("key")
             try:
                 row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
-                if picked:
+                if picked or expected_key:
                     raise
-            expected_key = (t.selected or {}).get("key") or saved_local.get("key")
             if expected_key and cloud_saved.namespace(row) != expected_key:
                 raise RuntimeError(
                     "The saved Sandbox changed or no longer exists. Refresh ug cloud resume."
@@ -2537,6 +2537,11 @@ def _run(
                 "The selected session has ended. Run ug cloud resume to refresh the list."
             )
         if attach and extra_args:
+            if t.sandbox and session and native_session_requested(agent, region):
+                picker = ug_cloud_command(t, *_directory_scope(t), "resume")
+                raise RuntimeError(
+                    f"This conversation is still running. Run {picker} and select it to reconnect."
+                )
             raise RuntimeError(
                 "This agent is still running. Resume without additional arguments to reconnect."
             )
@@ -2887,9 +2892,13 @@ def _session_label(saved: dict, state: _TerminalState, *, shared: bool) -> str:
     return " · ".join(parts)
 
 
-def _workspace_cli(t: Target, *args: str) -> str:
+def _workspace_cli(t: Target, *args: str, deadline: float | None = None) -> str:
     profile = ["-p", t.profile] if t.profile else []
-    return checked(t, [databricks_cli_path(), *args, *profile], timeout=15)
+    command = [databricks_cli_path(), *args, *profile]
+    timeout = min(15.0, deadline - time.monotonic()) if deadline is not None else 15.0
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    return checked(t, command, timeout=timeout)
 
 
 _BOOKMARK_ERRORS = (
@@ -2902,13 +2911,22 @@ _BOOKMARK_ERRORS = (
 )
 
 
-def _workspace_user(t: Target) -> str:
-    return json.loads(_workspace_cli(t, "current-user", "me", "-o", "json"))["userName"]
+def _workspace_user(t: Target, *, deadline: float | None = None) -> str:
+    return json.loads(_workspace_cli(t, "current-user", "me", "-o", "json", deadline=deadline))[
+        "userName"
+    ]
 
 
-def _bookmark_files(t: Target, root: str) -> list[tuple[str, dict]]:
+def _bookmark_files(
+    t: Target, root: str, *, deadline: float | None = None
+) -> list[tuple[str, dict]]:
     try:
-        files = json.loads(_workspace_cli(t, "workspace", "list", root, "-o", "json")) or []
+        files = (
+            json.loads(
+                _workspace_cli(t, "workspace", "list", root, "-o", "json", deadline=deadline)
+            )
+            or []
+        )
     except RuntimeError as exc:
         if "doesn't exist" in str(exc) or "RESOURCE_DOES_NOT_EXIST" in str(exc):
             return []
@@ -2941,9 +2959,20 @@ def _remove_bookmarks(t: Target, key: str) -> None:
 
 
 def _read_bookmark(
-    t: Target, sid: str, key: str, stopped: bool, terminal: str, entry: dict
+    t: Target,
+    sid: str,
+    key: str,
+    stopped: bool,
+    terminal: str,
+    entry: dict,
+    *,
+    deadline: float | None = None,
 ) -> tuple[dict, _TerminalState] | None:
-    data = json.loads(_workspace_cli(t, "workspace", "export", entry["path"], "--format", "AUTO"))
+    data = json.loads(
+        _workspace_cli(
+            t, "workspace", "export", entry["path"], "--format", "AUTO", deadline=deadline
+        )
+    )
     if not isinstance(data, dict):
         return None
     agent, directory = data["agent"], data["directory"]
@@ -2986,18 +3015,23 @@ def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _Term
             eligible.append((sid, key, state == "SANDBOX_STATE_STOPPED"))
     if not eligible:
         return [], False
+    deadline = time.monotonic() + _BOOKMARK_DEADLINE_SECONDS
     try:
-        user = _workspace_user(t)
+        user = _workspace_user(t, deadline=deadline)
     except _BOOKMARK_ERRORS:
         return [], True
     records = []
     failed = False
-    deadline = time.monotonic() + _BOOKMARK_DEADLINE_SECONDS
+    # Each CLI gets the remaining budget so its worker cannot hold interpreter shutdown open.
     # Not a context manager: leaving it must not wait for CLI calls past the deadline.
     pool = ThreadPoolExecutor(max_workers=4)
     try:
         folders = {
-            pool.submit(_bookmark_files, t, cloud_saved.folder(user, key)): (sid, key, stopped)
+            pool.submit(_bookmark_files, t, cloud_saved.folder(user, key), deadline=deadline): (
+                sid,
+                key,
+                stopped,
+            )
             for sid, key, stopped in eligible
         }
         done, late = concurrent.futures.wait(folders, timeout=max(0.0, deadline - time.monotonic()))
@@ -3011,7 +3045,11 @@ def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _Term
                 failed = True
                 continue
             for terminal, entry in entries:
-                exports.append(pool.submit(_read_bookmark, t, sid, key, stopped, terminal, entry))
+                exports.append(
+                    pool.submit(
+                        _read_bookmark, t, sid, key, stopped, terminal, entry, deadline=deadline
+                    )
+                )
         done, late = concurrent.futures.wait(exports, timeout=max(0.0, deadline - time.monotonic()))
         failed = failed or bool(late)
         for export in done:

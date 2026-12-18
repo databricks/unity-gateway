@@ -3487,7 +3487,9 @@ The saved-session tests also cover one listing per conversation across terminals
 per Sandbox generation and conversation, restart races (a lost start waits; quota, permission and
 other refusals remain errors even when another start succeeds), exact Codex IDs kept by the
 printed shortcut, a missing project directory, a bookmark
-client bound to the mounted credential under conflicting ambient settings, and a bounded listing.
+client bound to the mounted credential under conflicting ambient settings, and a bounded listing
+whose timed-out CLI workers do not hold process exit. Explicit live resumes point to the picker,
+while failed saved-shortcut lookups preserve the underlying error.
 Saved session coverage includes cancellation without starting compute, restarting a selected
 Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,
 title redaction, workspace access errors, concurrent exports, cleanup after confirmed deletion,
