@@ -4,7 +4,7 @@
 - PR: #2559
 
 Unknown-model Codex fallback metadata changed from a 32,768-token window and `none`-only
-reasoning to a 200,000-token window and `low`/`medium`/`high` reasoning with a `medium` default.
+reasoning to a 1,048,576-token window and `low`/`medium`/`high` reasoning with a `medium` default.
 This test and the fallback assertions in `test_missing_gpt_uses_generic_compatibility_metadata`,
 `test_provider_prefixed_gpt_fallback_preserves_service_identity`,
 `test_destination_identity_overrides_misleading_gpt_service_name`,

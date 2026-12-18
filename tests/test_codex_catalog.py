@@ -545,6 +545,7 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
         (["gpt-6-astra", "gpt-5.6-sol"], "high", ["high"]),
         (["gpt-99", "gpt-98"], "medium", ["low", "medium", "high"]),
         (["gpt-99", "system.ai.kimi-k3"], "low", ["low", "high"]),
+        (["gpt-6-astra", "eu/unknown-deployment"], "high", ["high"]),
         (
             ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro"],
             "max",
@@ -875,11 +876,12 @@ def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name)
     assert model["default_reasoning_level"] == "medium"
 
 
-@pytest.mark.parametrize("baseline_limit,expected", [(250_000, 200_000), (175_000, 175_000)])
-def test_fallback_caps_inherited_compaction_limit_at_its_window(bundled, baseline_limit, expected):
+@pytest.mark.parametrize("name", ["main.team.custom", "system.ai.kimi-k3"])
+@pytest.mark.parametrize("baseline_limit", [2_000_000, 250_000])
+def test_fallback_caps_inherited_compaction_limit_at_its_window(bundled, name, baseline_limit):
     bundled[0]["auto_compact_token_limit"] = baseline_limit
-    model = catalog.build_codex_catalog(bundled, ["main.team.custom"])["models"][0]
-    assert model["auto_compact_token_limit"] == expected <= model["context_window"]
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["auto_compact_token_limit"] == min(baseline_limit, model["context_window"])
 
 
 def test_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):

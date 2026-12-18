@@ -5,4 +5,5 @@
 
 The `eu/unknown-deployment` case relied on unknown fallbacks supporting only `none`, which
 shared no effort with `gpt-6-astra`. Fallbacks now support `high`, so that pairing is
-compatible and the case was removed; the `gpt-4o` cases still cover the error.
+compatible: the case moved to `test_mixed_reasoning_uses_shared_native_or_fallback_levels`
+expecting shared `high`, and the `gpt-4o` cases still cover the error.
