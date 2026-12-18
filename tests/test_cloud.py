@@ -4961,8 +4961,14 @@ def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypat
         ),
     ],
 )
-def test_storage_notice_hint_selects_the_same_target(fake, monkeypatch, args, expected):
+def test_storage_notice_hint_selects_the_same_target(fake, local_ug, monkeypatch, args, expected):
     interactive(monkeypatch)
+    # The default image's ug takes the install fallback; describe this machine so that needs no
+    # uv build, which a commit on a pull request would otherwise trigger.
+    local_ug.direct_url = {
+        "url": OFFICIAL,
+        "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
+    }
     monkeypatch.setenv(cloud_version.ENV_VAR, "auto")
     result = invoke("--profile", "test", *args)
     assert result.exit_code == 0, result.output
