@@ -56,7 +56,9 @@ register in user scope. Because OS-managed settings take precedence over user se
 `ug configure --user` fails before configuring any agent while a selected agent's OS-managed file
 exists (including Windows `requirements.toml`, and Kilo Code's `kilo.json` only when it sets
 `model` or a `databricks-*` provider), whoever wrote it; under a published managed config
-any enabled agent's file refuses too, in any run that registers its MCP servers and skills.
+the enabled agents' files refuse too, but a `--agents` subset only for the agents it names. The
+MCP sync writes only the named agents' managed files, and skills (per-user folders that managed
+settings don't govern) sync as before.
 `ug configure` without `--user`,
 `ug revert`, or removing the file resolves it. Launches don't check: a managed file added later simply takes precedence.
 `UG_SKIP_OS_SETTINGS` doesn't check either: ug trusts the OS-managed files present and leaves them

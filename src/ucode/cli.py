@@ -1418,9 +1418,11 @@ def _setup_single_agent(
     if tool == AGENT_COPILOT:
         _check_copilot_model_source(state, model_location=model_location, provider=provider)
     if apply_managed and tool in _FRESH_POLICY_AGENTS:
-        # The managed MCP and skills syncs after this configure run for every enabled agent,
-        # not just this one, so an enabled agent's managed file refuses `--user` here too.
-        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+        # Under `--user` the MCP sync below reaches only this agent's managed file, so only this
+        # agent's managed file can refuse here.
+        refuse_user_scope_over_managed_files(
+            [tool] if tool in managed_enabled_tools(managed or {}) else []
+        )
         # After every check above that can still refuse the run: the note says it is applying.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=[tool])
     state = configure_single_tool(
@@ -1441,7 +1443,10 @@ def _setup_single_agent(
 
         configure_claude_desktop(state, parent_schema=parent_schema)
     if apply_managed and tool in _FRESH_POLICY_AGENTS and not is_dry_run():
-        resolved_mcps = _configure_managed_mcp_servers(managed)
+        synced = _user_scope_sync_agents(managed, [tool])
+        resolved_mcps = _configure_managed_mcp_servers(
+            managed, **({"selected_agents": synced} if synced is not None else {})
+        )
         skills_configured = _configure_managed_skills(managed)
         _restore_mcp_after_workspace_switch(previous_workspace, state)
         if tool == "claude" and resolved_mcps is not None:
@@ -1745,10 +1750,13 @@ def _configure_workspace_command(
     # Configure always reads fresh so it never applies a config the admin has since changed.
     managed, _ = _refresh_configured_policy(state, previous_workspace)
     managed_tools = managed_enabled_tools(managed) if managed is not None else []
-    # Before the Genie registration and the requested subset: the MCP and skills syncs below run
-    # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
-    # refuses `--user` even when the run names only other agents — leaving nothing behind.
-    refuse_user_scope_over_managed_files(managed_tools)
+    # The MCP sync below reaches the managed file of every agent it is given, so under `--user`
+    # only the requested subset's files can refuse. Before the Genie registration, so nothing is
+    # written when one of them refuses.
+    synced = _user_scope_sync_agents(managed, selected_tools)
+    refuse_user_scope_over_managed_files(
+        [enabled for enabled in managed_tools if synced is None or enabled in synced]
+    )
     if genie_client:
         from ucode.agents import genie
 
@@ -1772,7 +1780,9 @@ def _configure_workspace_command(
             if not managed_tools:
                 if not is_dry_run():
                     _configure_managed_mcp_servers(
-                        managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                        managed,
+                        **({"extra_agents": {AGENT_GENIE}} if genie_client else {}),
+                        **({"selected_agents": synced} if synced is not None else {}),
                     )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1890,7 +1900,9 @@ def _configure_workspace_command(
         registered_mcps: list[str] = []
         if not is_dry_run():
             resolved_mcps = _configure_managed_mcp_servers(
-                managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                managed,
+                **({"extra_agents": {AGENT_GENIE}} if genie_client else {}),
+                **({"selected_agents": synced} if synced is not None else {}),
             )
             skills_configured = _configure_managed_skills(managed)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -4782,8 +4794,25 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
         console.print(line)
 
 
+def _user_scope_sync_agents(
+    managed: dict | None, selected_tools: list[str] | None
+) -> set[str] | None:
+    """The enabled agents a `--user --agents` run configures; None means every enabled agent.
+
+    Under `--user` the MCP sync writes only the managed files of the agents it is given, so a
+    subset run neither writes nor is refused over another enabled agent's OS-managed file. Plain
+    and `--global` runs, and runs with no managed config, keep every enabled agent.
+    """
+    if managed is None or selected_tools is None or config_scope() != "user":
+        return None
+    return {tool for tool in managed_enabled_tools(managed) if tool in selected_tools}
+
+
 def _configure_managed_mcp_servers(
-    managed: dict | None, *, extra_agents: set[str] | None = None
+    managed: dict | None,
+    *,
+    extra_agents: set[str] | None = None,
+    selected_agents: set[str] | None = None,
 ) -> list[dict] | None:
     """Register the managed config's MCP servers for every enabled MCP-client agent.
 
@@ -4791,15 +4820,23 @@ def _configure_managed_mcp_servers(
     server reaches each agent's `/mcp` list without the developer re-adding it. ``managed`` is None
     when the (now-current) workspace has no managed config: the reconcile then unregisters any
     servers a prior managed workspace registered, so switching workspaces resets the MCP registry.
+    ``selected_agents`` limits the sync (and its OS-managed file writes) to the agents a
+    ``--user --agents`` run configures; None keeps every enabled agent.
     Best-effort: a failure warns and leaves the rest of configure intact. Returns the resolved
     servers, or ``None`` when reconciliation failed. The full entries also feed Claude Cowork's
     generated plugin; state alone can't, since #717 writes some servers to OS-managed files.
     """
     managed = managed or {}
     agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
+    if selected_agents is not None:
+        agents &= selected_agents
     agents.update(extra_agents or ())
     try:
-        registered = reconcile_managed_mcp_servers(managed, agents)
+        registered = reconcile_managed_mcp_servers(
+            managed,
+            agents,
+            **({"managed_file_agents": selected_agents} if selected_agents is not None else {}),
+        )
     except McpServiceListingRateLimited:
         # A transient 429 while discovering the workspace's MCP services: skip MCP setup for this
         # run (existing servers are left untouched) with an info note instead of a hard failure, so
@@ -7014,9 +7051,8 @@ def configure(
                 state = load_state()
                 if not model_agent_names:
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
-                    # The sync below registers servers and skills for every enabled agent, so
-                    # their managed files refuse here as any other `--user` run.
-                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+                    # No model agent is named, so under `--user` the MCP sync below reaches no
+                    # enabled agent's managed file and nothing here can refuse.
                     note_user_scope_over_managed_config(
                         state.get("workspace"), managed, tools=[AGENT_GENIE]
                     )
@@ -7026,7 +7062,13 @@ def configure(
                     )
                     save_state(state)
                     if not is_dry_run():
-                        _configure_managed_mcp_servers(managed, extra_agents={AGENT_GENIE})
+                        # Under `--user` this syncs no enabled agent, so no managed file is written.
+                        synced = _user_scope_sync_agents(managed, [])
+                        _configure_managed_mcp_servers(
+                            managed,
+                            extra_agents={AGENT_GENIE},
+                            **({"selected_agents": synced} if synced is not None else {}),
+                        )
                         _configure_managed_skills(managed)
                 if not is_dry_run():
                     from ucode.skills_download import sync_genie_downloaded_skills

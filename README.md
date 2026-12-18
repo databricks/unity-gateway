@@ -317,9 +317,10 @@ user's first launch writes their per-user settings as usual.
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
 settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
-provider counts). When the workspace publishes a managed config, a `--user` run that
-registers its MCP servers and skills also fails while a managed file exists for any agent that
-config enables, even if `--agents` names only others.
+provider counts). When the workspace publishes a managed config, a `--user` run fails only while a
+managed file exists for an agent it configures. With `--agents`, the agents it doesn't name are
+neither refused over nor written to, so their managed files don't block the run; skills are
+per-user and sync as before.
 On such a workspace `--user` applies that config best effort to your user settings — the
 enabled agents' model choices, MCP servers and skills. Machine-wide-only keys, such as admin native settings, are skipped with a
 warning; an administrator installs them with `ug configure --global`. Later launches use whatever
