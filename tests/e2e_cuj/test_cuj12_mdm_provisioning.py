@@ -17,7 +17,7 @@ from tests.integration.utils.evidence import assert_completed_task_model, fresh_
 from .base import BaseCujTest, bearer, make_workspace_client
 from .helpers.constants import CODEX, CodingAgent
 from .helpers.evidence import assert_claude_headless_model
-from .helpers.session import UserSession
+from .helpers.session import UserSession, record_machine_wide_leak
 from .helpers.workspace import Workspace
 
 CUJ_NAME = "CUJ 12 · MDM provisioning"
@@ -47,6 +47,7 @@ MACHINE_PATHS = (
 )
 SHELL_RC_PATHS = ("/etc/bash.bashrc", "/etc/bashrc")
 PROMPT_DIRECTORY = DEV_HOME / "cuj12"
+PROVISION_TIMEOUT = 200
 
 
 def _sudo() -> Path:
@@ -114,7 +115,7 @@ class TestCujMdmProvisioning(BaseCujTest):
 
     @pytest.fixture(scope="class")
     @classmethod
-    def mdm(cls, tmp_path_factory):
+    def mdm(cls, request, tmp_path_factory):
         """Provision as root with the admin SP, then create the non-admin developer."""
         assert os.name == "posix", "CUJ12 provisions a Linux runner"
         ref = os.environ.get(UG_REF_ENV, "").strip()
@@ -169,23 +170,18 @@ class TestCujMdmProvisioning(BaseCujTest):
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=1500,
+                    timeout=PROVISION_TIMEOUT,
                     check=False,
                 )
-            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+            except subprocess.TimeoutExpired as exc:
                 session.record(
                     "provision.json",
-                    {
-                        "returncode": getattr(exc, "returncode", None),
-                        "stdout": redact(exc.stdout),
-                        "stderr": redact(exc.stderr),
-                    },
+                    {"stdout": redact(exc.stdout), "stderr": redact(exc.stderr)},
                 )
-                if isinstance(exc, subprocess.TimeoutExpired):
-                    message = "MDM provisioning exceeded its 1500-second timeout."
-                else:
-                    message = "MDM provisioning subprocess failed."
-                pytest.fail(message, pytrace=False)
+                pytest.fail(
+                    f"MDM provisioning exceeded its {PROVISION_TIMEOUT}-second timeout.",
+                    pytrace=False,
+                )
 
             session.record(
                 "provision.json",
@@ -210,6 +206,7 @@ class TestCujMdmProvisioning(BaseCujTest):
             yield session, _machine_snapshot()
         finally:
             subprocess.run([sudo, "-n", "userdel", "-r", DEV_USER], check=False, timeout=120)
+            record_machine_wide_leak(request)
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -299,7 +296,7 @@ class TestCujMdmProvisioning(BaseCujTest):
     def test_status_reports_the_published_machine_source(self, mdm):
         """`ug status` as the developer reports machine-wide settings from the published configuration."""
         session, _ = mdm
-        result = _developer_shell(session, "ug status")
+        result = _developer_shell(session, f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && ug status")
         normalized = " ".join(result.stdout.split())
         assert re.search(
             r"Machine-wide settings:\s+From the published agent configuration", normalized
@@ -328,6 +325,7 @@ class TestCujMdmProvisioning(BaseCujTest):
         prompt = f"Use the Read tool to read {path}. Reply with only its contents."
         result = _developer_shell(
             session,
+            f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
             f"claude -p {shlex.quote(prompt)} --output-format json --allowedTools Read",
         )
         assert_claude_headless_model(result, expected)
