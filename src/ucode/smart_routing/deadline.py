@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar, copy_context
 from typing import Any
 
@@ -17,11 +18,9 @@ from ucode import metrics
 class MissOwner:
     """Settles one bounded call: its result is accepted in time, or the boundary reports the miss.
 
-    The boundary that waits on the call publishes the call's routing observation exactly once,
-    at settlement. A selection never publishes on its own, so a late or abandoned selection
-    cannot add a sample or drop the timeout. The selection hands over its labels, its workspace
-    and its failure reason, so the boundary's sample keeps the HTTP-status and workspace
-    labels a timed selection would have carried.
+    The boundary publishes the call's routing observation once, at settlement, so a late or
+    abandoned selection never adds a sample or drops the timeout. The selection hands over its
+    labels, workspace and failure reason, so that sample keeps the HTTP-status labels.
     """
 
     def __init__(
@@ -89,6 +88,29 @@ class MissOwner:
 miss_owner: ContextVar[MissOwner | None] = ContextVar("miss_owner", default=None)
 
 
+def commit[T](
+    deadline: float | None,
+    action: Callable[[], T],
+    *,
+    lock: Callable[[float | None], AbstractContextManager[Any]] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> T | None:
+    """The only path to a visible side effect of a bounded call. The lock is taken first and the
+    deadline re-checked; ``action`` runs only while the budget holds, and its result is returned
+    only if the budget still holds once it finishes, since the action may block on its own lock."""
+    timeout = None if deadline is None else max(0.0, deadline - clock())
+    try:
+        with lock(timeout) if lock is not None else nullcontext():
+            if deadline is not None and clock() >= deadline:
+                return None
+            result = action()
+            if deadline is not None and clock() >= deadline:
+                return None
+            return result
+    except TimeoutError:
+        return None
+
+
 def report_selection(
     started: float,
     reason: str | BaseException | None,
@@ -96,11 +118,7 @@ def report_selection(
     clock: Callable[[], float] = time.monotonic,
     owner: MissOwner | None = None,
 ) -> None:
-    """Publish one routing observation for a bounded call.
-
-    A duration is a routing decision, so it is published only when a selection ran. A failure
-    is published whenever the call fell back with a reason.
-    """
+    """Publish one routing observation: a duration only after a selection, a failure on fallback."""
     trigger = metrics.routing_trigger()
     if owner is not None and owner.selection_started:
         # A routing decision is timed from its selection, not from the spawn's attachment lookup.
@@ -130,12 +148,8 @@ def run_with_deadline[T](
     message: str | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> T | None:
-    """Discard late results, preserving metric context in the worker.
-
-    A bounded call given ``message`` publishes its observation here, once, at settlement: the
-    selection's outcome when the result is accepted, ``message`` when it misses. An enclosing
-    bounded call's owner is reused, so a single boundary reports the miss for the whole call.
-    """
+    """Discard late results. A bounded call given ``message`` publishes its one observation here
+    at settlement; an enclosing call's owner is reused, so one boundary reports the miss."""
     if deadline is None:
         return call()
     if deadline <= clock():

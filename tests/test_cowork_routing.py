@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -2079,33 +2080,44 @@ def test_cowork_spawn_budget_is_ten_seconds(configured, monkeypatch, elapsed):
         assert "timed out" in output["systemMessage"]
 
 
-def test_cowork_reports_a_reason_settled_before_the_deadline(configured, monkeypatch):
-    base = cowork_routing.time.monotonic()
-    clock = [base]
-    monkeypatch.setattr(cowork_routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+def test_decision_log_write_past_the_cutoff_falls_back_without_a_rewrite(configured, monkeypatch):
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
     monkeypatch.setattr(
-        routing, "select_route", lambda *args, **kwargs: (None, "router request failed: reset")
+        routing,
+        "select_route",
+        lambda *args, **kwargs: (routing.RoutingDecision(model="model-b"), None),
     )
+
+    def blocked_append(*args, **kwargs):
+        # The decision log holds the write past the cutoff, then returns.
+        time.sleep(0.3)
+
+    monkeypatch.setattr(session_log, "append_decision", blocked_append)
     output = cowork_routing.hook_output(spawn(), configured)
-    # The selection settled at base, before the deadline, so its real reason is reported.
-    assert "could not be reached" in output["systemMessage"]
-    assert "timed out" not in output["systemMessage"]
+    assert "timed out" in output.get("systemMessage", ""), output
+    assert "model" not in output
 
 
-def test_cowork_reports_the_timeout_for_an_error_that_lands_after_the_deadline(
-    configured, monkeypatch
+@pytest.mark.parametrize(
+    ("lands_late", "expected"),
+    [(False, "could not be reached"), (True, "timed out")],
+)
+def test_cowork_reports_a_reason_only_if_it_settles_before_the_deadline(
+    configured, monkeypatch, lands_late, expected
 ):
     base = cowork_routing.time.monotonic()
     clock = [base]
     monkeypatch.setattr(cowork_routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
+    monkeypatch.setattr(routing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    def late_error(*args, **kwargs):
-        clock[0] = base + cowork_routing.ROUTE_TIMEOUT_SECONDS + 1
+    def select(*args, **kwargs):
+        if lands_late:
+            clock[0] = base + cowork_routing.ROUTE_TIMEOUT_SECONDS + 1
         return None, "router request failed: reset"
 
-    monkeypatch.setattr(routing, "select_route", late_error)
+    monkeypatch.setattr(routing, "select_route", select)
     output = cowork_routing.hook_output(spawn(), configured)
-    assert "timed out" in output["systemMessage"]
+    assert expected in output["systemMessage"]
+    assert ("timed out" in output["systemMessage"]) is lands_late

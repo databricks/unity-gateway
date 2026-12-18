@@ -2140,14 +2140,18 @@ for (const [name, finishedAt, applied] of [
   });
 }
 
-test('a stalled hook start releases the spawn at the cutoff', async () => {
+for (const [name, rootWaitMs, releaseMs] of [
+  ['a stalled hook start releases the spawn at the cutoff', 5000, 5000],
+  ['a stalled hook start with under two seconds left releases at the cutoff', 9000, 1000],
+] as const) {
+test(name, async () => {
   let hook: any;
   let now = 0;
   const logs: string[] = [];
   const timers: { ms: number; fire: () => void }[] = [];
   registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
     { routeCommand: ['/bin/ug'] } as any, undefined,
-    async () => { now = 5000; });
+    async () => { now = rootWaitMs; });
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' },
     settings: { read: async () => ({}) },
@@ -2164,10 +2168,11 @@ test('a stalled hook start releases the spawn at the cutoff', async () => {
     async () => ({ result: 'original spawn' }));
   // Let the hook reach its wait on the router process, then let the cutoff pass.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  // The release waits at least the marker reserve, so the hook can record the call first.
-  expect(timers[timers.length - 1].ms).toBeGreaterThanOrEqual(2000);
+  // The cutoff is the budget left after the root wait, measured from the send.
+  expect(timers[timers.length - 1].ms).toBe(releaseMs);
   timers[timers.length - 1].fire();
   expect(await call).toEqual({ result: 'original spawn' });
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
 });
+}
 

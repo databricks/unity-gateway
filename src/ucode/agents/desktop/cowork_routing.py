@@ -41,6 +41,7 @@ from ucode.smart_routing.config import (
     selected_version,
     with_default_version,
 )
+from ucode.smart_routing.deadline import commit
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -540,27 +541,32 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         # Cowork rewrites only the spawn model, never the effort, so the record
         # must not claim one the child never ran with.
         route = replace(route, decision=replace(route.decision, reasoning_effort=None))
-    # A pick that settled in time is recorded only while the budget still holds.
-    if time.monotonic() >= deadline:
-        return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
-    session_log.append_decision(
-        COWORK_HARNESS,
-        payload,
-        route.task,
-        route.decision,
-        route.routed_model,
-        routing_ms=round((time.monotonic() - started) * 1000),
-        display_model=display_model,
-        candidate_display_names=config.get("model_display_names"),
-    )
-    session_log.append_cowork_display(payload)
-    return {
-        "model": route.routed_model,
-        "display_model": display_model,
-        "rationale": route.decision.rationale,
-    }
+
+    def publish() -> dict:
+        session_log.append_decision(
+            COWORK_HARNESS,
+            payload,
+            route.task,
+            route.decision,
+            route.routed_model,
+            routing_ms=round((time.monotonic() - started) * 1000),
+            display_model=display_model,
+            candidate_display_names=config.get("model_display_names"),
+        )
+        session_log.append_cowork_display(payload)
+        return {
+            "model": route.routed_model,
+            "display_model": display_model,
+            "rationale": route.decision.rationale,
+        }
+
+    # A pick that settled in time is recorded only while the budget still holds.
+    published = commit(deadline, publish)
+    if published is None:
+        return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
+    return published
 
 
 def _eligible_spawn(payload: dict) -> bool:

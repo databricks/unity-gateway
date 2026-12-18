@@ -37,6 +37,7 @@ from ucode.constants import (
 )
 from ucode.smart_routing.deadline import (
     MissOwner,
+    commit,
     miss_owner,
     report_selection,
     run_with_deadline,
@@ -1203,10 +1204,6 @@ def route_spawn_tool(
     )
     if route is None:
         return None
-    # The native caller discards a pick past the cutoff, so the hook records and prints nothing
-    # for one that lands after its own deadline either.
-    if deadline is not None and time.monotonic() >= deadline:
-        return None
     if route.decision.reasoning_effort is not None:
         # Codex names the override `reasoning_effort` and denies unknown fields, so
         # the level is resolved against the selected model; records and notices
@@ -1220,27 +1217,33 @@ def route_spawn_tool(
                 ),
             ),
         )
-    if record_decision is not None:
-        record_decision(payload, route.task, route.decision, route.routed_model)
-    updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
-    if route.decision.reasoning_effort:
-        updated_input["reasoning_effort"] = route.decision.reasoning_effort
-    output: dict[str, Any] = {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "allow",
-        "updatedInput": updated_input,
-    }
-    result: dict[str, Any] = {"hookSpecificOutput": output}
-    if notice_config.show_message:
-        # Include the same routing notice in both hook response fields.
-        routing_message = notice_config.message(
-            route.decision,
-            route.routed_model,
-            route.tool_input,
-        )
-        output["permissionDecisionReason"] = routing_message
-        result["systemMessage"] = routing_message
-    return result
+
+    def publish() -> dict[str, Any]:
+        if record_decision is not None:
+            record_decision(payload, route.task, route.decision, route.routed_model)
+        updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
+        if route.decision.reasoning_effort:
+            updated_input["reasoning_effort"] = route.decision.reasoning_effort
+        output: dict[str, Any] = {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "updatedInput": updated_input,
+        }
+        result: dict[str, Any] = {"hookSpecificOutput": output}
+        if notice_config.show_message:
+            # Include the same routing notice in both hook response fields.
+            routing_message = notice_config.message(
+                route.decision,
+                route.routed_model,
+                route.tool_input,
+            )
+            output["permissionDecisionReason"] = routing_message
+            result["systemMessage"] = routing_message
+        return result
+
+    # The native caller discards a pick past the cutoff, so the hook records and prints nothing
+    # for one that lands after its own deadline either.
+    return commit(deadline, publish)
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

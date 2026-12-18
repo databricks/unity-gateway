@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple, NoReturn, TextIO
+from typing import Any, NamedTuple, NoReturn, TextIO
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
@@ -122,6 +122,7 @@ from ucode.smart_routing.config import (
     routed_effort_accepted,
     selected_version,
 )
+from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
@@ -1529,10 +1530,12 @@ def _route_claude_subagent(
         return None
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
-    def complete(output: dict | None) -> dict | None:
+    def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
-        return output
+        # A refusal is enforced even when it lands late. Every other outcome is a visible
+        # effect, so it leaves only while the budget holds.
+        return output if refusal else commit(deadline, lambda: output)
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1601,7 +1604,9 @@ def _route_claude_subagent(
             timeout=selection_timeout,
         )
         selected_decision = decision
-        answered.append(True)
+        # A selector that finishes after the budget is not an answer, so it cannot
+        # turn a timed-out spawn into a reviewer refusal.
+        commit(deadline, lambda: answered.append(True))
         return decision, routing_failure
 
     route = routing.resolve_spawn_route(
@@ -1634,7 +1639,8 @@ def _route_claude_subagent(
                 decline = None
             if decline:
                 return complete(
-                    orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+                    orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+                    refusal=True,
                 )
             tool_input = payload.get("tool_input")
             if (
@@ -1676,10 +1682,6 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
-        # The owner pick was not published inside the budget, so the native side discards this
-        # pick too: no rewrite and no decision record.
-        if time.monotonic() >= deadline:
-            return complete(None)
         if pinned is not None:
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]
@@ -1726,24 +1728,37 @@ def _route_claude_subagent(
                 raw_rationale=None,
                 explanation=None,
             )
-        routing.write_decision_record(
-            claude_routing.DECISIONS_PATH,
-            payload,
-            audit_task or "",
-            logged,
-            route.routed_model,
-        )
-        explanation = logged.explanation
-        decision_id = session_log.append_decision(
-            AGENT_CLAUDE,
-            payload,
-            audit_task or "",
-            logged,
-            route.routed_model,
-            routing_ms=routing_ms,
-        )
+
+        def audit() -> tuple[dict[str, Any] | None, str | None]:
+            routing.write_decision_record(
+                claude_routing.DECISIONS_PATH,
+                payload,
+                audit_task or "",
+                logged,
+                route.routed_model,
+            )
+            return logged.explanation, session_log.append_decision(
+                AGENT_CLAUDE,
+                payload,
+                audit_task or "",
+                logged,
+                route.routed_model,
+                routing_ms=routing_ms,
+            )
+
+        if decline:
+            explanation, decision_id = audit()
+        else:
+            # A pick that outlived the budget leaves no audit row and no rewrite.
+            audited = commit(deadline, audit)
+            if audited is None:
+                return complete(None)
+            explanation, decision_id = audited
     if decline:
-        return complete(orchestrator.deny_output(decline) if hook_output else {"deny": decline})
+        return complete(
+            orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+            refusal=True,
+        )
     if hook_output:
         updated_input = {
             **{key: value for key, value in route.tool_input.items() if key != "model"},

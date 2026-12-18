@@ -2578,14 +2578,22 @@ class TestSubcommandRouting:
         assert orchestrator.synthetic_prompt(hand_back)
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_subagent_hook_reuses_fresh_oauth_token(self, monkeypatch, agent):
+    @pytest.mark.parametrize(
+        ("token_env", "expected_token"),
+        [
+            ({"OAUTH_TOKEN": _jwt(time.time() + 300)}, None),
+            ({"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}, "pat-token"),
+        ],
+    )
+    def test_subagent_hook_reuses_a_usable_token_without_refreshing(
+        self, monkeypatch, agent, token_env, expected_token
+    ):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-        token = _jwt(time.time() + 300)
 
-        mock_token, mock_route = self._invoke_subagent_hook({"OAUTH_TOKEN": token}, agent)
+        mock_token, mock_route = self._invoke_subagent_hook(token_env, agent)
 
         mock_token.assert_not_called()
-        assert mock_route.call_args.kwargs["token"] == token
+        assert mock_route.call_args.kwargs["token"] == (expected_token or token_env["OAUTH_TOKEN"])
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_subagent_hook_refreshes_near_expiry_oauth_token(self, monkeypatch, agent):
@@ -2705,15 +2713,6 @@ class TestSubcommandRouting:
             "https://example.com", "my-profile", force_refresh=False, deadline=ANY
         )
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
-
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_subagent_hook_reuses_bearer(self, agent):
-        mock_token, mock_route = self._invoke_subagent_hook(
-            {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}, agent
-        )
-
-        mock_token.assert_not_called()
-        assert mock_route.call_args.kwargs["token"] == "pat-token"
 
     def test_claude_v2_subagent_hook_uses_v2_router(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")

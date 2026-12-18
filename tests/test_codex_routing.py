@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+import time
 import urllib.error
 from decimal import Decimal
 
@@ -583,24 +585,17 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
 
 
 def test_late_pick_does_not_deny_the_spawn(monkeypatch):
-    import threading
-    import time
-
     declined = threading.Event()
 
     def late_decline(*_args, **_kwargs):
-        # The pick settles in time; the decline check then runs past the spawn's deadline.
+        # The decline check runs past the spawn's deadline, after the pick settled in time.
         time.sleep(0.3)
         declined.set()
         return "declined"
 
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
     monkeypatch.setattr(
-        codex_routing,
-        "request_routing_decision",
-        lambda *_args, **_kwargs: (
-            codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol"),
-            None,
-        ),
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
     )
     monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
     output = codex_routing.route_pre_tool_use(

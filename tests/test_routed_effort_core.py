@@ -1,5 +1,6 @@
 """The routed effort gate: per-model levels, precedence, and router opt-in."""
 
+import contextlib
 import io
 import json
 import threading
@@ -20,32 +21,20 @@ def _no_host_catalog(monkeypatch):
     monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: None)
 
 
-def test_spawn_deadline_miss_records_fallback_metric(monkeypatch, metrics_recorder):
-    monkeypatch.setattr(routing, "run_within", lambda _deadline, _fn: None)
+@pytest.mark.parametrize("cause", ["expired_budget", "budget_spent"])
+def test_spawn_miss_before_selection_records_one_fallback(monkeypatch, metrics_recorder, cause):
+    """A spawn that misses before any selection is one failure with no duration sample."""
     result = routing.resolve_spawn_route(
         {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
         is_spawn_agent=lambda name: name == "Agent",
-        decision_fn=lambda _task: pytest.fail("Expired spawn budget must not return a pick"),
+        decision_fn=(
+            (lambda _task: pytest.fail("Expired spawn budget must not return a pick"))
+            if cause == "expired_budget"
+            # The attachment lookup used the whole budget, so selection never started.
+            else (lambda _task: routing.BUDGET_SPENT)
+        ),
         model_id_mapper=lambda model: model,
-        deadline=0,
-    )
-    assert result is None
-    [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
-    assert labels["operation"] == "routing_decision"
-    assert labels["continued_with_fallback"] is True
-    assert labels["routing_trigger"] == "subagent"
-    # No selection ran, so the miss is a failure without a routing-decision duration sample.
-    assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
-
-
-def test_budget_spent_before_selection_records_fallback_metric(metrics_recorder):
-    result = routing.resolve_spawn_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-        is_spawn_agent=lambda name: name == "Agent",
-        # The attachment lookup used the whole budget, so selection never started.
-        decision_fn=lambda _task: routing.BUDGET_SPENT,
-        model_id_mapper=lambda model: model,
-        deadline=time.monotonic() + 5,
+        deadline=0 if cause == "expired_budget" else time.monotonic() + 5,
     )
     assert result is None
     [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
@@ -73,35 +62,6 @@ def test_selection_after_a_reported_miss_sends_no_request(monkeypatch, metrics_r
     assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
 
 
-def test_late_valid_pick_is_reported_as_a_timeout(metrics_recorder):
-    returned = threading.Event()
-    settle = threading.Event()
-
-    def late_pick(_task):
-        # A selection that starts in time and returns only after the test lets the deadline pass.
-        assert routing.miss_owner.get().begin_selection()
-        settle.wait(5)
-        returned.set()
-        return routing.RoutingDecision(model="model-a"), None
-
-    result = routing.resolve_spawn_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-        is_spawn_agent=lambda name: name == "Agent",
-        decision_fn=late_pick,
-        model_id_mapper=lambda model: model,
-        deadline=time.monotonic() + 0.5,
-    )
-    assert result is None
-    settle.set()
-    assert returned.wait(5)
-    [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
-    assert labels["operation"] == "routing_decision"
-    assert (
-        len(metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS))
-        == 1
-    )
-
-
 def test_selection_that_ends_late_leaves_the_miss_to_the_boundary():
     from ucode.smart_routing import deadline
 
@@ -113,76 +73,36 @@ def test_selection_that_ends_late_leaves_the_miss_to_the_boundary():
     assert not owner.settle(finished=True)
 
 
-def test_pick_past_the_budget_on_arrival_is_not_recorded(monkeypatch):
-    """A pick settles inside the budget, but the boundary clock has moved past it before the
-    pick is recorded: the spawn falls back and nothing is recorded or printed."""
-    from ucode.smart_routing import claude_routing
-
-    clock = [0.0]
-    monkeypatch.setattr(routing.time, "monotonic", lambda: clock[0])
-    real_resolve = routing.resolve_spawn_route
-
-    def resolve_then_arrive(payload, **kwargs):
-        route = real_resolve(payload, **kwargs)
-        # The settled pick reaches the hook after the budget has run out.
-        clock[0] = kwargs["deadline"] + 0.01
-        return route
-
-    monkeypatch.setattr(routing, "resolve_spawn_route", resolve_then_arrive)
-    recorded: list[object] = []
-    result = routing.route_spawn_tool(
-        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-        is_spawn_agent=lambda name: name == "Agent",
-        decision_fn=lambda _task: (routing.RoutingDecision(model="model-a"), None),
-        model_id_mapper=lambda model: model,
-        notice_config=claude_routing.SUBAGENT_NOTICE_CONFIG,
-        record_decision=lambda *args: recorded.append(args),
-        deadline=10.0,
-    )
-    assert result is None
-    assert recorded == []
-
-
-def test_selection_finishing_before_expiry_is_published_once(metrics_recorder):
-    """The selection finishes in time, but settlement lands after the deadline: one timeout
-    observation, no selection sample and no second duration."""
+@pytest.mark.parametrize("outcome", ["pinned_pick", "raises_before_selection"])
+def test_calls_with_no_selection_publish_no_routing_sample(metrics_recorder, outcome):
+    """A pick that needs no selection, or a failure before one, is not a routing decision."""
 
     def decide(_task):
-        # The selection wrapper's begin and finish, for a selection that ends in time.
-        owner = routing.miss_owner.get()
-        assert owner.begin_selection()
-        owner.finish_selection(None)
-        # A later step of the same spawn, such as a decline check, outlives the deadline.
-        time.sleep(0.1)
+        if outcome == "raises_before_selection":
+            raise RuntimeError("decision failed before selecting")
         return routing.RoutingDecision(model="model-a"), None
 
-    result = routing.resolve_spawn_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-        is_spawn_agent=lambda name: name == "Agent",
-        decision_fn=decide,
-        model_id_mapper=lambda model: model,
-        deadline=time.monotonic() + 0.05,
-    )
-    assert result is None
-    [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
-    assert labels["operation"] == "routing_decision"
-    assert labels["continued_with_fallback"] is True
-    assert (
-        len(metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS))
-        == 1
-    )
-
-
-def test_pinned_pick_publishes_no_routing_sample(metrics_recorder):
-    """A pick that needs no selection is not a routing decision: no duration, no failure."""
-    result = routing.resolve_spawn_route(
-        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-        is_spawn_agent=lambda name: name == "Agent",
-        decision_fn=lambda _task: (routing.RoutingDecision(model="model-a"), None),
-        model_id_mapper=lambda model: model,
-        deadline=time.monotonic() + 5,
-    )
-    assert result is not None
+    call = {"tool_name": "Agent", "tool_input": {"prompt": "task"}}
+    if outcome == "raises_before_selection":
+        with pytest.raises(RuntimeError):
+            routing.resolve_spawn_route(
+                call,
+                is_spawn_agent=lambda name: name == "Agent",
+                decision_fn=decide,
+                model_id_mapper=lambda model: model,
+                deadline=time.monotonic() + 5,
+            )
+    else:
+        assert (
+            routing.resolve_spawn_route(
+                call,
+                is_spawn_agent=lambda name: name == "Agent",
+                decision_fn=decide,
+                model_id_mapper=lambda model: model,
+                deadline=time.monotonic() + 5,
+            )
+            is not None
+        )
     assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
     assert not metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
 
@@ -224,43 +144,6 @@ def test_bounded_selection_keeps_its_http_status_label(monkeypatch, metrics_reco
     assert labels["routing_trigger"] == "subagent"
     # The bounded path binds the credential as the timed path does.
     assert bound == [("https://example.databricks.com", "token")]
-
-
-def test_exception_before_selection_publishes_nothing(metrics_recorder):
-    def broken(_task):
-        raise RuntimeError("decision failed before selecting")
-
-    with pytest.raises(RuntimeError):
-        routing.resolve_spawn_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-            is_spawn_agent=lambda name: name == "Agent",
-            decision_fn=broken,
-            model_id_mapper=lambda model: model,
-            deadline=time.monotonic() + 5,
-        )
-    # A call with no message and no selection is not a routing decision: nothing is published.
-    assert not metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS)
-    assert not metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
-
-
-def test_exception_after_selection_publishes_duration_and_failure(metrics_recorder):
-    def broken(_task):
-        routing.miss_owner.get().begin_selection()
-        raise RuntimeError("router connection reset")
-
-    with pytest.raises(RuntimeError):
-        routing.resolve_spawn_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-            is_spawn_agent=lambda name: name == "Agent",
-            decision_fn=broken,
-            model_id_mapper=lambda model: model,
-            deadline=time.monotonic() + 5,
-        )
-    assert (
-        len(metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS))
-        == 1
-    )
-    assert len(metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)) == 1
 
 
 @pytest.mark.parametrize("field", ["effort", "reasoning_effort"])
@@ -529,49 +412,70 @@ def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model):
     assert routing.routed_effort_level("max", model) == "max"
 
 
-def test_abandoned_selection_is_reported_once_by_the_boundary(monkeypatch, metrics_recorder):
-    entered, release, finished = (threading.Event() for _ in range(3))
+@pytest.mark.parametrize(
+    "landing",
+    ["stalled_http", "late_pick", "finished_then_late_step", "raises_after_selection"],
+)
+def test_selection_outliving_the_deadline_publishes_one_timeout(
+    monkeypatch, metrics_recorder, landing
+):
+    """A selection that outlives the deadline publishes one timeout and one duration."""
+    release = threading.Event()
+    returned = threading.Event()
 
-    def stalled_http(*args, **kwargs):
-        entered.set()
+    def stalled_http(*_args, **_kwargs):
         assert release.wait(5)
         raise TimeoutError("selection timed out")
 
+    def decide(_task):
+        if landing == "stalled_http":
+            try:
+                return routing.select_route(
+                    "https://routing.invalid",
+                    "token",
+                    "task",
+                    [("model", "claude")],
+                    router_name="router",
+                    timeout=0.05,
+                )
+            finally:
+                returned.set()
+        assert routing.miss_owner.get().begin_selection()
+        if landing == "late_pick":
+            release.wait(5)
+            returned.set()
+            return routing.RoutingDecision(model="model-a"), None
+        if landing == "finished_then_late_step":
+            routing.miss_owner.get().finish_selection(None)
+            # A later step of the same spawn, such as a decline check, outlives the deadline.
+            time.sleep(0.1)
+            returned.set()
+            return routing.RoutingDecision(model="model-a"), None
+        returned.set()
+        raise RuntimeError("router connection reset")
+
     monkeypatch.setattr(routing.urllib.request, "urlopen", stalled_http)
-
-    def select(_task):
-        try:
-            return routing.select_route(
-                "https://routing.invalid",
-                "token",
-                "task",
-                [("model", "claude")],
-                router_name="router",
-                timeout=0.05,
-            )
-        finally:
-            finished.set()
-
-    try:
-        result = routing.resolve_spawn_route(
-            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
-            is_spawn_agent=lambda name: name == "Agent",
-            decision_fn=select,
-            model_id_mapper=lambda model: model,
-            deadline=time.monotonic() + 0.1,
-        )
-        assert result is None
-        assert entered.is_set()
-    finally:
-        release.set()
-        assert finished.wait(5)
+    deadline_s = {"stalled_http": 0.1, "late_pick": 0.5, "finished_then_late_step": 0.05}
+    call = {"tool_name": "Agent", "tool_input": {"prompt": "task"}}
+    options = {
+        "is_spawn_agent": lambda name: name == "Agent",
+        "decision_fn": decide,
+        "model_id_mapper": lambda model: model,
+        "deadline": time.monotonic() + deadline_s.get(landing, 5),
+    }
+    if landing == "raises_after_selection":
+        with pytest.raises(RuntimeError):
+            routing.resolve_spawn_route(call, **options)
+    else:
+        assert routing.resolve_spawn_route(call, **options) is None
+    release.set()
+    assert returned.wait(5)
+    [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
+    assert labels["operation"] == "routing_decision"
     assert (
         len(metric_observations(metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS))
         == 1
     )
-    errors = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
-    assert len(errors) == 1
-    assert errors[0][1]["operation"] == "routing_decision"
 
 
 def test_print_mode_router_failure_falls_back_and_records_the_failure(
@@ -612,3 +516,50 @@ def test_decision_duration_starts_at_the_selection(metrics_recorder):
         metrics_recorder, routing.metrics.ROUTING_DECISION_DURATION_MS
     )
     assert duration == 2000
+
+
+@pytest.mark.parametrize("crossed_by", ["selection", "lock", "action_blocks"])
+def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by):
+    """A wait that outlives the spawn's budget, in the selection or a lock, leaves no effect."""
+    from ucode.smart_routing import claude_routing
+    from ucode.smart_routing.deadline import commit
+
+    deadline = time.monotonic() + 0.05
+    visible: list[str] = []
+
+    if crossed_by == "lock":
+
+        @contextlib.contextmanager
+        def slow_lock(timeout):
+            time.sleep(0.1)
+            yield
+
+        assert commit(deadline, lambda: visible.append("write"), lock=slow_lock) is None
+    elif crossed_by == "action_blocks":
+
+        def blocking_write():
+            # The write is made, then blocks on its own lock past the budget: its result is withheld.
+            visible.append("write")
+            time.sleep(0.1)
+            return "decision"
+
+        assert commit(deadline, blocking_write) is None
+        assert visible == ["write"]
+        return
+    else:
+
+        def late_decide(_task):
+            time.sleep(0.1)
+            return routing.RoutingDecision(model="model-a"), None
+
+        result = routing.route_spawn_tool(
+            {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
+            is_spawn_agent=lambda name: name == "Agent",
+            decision_fn=late_decide,
+            model_id_mapper=lambda model: model,
+            notice_config=claude_routing.SUBAGENT_NOTICE_CONFIG,
+            record_decision=lambda *args: visible.append("record"),
+            deadline=deadline,
+        )
+        assert result is None
+    assert visible == []

@@ -163,6 +163,12 @@ async function routeWindowEnded($: any, start: number): Promise<boolean> {
   return current === undefined || current - start > SPAWN_ROUTE_BUDGET_MS
 }
 
+// The gate for a routed spawn's visible effects. It is checked after the last await before the
+// effect, so a read that runs past the cutoff cannot show a pick the hook already discarded.
+async function cutoffHolds($: any, start: number | undefined): Promise<boolean> {
+  return start === undefined || !(await routeWindowEnded($, start))
+}
+
 async function legacyHookMayBeRegistered($: any, tool: string, waitMs: number): Promise<boolean> {
   let timer: { cancel: () => void } | undefined
   try {
@@ -708,8 +714,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const released = budgetStart !== undefined && sentAt !== undefined
       ? new Promise<never>((_resolve, reject) => {
         releaseTimer = $.clock.after(
-          // At the cutoff, but never sooner than the marker reserve the hook needs to record the call.
-          Math.max(budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt, ROUTER_MARK_RESERVE_MS),
+          // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
+          budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
           () => reject(new Error('Routing released at the cutoff')),
         )
       })
@@ -761,7 +767,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         ? undefined
         : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
           ? route.effort : undefined
-      records.set(tool_use_id, {
+      if (await cutoffHolds($, budgetStart)) records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
         model: route.model,
