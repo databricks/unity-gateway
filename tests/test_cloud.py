@@ -67,6 +67,7 @@ MODERN_PAYLOAD = {
 # ug cloud refuses Windows hosts; these exercise the Sandbox-side probe ($HOME, ~/.databrickscfg),
 # POSIX signal delivery, and terminal line handling, which only run on Linux and macOS.
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="ug cloud is Linux/macOS only")
+_LINUX_ONLY = pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux Sandbox /proc")
 
 
 WORKSPACE = MODERN_PAYLOAD["workspace"]
@@ -1040,7 +1041,7 @@ def short_home():
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _sandbox_shell(tmp_path, *, home, **tools):
+def _sandbox_shell(tmp_path, *, home, terminal=None, **tools):
     """Run a launch command in bash against a PATH holding only stub tools.
 
     ``tools`` maps a tool name to its stub body; ``None`` omits the tool. The stub ``script``
@@ -1048,8 +1049,9 @@ def _sandbox_shell(tmp_path, *, home, **tools):
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("mkdir", "env", "chmod", "mv", "sh"):
-        (bin_dir / tool).symlink_to(shutil.which(tool))
+    for tool in ("mkdir", "env", "chmod", "mv", "sh", "cat"):
+        if tool not in tools:
+            (bin_dir / tool).symlink_to(shutil.which(tool))
     stubs = {
         "tmux": 'echo ran > "$HOME/tmux-ran"; exit 0',
         "python3": f'exec {shlex.quote(sys.executable)} "$@"',
@@ -1064,7 +1066,9 @@ def _sandbox_shell(tmp_path, *, home, **tools):
             stub.write_text(f"#!/bin/sh\n{body}\n")
             stub.chmod(0o755)
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
-    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
+    command = cloud.remote_command(
+        target, ["ug", "codex"], tty=True, terminal=terminal or uuid.uuid4().hex
+    )
     argv = ["/bin/bash", "-c", shlex.split(command)[2]]
     with subprocess.Popen(
         argv,
@@ -1087,6 +1091,7 @@ def _sandbox_shell(tmp_path, *, home, **tools):
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
 @pytest.mark.parametrize(
     "tools",
     [
@@ -1114,6 +1119,11 @@ def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
         home = home / ("h" * 40)
         home.mkdir()
     result = _sandbox_shell(tmp_path, home=home, **tools)
+    if kind == "unwritable":
+        assert result.returncode != 0
+        assert "Could not update terminal records" in result.stderr
+        assert "exec ug codex" not in result.stdout
+        return
     assert result.returncode == 17, result.stderr
     assert "exec ug codex" in result.stdout
     assert cloud.LIVE_RESUME_UNAVAILABLE in result.stderr
@@ -1154,6 +1164,29 @@ def test_fallback_does_not_start_the_agent_when_the_project_directory_cannot_be_
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
+@pytest.mark.parametrize("with_tmux", [False, True])
+def test_terminal_launch_refuses_when_attempt_activation_fails(tmp_path, short_home, with_tmux):
+    home = short_home()
+    terminal, old = uuid.uuid4().hex, uuid.uuid4().hex
+    state = home / ".ug-cloud"
+    state.mkdir()
+    (state / f"{terminal}.attempt").write_text(old)
+    (state / f"{terminal}.{old}.exit").write_text("0")
+    tools = {"mv": "exit 1"}
+    if not with_tmux:
+        tools["tmux"] = None
+    result = _sandbox_shell(tmp_path, home=home, terminal=terminal, **tools)
+    assert (state / f"{terminal}.attempt").read_text() == old
+    assert result.returncode != 0
+    assert "Could not update terminal records" in result.stderr
+    assert "disk space or permissions" in result.stderr
+    assert "ug cloud shell" in result.stderr
+    assert "exec ug codex" not in result.stdout
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
 def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path, short_home):
     """The control for the fallback cases: with every tool present the terminal client runs."""
     monkeypatch.setenv("TERM", "xterm-256color")
@@ -1164,6 +1197,7 @@ def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
 @pytest.mark.parametrize(
     ("term", "known", "expected"),
     [("xterm-ghostty", False, "xterm-256color"), ("xterm-kitty", True, "xterm-kitty")],
@@ -1212,6 +1246,7 @@ def test_terminal_launch_never_runs_when_project_setup_fails(tmp_path, fail_cd):
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 @pytest.mark.parametrize("resumed", [False, True])
 def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
@@ -1222,8 +1257,8 @@ def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
     helper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
-        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-1] + '\\n')\n"
-        "if sys.argv[-1] == 'start': time.sleep(2)\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
+        "if sys.argv[-4] in ('start', 'probe'): time.sleep(2)\n"
         "raise SystemExit(1)\n"
     )
     helper.chmod(0o755)
@@ -1232,11 +1267,18 @@ def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
     tmux.chmod(0o755)
     terminal = uuid.uuid4().hex
     session = str(uuid.uuid4()) if resumed or agent == "claude" else None
+    attempt = uuid.uuid4().hex
     watcher = cloud._bookmark_watcher(
-        sys.executable, str(helper), uuid.uuid4().hex, terminal, agent, "/src/app", session
+        sys.executable, str(helper), uuid.uuid4().hex, terminal, agent, "/src/app", session, attempt
     )
-    argv = cloud._terminal_client(terminal, "sh -c 'exit 23'", False, "", watcher)
+    argv = cloud._terminal_client(terminal, "sh -c 'exit 23'", False, "", watcher, attempt)
     pane = argv[argv.index("new-session") + 3]
+    subprocess.run(
+        ["/bin/sh", "-c", cloud._terminal_activation(terminal, attempt)],
+        env={**os.environ, "TMUX_TMPDIR": str(state)},
+        check=True,
+        timeout=5,
+    )
     begin = time.monotonic()
     result = subprocess.run(
         shlex.split(pane),
@@ -1251,26 +1293,32 @@ def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
     )
     assert result.returncode == 23
     assert time.monotonic() - begin < 1.5
-    assert (state / f"{terminal}.exit").read_text().strip() == "23"
-    deadline = time.monotonic() + 6
-    while time.monotonic() < deadline and (
-        not calls.exists() or len(calls.read_text().splitlines()) < 2
-    ):
-        time.sleep(0.1)
-    assert calls.read_text().splitlines() == ["start", "exit"]
+    assert (state / f"{terminal}.{attempt}.exit").read_text().strip() == "23"
+    if session:
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline and (
+            not calls.exists() or len(calls.read_text().splitlines()) < 2
+        ):
+            time.sleep(0.1)
+        assert calls.read_text().splitlines() == ["start", "exit"]
+    else:
+        assert not calls.exists()
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
 def test_bookmark_watcher_survives_hangup(tmp_path):
     calls = tmp_path / "calls"
     helper = tmp_path / "helper"
     helper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
-        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-1] + '\\n')\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
+        "print(sys.argv[-5])\n"
     )
     helper.chmod(0o755)
     exit_record = tmp_path / "exit"
+    session = str(uuid.uuid4())
     watcher = subprocess.Popen(
         [
             sys.executable,
@@ -1278,6 +1326,13 @@ def test_bookmark_watcher_survives_hangup(tmp_path):
             "-c",
             cloud._BOOKMARK_WATCHER,
             str(helper),
+            uuid.uuid4().hex,
+            uuid.uuid4().hex,
+            "claude",
+            "/src/app",
+            session,
+            uuid.uuid4().hex,
+            str(cloud._BOOKMARK_LIFETIME_SECONDS),
             str(exit_record),
             str(os.getpid()),
         ],
@@ -1304,6 +1359,225 @@ def test_bookmark_watcher_survives_hangup(tmp_path):
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
+def test_watcher_records_discovered_codex_id_before_exit(tmp_path):
+    calls, exit_record = tmp_path / "calls", tmp_path / "exit"
+    helper = tmp_path / "helper"
+    session = str(uuid.uuid4())
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os,sys\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + ':' + sys.argv[-5] + '\\n')\n"
+        "print(sys.argv[-5])\n"
+    )
+    helper.chmod(0o755)
+    codex_home = tmp_path / "codex-home"
+    rollout = codex_home / "sessions" / "rollout-test.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(
+        json.dumps(
+            {
+                "type": "session_meta",
+                "payload": {"id": session, "cwd": str(tmp_path), "source": "cli"},
+            }
+        )
+    )
+    agent = subprocess.Popen(
+        [
+            "codex",
+            "-c",
+            "import sys,time; f=open(sys.argv[1]); print('ready',flush=True); time.sleep(15)",
+            str(rollout),
+        ],
+        executable=sys.executable,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    watcher = None
+    try:
+        assert agent.stdout.readline().strip() == "ready"
+        watcher = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                cloud._BOOKMARK_WATCHER,
+                str(helper),
+                uuid.uuid4().hex,
+                uuid.uuid4().hex,
+                "codex",
+                str(tmp_path),
+                "",
+                uuid.uuid4().hex,
+                str(cloud._BOOKMARK_LIFETIME_SECONDS),
+                str(exit_record),
+                str(os.getpid()),
+            ],
+            env={**os.environ, "CALLS": str(calls), "CODEX_HOME": str(codex_home)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (
+            not calls.exists() or not calls.read_text().startswith("start:")
+        ):
+            time.sleep(0.05)
+        assert calls.read_text().startswith("start:" + session) and watcher.poll() is None
+        assert not exit_record.exists()
+        exit_record.touch()
+        assert watcher.wait(timeout=5) == 0
+        assert calls.read_text().splitlines() == ["start:" + session, "exit:" + session]
+    finally:
+        if watcher is not None and watcher.poll() is None:
+            watcher.kill()
+            watcher.wait()
+        agent.terminate()
+        agent.wait(timeout=5)
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+def test_bookmark_watcher_has_a_bounded_lifetime(tmp_path):
+    helper = tmp_path / "helper"
+    session = str(uuid.uuid4())
+    helper.write_text(f"#!{sys.executable}\nprint({session!r})\n")
+    helper.chmod(0o755)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            cloud._BOOKMARK_WATCHER,
+            str(helper),
+            uuid.uuid4().hex,
+            uuid.uuid4().hex,
+            "claude",
+            "/src/app",
+            session,
+            uuid.uuid4().hex,
+            "1",
+            str(tmp_path / "no-exit"),
+            str(os.getpid()),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    assert result.returncode == 0
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+def test_bookmark_watcher_finishes_after_parent_exits(tmp_path):
+    calls, exit_record = tmp_path / "calls", tmp_path / "exit"
+    helper = tmp_path / "helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os,sys,time\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
+        "if sys.argv[-4] == 'start': time.sleep(.5)\n"
+        "print(sys.argv[-5])\n"
+    )
+    helper.chmod(0o755)
+    args = [
+        sys.executable,
+        "-I",
+        "-c",
+        cloud._BOOKMARK_WATCHER,
+        str(helper),
+        uuid.uuid4().hex,
+        uuid.uuid4().hex,
+        "claude",
+        "/src/app",
+        str(uuid.uuid4()),
+        uuid.uuid4().hex,
+        str(cloud._BOOKMARK_LIFETIME_SECONDS),
+        str(exit_record),
+    ]
+    script = f'{shlex.join(args)} "$$" </dev/null >/dev/null 2>&1 & while [ ! -s "$CALLS" ]; do /bin/sleep .02; done; : > {shlex.quote(str(exit_record))}'
+    result = subprocess.run(
+        ["/bin/sh", "-c", script], env={**os.environ, "CALLS": str(calls)}, timeout=5
+    )
+    assert result.returncode == 0
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and calls.read_text().splitlines() != ["start", "exit"]:
+        time.sleep(0.05)
+    assert calls.read_text().splitlines() == ["start", "exit"]
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+def test_terminal_state_distinguishes_reboot_from_unconfirmed(monkeypatch, tmp_path):
+    terminal, attempt = uuid.uuid4().hex, uuid.uuid4().hex
+    state = tmp_path / ".ug-cloud"
+    state.mkdir()
+    (state / f"{terminal}.attempt").write_text(attempt)
+    started = state / f"{terminal}.{attempt}.started"
+    started.write_text(Path("/proc/sys/kernel/random/boot_id").read_text())
+    fake_tmux = tmp_path / "tmux"
+    fake_tmux.write_text("#!/bin/sh\nexit 1\n")
+    fake_tmux.chmod(0o755)
+
+    def remote(_target, _endpoint, command):
+        return subprocess.check_output(
+            ["bash", "-c", shlex.split(command)[2]],
+            text=True,
+            timeout=5,
+            env={**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin"},
+        )
+
+    monkeypatch.setattr(cloud, "remote_checked", remote)
+    target = cloud.Target(WORKSPACE, None, None, "/src/app")
+    assert cloud._terminal_state(target, None, terminal, managed=False) == "unconfirmed"
+    started.write_text(str(uuid.uuid4()))
+    assert cloud._terminal_state(target, None, terminal, managed=False) == "ended"
+    started.write_text("")
+    assert cloud._terminal_state(target, None, terminal, managed=False) == "unconfirmed"
+    fake_tmux.write_text("#!/bin/sh\nexit 0\n")
+    assert cloud._terminal_state(target, None, terminal, managed=False) == "live"
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+def test_codex_discovery_reads_open_descendant_rollout(monkeypatch, tmp_path):
+    root = tmp_path / "codex"
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    rollout = root / "sessions" / "rollout-test.jsonl"
+    rollout.parent.mkdir(parents=True)
+    session = str(uuid.uuid4())
+    rollout.write_text(
+        json.dumps(
+            {
+                "type": "session_meta",
+                "payload": {"id": session, "cwd": str(tmp_path), "source": "cli"},
+            }
+        )
+    )
+    child = subprocess.Popen(
+        [
+            "codex",
+            "-c",
+            "import sys,time; f=open(sys.argv[1]); print('ready',flush=True); time.sleep(15)",
+            str(rollout),
+        ],
+        executable=sys.executable,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        started = cloud_saved._process_start(os.getpid())
+        assert started
+        assert cloud_saved._discover_codex_session(str(tmp_path), os.getpid(), started) == session
+        assert cloud_saved._discover_codex_session(str(tmp_path), os.getpid(), "recycled") is None
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+@_POSIX_ONLY
 def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
     """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
     script = tmp_path / "client.py"
@@ -1320,6 +1594,7 @@ def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode
 
 
 @_POSIX_ONLY
+@_LINUX_ONLY
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
 def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(
     tmp_path, monkeypatch, request
@@ -1339,6 +1614,18 @@ def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(
     monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "empty-cache")
     terminal = uuid.uuid4().hex
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
+    target.bookmark_key = uuid.uuid4().hex
+    bookmark_session = str(uuid.uuid4())
+    calls = tmp_path / "tmux-bookmark-calls"
+    helper = tmp_path / "bookmark-helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os,sys\n"
+        "with open(os.environ['BOOKMARK_CALLS'], 'a') as out: out.write(sys.argv[-4] + '\\n')\n"
+        "print(sys.argv[-5])\n"
+    )
+    helper.chmod(0o755)
+    monkeypatch.setenv("BOOKMARK_CALLS", str(calls))
     program = """
 import os, sys, tty
 from pathlib import Path
@@ -1363,7 +1650,15 @@ sys.exit(17)
             else cloud.Target(WORKSPACE, None, None, str(tmp_path / "other"))
         )
         command = cloud.remote_command(
-            directory, args, tty=True, terminal=key, attach=attach, agent="codex"
+            directory,
+            args,
+            tty=True,
+            terminal=key,
+            attach=attach,
+            agent="codex",
+            session=bookmark_session if key == terminal else None,
+            bookmark_executable=str(helper),
+            bookmark_python=sys.executable,
         )
         # Run the actual Sandbox command without loading the developer's login scripts.
         with subprocess.Popen(
@@ -1422,7 +1717,7 @@ sys.exit(17)
             "terminal": terminal,
             "directory": target.directory,
             "agent": "codex",
-            "session": None,
+            "session": bookmark_session,
         }
         assert not state.attached and state.title == "Review: date picker"
         assert not cloud.SESSION_DIR.exists()
@@ -1442,8 +1737,15 @@ sys.exit(17)
         assert (Path(target.directory) / "received").read_bytes() == b"x"
         # The pane records its own exit; that, not a missing socket, is what lets resume
         # reopen the transcript.
-        assert (home / ".ug-cloud" / f"{terminal}.exit").read_text().strip() == "17"
-        assert (home / ".ug-cloud" / f"{terminal}.started").exists()
+        attempt = (home / ".ug-cloud" / f"{terminal}.attempt").read_text()
+        assert (home / ".ug-cloud" / f"{terminal}.{attempt}.exit").read_text().strip() == "17"
+        assert (home / ".ug-cloud" / f"{terminal}.{attempt}.started").exists()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (
+            not calls.exists() or calls.read_text().splitlines() != ["start", "exit"]
+        ):
+            time.sleep(0.05)
+        assert calls.read_text().splitlines() == ["start", "exit"]
     finally:
         for key in (terminal, other):
             subprocess.run(
@@ -2299,6 +2601,13 @@ def test_auto_matches_remote_ug_only_when_saved_session_support_is_missing(
     assert ("cannot save cloud sessions" in result.output) is not supported
 
 
+def test_hook_only_capability_does_not_enable_the_wrapper():
+    old = cloud._status(dict(MODERN_PAYLOAD, saved_sessions=True))
+    current = cloud._status(dict(MODERN_PAYLOAD, wrapper_saved_sessions=True))
+    assert not old.wrapper_saved_sessions
+    assert current.wrapper_saved_sessions
+
+
 def _bookmark(fake, row, agent, title, *, terminal=None, directory=cloud.DEFAULT_DIRECTORY):
     terminal = terminal or uuid.uuid4().hex
     session = str(uuid.uuid4())
@@ -2527,6 +2836,50 @@ def test_explicit_native_resume_claims_the_conversation(fake, monkeypatch, agent
     assert result.exit_code == 0, result.output
     claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), agent, session)
     assert claim in fake.session_argv[-1]
+
+
+@_POSIX_ONLY
+@_LINUX_ONLY
+@pytest.mark.parametrize("previous_boot", [False, True])
+def test_explicit_codex_claim_only_reopens_after_prior_boot(
+    fake, monkeypatch, tmp_path, previous_boot
+):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    session = str(uuid.uuid4())
+    claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), "codex", session)
+    attempt = uuid.uuid4().hex
+    state = tmp_path / ".ug-cloud"
+    state.mkdir()
+    (state / f"{claim}.attempt").write_text(attempt)
+    boot = (
+        str(uuid.uuid4()) if previous_boot else Path("/proc/sys/kernel/random/boot_id").read_text()
+    )
+    (state / f"{claim}.{attempt}.started").write_text(boot)
+    tmux = tmp_path / "tmux"
+    tmux.write_text("#!/bin/sh\nexit 1\n")
+    tmux.chmod(0o755)
+
+    def remote(_target, _endpoint, command):
+        return subprocess.check_output(
+            ["bash", "-c", shlex.split(command)[2]],
+            text=True,
+            timeout=5,
+            env={**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin"},
+        )
+
+    with monkeypatch.context() as context:
+        context.setattr(cloud, "remote_checked", remote)
+        terminal_state = cloud._terminal_state(fake.target(), None, claim, managed=False)
+    monkeypatch.setattr(cloud, "_terminal_state", lambda *_args, **_kwargs: terminal_state)
+    result = invoke("--profile", "test", "--id", "existing", "codex", "resume", session)
+    if previous_boot:
+        assert result.exit_code == 0, result.output
+        assert claim in fake.session_argv[-1]
+    else:
+        assert result.exit_code != 0 and fake.session_argv is None
+        assert "may still be running" in plain(result.output)
 
 
 @pytest.mark.parametrize("options", [["--model"], ["--last"], ["--unknown"]])
@@ -3250,6 +3603,25 @@ def test_picker_search_matches_the_end_of_a_long_title_that_display_clips(fake, 
     title = "Review the quarterly reminders " + "very long middle " * 5 + "ENDING-MARKER"
     fake.rows = [_running("existing")]
     fake.terminal_states = {terminal: f"agent:0:{title}"}
+    shown = _stub_pick(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    [(_, label)] = shown["options"]
+    assert "…" in label and "ENDING-MARKER" not in str(label)
+    control = questionary.prompts.common.InquirerControl(
+        [questionary.Choice(title=label, value="x")]
+    )
+    control.search_filter = "ending-marker"
+    assert control.filtered_choices and control.found_in_search
+
+
+def test_saved_picker_search_matches_the_full_sanitized_title(fake, monkeypatch):
+    import questionary
+
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    title = "Review " + "long middle " * 10 + "ENDING-MARKER"
+    _bookmark(fake, row, "claude", title)
     shown = _stub_pick(monkeypatch, None)
     assert invoke("--profile", "test", "resume").exit_code == 0
     [(_, label)] = shown["options"]

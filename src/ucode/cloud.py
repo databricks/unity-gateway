@@ -1099,9 +1099,22 @@ def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed:
     check = shlex.join([*tmux_argv(terminal), "has-session", "-t", "=agent"])
     probe = f"""
 {_TERMINAL_ENV}
+base="$TMUX_TMPDIR/{terminal}"
+if [ -e "$base.attempt" ]; then
+    attempt=$(cat "$base.attempt" 2>/dev/null)
+    case "$attempt" in *[!0-9a-f]*|'') echo unconfirmed; exit 0;; esac
+    if [ "${{#attempt}}" -ne 32 ]; then echo unconfirmed; exit 0; fi
+    base="$base.$attempt"
+fi
 if {check} >/dev/null 2>&1; then echo live
-elif [ -e {_terminal_record(terminal, "exit")} ]; then echo ended
-elif [ -e {_terminal_record(terminal, "started")} ]; then echo unconfirmed
+elif [ -e "$base.exit" ]; then echo ended
+elif [ -e "$base.started" ]; then
+    boot=$(cat "$base.started" 2>/dev/null)
+    current=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    case "$boot:$current" in
+        *[!0-9a-f:-]*|'':*|*:'') echo unconfirmed;;
+        *) if [ "${{#boot}}" -eq 36 ] && [ "${{#current}}" -eq 36 ] && [ "$boot" != "$current" ]; then echo ended; else echo unconfirmed; fi;;
+    esac
 elif [ -d "$TMUX_TMPDIR" ] && [ -w "$TMUX_TMPDIR" ]; then echo never
 else echo unconfirmed
 fi
@@ -1141,25 +1154,52 @@ raise SystemExit(code)
 
 
 # The watcher serializes start and exit uploads outside the terminal's critical path.
+_BOOKMARK_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 _BOOKMARK_WATCHER = """
-import os, signal, subprocess, sys, time
+import os, signal, subprocess, sys, time, uuid
+from ucode import cloud_saved
 
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
-command, exit_record, parent = sys.argv[1:-2], sys.argv[-2], int(sys.argv[-1])
+executable, key, terminal, agent, directory, session, attempt, lifetime, exit_record, parent = sys.argv[1:]
+parent = int(parent)
+def started(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as stream:
+            return stream.read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+parent_start = started(parent)
 def save(phase):
     try:
-        subprocess.run([*command, phase], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-save("start")
-while not os.path.exists(exit_record):
-    try:
-        os.kill(parent, 0)
-    except OSError:
-        sys.exit(0)
-    time.sleep(0.25)
-save("exit")
+        child = subprocess.run(
+            [executable, "cloud-bookmark", key, terminal, agent, directory, session, phase,
+             attempt, str(parent), parent_start], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False, text=True)
+        return str(uuid.UUID(child.stdout.strip()))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+recorded = False
+deadline = time.monotonic() + int(lifetime)
+while time.monotonic() < deadline:
+    if not session and agent == "codex":
+        try:
+            session = cloud_saved._discover_codex_session(directory, parent, parent_start) or ""
+        except Exception:
+            pass
+    if session and not recorded:
+        result = save("start")
+        if result:
+            session, recorded = result, True
+    if os.path.exists(exit_record):
+        if session:
+            save("exit")
+        break
+    if not parent_start or started(parent) != parent_start:
+        # The exit record can appear between the prior check and the parent disappearing.
+        if os.path.exists(exit_record) and session:
+            save("exit")
+        break
+    time.sleep(1)
 """
 
 
@@ -1171,6 +1211,7 @@ def _bookmark_watcher(
     agent: str,
     directory: str,
     session: str | None,
+    attempt: str,
 ) -> str:
     command = shlex.join(
         [
@@ -1179,19 +1220,36 @@ def _bookmark_watcher(
             "-c",
             _BOOKMARK_WATCHER,
             executable,
-            "cloud-bookmark",
             key,
             terminal,
             agent,
             directory,
             session or "",
+            attempt,
+            str(_BOOKMARK_LIFETIME_SECONDS),
         ]
     )
-    return f'{{ trap "" HUP; exec {command} {_terminal_record(terminal, "exit")} "$$"; }} </dev/null >/dev/null 2>&1 &'
+    return f'{{ trap "" HUP; exec {command} {_terminal_record(terminal, f"{attempt}.exit")} "$$"; }} </dev/null >/dev/null 2>&1 &'
+
+
+def _terminal_activation(terminal: str, attempt: str) -> str:
+    started = _terminal_record(terminal, f"{attempt}.started")
+    pointer = _terminal_record(terminal, "attempt")
+    pointer_tmp = _terminal_record(terminal, f"{attempt}.attempt-tmp")
+    error = shlex.quote(
+        "Could not update terminal records in ~/.ug-cloud. Check disk space or permissions "
+        "in the Sandbox, or use ug cloud shell."
+    )
+    return (
+        f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && '
+        f"cat /proc/sys/kernel/random/boot_id > {started}.tmp && mv -f {started}.tmp {started} && "
+        f"printf %s {attempt} > {pointer_tmp} && mv -f {pointer_tmp} {pointer}); }} "
+        f"|| {{ echo {error} >&2; exit 1; }}; }}"
+    )
 
 
 def _terminal_client(
-    terminal: str, launch: str, attach: bool, metadata: str, watcher: str = ""
+    terminal: str, launch: str, attach: bool, metadata: str, watcher: str = "", attempt: str = ""
 ) -> list[str]:
     tmux = tmux_argv(terminal)
     if attach:
@@ -1199,10 +1257,9 @@ def _terminal_client(
     # A tmux client normally exits with zero. Report the agent's status to whichever
     # client is attached when it finishes. Only the status is written to disk, never the
     # session's output; resume needs it to tell an exited agent from a vanished terminal.
-    started = _terminal_record(terminal, "started")
-    record = _terminal_record(terminal, "exit")
+    record = _terminal_record(terminal, f"{attempt}.exit" if attempt else "exit")
     script = (
-        f"rm -f {record}; : > {started}; {watcher} {launch}; rc=$?; "
+        f"{watcher} {launch}; rc=$?; "
         f'echo "$rc" > {record}.tmp && mv -f {record}.tmp {record}; '
         f'tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
     )
@@ -1329,6 +1386,7 @@ def remote_command(
             # of tmux format syntax. Never include launch arguments, prompts or credentials.
             metadata = json.dumps([agent, t.directory, session]).encode().hex()
             watcher = ""
+            attempt = uuid.uuid4().hex if not attach else ""
             if t.bookmark_key and bookmark_executable and bookmark_python and agent and not attach:
                 watcher = _bookmark_watcher(
                     bookmark_python,
@@ -1338,8 +1396,9 @@ def remote_command(
                     agent,
                     t.directory,
                     session,
+                    attempt,
                 )
-            client = _terminal_client(terminal, launch, attach, metadata, watcher)
+            client = _terminal_client(terminal, launch, attach, metadata, watcher, attempt)
             cmd = shlex.join(
                 [
                     *env,
@@ -1361,19 +1420,15 @@ def remote_command(
                 return login_shell(
                     " && ".join([term_step, _TERMINAL_ENV, f"exec {cmd}"]), managed=managed
                 )
+            steps.append(_terminal_activation(terminal, attempt))
             steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
             steps.append(f"echo {shlex.quote(LIVE_RESUME_UNAVAILABLE)} >&2")
-            # The probe passed, so this fallback is a launch-time surprise. Leave the start
-            # record, best effort, so a failed run is not mistaken for one that never started.
-            steps.append(
-                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && {{ [ ! -e {_terminal_record(terminal, "exit")} ] || rm -f {_terminal_record(terminal, "exit")}; }} && : > {_terminal_record(terminal, "started")}); }}'
-                " 2>/dev/null || true; }"
-            )
+            # The fallback uses the same attempt record as the tmux path.
+            exit_record = _terminal_record(terminal, f"{attempt}.exit")
             if watcher:
                 steps.append(f"{{ {watcher} }}")
             # The fallback agent ends with its SSH session, so the shell's own exit, including a
             # hangup, is the exit record that keeps a later resume from failing closed.
-            exit_record = _terminal_record(terminal, "exit")
             steps.append(
                 f'trap \'rc=$?; {{ echo "$rc" > {exit_record}.tmp && mv -f {exit_record}.tmp {exit_record}; }}'
                 " 2>/dev/null' EXIT"
@@ -2922,7 +2977,14 @@ for sock in "$state/tmux-$(id -u)"/{_SOCKET_PREFIX}*; do
     name=${{sock##*/}}
     [[ $name =~ ^{_SOCKET_PREFIX}[0-9a-f]{{32}}$ ]] || continue
     # An exit record means the agent is done and its pane is about to close.
-    [[ ! -e $state/${{name#{_SOCKET_PREFIX}}}.exit ]] || continue
+    terminal=${{name#{_SOCKET_PREFIX}}}
+    if [[ -e $state/$terminal.attempt ]]; then
+        attempt=$(cat "$state/$terminal.attempt" 2>/dev/null) || continue
+        [[ $attempt =~ ^[0-9a-f]{{32}}$ ]] || continue
+        [[ ! -e $state/$terminal.$attempt.exit ]] || continue
+    else
+        [[ ! -e $state/$terminal.exit ]] || continue
+    fi
     line=$(tmux -u -S "$sock" -f /dev/null list-panes -t '=agent' -F \
         '#{{session_name}}:#{{session_attached}}:#{{session_created}}:#{{@ug_cloud}}:#{{?#{{==:#{{pane_title}},#{{host}}}},,#{{pane_title}}}}' \
         2>/dev/null) || continue
@@ -3285,7 +3347,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
             for saved, _ in choices.values()
             if saved.get("session")
         }
-        # A fresh Codex terminal does not know its native ID until its hook writes a bookmark.
+        # A fresh Codex terminal does not know its native ID until its bookmark is saved.
         # Learn that identity before considering older bookmarks for the same conversation.
         for saved, _ in records:
             live = choices.get(f"{saved['sandbox']}:{saved['terminal']}")

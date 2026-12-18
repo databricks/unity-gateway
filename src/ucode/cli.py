@@ -2664,14 +2664,25 @@ def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host."))
 
 @app.command("cloud-bookmark", hidden=True)
 def cloud_bookmark_command(
-    key: str, terminal: str, agent: str, directory: str, session: str, phase: str
+    key: str,
+    terminal: str,
+    agent: str,
+    directory: str,
+    session: str,
+    phase: str,
+    attempt: str,
+    parent: int,
+    parent_start: str,
 ) -> None:
     """Save a terminal bookmark without exposing details on failure."""
     try:
         from ucode import cloud_saved, tls
 
         tls.apply()
-        cloud_saved.save(key, terminal, agent, directory, session, phase)
+        if saved := cloud_saved.save(
+            key, terminal, agent, directory, session, phase, attempt, parent, parent_start
+        ):
+            typer.echo(saved)
     except Exception:
         typer.echo("ug could not save this cloud session for another computer.", err=True)
 

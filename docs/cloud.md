@@ -5,7 +5,7 @@
 
 `ug cloud` runs the whole Claude or Codex process in a Databricks Sandbox while you use your
 local terminal. It uses your configured ug workspace, or an explicit `--profile` or `--workspace`
-before the agent name. Local files and credentials are not uploaded.
+before the agent name. UG does not copy local files or credentials into the Sandbox.
 
 Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a Sandbox image that
 provides the agent on its PATH, `uv` for the ug install the default falls back to when the
@@ -159,19 +159,23 @@ agent keeps its original options. Omit additional agent arguments when reconnect
 ### What gets saved
 
 For interactive launches with a persistent home, UG's terminal wrapper saves the agent name,
-conversation ID when known, project directory and an empty title when the agent starts. When the
-agent exits, it updates the native conversation ID and title. For a fresh Codex session, UG
-matches the conversation by directory and start time and skips the match if it is ambiguous.
-Titles appear only after exit; a crash or inactivity stop can lose that final update. Titles come from the agent's generated title
-and can contain conversation text. The picker shows the Sandbox ID when no title is available.
+conversation ID and project directory once the ID is known. For a fresh Codex session, UG
+associates an open rollout with the agent process; if it cannot identify one unambiguously,
+no bookmark is saved. On exit, UG updates the title from the agent's generated title. A new or
+changed title appears after exit; a crash or inactivity stop can lose that update. The watcher
+stops after seven days, so a later exit will not update the bookmark. A previously saved title is
+retained if no new title is available. Titles can contain conversation text and
+receive best-effort redaction of common credential formats.
+
 The wrapper uses the Sandbox's own workspace and mounted credential, never ambient Databricks
 variables or profiles. Bookmark failures do not delay the agent. Saved sessions need live-terminal
 support in the image (tmux and the other prerequisites); launches without it cannot be listed
-after a stop.
+after a stop. If an assigned terminal's records cannot be updated, UG refuses the launch to avoid
+starting a second writer on a later resume.
 
 The record lives in your Databricks workspace home under
 `.ug-cloud-<sandbox-hash>/<terminal-id>.json` and requires workspace file access.
-Workspace permissions apply. Full prompts, replies and credentials are not uploaded, but titles may contain conversation text. The conversation
+Workspace permissions apply. Prompts and replies are not uploaded as separate fields. The conversation
 history stays in the Sandbox home. After deleting a Sandbox, `ug cloud delete ID` also
 removes its saved session records and the empty folder. If you delete the Sandbox outside
 UG or workspace cleanup fails, those records may remain. A new Sandbox with the same

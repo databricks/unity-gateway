@@ -7,7 +7,6 @@ import json
 import os
 import re
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from ucode.cloud_terminal import agent_title
@@ -124,37 +123,127 @@ def _workspace_client():
     )
 
 
-def _discover_codex_session(directory: str, started: Path) -> str | None:
-    """Use only an unambiguous rollout created for this launch's directory and time."""
-    root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
-    since = started.stat().st_mtime - 1
-    matches: set[str] = set()
-    for path in root.rglob("rollout-*.jsonl"):
-        try:
-            if path.is_symlink() or path.stat().st_mtime < since:
-                continue
-            with path.open("rb") as stream:
-                entry = json.loads(stream.readline(65536))
-            if not isinstance(entry, dict) or entry.get("type") != "session_meta":
-                continue
-            payload = entry.get("payload")
-            if not isinstance(payload, dict) or payload.get("cwd") != directory:
-                continue
-            timestamp = entry.get("timestamp") or payload.get("timestamp")
-            if not isinstance(timestamp, str):
-                continue
-            created = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
-            if created < since:
-                continue
-            matches.add(str(uuid.UUID(payload["id"])))
-        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+_PROC = Path("/proc")
+
+
+def _process_identity(pid: int) -> tuple[str, int] | None:
+    try:
+        stat = (_PROC / str(pid) / "stat").read_text().rsplit(") ", 1)[1].split()
+        return stat[19], int(stat[1])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _process_start(pid: int) -> str | None:
+    identity = _process_identity(pid)
+    return identity[0] if identity else None
+
+
+def _descendants(parent: int) -> dict[int, tuple[str, int]]:
+    identity = _process_identity(parent)
+    pending = [(parent, identity)] if identity else []
+    found: dict[int, tuple[str, int]] = {}
+    while pending and len(found) < 4096:
+        pid, expected = pending.pop()
+        if pid in found or _process_identity(pid) != expected:
             continue
+        found[pid] = expected
+        try:
+            tasks = list((_PROC / str(pid) / "task").iterdir())
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                children = [int(child) for child in (task / "children").read_text().split()]
+            except (OSError, ValueError):
+                continue
+            for child in children:
+                current = _process_identity(child)
+                if current and current[1] == pid:
+                    pending.append((child, current))
+    return found
+
+
+def _is_codex_process(pid: int) -> bool:
+    process = _PROC / str(pid)
+    try:
+        executable = (process / "exe").resolve(strict=True).name
+    except OSError:
+        executable = ""
+    try:
+        with (process / "cmdline").open("rb") as stream:
+            command = os.fsdecode(stream.read(4096).split(b"\0", 1)[0])
+    except OSError:
+        command = ""
+    return any(
+        name == "codex" or name.startswith("codex-") for name in (executable, Path(command).name)
+    )
+
+
+def _discover_codex_session(directory: str, parent: int, parent_start: str) -> str | None:
+    """Associate only open, root rollouts with this pane's process tree."""
+    if not parent_start or _process_start(parent) != parent_start:
+        return None
+    root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    root = root.resolve()
+    matches: set[str] = set()
+    for pid, identity in _descendants(parent).items():
+        if pid == os.getpid() or not _is_codex_process(pid) or _process_identity(pid) != identity:
+            continue
+        try:
+            descriptors = list((_PROC / str(pid) / "fd").iterdir())
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                path = descriptor.resolve(strict=True)
+                if (
+                    not path.is_relative_to(root)
+                    or not path.name.startswith("rollout-")
+                    or path.suffix != ".jsonl"
+                ):
+                    continue
+                with path.open("rb") as stream:
+                    entry = json.loads(stream.readline(65536))
+                if not isinstance(entry, dict) or entry.get("type") != "session_meta":
+                    continue
+                payload = entry.get("payload")
+                if not isinstance(payload, dict) or not isinstance(payload.get("cwd"), str):
+                    continue
+                source = payload.get("source")
+                if payload.get("parent_thread_id") or payload.get("parentThreadId"):
+                    continue
+                if isinstance(source, dict) and any(
+                    k.lower().replace("_", "") == "subagent" for k in source
+                ):
+                    continue
+                if isinstance(source, str) and source.lower().replace("_", "") == "subagent":
+                    continue
+                if os.path.realpath(payload["cwd"]) != os.path.realpath(directory):
+                    continue
+                if _process_identity(pid) == identity:
+                    matches.add(str(uuid.UUID(payload["id"])))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    # Do not associate a process tree whose root disappeared or whose PID was recycled.
+    if _process_start(parent) != parent_start:
+        return None
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def save(key: str, terminal: str, agent: str, directory: str, session: str, phase: str) -> None:
-    """Write the wrapper's minimal bookmark; its caller isolates failures and timeouts."""
-    if not ID.fullmatch(key) or not ID.fullmatch(terminal):
+def save(
+    key: str,
+    terminal: str,
+    agent: str,
+    directory: str,
+    session: str,
+    phase: str,
+    attempt: str,
+    parent: int,
+    parent_start: str,
+) -> str | None:
+    """Write the current attempt's minimal bookmark under a per-terminal lock."""
+    if not ID.fullmatch(key) or not ID.fullmatch(terminal) or not ID.fullmatch(attempt):
         raise ValueError("Invalid cloud bookmark.")
     if (
         agent not in {"claude", "codex"}
@@ -162,45 +251,71 @@ def save(key: str, terminal: str, agent: str, directory: str, session: str, phas
         or not directory.isprintable()
     ):
         raise ValueError("Invalid cloud bookmark.")
-    if phase not in {"start", "exit"}:
+    if phase not in {"start", "probe", "exit"}:
         raise ValueError("Invalid cloud bookmark.")
     if session:
         session = str(uuid.UUID(session))
-    elif phase == "exit" and agent == "codex":
-        session = (
-            _discover_codex_session(directory, Path.home() / ".ug-cloud" / f"{terminal}.started")
-            or ""
-        )
-    title = ""
-    if phase == "exit" and session:
+    elif agent == "codex" and phase != "exit":
+        session = _discover_codex_session(directory, parent, parent_start) or ""
+    if not session:
+        return None
+
+    state = Path.home() / ".ug-cloud"
+    active = state / f"{terminal}.attempt"
+    cache = state / f"{terminal}.{attempt}.saved-digest"
+    conversation = claim_terminal(key, agent, session)
+    assert conversation is not None
+    title_cache = state / f"{conversation}.saved-title"
+    from contextlib import ExitStack
+
+    from ucode.config_io import atomic_write_text
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    with ExitStack() as locks:
+        for name in (f"{terminal}.bookmark-lock", f"{conversation}.title-lock"):
+            lock = locks.enter_context((state / name).open("a+"))
+            acquire_exclusive_file_lock(lock, timeout=5)
+            locks.callback(release_file_lock, lock)
+        if active.read_text() != attempt:
+            return None
         try:
-            value = _title(agent, session)
-            title = (
-                agent_title({"agent": agent, "directory": directory}, value)
-                if isinstance(value, str)
-                else ""
+            title = agent_title(
+                {"agent": agent, "directory": directory}, title_cache.read_text(), clip=False
             )
         except OSError:
+            title = ""
+        if phase == "exit":
+            try:
+                value = _title(agent, session)
+                if isinstance(value, str):
+                    title = (
+                        agent_title({"agent": agent, "directory": directory}, value, clip=False)
+                        or title
+                    )
+            except OSError:
+                pass
+        record = {"agent": agent, "directory": directory, "session": session, "title": title}
+        data = json.dumps(record).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        try:
+            if cache.read_text() == digest:
+                return session
+        except OSError:
             pass
-    record = {"agent": agent, "directory": directory, "session": session or None, "title": title}
-    data = json.dumps(record).encode()
-    digest = hashlib.sha256(data).hexdigest()
-    cache = Path.home() / ".ug-cloud" / f"{terminal}.saved-digest"
-    try:
-        if cache.read_text() == digest:
-            return
-    except OSError:
-        pass
+        from databricks.sdk.service.workspace import ImportFormat
 
-    from databricks.sdk.service.workspace import ImportFormat
-
-    client = _workspace_client()
-    root = folder(client.current_user.me().user_name or "", key)
-    client.workspace.mkdirs(root)
-    client.workspace.upload(
-        f"{root}/{terminal}.json", data, format=ImportFormat.RAW, overwrite=True
-    )
-    try:
-        cache.write_text(digest)
-    except OSError:
-        pass
+        client = _workspace_client()
+        root = folder(client.current_user.me().user_name or "", key)
+        client.workspace.mkdirs(root)
+        client.workspace.upload(
+            f"{root}/{terminal}.json", data, format=ImportFormat.RAW, overwrite=True
+        )
+        try:
+            atomic_write_text(title_cache, title)
+            atomic_write_text(cache, digest)
+        except OSError:
+            pass
+        return session
