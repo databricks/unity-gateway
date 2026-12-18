@@ -529,3 +529,50 @@ test('a stale opening form cannot close its replacement report', { options }, as
   await form.unmount();
   expect(targets()).toEqual([LATER]);
 });
+
+
+for (const completion of ['submit', 'cancel', 'direct-text'] as const) {
+  test(`a late form closes after its replacement finishes by ${completion}`, { options }, async ($, on) => {
+    const started = deferred();
+    const openingPane = deferred();
+    const panes = new Set<string>();
+    let defer = true;
+    const targets = feedbackSession(on, {
+      open: async id => {
+        if (defer) { started.resolve(); await openingPane.promise; }
+        panes.add(id);
+      },
+      close: id => { panes.delete(id); },
+    });
+    on('session.end', () => ({ sessionId: 'feedback-session' }));
+    await prompt($, ORIGINAL);
+    const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    await waitForStart(started.promise, 'feedback pane open');
+    let result: any;
+    let panesBeforeRelease: string[] = [];
+    try {
+      await $.session.end({ reason: 'resume' });
+      await prompt($, LATER);
+      defer = false;
+      if (completion === 'direct-text') {
+        await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The replacement task was too slow' });
+      } else {
+        await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+        const form = await $.ui.mount(PANE);
+        if (completion === 'cancel') await form.press({ key: 'cancel' });
+        else await form.input({ key: 'reason', text: 'The replacement task was too slow' });
+        await form.unmount();
+      }
+      panesBeforeRelease = Array.from(panes);
+    } finally {
+      openingPane.resolve();
+      result = await opening;
+    }
+    expect(result.text ?? '').toBe('');
+    expect(panesBeforeRelease).toEqual([]);
+    expect(Array.from(panes)).toEqual([]);
+    expect(targets()).toEqual(completion === 'cancel' ? [] : [LATER]);
+    await $.session.end({ reason: 'clear' });
+    expect(Array.from(panes)).toEqual([]);
+  });
+}

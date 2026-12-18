@@ -2162,7 +2162,8 @@ cover these feedback behaviors:
   Delayed history,
   environment reads and placement cannot revive an abandoned report or overwrite
   its replacement. Auto abandonment releases pending submission state without
-  releasing a newer submission, and closes late placement when no report replaced it.
+  releasing a newer submission. A late form closes after its replacement submits,
+  cancels or finishes a direct-text report, and Clear leaves no pane behind.
   Cancelled direct-text submissions report that nothing was uploaded and give a retry.
   Superseded Auto preparation reports retry guidance; cancelling or externally closing
   a manual replacement cannot cancel the pending Auto request.

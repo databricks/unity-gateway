@@ -10,6 +10,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
 type FeedbackFormResult = 'placed' | 'superseded' | 'failed';
+type FeedbackFormRequest = { paneId?: string };
 type FeedbackTarget = { promptId: string | null; manualModel?: string; promptPreview?: string };
 
 type SmartRouterCommand = { action: 'on' | 'off'; feedbackCollected: boolean };
@@ -80,7 +81,7 @@ type FeedbackState = {
   lastPromptPreview?: string;
   pendingTarget?: FeedbackTarget;
   formPlaced?: boolean;
-  formRequest?: object;
+  formRequest?: FeedbackFormRequest;
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
@@ -288,6 +289,7 @@ async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Prom
   if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
   state.pendingTarget = undefined;
   state.formPlaced = false;
+  if (state.formRequest) state.formRequest.paneId = undefined;
   state.paneId = undefined;
   await $.ui.close({ id });
 }
@@ -299,7 +301,7 @@ async function openFeedbackForm(
   if (!isaacExecutable || !isaacFeedbackDirectory) return 'failed';
   const sessionEpoch = state.sessionEpoch;
   const id = state.paneId ?? FEEDBACK_PANE;
-  const request = {};
+  const request: FeedbackFormRequest = {};
   state.formRequest = request;
   try {
     if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
@@ -307,15 +309,16 @@ async function openFeedbackForm(
     if (state.sessionEpoch !== sessionEpoch) return 'failed';
     $.ui.invalidate('ui.render');
     state.formPlaced = false;
+    request.paneId = id;
     const pane = await $.ui.open({
       id, title: state.turnOff ? 'Turn Smart Router off' : 'Isaac feedback',
       focus: true, closeOnEscape: true,
       // Leave room for the notice if another task starts while the form is open.
       rows: state.category === 'other' ? 6 : 9, columns: 56,
     });
-    // A replacement report owns the pane even if this older open finishes last.
+    // A replacement owns its opening or placed pane only until that pane closes.
     if (state.formRequest !== request) {
-      if (!state.formRequest) await $.ui.close({ id });
+      if (state.formRequest?.paneId !== id) await $.ui.close({ id });
       return 'superseded';
     }
     if (state.sessionEpoch !== sessionEpoch) {
@@ -329,6 +332,8 @@ async function openFeedbackForm(
   } catch (error) {
     if (state.formRequest !== request) return 'superseded';
     throw error;
+  } finally {
+    if (state.formRequest === request && !state.formPlaced) request.paneId = undefined;
   }
 }
 
@@ -448,6 +453,7 @@ export function registerIsaacFeedback(
         if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
       }
       state.formPlaced = false;
+      if (state.formRequest) state.formRequest.paneId = undefined;
       state.paneId = undefined;
     }
     return next(e);

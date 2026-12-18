@@ -1024,8 +1024,10 @@ delayed placement, rejected closure and late history after Auto reselection.
 It also checks that abandoned submissions cannot clear a newer submission's busy
 state, cancelled direct-text submissions report a retry, and manual form closure
 does not cancel a pending Auto request. Superseded Auto preparation must release
-its request and report retry guidance. These timing checks and the gateway toggle journey do not establish native
-form behavior or receiving-side task attribution.
+its request and report retry guidance. A late form must close after its replacement
+submits, cancels or completes a direct-text report, and remain absent after Clear.
+These timing checks and the gateway toggle journey do not establish native form
+behavior or receiving-side task attribution.
 
 The existing unit tests keep their fixtures. Integration has an independent
 pytest configuration and uses `--confcutdir` so those fixtures cannot leak in.
