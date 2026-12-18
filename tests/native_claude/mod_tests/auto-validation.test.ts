@@ -1146,8 +1146,12 @@ for (const boundary of ['environment', 'environment-error'] as const) {
   });
 }
 
-for (const replacement of [false, true]) {
-  test(`a pending manual form abandoned through Auto ${replacement ? 'preserves its replacement' : 'closes when placed'}`, async () => {
+for (const [replacement, outcome] of [
+  ['none', 'closes when placed'],
+  ['open', 'preserves its replacement'],
+  ['submitted', 'stays silent after replacement submission and Auto reselection'],
+] as const) {
+  test(`a pending manual form abandoned through Auto ${outcome}`, async () => {
     const started = deferred();
     const placement = deferred();
     let opens = 0;
@@ -1166,17 +1170,22 @@ for (const replacement of [false, true]) {
       await waitForStart(started.promise, 'manual feedback placement');
       await session.reselectAuto('auto');
       await session.prompt('task-b');
-      if (replacement) await session.manualFeedback();
+      if (replacement !== 'none') await session.manualFeedback();
+      if (replacement === 'submitted') {
+        await session.submit('smart-router-feedback');
+        await session.reselectAuto('auto');
+      }
     } finally {
       placement.resolve();
       result = await opening;
     }
-    if (replacement) expect(result.text ?? '').toBe('');
+    if (replacement !== 'none') expect(result.text ?? '').toBe('');
     else expect(result.text ?? '').toContain('/isaac-feedback');
-    expect(session.panes.has('smart-router-feedback')).toBe(replacement);
-    expect(session.targets).toEqual([]);
-    expect(session.toasts).toEqual([]);
-    if (replacement) {
+    expect(session.panes.has('smart-router-feedback')).toBe(replacement === 'open');
+    expect(session.targets).toEqual(replacement === 'submitted' ? ['task-b'] : []);
+    expect(session.toasts.length).toBe(replacement === 'submitted' ? 1 : 0);
+    expect(session.selected()).toBe(AUTO_ALIAS);
+    if (replacement === 'open') {
       await session.submit('smart-router-feedback');
       expect(session.targets).toEqual(['task-b']);
     }

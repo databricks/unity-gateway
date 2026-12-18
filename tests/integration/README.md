@@ -1012,7 +1012,9 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    A different manual-model choice must select the latest task and that model.
 5. Reselect Auto while a turn-off or unplaced report is pending, then open and
    submit new feedback. The abandoned report must not block it or leave a late
-   pane. A manual form cancelled before opening must show retry guidance.
+   pane. After replacement submission, select Auto again before the old form finishes;
+   it must stay silent. A manual form cancelled before opening without a replacement
+   must show retry guidance.
    A placed manual report, including one reusing a failed Auto target, must
    keep its original task through `/auto`, `/model auto` and native Auto reselection
    after later work. Submitting it must leave routing enabled.

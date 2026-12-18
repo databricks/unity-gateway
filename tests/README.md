@@ -2171,7 +2171,8 @@ cover these feedback behaviors:
   environment reads and placement cannot revive an abandoned report or overwrite
   its replacement. Auto abandonment releases pending submission state without
   releasing a newer submission. A late form closes after its replacement submits,
-  cancels or finishes a direct-text report, and Clear leaves no pane behind.
+  cancels or finishes a direct-text report, and Clear leaves no pane behind. A later
+  Auto selection after replacement submission cannot revive the old retry guidance.
   Session changes report that preparation ended without an upload.
   Manual Cancel and person-origin closure during preparation prevent upload and
   allow a new report. A manual form abandoned before placement returns retry guidance.

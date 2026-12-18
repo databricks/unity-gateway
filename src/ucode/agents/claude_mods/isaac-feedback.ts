@@ -11,7 +11,7 @@ const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
 const FEEDBACK_COLLECTED_FLAG = '--feedback-collected';
 type FeedbackCategory = 'smart-routing' | 'other';
-type FeedbackFormResult = 'placed' | 'superseded' | 'failed';
+type FeedbackFormResult = 'placed' | 'superseded' | 'cancelled' | 'failed';
 type FeedbackFormRequest = { paneId?: string };
 type FeedbackTarget = { promptId: string | null; manualModel?: string; promptPreview?: string };
 
@@ -84,6 +84,8 @@ type FeedbackState = {
   pendingTarget?: FeedbackTarget;
   formPlaced?: boolean;
   formRequest?: FeedbackFormRequest;
+  // Retain report identity after form cleanup so late results can recognize a successor.
+  latestReportRequest?: FeedbackFormRequest;
   category?: FeedbackCategory;
   turnOff?: boolean;
   readRoutingEnabled?: () => Promise<boolean>;
@@ -315,9 +317,12 @@ async function openFeedbackForm(
   const id = state.paneId ?? FEEDBACK_PANE;
   const request: FeedbackFormRequest = {};
   state.formRequest = request;
+  state.latestReportRequest = request;
+  const interruptedResult = (): FeedbackFormResult =>
+    state.latestReportRequest === request ? 'cancelled' : 'superseded';
   try {
     if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
-    if (state.formRequest !== request) return 'superseded';
+    if (state.formRequest !== request) return interruptedResult();
     if (state.sessionEpoch !== sessionEpoch) return 'failed';
     $.ui.invalidate('ui.render');
     state.formPlaced = false;
@@ -331,7 +336,7 @@ async function openFeedbackForm(
     // A replacement owns its opening or placed pane only until that pane closes.
     if (state.formRequest !== request) {
       if (state.formRequest?.paneId !== id) await $.ui.close({ id });
-      return 'superseded';
+      return interruptedResult();
     }
     if (state.sessionEpoch !== sessionEpoch) {
       await $.ui.close({ id });
@@ -342,7 +347,7 @@ async function openFeedbackForm(
     await $.ui.close({ id });
     return 'failed';
   } catch (error) {
-    if (state.formRequest !== request) return 'superseded';
+    if (state.formRequest !== request) return interruptedResult();
     throw error;
   } finally {
     if (state.formRequest === request && !state.formPlaced) request.paneId = undefined;
@@ -549,6 +554,7 @@ export function registerIsaacFeedback(
     state.submitted = false;
     if (category && message.trim()) {
       state.formRequest = {};
+      state.latestReportRequest = state.formRequest;
       const error = await submitFeedback(
         $, state, isaacExecutable, isaacFeedbackDirectory, message,
         PREPARATION_CANCELLED_MESSAGE,
@@ -560,7 +566,8 @@ export function registerIsaacFeedback(
       const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory);
       if (result === 'placed') return {};
       // A newer report supplies its own result.
-      if (result === 'superseded') return state.formRequest ? {} : { text: PREPARATION_CANCELLED_MESSAGE };
+      if (result === 'superseded') return {};
+      if (result === 'cancelled') return { text: PREPARATION_CANCELLED_MESSAGE };
     } catch {
       // An unavailable form must not submit feedback or leave a delayed question.
     }
