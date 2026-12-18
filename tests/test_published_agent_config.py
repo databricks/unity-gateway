@@ -306,7 +306,8 @@ class TestClaudeFile:
             "source": {"source": "directory", "path": str(root)}
         }
         assert doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
-        assert doc["prependPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"]
+        assert doc["prependPlugins"] == ["sec-default@builtin"]
+        assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
         assert claude.CLAUDE_HEADER_MOD_ID not in doc["enabledPlugins"]
         mod_files = list(claude.managed_mod_files(root))
         assert set(mod_files).issubset(plan.files)
@@ -315,18 +316,14 @@ class TestClaudeFile:
         assert recorded.index(settings) < min(recorded.index(path) for path in mod_files)
 
     def test_an_admin_prepend_list_keeps_its_entries_the_guard_and_no_duplicates(self):
-        """The recipe mod joins an administrator's `prependPlugins` without displacing it, and a
-        set list still names the built-in guard, which an admin's list may omit."""
+        """Keep the admin's entries and guard while placing the recipe in the append tier."""
         cases = (
-            # The admin's entries stay ahead of ug's, and the guard ug adds is no duplicate.
-            (
-                ["acme-guard@acme"],
-                ["acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"],
-            ),
+            (["acme-guard@acme"], ["acme-guard@acme", "sec-default@builtin"]),
             (
                 ["sec-default@builtin", "acme-guard@acme"],
-                ["sec-default@builtin", "acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID],
+                ["sec-default@builtin", "acme-guard@acme"],
             ),
+            ([claude.CLAUDE_ROUTER_MOD_ID], ["sec-default@builtin"]),
         )
         for admin_list, expected in cases:
             manifest = _manifest(
@@ -338,6 +335,13 @@ class TestClaudeFile:
             )
             doc = machine.build_claude(manifest, WS).doc
             assert doc["prependPlugins"] == expected
+            assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
+
+    def test_admin_append_precedes_recipe(self):
+        native = {"appendPlugins": [claude.CLAUDE_ROUTER_MOD_ID, "admin@market"]}
+        config = {"claude_code": {"managed_settings": native}}
+        doc = machine.build_claude(_manifest(_raw_config(claude_config=config)), WS).doc
+        assert doc["appendPlugins"] == ["admin@market", claude.CLAUDE_ROUTER_MOD_ID]
 
     def test_every_option_stays_inside_the_ownership_table(self):
         """Coverage: with every UG feature on, compose accepts all of UG's keys."""

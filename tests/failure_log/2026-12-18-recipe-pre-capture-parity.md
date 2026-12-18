@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-A failed settings read was cached and omitted custom-route attribution. Failed reads are retried, and the known route proceeds ungated.
+The new gate serialized clients without a capture event. They now keep main's ungated wire behavior.

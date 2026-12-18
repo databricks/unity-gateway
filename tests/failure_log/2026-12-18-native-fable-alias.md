@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-Repeated settings reads delayed steps in one turn. The bounded snapshot is now shared for that turn and refreshed for the next.
+A user-hook Fable alias lost UC attribution. It now uses the coordinated unclassified writer.
