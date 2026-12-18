@@ -49,8 +49,12 @@ def _ug_status(session) -> str:
 
 
 def _request_summary(session, recorder, request) -> dict:
+    try:
+        model = request.payload.get("model")
+    except (ValueError, AttributeError):
+        model = None
+    summary = {"path": request.path, "model": model}
     response = recorder.recorded_response(request, timeout=5)
-    summary = {"path": request.path, "model": request.payload.get("model")}
     if response is not None:
         summary["status"] = response.status_code
         if response.status_code != 200:
@@ -81,7 +85,13 @@ def _assert_turn(session, desktop, recorder, label, model, route):
     try:
         reply = send(desktop, prompt, marker)
     except AssertionError:
-        gateway_requests()
+        session.record(
+            f"recorder-requests-{model}.json",
+            [
+                {"method": request.method, **_request_summary(session, recorder, request)}
+                for request in recorder.requests_after(checkpoint)
+            ],
+        )
         raise
     assert marker in reply, reply
     turn = saved_turn(session, prompt, marker)
