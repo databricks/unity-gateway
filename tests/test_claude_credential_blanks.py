@@ -6,6 +6,7 @@ import pytest
 from tests.test_claude_header_mod import _managed_env
 from ucode import managed_files
 from ucode.agents import claude
+from ucode.managed_files import managed_files_supported as real_managed_files_supported
 
 WS = "https://example.cloud.databricks.com"
 BLANKS = {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}
@@ -224,8 +225,8 @@ def test_configure_modes_blank_providers_without_touching_native_settings(env, t
     env.mp.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", native)
     env.mp.setattr(managed_files, "_config_scope", "user" if mode == "user" else "global")
     env.mp.setattr(managed_files, "_machine_wide_only", mode == "global")
-    if mode == "user":
-        env.mp.setattr(managed_files, "managed_files_supported", lambda: False)
+    # The shared header-mod fixture stubs this; the scope matrix needs the real check.
+    env.mp.setattr(managed_files, "managed_files_supported", real_managed_files_supported)
     claude.write_tool_config(dict(STATE), MODEL)
     assert native.read_text() == original
     if mode == "global":

@@ -232,18 +232,15 @@ def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog 
     try:
         from ucode.agents.claude import (
             CLAUDE_SETTINGS_PATH,
-            CLAUDE_USER_SETTINGS_PATH,
             _managed_settings_path,
+            claude_user_settings_path,
         )
 
         # Hierarchy: managed settings, CLI-supplied settings (ucode-settings.json), local user
         # settings, based on the modelPicker scope documented at https://code.claude.com/docs/en/settings-reference#modelpicker.
         paths = [_managed_settings_path(), CLAUDE_SETTINGS_PATH]
         if include_user:
-            config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-            paths.append(
-                Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH
-            )
+            paths.append(claude_user_settings_path())
     except (ImportError, OSError):
         return None
     policy: dict = {}
@@ -1776,7 +1773,7 @@ def launch_claude(
     )
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
-        relayed_launch_args,
+        apply_relayed_overrides,
         resolve_picker_model_id,
     )
     from ucode.agents.claude_auto import AUTO_CUSTOM_MODEL_ENV_KEYS, AUTO_MODEL, picker_config
@@ -1809,7 +1806,8 @@ def launch_claude(
 
     route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
-    source_args = relayed_launch_args(remaining, settings=settings) if relayed else []
+    if relayed:
+        apply_relayed_overrides(settings)
     # Auto's native model selection collects Isaac feedback before disabling routing.
     # Explicit first-prompt presets retain their own launch behavior.
     auto_picker = (
@@ -2156,14 +2154,20 @@ def launch_claude(
                     persistent_cache=claude_plan.persistent_cache,
                 )
             try:
-                write_json_file(settings_path, settings)
+                if relayed:
+                    # The normal dry-run writer prints settings, which may contain OAuth.
+                    settings_path.touch(mode=0o600)
+                    settings_path.write_text(
+                        json.dumps(settings, indent=2) + "\n", encoding="utf-8"
+                    )
+                else:
+                    write_json_file(settings_path, settings)
                 _write_routed_claude_plugin(plugin_dir)
             except Exception as exc:  # noqa: BLE001 - optional setup must not block normal launch
                 raise ClaudeRoutingSetupError("Failed to write Claude smart-routing files") from exc
             model_args = launch_model_args(remaining, start_model)
             argv = [
                 binary,
-                *source_args,
                 "--settings",
                 str(settings_path),
                 *_claude_mod_launch_args(mod_options),

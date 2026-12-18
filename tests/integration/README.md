@@ -588,9 +588,11 @@ a wrong resumed child, a failed send, or a missing/crossed tool result.
 `../test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
 settings conflicts remain rejected. User scope and MCP are left to native loading unless the caller
-selects sources. Subscription-status argv uses credential and provider blanks.
+selects sources. Subscription-status argv uses credential and provider blanks; process OAuth is
+pinned in private launch settings.
 These component checks do not establish native or live subscription/gateway behavior. `../native_claude/test_credentials.py` also tests native user hooks,
-skills, MCP, scope exclusion and credential isolation through a local relay and simulated upstream;
+skills, MCP, scope exclusion, headless OAuth pinning and credential isolation through a local relay
+and simulated upstream;
 CI is configured for Claude 2.1.290 and 2.1.325. It does not test a live gateway or browser OAuth.
 
 `../test_claude_launch_settings.py` covers oversized Windows Claude launch

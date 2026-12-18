@@ -1215,6 +1215,7 @@ class TestV2Launch:
     ):
         if mode == "first_prompt" and sys.platform == "win32":
             pytest.skip("First-prompt PTY routing is POSIX-only")
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "private-oauth-token")
         workspace = "https://example.com"
         provider = "team.models.subscription" if catalog_source == "provider" else None
         models = (
@@ -1275,7 +1276,13 @@ class TestV2Launch:
             client.close.assert_not_called()
             assert "--setting-sources" not in argv
             assert "--mcp-config" not in argv
-            generated = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            settings_file = Path(argv[argv.index("--settings") + 1])
+            assert all("private-oauth-token" not in arg for arg in argv)
+            if os.name != "nt":
+                assert settings_file.stat().st_mode & 0o777 == 0o600
+                assert settings_file.parent.stat().st_mode & 0o777 == 0o700
+            generated = json.loads(settings_file.read_text())
+            assert generated["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "private-oauth-token"
             assert generated["apiKeyHelper"] == ""
             assert generated["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:12345"
             for key in claude.CLAUDE_BLANKED_ENV_KEYS:
@@ -1337,6 +1344,52 @@ class TestV2Launch:
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()
         client.close.assert_called_once()
+
+    def test_relayed_routing_dry_run_keeps_oauth_private(self, tmp_path, monkeypatch, capsys):
+        token = "private-dry-run-oauth"
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            assert all(token not in arg for arg in argv)
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["mode"] = settings_path.stat().st_mode & 0o777
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: ({}, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                relayed=True,
+            )
+        assert exc.value.code == 0
+        assert observed["settings"]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == token
+        if os.name != "nt":
+            assert observed["mode"] == 0o600
+        output = capsys.readouterr()
+        assert token not in output.out and token not in output.err
 
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(
@@ -2555,10 +2608,6 @@ class TestV2ModelPickerDiscovery:
         [
             ([], True),
             (["--setting-sources", "project,local"], False),
-            (["--setting-sources=project,local"], False),
-            (["--setting-sources=user", "--setting-sources=project,local"], False),
-            (["--setting-sources=project,local", "--setting-sources", " user, local "], True),
-            (["--", "--setting-sources=project,local"], True),
         ],
     )
     def test_relayed_uses_only_enabled_user_picker(self, tmp_path, monkeypatch, args, include_user):

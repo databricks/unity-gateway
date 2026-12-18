@@ -265,17 +265,22 @@ def test_relayed_inline_settings_are_private_and_cleaned_up(large_settings, monk
     saved_path.write_text(json.dumps({"env": {"UNRELATED_SECRET": "saved-secret"}}))
     monkeypatch.setattr(claude, "current_os", lambda: platform)
     caller = {"hooks": {"SessionStart": [{"hooks": [{"type": "command"}]}]}}
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "private-oauth-token")
 
     with claude._claude_launch_argv(
         "claude", ["--settings", json.dumps(caller)], relayed=True
     ) as argv:
         settings_path = Path(argv[argv.index("--settings") + 1])
-        assert all("saved-secret" not in argument for argument in argv)
+        assert all(
+            "saved-secret" not in argument and "private-oauth-token" not in argument
+            for argument in argv
+        )
         assert not argv[argv.index("--settings") + 1].startswith("{")
         if sys.platform != "win32":
             assert settings_path.stat().st_mode & 0o777 == 0o600
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         assert settings["env"]["UNRELATED_SECRET"] == "saved-secret"
+        assert settings["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "private-oauth-token"
         assert settings["hooks"] == caller["hooks"]
     assert not settings_path.parent.exists()
 

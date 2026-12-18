@@ -34,7 +34,7 @@ from ucode.agents import (
     normalize_tool,
     resolve_launch_model,
 )
-from ucode.agents.args import has_explicit_model_arg
+from ucode.agents.args import has_explicit_model_arg, setting_sources_include_user
 from ucode.managed_config import ManagedConfigResult
 from ucode.ui import redirect_output_to_stderr
 
@@ -59,6 +59,26 @@ class TestModelArgumentParsing:
     def test_has_explicit_model_arg_stops_at_harness_separator(self):
         assert has_explicit_model_arg(["--", "--model", "model-a"]) is False
         assert has_explicit_model_arg(["--model", "model-a", "--", "--model", "model-b"])
+
+
+class TestClaudeSettingSources:
+    @pytest.mark.parametrize(
+        ("args", "include_user"),
+        [
+            ([], True),
+            (["--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local"], False),
+            (["--setting-sources="], False),
+            (["--setting-sources", ""], False),
+            (["--setting-sources=user", "--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local", "--setting-sources=user"], True),
+            (["--", "--setting-sources=project,local"], True),
+            (["--setting-sources", " local, user "], True),
+            (["--append-system-prompt", "--setting-sources=project,local"], True),
+        ],
+    )
+    def test_user_scope_follows_options(self, args, include_user):
+        assert setting_sources_include_user(args) is include_user
 
 
 class TestToolSpecs:

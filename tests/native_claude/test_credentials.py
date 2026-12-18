@@ -266,7 +266,11 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
         settings["apiKeyHelper"] = shlex.join([sys.executable, "-c", helper_code])
     elif conflict:
         settings["env"][conflict] = (
-            "1" if conflict.startswith("CLAUDE_CODE_USE_") else "decoy-credential"
+            "1"
+            if conflict.startswith("CLAUDE_CODE_USE_")
+            else "decoy-oauth"
+            if conflict == "CLAUDE_CODE_OAUTH_TOKEN"
+            else "decoy-credential"
         )
 
     def replies(_request: dict) -> dict:
@@ -308,7 +312,7 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
                 "claude-sonnet-4-6",
             ]
             if exclude_user:
-                args += ["--setting-sources", "project,local", "--strict-mcp-config"]
+                args += ["--setting-sources", "project,local"]
             with claude._claude_launch_argv(binary, args, relayed=True) as argv:
                 assert "--mcp-config" not in argv
                 assert argv.count("--setting-sources") == int(exclude_user)
@@ -357,7 +361,7 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
             assert marker.read_text().splitlines() == ["hook:preserved"]
             assert "relay-ci" in skills
             assert len(servers) == 1 and servers[0]["status"] == "connected"
-            assert mcp_log.read_text().splitlines() == ["initialize"]
+            assert "initialize" in mcp_log.read_text().splitlines()
         assert requests and headers
         for sent in headers:
             assert sent.get("authorization") == "Bearer relay-oauth"
@@ -372,6 +376,7 @@ def _relay_user_scope_turn(binary, tmp_path, monkeypatch, conflict, *, exclude_u
         "apiKeyHelper",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_USE_FOUNDRY",

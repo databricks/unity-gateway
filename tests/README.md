@@ -822,8 +822,9 @@ journeys use vendor model IDs.
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
 settings conflicts remain rejected. Default user scope and explicit source selection are covered;
-subscription-status argv uses credential and provider blanks. Native scope loading is not
-established by these component checks.
+subscription-status argv uses credential and provider blanks. Process OAuth is pinned in private
+launch settings and excluded from auth-status argv. Native scope loading is not established by
+these component checks.
 Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
 and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
 `UG_SKIP_OS_SETTINGS` launches remain dynamic. `test_gateway_proxy_integration.py` checks the managed
@@ -1092,8 +1093,8 @@ after another writer drops them, skip mode, revert, and admin passthrough not ov
 `native_claude/test_credentials.py` runs Claude against a fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
 skips on a machine with Claude managed settings, which would replace the fixture's. The same native suite
-checks relayed user hooks, skills, MCP, and isolated credentials with a local relay and simulated
-upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.290 and
+checks relayed user hooks, skills, MCP, headless OAuth pinning, and isolated credentials with a
+local relay and simulated upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.290 and
 2.1.325; this does not establish live gateway or browser OAuth behavior.
 
 `native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real

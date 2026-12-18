@@ -6336,10 +6336,7 @@ class TestBuildClaudeArgv:
         else:
             monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
         env = claude._relayed_credential_override()["env"]
-        if token is None:
-            assert env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
-        else:
-            assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+        assert env["CLAUDE_CODE_OAUTH_TOKEN"] == (token or "")
 
     def test_relayed_loads_default_scopes_without_injecting_mcp(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
@@ -6352,6 +6349,11 @@ class TestBuildClaudeArgv:
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "headless-token")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        user_settings = tmp_path / "settings.json"
+        user_settings.write_text(
+            json.dumps({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "stale-user-token"}})
+        )
         gateway_settings = tmp_path / "ucode-settings.json"
         gateway_settings.write_text(
             json.dumps(
@@ -6390,7 +6392,7 @@ class TestBuildClaudeArgv:
         assert settings["env"] == {
             "ANTHROPIC_BASE_URL": "http://localhost",
             "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
-            "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+            "CLAUDE_CODE_OAUTH_TOKEN": "headless-token",
             "OTHER": "keep",
             **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
         }
@@ -6398,7 +6400,12 @@ class TestBuildClaudeArgv:
         assert settings["statusLine"] == {"type": "command"}
         assert settings["otelHeadersHelper"] == "headers"
         assert settings["forceLoginMethod"] == "claudeai"
+        assert (
+            json.loads(user_settings.read_text())["env"]["CLAUDE_CODE_OAUTH_TOKEN"]
+            == "stale-user-token"
+        )
         assert "--setting-sources" not in argv
+        assert "--mcp-config" not in argv
 
     @pytest.mark.parametrize(
         "sources", [["--setting-sources", "project,local"], ["--setting-sources=project,local"]]
@@ -6414,39 +6421,18 @@ class TestBuildClaudeArgv:
         )
         assert argv.count("--settings") == 1
 
-    def _write_user_mcp(self, tmp_path, monkeypatch, servers):
-        config = tmp_path / ".claude.json"
-        config.write_text(json.dumps({"mcpServers": servers, "projects": {"/r": {"x": 1}}}))
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
-
-    def test_relayed_loads_user_scope_mcp_without_duplicate(self, tmp_path, monkeypatch):
-        servers = {"system-ai-slack": {"type": "stdio", "command": "ug", "args": ["mcp-proxy"]}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--mcp-config" not in argv
-        assert argv[-2:] == ["-p", "hi"]
-
-    def test_relayed_user_mcp_with_caller_settings_needs_no_duplicate(self, tmp_path, monkeypatch):
-        servers = {"genie": {"type": "http", "url": "https://w/mcp"}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
-        argv = claude._build_claude_argv("claude", ["--settings", caller], relayed=True)
-        assert "--mcp-config" not in argv
-        assert json.loads(argv[argv.index("--settings") + 1])["statusLine"]["command"] == "sl"
-
-    def test_non_relayed_does_not_pass_mcp_config(self, tmp_path, monkeypatch):
-        # Normal launches read user scope themselves; no duplicate --mcp-config.
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
+    def test_non_relayed_does_not_pass_mcp_config(self, monkeypatch):
+        monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
         assert "--mcp-config" not in argv
 
-    def test_relayed_respects_caller_strict_mcp_config(self, tmp_path, monkeypatch):
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
+    def test_relayed_respects_caller_strict_mcp_config(self, monkeypatch):
+        monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
         argv = claude._build_claude_argv(
             "claude", ["--strict-mcp-config", "--mcp-config", "{}"], relayed=True
         )
         assert argv.count("--mcp-config") == 1
+        assert argv[-3:] == ["--strict-mcp-config", "--mcp-config", "{}"]
 
     @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"mcpServers": {}})])
     def test_relayed_without_user_mcp_servers_adds_nothing(self, tmp_path, monkeypatch, content):
@@ -6952,6 +6938,17 @@ class TestHasSubscriptionLogin:
                 "CLAUDE_CODE_OAUTH_TOKEN": "",
             },
         }
+
+    def test_status_argv_never_contains_process_oauth_token(self, monkeypatch):
+        token = "sensitive-headless-token"
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        calls = self._status(monkeypatch, '{"authMethod":"claude.ai"}')
+        assert claude._has_subscription_login()
+        argv = calls[0]
+        assert all(token not in arg for arg in argv)
+        assert (
+            json.loads(argv[argv.index("--settings") + 1])["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+        )
 
     @pytest.mark.parametrize("auth_method", ["api_key_helper", "api_key", "oauth_token", "none"])
     def test_other_credentials_need_a_subscription_login(self, monkeypatch, auth_method):
@@ -8028,11 +8025,6 @@ def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path)
     [
         ([], True),
         (["--setting-sources", "project,local"], False),
-        (["--setting-sources=project,local"], False),
-        (["--setting-sources=user", "--setting-sources", "project,local"], False),
-        (["--setting-sources=project,local", "--setting-sources", " local, user "], True),
-        (["--", "--setting-sources=project,local"], True),
-        (["--append-system-prompt", "--setting-sources=project,local"], True),
     ],
 )
 def test_relayed_routing_respects_user_picker_for_refresh(monkeypatch, args, include_user):

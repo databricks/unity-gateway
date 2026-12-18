@@ -1373,6 +1373,12 @@ def user_stdio_mcp_entry(argv: list[str], *, always_load: bool = False) -> dict:
     return entry
 
 
+def claude_user_settings_path() -> Path:
+    """Return the user settings path for Claude's active config directory."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH
+
+
 def claude_code_config_path() -> Path:
     """Claude Code's global config file (user-scope ``mcpServers``, feature cache, auth state):
     ``$CLAUDE_CONFIG_DIR/.claude.json`` when that env var is set (the ``claude`` CLI honors it),
@@ -1855,12 +1861,7 @@ def _prepare_external_web_search_args(state: dict, tool_args: list[str]) -> list
         raise _external_search_conflict("managed MCP scope cannot be inspected on this platform")
     if managed_path.with_name("managed-mcp.json").exists():
         raise _external_search_conflict("managed-mcp.json has exclusive control over MCP servers")
-    user_settings = (
-        Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json"
-        if os.environ.get("CLAUDE_CONFIG_DIR")
-        else CLAUDE_USER_SETTINGS_PATH
-    )
-    settings_paths = [managed_path, user_settings, CLAUDE_SETTINGS_PATH]
+    settings_paths = [managed_path, claude_user_settings_path(), CLAUDE_SETTINGS_PATH]
     settings_paths.extend(sorted(managed_path.with_name("managed-settings.d").glob("*.json")))
     for directory in directories:
         settings_paths.extend(
@@ -3364,7 +3365,6 @@ def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
     ``managed-settings.json`` — then project-local and project settings (nearest directory
     first), then the user file. ``cwd`` resolves a planned launch without changing process cwd."""
     managed_path = _managed_settings_path()
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     directory = Path.cwd() if cwd is None else cwd.resolve()
     directories = [directory, *directory.parents]
     return (
@@ -3390,7 +3390,7 @@ def native_settings_paths(*, cwd: Path | None = None) -> tuple[Path, ...]:
             for d in directories
             for name in ("settings.local.json", "settings.json")
         ),
-        Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH,
+        claude_user_settings_path(),
     )
 
 
@@ -3622,17 +3622,18 @@ def _resolve_launch_binary(binary: str) -> str:
     )
 
 
-def _relayed_credential_override() -> dict:
+def _relayed_credential_override(*, pin_process_oauth: bool = True) -> dict:
     env = dict.fromkeys(CLAUDE_BLANKED_ENV_KEYS, "")
-    if not os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR):
-        env[CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR] = ""
+    # Settings env outranks the process env; pin it so stale user settings cannot replace it.
+    env[CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR] = (
+        os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "") if pin_process_oauth else ""
+    )
     return {"apiKeyHelper": "", "env": env}
 
 
-def relayed_launch_args(tool_args: list[str], *, settings: dict) -> list[str]:
+def apply_relayed_overrides(settings: dict) -> None:
     """Protect subscription auth without changing the caller's settings sources."""
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
-    return []
 
 
 def _build_claude_argv(
@@ -3682,13 +3683,13 @@ def _build_claude_argv(
         merged = _merge_claude_settings(merged, settings_override)
     if server_side_web_search:
         _enable_server_side_web_search(merged)
-    source_args = relayed_launch_args(remaining, settings=merged) if relayed else []
+    if relayed:
+        apply_relayed_overrides(merged)
     merged_env = merged.get("env")
     if isinstance(merged_env, dict):
         merged_env.pop("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", None)
     return [
         binary,
-        *source_args,
         "--settings",
         json.dumps(merged, separators=(",", ":")),
         *remaining,
@@ -3730,7 +3731,7 @@ def _claude_launch_argv(
 
 def _has_subscription_login() -> bool:
     """True when Claude Code holds a Claude subscription login that a relayed launch will use."""
-    credential_override = _relayed_credential_override()
+    credential_override = _relayed_credential_override(pin_process_oauth=False)
     settings_args = ["--settings", json.dumps(credential_override, separators=(",", ":"))]
     try:
         result = subprocess_cross_os.run(
