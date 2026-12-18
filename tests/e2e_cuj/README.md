@@ -398,7 +398,8 @@ uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
 
 ## CUJ 11 · Opt-in agent config
 
-`test_cuj11_opt_in_config.py` uses a dedicated workspace whose only `CodingAgentConfig` sets
+`test_cuj11_opt_in_config.py` uses `https://dbc-0d98eafc-5fdb.cloud.databricks.com`, workspace
+`7474658877284504`, whose only `CodingAgentConfig` sets
 `opt_in_only: true` and enables Claude Code (`system.ai.claude-haiku-4-5` default, plus
 `system.ai.claude-sonnet-4-6`) and Codex (`system.ai.gpt-5-6-sol` default, plus
 `system.ai.gpt-6-luna`). The CUJ service principal needs workspace access and `CAN_QUERY` on

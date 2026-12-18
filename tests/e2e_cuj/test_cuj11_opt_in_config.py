@@ -53,8 +53,7 @@ CUJ_NAME = "CUJ 11 · Opt-in agent config"
 
 pytestmark = [pytest.mark.managed, pytest.mark.workspace_isolated]
 
-# TODO(cuj11): set after workspace is created
-WORKSPACE_URL = "https://REPLACE-ME-cuj11.cloud.databricks.com"
+WORKSPACE_URL = "https://dbc-0d98eafc-5fdb.cloud.databricks.com"
 
 CONFIGS_PATH = "/api/ai-gateway/v2/coding-agent-configs"
 # The workspace's single opt_in_only CodingAgentConfig must publish these exact values.
