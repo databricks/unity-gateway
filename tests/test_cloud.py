@@ -2580,6 +2580,20 @@ def test_exact_codex_resume_keeps_its_native_id_for_the_printed_shortcut(fake, m
     assert f"resume {session}" in fake.session_argv[-1] and "--last" not in fake.session_argv[-1]
 
 
+def test_saved_codex_shortcut_reopens_without_hooks_and_keeps_its_claim(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake, stopped=False)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    _picker(monkeypatch, bookmark)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert cloud_saved.RECORD_ENV not in fake.session_argv[-1]
+    fake.session_argv = None
+    result = invoke("--profile", "test", "resume", "codex")
+    assert result.exit_code == 0, result.output
+    assert cloud_saved.RECORD_ENV not in fake.session_argv[-1]
+    assert claim in fake.session_argv[-1] and f"resume {session}" in fake.session_argv[-1]
+
+
 @_POSIX_ONLY
 def test_a_vanished_project_directory_fails_instead_of_being_recreated(tmp_path):
     t = cloud.Target(WORKSPACE, None, None, str(tmp_path / "gone"))

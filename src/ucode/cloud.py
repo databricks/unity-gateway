@@ -2408,10 +2408,9 @@ def _run(
                 )
             if not t.bookmark_key:
                 t.bookmark_key = cloud_saved.namespace(row)
-                # The terminal already has an exact bookmark. Don't make Codex ask
-                # for hook approval again just to read an existing conversation.
-                if picked and agent == "codex":
-                    t.bookmark_key = None
+            # A saved Codex conversation already has a bookmark; avoid hook approval on reopen.
+            if agent == "codex" and (picked or (resumed and saved_local.get("saved"))):
+                t.bookmark_key = None
             if _sandbox_state(row) == SANDBOX_STOPPED_STATE and cloud_saved.namespace(row):
                 _start_stopped_sandbox(t, sid)
                 restarted = True
@@ -2542,7 +2541,9 @@ def _run(
         claim = None
         if not headless and not forked and session:
             claim = cloud_saved.claim_terminal(
-                (t.selected or {}).get("key") or t.bookmark_key, agent, session
+                (t.selected or {}).get("key") or saved_local.get("key") or t.bookmark_key,
+                agent,
+                session,
             )
         saved_pointer = picked or (resumed and bool(saved_local.get("saved")))
         exact_key = (t.selected or {}).get("key") or saved_local.get("key")
