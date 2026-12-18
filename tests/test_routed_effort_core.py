@@ -532,6 +532,18 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
     if crossed_by in ("slow_log", "two_appends"):
         # A held log skips each write within the budget, so two writes never stretch the reply.
         writes = 2 if crossed_by == "two_appends" else 1
+
+        def write(deadline_s):
+            return session_log.append_decision(
+                "claude",
+                {"session_id": "s1", "tool_use_id": "t1"},
+                "task",
+                routing.RoutingDecision(model="model-a"),
+                "model-a",
+                routing_ms=1,
+                deadline=deadline_s,
+            )
+
         monkeypatch.setattr(session_log, "LOG_DIR", tmp_path)
         log = session_log.session_log_path("claude", "s1")
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -542,18 +554,7 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
             result = commit(
                 deadline,
                 lambda: "applied",
-                record=lambda _r, dl: [
-                    session_log.append_decision(
-                        "claude",
-                        {"session_id": "s1", "tool_use_id": "t1"},
-                        "task",
-                        routing.RoutingDecision(model="model-a"),
-                        "model-a",
-                        routing_ms=1,
-                        deadline=dl,
-                    )
-                    for _ in range(writes)
-                ],
+                record=lambda _r, dl: [write(dl) for _ in range(writes)],
             )
         assert result == "applied"
         assert time.monotonic() - started < 0.5

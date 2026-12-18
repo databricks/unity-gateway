@@ -627,7 +627,6 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     )
     log = session_log.session_log_path("cowork", "session")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.touch()
     with log.open("a") as held, patch.object(routing.urllib.request, "urlopen", opener):
         # A held session log skips its writes inside the budget; the in-time pick still replies.
         if log_held:
