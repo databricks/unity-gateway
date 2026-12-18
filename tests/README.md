@@ -2264,6 +2264,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_sources_{claude,codex}_discovers_mixed_models_and_uses_custom_default` in CUJ9 | Configure mixed model sources, inspect native discovery, and complete a TUI task on the custom default | Exact Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, native completed answers and paired exact-model HTTP 200 responses |
 | `test_sources_copilot_discovers_mixed_models_and_uses_service_default` in CUJ9 | Configure mixed model sources, inspect the live registry, and complete a TUI task on the hosted GPT default | Exact active registry IDs and wire providers, a native completed answer, paired exact-model HTTP 200 inference, and registry removal on exit |
 | `test_sources_{claude,codex,copilot}_inference_on_each_source_model` in CUJ9 | Run an explicit headless file task on every expanded source model | Each provider deep link, custom service, schema wildcard and provider wildcard contribution serves a hidden-value task; Codex and Copilot never route |
+| `test_sources_{claude,codex}_smart_router_usage` in CUJ9 | Run a TUI file task on each source with savings enabled, then open native Smart Router usage | Completed exact-model inference and native usage without an unavailable estimate |
 | `test_sources_claude_routing_response_selects_an_expanded_source` in CUJ9 | Delegate a real TUI task with Claude-only managed smart routing | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
 | `test_cuj_configuration`, `test_cuj_codex_inference`, `test_cuj_claude_inference`, `test_cuj_claude_mps_smart_routing_header` in `test_cuj2_mps_mcp.py` | Read the permanently preconfigured two-agent MPS/MCP config; run separate configure, Codex TUI, Claude TUI, and Claude smart-routing cases | Configuration verifies both native MPS APIs, generated settings, and sandbox inclusion with web_search excluded; inference cases record the MPS target header, model, paired HTTP 200, and completed greeting. The smart-routing case checks the managed MPS header on first-prompt and delegated-task router requests, their HTTP 200 responses, and completed native turns. The recorder matches the exact greeting prompt, excluding auxiliary session-title requests; offline tests cover both request orderings. Live sandbox execution is deferred because MAS cannot downscope the CI service principal. No workspace config CRUD is performed |
 | `test_ug_configure_claude_databricks` | Configure Databricks Hosted; execute the generated auth helper; launch plain `ug claude`, read a file, and open `/model` | Generated helper invokes `ug` with clean token stdout; assistant returns an unpredictable file value; native discovery caches `system.ai` models and the picker shows a discovered model without an opt-in flag; normal exit; reopen with working keyboard input |
@@ -2994,11 +2995,13 @@ Machine-wide runs from a published configuration write the expanded models into 
 wildcard with no models for an agent and fail closed when a wildcard can't be fetched or the
 sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
 workspace-cache isolation, and per-user wildcard configure failures lack dedicated
-component coverage. CUJ9 collects 14 installed-agent cases for mixed sources and qualified MPS
-inference, with smart routing only for Claude Code. The workspace directly publishes
+component coverage. CUJ9 collects 21 installed-agent cases for mixed sources, qualified MPS
+inference, and native Claude/Codex savings reports. The published config enables smart
+routing only for Claude Code; the new usage cases explicitly enable it for both.
+The workspace directly publishes
 its configuration as of 2026-11-16; tests validate it without a local configuration
 artifact. Claude and Codex use custom defaults, while Copilot uses hosted
-`system.ai.gpt-6-luna`. 11 of the 14 cases are active; the three
+`system.ai.gpt-6-luna`. 18 of the 21 cases are active; the three
 `test_sources_copilot_inference_on_each_source_model` cases are skipped (gap) pending
 investigation (AIGTWY-5588) of a gateway 400 on `mlflow/v1/responses` for the
 provider-service GPT luna model. These are implemented assertions, not a live pass. See the
@@ -3242,10 +3245,14 @@ invalid JSON immediately. Fresh-session checks use one polled snapshot for both 
 Collector tests join their background worker before fixture teardown releases the shared locks.
 
 Custom-service coverage in `test_codex_savings.py` resolves every primary, error fallback and
-budget fallback to the same hosted billing model before using its endpoint prices. A completed
+budget fallback before attributing a single hosted billing model. Direct endpoint rates also
+price native Codex cache writes when every destination is a recognized hosted GPT, even when
+their identities differ; mixed, unknown and external targets remain unverified. Metadata and
+rates outages retain prior verification only until a conflicting metadata answer invalidates it.
+Claude's explicit cache TTL pricing remains independent of this native Responses check. A completed
 GPT/GLM task remains priceable when metadata arrives after the native usage events. External
-services, differing fallback models and failed lookups without verified cached prices remain
-unpriced; custom namespaces remain distinct in the cache. Lookup failures retain previously
+services and differing fallback models can use their direct rates, but cannot price native
+cache writes without verified semantics; custom namespaces remain distinct in the cache. Lookup failures retain previously
 verified prices only until their original expiry; confirmed unpriceable destinations remove old
 prices. HTTP 403/404 metadata responses mark a service unpriceable and complete the refresh;
 rejected credentials remain retryable. If the rates API fails, confirmed changed or unpriceable billing still removes the old

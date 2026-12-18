@@ -102,10 +102,11 @@ the temporary Anthropic compatibility path after the rollback window.
 
 `test_cuj9_model_sources.py` uses
 `https://dbc-93fdd3cb-4b13.cloud.databricks.com`, workspace `7474659962444308`.
-Its 14 cases cover native discovery and default inference for Claude Code, Codex,
-and Copilot CLI, explicit inference on every expanded model, and one routed
-Claude child. Smart routing is enabled only for Claude Code. Codex and Copilot
-tasks must send no routing requests.
+Its 21 cases cover native discovery and default inference for Claude Code, Codex,
+and Copilot CLI, explicit inference on every expanded model, one routed Claude child,
+and native savings usage for every Claude and Codex source. The published configuration
+enables routing only for Claude. Existing Codex and Copilot tasks must send no routing
+requests; the separate usage cases explicitly enable routing and savings for both agents.
 
 Copilot explicit inference on each source model is currently skipped (gap): the gateway
 rejects the provider-service `gpt-6-luna` request with a 400 on `mlflow/v1/responses`.
@@ -131,6 +132,11 @@ explicit-model task requires a completed native answer containing a hidden file
 value and successful recorded inference on the exact model. The routing case uses
 the TUI request recorder to pair `routes:select` with an HTTP 200 response selecting
 an offered source model. It also requires completed child and parent answers.
+For each Claude and Codex source, a separate savings-enabled TUI task checks
+successful inference on that source, then invokes `/smart-router usage` or
+`$smart-router usage`. The native pane or completed native tool result must not report
+that the estimate is unavailable. These cases do not require
+the router to select a different model or claim a particular amount saved.
 
 The workspace directly publishes CodingAgentConfig
 `coding-agent-configs/d55f1e06-54bf-42cd-9b2c-19db77da968f`, created on 2026-11-16,
@@ -145,14 +151,14 @@ under the managed default preset.
 Direct API probes on 2026-11-16 verified inference with the Anthropic catalog's
 `anthropic-aigw-e6dfbcac-ug_e2e.other_models.codex_decoy` alias when the request
 includes `x-databricks-use-coding-agent-mode: true`, which UG sets automatically.
-11 of the 14 cases are active; the three `test_sources_copilot_inference_on_each_source_model`
+18 of the 21 cases are active; the three `test_sources_copilot_inference_on_each_source_model`
 cases are skipped (gap) pending AIGTWY-5588. The qualified OpenAI provider
 model succeeds at `/ai-gateway/codex/v1/responses`, but Copilot's configured
 `/ai-gateway/mlflow/v1/responses` path rejects its native API type.
 
 Use a clean disposable POSIX runner and the normal CUJ service-principal
 variables. Install the checkout's `ug`, Databricks CLI `1.17.0`, Claude Code
-`2.1.290`, Codex `0.156.0`, and Copilot CLI `1.0.91` on PATH. CI installs the
+`2.1.290`, Codex `0.171.0`, and Copilot CLI `1.0.91` on PATH. CI installs the
 pinned Copilot CLI only for this automatically discovered shard.
 
 ```bash

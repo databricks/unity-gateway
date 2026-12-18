@@ -135,6 +135,35 @@ def test_usage_breakdown_matches_savings_and_groups_models(tmp_path, price_cache
     assert output["savings"] == saved("$0.18", "45%")
 
 
+def test_claude_custom_service_uses_explicit_cache_ttl_without_native_verification(tmp_path):
+    custom = "team.models.custom"
+    price_cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        price_cache,
+        {custom: ModelPrice(input=Decimal(2), cache_write_1h=Decimal(4))},
+    )
+    usage = write_usage(
+        tmp_path,
+        [
+            entry(
+                "main",
+                custom,
+                custom,
+                {
+                    "input_tokens": 100,
+                    "cache_creation_input_tokens": 100,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 100},
+                },
+            )
+        ],
+        start_model=custom,
+    )
+    result = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert Decimal(result["usage"]["actual"]) == Decimal("0.0006")
+
+
 def test_request_log_uses_endpoint_rates_and_matches_grouped_totals(tmp_path, price_cache):
     glm = "system.ai.glm-5-3-flash"
     pricing.write_price_cache(

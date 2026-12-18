@@ -329,6 +329,123 @@ def _usd_costs(input_cost, output_cost, cache_read, cache_creation=None):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize("fallback_kind", ["fallback", "budget_fallbacks"])
+@pytest.mark.parametrize(
+    ("fallback", "priceable"),
+    [
+        ("system.ai.databricks-gpt-6-sol", True),
+        ("system.ai.databricks-claude-sonnet-5-5", False),
+        ("system.ai.unknown", False),
+        (None, False),
+    ],
+)
+def test_custom_service_native_cache_writes_require_all_targets_verified(
+    events, monkeypatch, fallback, priceable, fallback_kind
+):
+    custom = "team.models.custom"
+    primary = "system.ai.databricks-gpt-6-1-sol"
+
+    def destination(model):
+        if model is None:
+            return {"external_model_config": {"target": {"model": "gpt-6-sol"}}}
+        return {"pay_per_token_config": {"model": f"models/{model}"}}
+
+    def get_json(_url, _token, **_kwargs):
+        fallback_destination = {**destination(fallback), "traffic_percentage": 0}
+        fallback_config = (
+            {"fallback": {"destinations": [fallback_destination]}}
+            if fallback_kind == "fallback"
+            else {"budget_fallbacks": [{"destination": fallback_destination}]}
+        )
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [destination(primary)],
+                    **fallback_config,
+                }
+            }
+        }, None
+
+    def post_json(_url, _token, _payload, **_kwargs):
+        return {
+            "endpoint_rates": [{"model_source": custom, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.open(model=custom)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    if priceable:
+        # .7m*2 + .2m*.1 + .1m*2.5 + .1m*10 = $2.67.
+        assert "Actual estimated cost:   $2.6700" in report
+    else:
+        assert report == codex_savings.USAGE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_changed_custom_targets_invalidate_cache_write_verification_during_rate_outage(
+    events, monkeypatch
+):
+    custom = "team.models.custom"
+    targets = ["system.ai.databricks-gpt-6-1-sol", "system.ai.databricks-gpt-6-sol"]
+    metadata_error = None
+    rates_error = None
+
+    def get_json(_url, _token, **_kwargs):
+        if metadata_error:
+            return None, metadata_error
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "pay_per_token_config": {"model": f"models/{target}"},
+                            "traffic_percentage": 50,
+                        }
+                        for target in targets
+                    ]
+                }
+            }
+        }, None
+
+    def post_json(_url, _token, _payload, **_kwargs):
+        if rates_error:
+            return None, rates_error
+        return {
+            "endpoint_rates": [{"model_source": custom, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+        }, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    events.open(model=custom)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+
+    metadata_error = rates_error = "HTTP 503"
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+
+    metadata_error = None
+    targets[1] = "system.ai.databricks-claude-sonnet-5-5"
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+    targets[1] = "system.ai.databricks-gpt-6-sol"
+    rates_error = None
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_external_custom_service_prices_from_its_own_discounted_rate(events, monkeypatch):
     custom = "team.models.external"
 

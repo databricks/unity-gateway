@@ -1423,6 +1423,31 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         assert cuj9._resolved_models(models, contract) == expected
 
 
+def test_cuj9_usage_results_ignore_previous_and_child_sessions(monkeypatch):
+    def result(report):
+        return {
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "DynamicToolCall",
+                    "tool": "ug_smart_router",
+                    "arguments": {"action": "usage"},
+                    "status": "completed",
+                    "success": True,
+                    "content_items": [
+                        {"type": "inputText", "text": json.dumps({"report": report})}
+                    ],
+                },
+            },
+        }
+
+    child = {"type": "session_meta", "payload": {"source": {"subagent": {}}}}
+    sessions = {"parent": [result("old"), result("new")], "child": [child, result("child")]}
+    monkeypatch.setattr(cuj9, "agent_sessions", lambda session, agent: sessions)
+    assert cuj9._codex_usage_results(None, {"parent": 1}) == [{"report": "new"}]
+
+
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
     suffix = ".EXE" if sys.platform == "win32" else ""
     for agent in (CLAUDE, CODEX, COPILOT):

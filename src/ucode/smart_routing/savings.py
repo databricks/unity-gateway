@@ -220,8 +220,11 @@ def _price_usage_entry(
         return None
     if native_responses and usage.get("cache_creation_input_tokens"):
         priced_model = cached.get(model_key(served))
-        if priced_model is None or not uses_base_cache_writes(
-            priced_model[0].billing_model or served, native_responses=True
+        if priced_model is None or not (
+            priced_model[0].native_responses_base_cache_writes
+            or uses_base_cache_writes(
+                priced_model[0].billing_model or served, native_responses=True
+            )
         ):
             # Responses lacks a cache-write TTL. Only a confirmed hosted GPT
             # backing model establishes base writes, including for a custom service.

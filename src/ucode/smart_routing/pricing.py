@@ -97,9 +97,14 @@ class ModelPrice:
     cache_write_1h: Decimal | None = None
     # Set only after resolving every destination of a custom service to this hosted model.
     billing_model: str | None = None
+    native_responses_base_cache_writes: bool = False
 
 
-_RATE_FIELDS = tuple(field.name for field in fields(ModelPrice) if field.name != "billing_model")
+_RATE_FIELDS = tuple(
+    field.name
+    for field in fields(ModelPrice)
+    if field.name not in ("billing_model", "native_responses_base_cache_writes")
+)
 
 
 class TokenUsage(NamedTuple):
@@ -177,12 +182,14 @@ def _rate(raw: object) -> Decimal | None:
     return rate if rate.is_finite() and rate >= 0 else None
 
 
-def _dump_price(price: ModelPrice) -> dict[str, str]:
-    values = {
+def _dump_price(price: ModelPrice) -> dict[str, str | bool]:
+    values: dict[str, str | bool] = {
         name: str(value) for name in _RATE_FIELDS if (value := getattr(price, name)) is not None
     }
     if price.billing_model is not None:
         values["billing_model"] = price.billing_model
+    if price.native_responses_base_cache_writes:
+        values["native_responses_base_cache_writes"] = True
     return values
 
 
@@ -194,7 +201,9 @@ def load_price(raw: object) -> ModelPrice | None:
     if billing_model is not None and not isinstance(billing_model, str):
         return None
     return ModelPrice(
-        **{name: _rate(raw.get(name)) for name in _RATE_FIELDS}, billing_model=billing_model
+        **{name: _rate(raw.get(name)) for name in _RATE_FIELDS},
+        billing_model=billing_model,
+        native_responses_base_cache_writes=raw.get("native_responses_base_cache_writes") is True,
     )
 
 

@@ -1365,7 +1365,8 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
     assert '"@github/copilot@$COPILOT_VERSION"' in job
     assert (
         "CODEX_VERSION: ${{ (matrix.test == 'test_cuj4_smart_routing.py' || "
-        "matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || "
+        "matrix.test == 'test_cuj7_model_discovery.py' || "
+        "matrix.test == 'test_cuj9_model_sources.py') && '0.171.0' || "
         "inputs.codex_version || '0.156.0' }}"
     ) in job
     for secret in (
