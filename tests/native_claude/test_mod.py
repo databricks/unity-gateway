@@ -419,6 +419,8 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     shutil.copyfile(gate, plugin / "hooks" / gate.name)
     classifier = gate.with_name("route_classifier.ts")
     shutil.copyfile(classifier, plugin / "hooks" / classifier.name)
+    ownership = gate.with_name("recipe_ownership.ts")
+    shutil.copyfile(ownership, plugin / "hooks" / ownership.name)
     shutil.copytree(Path(__file__).with_name("recipe_mod_tests"), plugin / "tests")
     for command in ("validate", "test"):
         result = subprocess.run(

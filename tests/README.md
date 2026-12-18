@@ -1113,7 +1113,7 @@ headless configure (installing beside an existing managed file, skipping without
 terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
 (`native_claude/header_mod_tests`). `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
 gate admission, contention, deadlines and notices independently of request handling.
-`native_claude/recipe_mod_tests/route_classifier.test.ts` checks standalone route and alias classification.
+`native_claude/recipe_mod_tests/route_classifier.test.ts` checks standalone route and alias classification; `recipe_ownership.test.ts` checks write provenance.
 Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
 checked by hand on Claude 2.1.304. The existing organization mod reads the effective language and adds shared context only in routed
 sessions, without rewriting Agent inputs or changing HTTP transport. It preserves other context,

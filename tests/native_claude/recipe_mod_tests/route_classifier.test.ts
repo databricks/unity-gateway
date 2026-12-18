@@ -1,6 +1,6 @@
 import type {EngineInterface} from 'claude-code';
 import {expect, test} from 'claude-code/testing';
-import {classifyRoute, matchesCaptureModel} from '../hooks/route_classifier.ts';
+import {classifyRoute, matchesCaptureModel, supportsDispatch} from '../hooks/route_classifier.ts';
 
 function engine(env: Record<string, string>, settings: Record<string, unknown> = {}) {
   return {env: {get: async (name: string) => env[name]}, settings: {read: async () => settings},
@@ -29,4 +29,11 @@ test('matches stock native alias resolution without accepting another family', (
   expect(matchesCaptureModel('sonnet', 'claude-opus-5-5')).toBe(false);
   expect(matchesCaptureModel('sonnet', 'system.ai.sonnet')).toBe(false);
   expect(matchesCaptureModel('custom.model', 'custom.model')).toBe(true);
+});
+
+
+test('dispatch capture starts at the supported native patch', () => {
+  expect(supportsDispatch('2.1.320')).toBe(false);
+  expect(supportsDispatch('2.1.321')).toBe(true);
+  expect(supportsDispatch(undefined)).toBe(false);
 });
