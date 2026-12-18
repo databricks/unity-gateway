@@ -886,16 +886,6 @@ def test_gemini_hosted_profiles(bundled, name, modalities, efforts, default, win
     assert model["default_reasoning_level"] == default
 
 
-def test_hosted_profiles_clear_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
-    bundled[0]["comp_hash"] = "2911"
-    bundled[2]["comp_hash"] = "3000"
-    names = ["system.ai.gpt-6-astra", "system.ai.gemini-4-neon", "main.team.custom"]
-    models = {m["slug"]: m for m in catalog.build_codex_catalog(bundled, names)["models"]}
-    assert models["system.ai.gpt-6-astra"]["comp_hash"] == "3000"
-    assert models["system.ai.gemini-4-neon"]["comp_hash"] is None
-    assert models["main.team.custom"]["comp_hash"] == "2911"
-
-
 def test_hosted_profile_defaults_are_supported_efforts():
     assert all(p.default_effort in p.efforts for p in CODEX_HOSTED_MODELS.values())
 

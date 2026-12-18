@@ -84,7 +84,7 @@ MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 class HostedModelProfile(NamedTuple):
     efforts: tuple[str, ...]
     default_effort: str
-    modalities: tuple[str, ...] = ("text", "image")
+    modalities: tuple[str, ...]
     context_window: int = 1_048_576
 
 
@@ -95,14 +95,24 @@ class HostedModelProfile(NamedTuple):
 CODEX_HOSTED_MODELS = {
     "glm-5-2": HostedModelProfile(("high", "max"), "max", ("text",)),
     "glm-5-3": HostedModelProfile(("low", "high", "max"), "max", ("text",)),
-    "glm-5-3-flash": HostedModelProfile(("low", "high", "max"), "max"),
-    "kimi-k3": HostedModelProfile(("low", "high", "max"), "max"),
-    "deepseek-v4-1-flash": HostedModelProfile(("low", "high", "xhigh", "max"), "max"),
+    "glm-5-3-flash": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "kimi-k3": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "deepseek-v4-1-flash": HostedModelProfile(
+        ("low", "high", "xhigh", "max"), "max", ("text", "image")
+    ),
     "gemini-3-5-flash": HostedModelProfile(("low", "high"), "low", ("text",), 200_000),
-    "gemini-4-argon": HostedModelProfile(("low", "medium", "high", "xhigh"), "medium"),
-    "gemini-4-carbon": HostedModelProfile(("low", "medium", "high", "xhigh"), "medium"),
-    "gemini-4-hydrogen": HostedModelProfile(("low", "medium", "high", "xhigh"), "medium"),
-    "gemini-4-neon": HostedModelProfile(("low", "medium", "high", "xhigh"), "medium"),
+    "gemini-4-argon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-carbon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-hydrogen": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-neon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
 }
 
 # Fallback reasoning efforts for gateway GPT models no catalog lists natively;

@@ -104,14 +104,12 @@ def _fallback_metadata(
         )
     hosted = match_codex_hosted_model(model_id, CODEX_HOSTED_MODELS)
     if hosted:
-        # A comp_hash borrowed from the GPT baseline makes Codex auto-compact on model switches.
         model.update(
             input_modalities=list(hosted.modalities),
             context_window=hosted.context_window,
             max_context_window=hosted.context_window,
             default_reasoning_level=hosted.default_effort,
             supported_reasoning_levels=_reasoning_levels(hosted.efforts),
-            comp_hash=None,
         )
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)
