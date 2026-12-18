@@ -1028,6 +1028,21 @@ def test_wait_hook_clamps_one_hour_without_routing(tmp_path, monkeypatch, tool_n
     }
 
 
+@pytest.mark.parametrize("controls_text", [None, "{not json"], ids=["missing", "corrupt"])
+def test_wait_hook_clamps_when_controls_are_unreadable(tmp_path, monkeypatch, controls_text):
+    controls = tmp_path / "controls.json"
+    if controls_text is not None:
+        controls.write_text(controls_text)
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": 3600000}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {"timeout_ms": 600000}
+
+
 def test_wait_hook_matcher_covers_wait_agent():
     import re
 

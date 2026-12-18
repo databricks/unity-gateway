@@ -3972,20 +3972,6 @@ def codex_router_hook_cmd(
     import sys
 
     try:
-        environment = effective_environment(agent=AGENT_CODEX, strict=True)
-    except (OSError, UnicodeError, ValueError):
-        return
-    enabled = smart_routing_v2.smart_routing_enabled(environment, default=False, agent=AGENT_CODEX)
-    show_subagent_model = smart_routing_config.subagent_model_visible(environment)
-
-    from ucode.smart_routing.codex_routing import (
-        is_spawn_agent_tool,
-        record_session_start,
-        record_subagent_start,
-        route_pre_tool_use,
-    )
-
-    try:
         payload = json.loads(sys.stdin.buffer.read() or b"{}")
     except ValueError:
         return
@@ -4008,6 +3994,22 @@ def codex_router_hook_cmd(
                     )
                 )
         return
+    # The wait clamp runs before this lookup on purpose: a missing or corrupt
+    # controls file fails it, and such a session still must not wait an hour.
+    try:
+        environment = effective_environment(agent=AGENT_CODEX, strict=True)
+    except (OSError, UnicodeError, ValueError):
+        return
+    enabled = smart_routing_v2.smart_routing_enabled(environment, default=False, agent=AGENT_CODEX)
+    show_subagent_model = smart_routing_config.subagent_model_visible(environment)
+
+    from ucode.smart_routing.codex_routing import (
+        is_spawn_agent_tool,
+        record_session_start,
+        record_subagent_start,
+        route_pre_tool_use,
+    )
+
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
