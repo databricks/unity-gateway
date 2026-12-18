@@ -584,8 +584,9 @@ _DOCUMENTED_LEVELS = {
     "claude-sonnet-5-5": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
     "claude-fable-5": {k: v for k, v in _ADAPTIVE_XHIGH_MAX.items() if k != "off"},
     "claude-fable-5-1": {k: v for k, v in _ADAPTIVE_XHIGH_MAX.items() if k != "off"},
-    # The gateway rejects xhigh and max for Haiku 5.5.
-    "claude-haiku-5-5": {"off": "off", **_NO_OFF_NO_MINIMAL},
+    "claude-fable-5-2": {k: v for k, v in _ADAPTIVE_XHIGH_MAX.items() if k != "off"},
+    # The gateway accepts xhigh and max for Haiku 5.5.
+    "claude-haiku-5-5": {"off": "off", **_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
     # `none` is rejected by the original GPT-5 models, so off stays hidden there.
     "gpt-5": {k: v for k, v in _BUDGET.items() if k != "off"},
     "gpt-5-mini": {k: v for k, v in _BUDGET.items() if k != "off"},
@@ -611,9 +612,13 @@ _DOCUMENTED_LEVELS = {
     "gpt-6.2-sol": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
     "gpt-6-luna": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gpt-6-sol": {**_NONE_THROUGH_XHIGH, "max": "max"},
-    "gpt-6.1-sol": {**_NONE_THROUGH_XHIGH, "max": "max"},
+    # The gateway rejects `none` for 6.1 Sol but not for 6 Sol or 6.1 Terra.
+    "gpt-6.1-sol": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh", "max": "max"},
     "gpt-6.1-terra": {**_NONE_THROUGH_XHIGH, "max": "max"},
     "gemini-4-argon": _NO_OFF_NO_MINIMAL,
+    "gemini-4-carbon": _NO_OFF_NO_MINIMAL,
+    "gemini-4-hydrogen": _NO_OFF_NO_MINIMAL,
+    "gemini-4-neon": {**_NO_OFF_NO_MINIMAL, "xhigh": "xhigh"},
     "gemini-3-8-flash": {"off": "off", **_NO_OFF_NO_MINIMAL},
     "gemini-3-7-flash": {"off": "off", **_NO_OFF_NO_MINIMAL},
     "gemini-3-6-flash": {k: v for k, v in _BUDGET.items() if k != "off"},
@@ -628,8 +633,9 @@ _DOCUMENTED_LEVELS = {
 
 
 def _effective_levels(level_map: dict | None) -> dict[str, object]:
-    """Resolve a thinkingLevelMap the way Pi does: unmapped levels through `high` send their own
-    name, unmapped `xhigh`/`max` are hidden, and a `None` value hides the level."""
+    """The levels a thinkingLevelMap offers, as Pi documents it: a string is the value sent, a
+    `None` value hides the level, and a level left out is offered with the provider's default
+    value through `high` (shown here as the level's own name) and hidden for `xhigh`/`max`."""
     level_map = level_map or {}
     resolved: dict[str, object] = {}
     for level in _PI_LEVELS:
@@ -672,24 +678,22 @@ class TestModelEntries:
         assert _entry("system.ai.claude-haiku-5-5")["compat"] == {"forceAdaptiveThinking": True}
         assert "compat" not in _entry("system.ai.claude-sonnet-4-5")
 
-    def test_prefix_bound_claude_models_ask_pi_to_drop_mismatched_thinking(self):
-        assert _entry("system.ai.claude-fable-5-2")["compat"] == {
-            "forceAdaptiveThinking": True,
-            "supportsMidConvoEffort": True,
-        }
-
     @pytest.mark.parametrize(
         "model_id",
         [
             "system.ai.claude-fable-5",
             "system.ai.claude-fable-5-1",
+            "system.ai.claude-fable-5-2",
+            "system.ai.claude-haiku-5-5",
             "system.ai.claude-opus-5",
             "system.ai.claude-opus-5-5",
+            "system.ai.claude-sonnet-5-5",
             "system.ai.claude-sonnet-4-6",
         ],
     )
-    def test_other_claude_models_keep_request_level_effort(self, model_id):
-        assert "supportsMidConvoEffort" not in _entry(model_id).get("compat", {})
+    def test_claude_models_keep_request_level_effort(self, model_id):
+        # The gateway rejects the per-message effort and thinking binding the flag turns on.
+        assert _entry(model_id)["compat"] == {"forceAdaptiveThinking": True}
 
     @pytest.mark.parametrize(
         "model_id",
@@ -717,11 +721,31 @@ class TestModelEntries:
         [
             "system.ai.gemini-3-pro-image",
             "system.ai.gemini-3-1-flash-image",
+            "system.ai.gemini-3-flash-image",
+            "system.ai.gemini-2-5-flash-image-preview",
             "system.ai.gemini-5-future",
         ],
     )
     def test_undocumented_and_image_generation_gemini_models_keep_a_bare_entry(self, model_id):
         assert _entry(model_id) == {"id": model_id}
+
+    @pytest.mark.parametrize(
+        ("variant", "family"),
+        [
+            ("system.ai.gemini-3-1-pro-preview", "system.ai.gemini-3-1-pro"),
+            ("system.ai.gemini-4-neon-latest", "system.ai.gemini-4-neon"),
+            # The longer key wins: Flash Lite is not a variant of Flash.
+            ("system.ai.gemini-2-5-flash-lite-preview", "system.ai.gemini-2-5-flash-lite"),
+        ],
+    )
+    def test_suffixed_gemini_ids_take_their_familys_levels(self, variant, family):
+        expected = {k: v for k, v in _entry(family).items() if k != "id"}
+
+        assert {k: v for k, v in _entry(variant).items() if k != "id"} == expected
+        assert _entry(variant)["reasoning"] is True
+
+    def test_a_later_gemini_minor_does_not_match_an_earlier_key(self):
+        assert _entry("system.ai.gemini-3-10-flash") == {"id": "system.ai.gemini-3-10-flash"}
 
     def test_dotted_ids_resolve_like_dashed_ones(self):
         assert _entry("gemini-3.8-flash")["thinkingLevelMap"] == {"minimal": None}

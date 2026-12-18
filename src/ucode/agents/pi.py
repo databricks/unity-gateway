@@ -95,10 +95,10 @@ PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
 
 
-# Pi levels a `thinkingLevelMap` can name. An unmapped level up to `high` sends its own name; an
-# unmapped `xhigh` or `max` is hidden; a `None` value hides the level. Pi moves a request for a
-# hidden level to a supported one (GPT-5 `--thinking off` runs at `minimal`), so it never sends a
-# value the model rejects.
+# Pi levels a `thinkingLevelMap` can name (Pi's models-configuration doc): a string is the value
+# sent to the provider and `None` hides the level. A level left out uses the provider's default
+# value for `off` through `high`, and is not offered for `xhigh` and `max`. Pi moves a request
+# for a hidden level to an offered one, so it never sends a value the model rejects.
 ThinkingLevelMap = dict[str, str | None]
 
 
@@ -108,7 +108,8 @@ def _claude_thinking_level_map(model_id: str) -> ThinkingLevelMap | None:
     Follows the Databricks reasoning-models doc, then Pi's catalog for undocumented models.
     Opus/Sonnet 4.6+, Fable 5+ and Haiku 5.5+ take adaptive thinking (Haiku 5.5 rejects budget
     thinking with HTTP 400). Opus/Sonnet 5.5 and Fable can't turn thinking off; Opus/Sonnet 5.5
-    and Haiku 5.5 have no `minimal`; the gateway rejects `xhigh` and `max` for Haiku 5.5.
+    and Haiku 5.5 have no `minimal`. The gateway accepts `xhigh` and `max` for Haiku 5.5 and
+    Fable 5.2 (checked on Pi 1.10.0).
     """
     parsed = claude_version(model_id)
     if parsed is None:
@@ -123,37 +124,23 @@ def _claude_thinking_level_map(model_id: str) -> ThinkingLevelMap | None:
             level_map.update(off=None, minimal=None)
         return level_map
     if family == "fable" and version >= (5, 0):
-        level_map = {"off": None, "max": "max"}
-        if version in {(5, 0), (5, 1)}:
-            level_map["xhigh"] = "xhigh"
-        return level_map
+        return {"off": None, "xhigh": "xhigh", "max": "max"}
     if family == "haiku" and version >= (5, 5):
-        return {"minimal": None}
+        return {"minimal": None, "xhigh": "xhigh", "max": "max"}
     return None
-
-
-def _claude_binds_thinking_to_prefix(model_id: str) -> bool:
-    """Whether the model rejects a replayed thinking block once the request prefix changes.
-
-    Fable 5.2 signs each thinking block against the system prompt, tools and messages before it.
-    After Pi compacts a session (or the prompt or tool list changes) the gateway answers every
-    request with HTTP 400 "Invalid `signature` in `thinking` block" unless the request asks for
-    mismatched blocks to be dropped. Earlier models accept the replayed block.
-    """
-    parsed = claude_version(model_id)
-    return parsed is not None and parsed[0] == "fable" and parsed[1] >= (5, 2)
 
 
 def _claude_model_entry(model_id: str) -> dict:
     entry: dict = {"id": model_id, "reasoning": True}
     level_map = _claude_thinking_level_map(model_id)
     if level_map is not None:
+        # No `supportsMidConvoEffort`, which Pi's own catalog sets for the Claude 5.5 models,
+        # Opus 5 and Fable 5.1/5.2 on the direct Anthropic route. With it Pi sends per-message
+        # effort and `thinking.block_binding: drop_block`, and the gateway rejects both with HTTP
+        # 400 ("Extra inputs are not permitted") on every model checked, Fable 5.2 included
+        # (Pi 1.8.0 and 1.10.0). Without it a replayed thinking block may fail its signature
+        # check once a session's prefix changes (after compaction, say); that is not verified.
         entry["compat"] = {"forceAdaptiveThinking": True}
-        if _claude_binds_thinking_to_prefix(model_id):
-            # Pi sends `thinking.block_binding: drop_block` only with this flag, which also moves
-            # the thinking level into per-message effort. Models that don't need it stay off:
-            # Opus/Sonnet 4.x and 5 and Fable 5 reject those messages with HTTP 400.
-            entry["compat"]["supportsMidConvoEffort"] = True
         entry["thinkingLevelMap"] = level_map
     return entry
 
@@ -181,8 +168,11 @@ def _gpt_thinking_level_map(name: str) -> ThinkingLevelMap | None:
     HTTP 400, and without an `off` entry Pi sends `none` whenever thinking is off. No GPT model
     accepts Pi's `minimal` except the original GPT-5 models.
     """
-    # GPT-6.2 Sol also rejects `none`, unlike the 6 and 6.1 Sol models (Pi's OpenAI catalog).
-    if _is_gpt_variant(name, "gpt-6-astra", "gpt-6-2-astra", "gpt-6-3-astra", "gpt-6-2-sol"):
+    # The gateway rejects `none` for the Astra models and for GPT-6.1 and 6.2 Sol with HTTP 400;
+    # GPT-6 Sol and GPT-6.1 Terra accept it.
+    if _is_gpt_variant(
+        name, "gpt-6-astra", "gpt-6-2-astra", "gpt-6-3-astra", "gpt-6-1-sol", "gpt-6-2-sol"
+    ):
         return {"off": None, "minimal": None, "xhigh": "xhigh", "max": "max"}
     if _is_gpt_variant(name, *_GPT_SOL_TERRA_LUNA):
         return {"off": "none", "minimal": None, "xhigh": "xhigh", "max": "max"}
@@ -210,11 +200,19 @@ def _gpt_model_entry(model_id: str) -> dict:
 
 
 # Gemini levels from the Databricks reasoning-models doc, then Pi's catalog for models the doc
-# doesn't list. A `None` value means reasoning with every Pi level through `high`. Models missing
-# here (image-generation variants included) keep a bare entry, so Pi sends no thinking config.
+# doesn't list. A `None` value means reasoning with every Pi level through `high`. A key matches
+# its own name or a `<key>-` variant (`gemini-3-1-pro-preview`), most specific key first. Models
+# with no key, and image-generation variants, keep a bare entry, so Pi sends no thinking config.
 _GEMINI_THINKING_LEVEL_MAPS: dict[str, ThinkingLevelMap | None] = {
-    # Always reasons; `minimal` and a thinking budget (Pi's off path) are rejected with HTTP 400.
+    # The Gemini 4 models always reason: the gateway rejects `minimal` and a thinking budget (Pi's
+    # off path) with HTTP 400. Neon also accepts `xhigh`; Carbon rejects it.
     "gemini-4-argon": {"off": None, "minimal": None},
+    "gemini-4-carbon": {"off": None, "minimal": None},
+    "gemini-4-neon": {"off": None, "minimal": None, "xhigh": "xhigh"},
+    # From Pi's catalog, unverified: not on the workspace these were checked on. Pi's catalog
+    # also maps `xhigh`, left out until the gateway is seen to accept it.
+    "gemini-4-hydrogen": {"off": None, "minimal": None},
+    # Pi's catalog hides `off` for 3.7 and 3.8 Flash, but the gateway accepts it.
     "gemini-3-8-flash": {"minimal": None},
     "gemini-3-7-flash": {"minimal": None},
     "gemini-3-6-flash": {"off": None},
@@ -228,14 +226,24 @@ _GEMINI_THINKING_LEVEL_MAPS: dict[str, ThinkingLevelMap | None] = {
     "gemini-2-5-flash": None,
     "gemini-2-5-flash-lite": None,
 }
+_GEMINI_THINKING_KEYS = sorted(_GEMINI_THINKING_LEVEL_MAPS, key=len, reverse=True)
+
+
+def _gemini_thinking_key(name: str) -> str | None:
+    """The `_GEMINI_THINKING_LEVEL_MAPS` key for a canonical Gemini name, or None."""
+    if "image" in name.split("-"):
+        return None
+    return next(
+        (key for key in _GEMINI_THINKING_KEYS if name == key or name.startswith(f"{key}-")), None
+    )
 
 
 def _gemini_model_entry(model_id: str) -> dict:
     entry: dict = {"id": model_id}
-    name = canonical_model_name(model_id)
-    if name in _GEMINI_THINKING_LEVEL_MAPS:
+    key = _gemini_thinking_key(canonical_model_name(model_id))
+    if key is not None:
         entry["reasoning"] = True
-        level_map = _GEMINI_THINKING_LEVEL_MAPS[name]
+        level_map = _GEMINI_THINKING_LEVEL_MAPS[key]
         if level_map is not None:
             entry["thinkingLevelMap"] = dict(level_map)
     return entry

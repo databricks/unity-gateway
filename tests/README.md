@@ -85,11 +85,13 @@ The savings tests cover complete accounting when an inspection step is stopped b
 These use controlled native events and provider responses; they do not measure live model quality or latency.
 
 Pi's model-entry tests in `test_agent_pi.py` pin each documented Claude, GPT and Gemini
-model's thinking levels, the adaptive-thinking and Fable 5.2 thinking-binding flags, and the
-bare entries of models with no documented levels (gpt-oss included). `test_databricks.py`
-covers Claude version parsing and canonical model names. These render `models.json` only;
-they do not establish that the gateway accepts the levels, which was checked manually for a
-subset (GPT-6.3 Astra at `xhigh` and `max` on Pi 1.10.0).
+model's thinking levels, the adaptive-thinking flag (and that the thinking-binding flag the
+gateway rejects stays off), suffixed Gemini ids taking their family's levels, and the bare
+entries of models with no documented levels (gpt-oss and image-generation Gemini included).
+`test_databricks.py` covers Claude version parsing and canonical model names. These render
+`models.json` only; they do not establish that the gateway accepts the levels, which was
+checked manually on Pi 1.10.0 for a subset: the GPT-6 `off` levels, GPT-6.3 Astra, Haiku 5.5,
+Fable 5.2, Gemini 3.7/3.8 Flash and Gemini 4 Carbon and Neon.
 
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
 process events include the case tag, run metadata, timestamps, byte counts and whether the
