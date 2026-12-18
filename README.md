@@ -1230,6 +1230,8 @@ Spawns that name a model are no longer routed: a subagent spawn that names a mod
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
 
+Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, including root publication, authentication, validation and attachment lookup; a pick that arrives after that is not applied, and a missed deadline keeps the original spawn settings. The Claude Code mod's hook can run up to five seconds past that limit: two seconds for its marker reserve and three for interpreter startup.
+
 The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
 `first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the

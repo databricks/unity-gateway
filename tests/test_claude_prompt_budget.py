@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from ucode import cli, metrics
 from ucode.constants import AGENT_CLAUDE
+from ucode.smart_routing import deadline as routing_deadline
 from ucode.smart_routing import prompt_route, routing, v2
 
 if sys.platform != "win32":
@@ -61,14 +62,19 @@ def test_stalled_auth_or_router_is_abandoned_at_the_budget(
         release.wait(5)
         return routing.RoutingDecision(model="late", rationale=""), None
 
-    monkeypatch.setattr(prompt_route, "_router_hook_token", token)
+    monkeypatch.setattr(prompt_route, "router_hook_token", token)
     monkeypatch.setattr(
         "ucode.smart_routing.attachment_context.routing_payload", lambda *a, **k: None
     )
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     assert _call() is None
     assert bool(selections) is (stalled_stage == "selection")
-    assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
+    assert misses == [
+        (
+            metrics.ROUTING_DECISION_OPERATION,
+            {"continued_with_fallback": True, "routing_trigger": "first_prompt"},
+        )
+    ]
 
 
 def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, misses, release):
@@ -86,7 +92,12 @@ def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, m
         {"workspace": "https://routing.invalid"}, "token", "hello", catalog, str
     )
     assert result is None
-    assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
+    assert misses == [
+        (
+            metrics.ROUTING_DECISION_OPERATION,
+            {"continued_with_fallback": True, "routing_trigger": "first_prompt"},
+        )
+    ]
     assert time.monotonic() - start < 1
 
 
@@ -290,7 +301,28 @@ def test_short_budget_still_allows_fast_credential_refresh(monkeypatch):
     monkeypatch.setattr(prompt_route, "_refresh_token_child", lambda *a, **k: "fresh")
     deadline = time.monotonic() + 1
     host = "https://routing.invalid"
-    short = prompt_route._router_hook_token(host, None, False, deadline, allow_short_refresh=True)
-    default = prompt_route._router_hook_token(host, None, False, deadline)
+    short = prompt_route.router_hook_token(host, None, False, deadline, allow_short_refresh=True)
+    default = prompt_route.router_hook_token(host, None, False, deadline)
     assert short == "fresh"
     assert default is None
+
+
+@pytest.mark.parametrize("selection_started", [True, False])
+def test_deadline_miss_is_recorded_once(misses, release, selection_started):
+    def call():
+        if selection_started:
+            assert routing_deadline.miss_owner.get().begin_selection()
+        release.wait(5)
+
+    assert (
+        routing_deadline.run_with_deadline(call, time.monotonic() + 0.05, message="missed") is None
+    )
+    # The boundary reports the miss once, whether or not a selection had started.
+    assert len(misses) == 1
+
+
+def test_worker_ended_by_a_base_exception_fails_open():
+    def call():
+        raise SystemExit(1)
+
+    assert routing_deadline.run_with_deadline(call, time.monotonic() + 5, message=None) is None

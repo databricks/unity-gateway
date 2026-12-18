@@ -10,6 +10,7 @@ options, spawn-tool detector, model-id translation, and artifact paths.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -22,6 +23,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,12 @@ from ucode.constants import (
     ROUTER_POLICIES_VERSION_ENV_VAR,
     has_non_version_dot,
     match_codex_hosted_model,
+)
+from ucode.smart_routing.deadline import (
+    MissOwner,
+    miss_owner,
+    report_selection,
+    run_with_deadline,
 )
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
@@ -53,6 +61,13 @@ REQUEST_TIMEOUT_S = 30.0
 ROUTE_MAX_RETRIES = 2
 ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
+# One spawn's whole routing wait: auth, attachment context and selection share it. A route that
+# misses it falls back as a failed selection does.
+SPAWN_ROUTE_BUDGET_S = 10.0
+SPAWN_ROUTE_TIMED_OUT_REASON = "router request timed out"
+# The decision a bounded call returns once its budget is spent. Compared by identity, so no
+# other decision can be mistaken for a timeout.
+BUDGET_SPENT: tuple[None, str] = (None, SPAWN_ROUTE_TIMED_OUT_REASON)
 # Effort levels the router may ask the client to apply. Anything else — including the
 # "provider_default" sentinel the server sends when a policy sets no effort — leaves the
 # spawn or turn on its own effort.
@@ -875,10 +890,40 @@ def _post_route(
         metrics.annotate(http_status_code=status)
 
 
-@metrics.timed(
-    metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
-)
-def select_route(
+SelectionResult = tuple[RoutingDecision | None, str | None]
+
+
+def _bounded_selection[**P](
+    select: Callable[P, SelectionResult],
+    unbounded: Callable[P, SelectionResult],
+) -> Callable[P, SelectionResult]:
+    """Gate a selection by its bounded call; an unbounded selection keeps its own timing."""
+
+    @wraps(select)
+    def selection(*args: P.args, **kwargs: P.kwargs) -> SelectionResult:
+        owner = miss_owner.get()
+        if owner is None:
+            return unbounded(*args, **kwargs)
+        if not owner.begin_selection():
+            return BUDGET_SPENT
+        arguments = inspect.signature(select).bind(*args, **kwargs)
+        arguments.apply_defaults()
+        workspace, token = arguments.arguments.get("workspace"), arguments.arguments.get("token")
+        if workspace and token:
+            metrics.bind(workspace, token)
+        with metrics.capture_labels() as labels:
+            result = select(*args, **kwargs)
+        owner.finish_selection(
+            result[1],
+            labels=labels,
+            workspace=metrics.destination(workspace) if workspace else None,
+        )
+        return result
+
+    return selection
+
+
+def _select_route(
     workspace: str,
     token: str,
     task: str,
@@ -985,6 +1030,12 @@ def select_route(
     )
 
 
+_timed_select_route = metrics.timed(
+    metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
+)(_select_route)
+select_route = _bounded_selection(_select_route, _timed_select_route)
+
+
 def _router_reasoning_effort(params: Any) -> str | None:
     """Return the routed effort level; anything unrecognized is None so an older
     server or policy never disturbs the session."""
@@ -1027,14 +1078,30 @@ def explicit_spawn_model(value: Any) -> str | None:
     return model
 
 
+def report_spawn_timeout(started: float, owner: MissOwner | None = None) -> None:
+    """Publish a spawn's timeout: its fallback failure, and its duration if a selection ran."""
+    report_selection(started, SPAWN_ROUTE_TIMED_OUT_REASON, clock=time.monotonic, owner=owner)
+
+
+def run_within[T](deadline: float, fn: Callable[[], T]) -> T | None:
+    """Use the shared deadline worker; the spawn boundary owns timeout telemetry."""
+    return run_with_deadline(fn, deadline, message=None, clock=time.monotonic)
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
     is_spawn_agent: Callable[[Any], bool],
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
     model_id_mapper: Callable[[str], str],
+    deadline: float | None = None,
 ) -> SpawnRoute | None:
-    """Resolve one subagent-spawn payload to a routed model."""
+    """Resolve one subagent-spawn payload to a routed model.
+
+    ``deadline`` is the spawn's absolute routing deadline. Selection runs inside it, and a
+    pick that arrives after it is never applied: the spawn gets the same fallback as a
+    failed selection.
+    """
     if not is_spawn_agent(payload.get("tool_name")):
         return None
     tool_input = payload.get("tool_input")
@@ -1054,7 +1121,25 @@ def resolve_spawn_route(
         )
         return None
     with metrics.subagent_routing():
-        decision, reason = decision_fn(task)
+        if deadline is None:
+            decision, reason = decision_fn(task)
+        else:
+            started = time.monotonic()
+            owner = MissOwner(deadline, clock=time.monotonic)
+            scope = miss_owner.set(owner)
+            try:
+                bounded = run_within(deadline, lambda: decision_fn(task))
+            finally:
+                miss_owner.reset(scope)
+            # The boundary publishes this spawn's one observation: a settled result's outcome,
+            # or the timeout for a result that missed the deadline.
+            if bounded is None or bounded is BUDGET_SPENT:
+                reason = SPAWN_ROUTE_TIMED_OUT_REASON
+                decision = None
+                report_spawn_timeout(started, owner)
+            else:
+                decision, reason = bounded
+                report_selection(started, reason, clock=time.monotonic, owner=owner)
     if decision is None:
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
@@ -1099,6 +1184,7 @@ def route_spawn_tool(
     model_id_mapper: Callable[[str], str],
     notice_config: SubagentNoticeConfig,
     record_decision: Callable[[dict[str, Any], str, RoutingDecision, str], None] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one subagent-spawn call, omitting the notice when the config hides it."""
     route = resolve_spawn_route(
@@ -1106,6 +1192,7 @@ def route_spawn_tool(
         is_spawn_agent=is_spawn_agent,
         decision_fn=decision_fn,
         model_id_mapper=model_id_mapper,
+        deadline=deadline,
     )
     if route is None:
         return None

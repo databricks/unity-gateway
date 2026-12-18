@@ -1461,6 +1461,18 @@ def _denied_by_installed_skill(payload: dict) -> bool:
     return installed and routed
 
 
+def note_mod_attempt(payload: dict) -> None:
+    """Mark that the native mod handled this call, so a retained legacy hook skips it.
+
+    Only an explicit False (the mod verified no legacy hook) skips the dedupe marker; a
+    missing flag cannot vouch, so the marker is written. The marker must not depend on the
+    orchestrator feature: routing stays on with the orchestrator off, and a legacy hook would
+    then route the spawn twice.
+    """
+    if payload.get("_legacy_hook_registered") is not False:
+        orchestrator.note_mod_route(payload)
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -1470,7 +1482,12 @@ def route_claude_subagent(
     provider: str | None = None,
     audit_decision: bool = False,
     hook_output: bool = False,
+    deadline: float | None = None,
 ) -> dict | None:
+    """Route one spawn through the shared client. ``deadline`` is the spawn's absolute
+    routing deadline; the hook passes the one it started before fetching ``token``."""
+    if deadline is None:
+        deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
     with orchestrator.spawn_state_cache():
         return _route_claude_subagent(
             payload,
@@ -1480,6 +1497,7 @@ def route_claude_subagent(
             provider=provider,
             audit_decision=audit_decision,
             hook_output=hook_output,
+            deadline=deadline,
         )
 
 
@@ -1492,6 +1510,7 @@ def _route_claude_subagent(
     provider: str | None = None,
     audit_decision: bool = False,
     hook_output: bool = False,
+    deadline: float,
 ) -> dict | None:
     """Return the spawn-ready model and UI details using the shared Python client.
 
@@ -1511,12 +1530,8 @@ def _route_claude_subagent(
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
     def complete(output: dict | None) -> dict | None:
-        # Only an explicit False (the mod verified no legacy hook) skips the dedupe
-        # marker; a missing flag cannot vouch, so the marker is written. The marker
-        # must not depend on the orchestrator feature: routing stays on with the
-        # orchestrator off, and a legacy hook would then route the spawn twice.
-        if not hook_output and payload.get("_legacy_hook_registered") is not False:
-            orchestrator.note_mod_route(payload)
+        if not hook_output:
+            note_mod_attempt(payload)
         return output
 
     request_cache: dict[str, str | None] = {}
@@ -1558,14 +1573,17 @@ def _route_claude_subagent(
         routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's
         # session id does not exist yet, so the parent's session supplies the
-        # inherited items. The resolver's time comes out of the selection timeout.
-        attachments, selection_timeout = routing_payload_within(
-            CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        # inherited items. The resolver and the selection share what the deadline has left.
+        attachments, _ = routing_payload_within(
+            max(0.0, deadline - time.monotonic()),
             task,
             None,
             payload.get("session_id"),
             agent=AGENT_CLAUDE,
         )
+        selection_timeout = deadline - time.monotonic()
+        if selection_timeout <= 0:
+            return routing.BUDGET_SPENT
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1587,8 +1605,12 @@ def _route_claude_subagent(
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
+        deadline=deadline,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    if route is None and routing_attempted and time.monotonic() >= deadline:
+        # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
+        return complete(None)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
             if (

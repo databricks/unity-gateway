@@ -152,6 +152,10 @@ def _resolver_ready(path: Path, agent: str, revision: str | None = None) -> bool
     return _is_file(path) and _resolver_enabled(agent, revision)
 
 
+# The least time the routing request keeps when the resolver runs first.
+ROUTE_REQUEST_RESERVE_S = 5.0
+
+
 def _resolver_enabled(agent: str, revision: str | None = None) -> bool:
     """Whether this session's revision sends attachment context at all.
 
@@ -280,5 +284,13 @@ def routing_payload_within(
     path = resolver_path()
     if not _resolver_ready(path, agent, revision):
         return None, max(1.0, timeout - (time.monotonic() - started))
-    payload = _routing_payload(prompt, session_id, parent_session_id, None, path)
+    # The resolver may use only what the routing request does not need for itself.
+    payload = routing_payload(
+        prompt,
+        session_id,
+        parent_session_id,
+        agent=agent,
+        budget=timeout - ROUTE_REQUEST_RESERVE_S,
+        revision=revision,
+    )
     return payload, max(1.0, timeout - (time.monotonic() - started))

@@ -219,7 +219,7 @@ class TestPayloadTransport:
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
         monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
-        monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+        monkeypatch.setattr(prompt_route, "router_hook_token", lambda *a, **k: "token")
         captured = capture_select(monkeypatch, "claude")
 
         decision = prompt_route.prompt_route_decision(
@@ -240,7 +240,7 @@ class TestPayloadTransport:
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
         monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
-        monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+        monkeypatch.setattr(prompt_route, "router_hook_token", lambda *a, **k: "token")
         captured = capture_select(monkeypatch, "codex")
 
         decision = prompt_route.prompt_route_decision(
@@ -337,7 +337,7 @@ def claude_first_prompt(monkeypatch):
     """Route one Claude first prompt through the real hook and return the request body."""
     monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
     monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
-    monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+    monkeypatch.setattr(prompt_route, "router_hook_token", lambda *a, **k: "token")
     captured = capture_select(monkeypatch, "claude")
     decision = prompt_route.prompt_route_decision(
         {"prompt": "review https://example.com/pr/1", "session_id": "sess-1"},
@@ -506,7 +506,7 @@ class TestPayloadDegradation:
         install_resolver(monkeypatch, tmp_path, SLEEPING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
         monkeypatch.delenv("ROUTER_POLICIES_VERSION", raising=False)
-        monkeypatch.setattr(prompt_route, "_router_hook_token", lambda *a, **k: "token")
+        monkeypatch.setattr(prompt_route, "router_hook_token", lambda *a, **k: "token")
         # The hook has only a little more than the request's reserve left.
         monkeypatch.setattr(
             prompt_route,
@@ -546,7 +546,7 @@ class TestSpawnTimeouts:
                 token="token",
                 available_models=CLAUDE_MODELS,
             )
-            return captured, v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+            return captured, routing.SPAWN_ROUTE_BUDGET_S
         if path == "codex":
             captured = capture_select(monkeypatch, "codex")
             codex_routing.route_pre_tool_use(
@@ -559,7 +559,7 @@ class TestSpawnTimeouts:
                 token="token",
                 available_models=CODEX_MODELS,
             )
-            return captured, codex_routing.REQUEST_TIMEOUT_S
+            return captured, routing.SPAWN_ROUTE_BUDGET_S
         state.save_state(
             {"workspace": WS, "profile": "chosen", cowork_routing.ENABLED_STATE_KEY: True}
         )
@@ -579,7 +579,7 @@ class TestSpawnTimeouts:
             },
             dict(COWORK_CONFIG),
         )
-        return captured, cowork_routing.ROUTE_TIMEOUT_SECONDS
+        return captured, routing.SPAWN_ROUTE_BUDGET_S
 
     @pytest.mark.parametrize("path", ["claude", "codex", "cowork"])
     def test_slow_resolver_time_comes_out_of_the_request_timeout(self, monkeypatch, tmp_path, path):

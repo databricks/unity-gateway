@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import ANY, Mock, patch
 
 import pytest
+from typer.testing import CliRunner
 
 from tests.conftest import (
     _MEASURED_PRICES,
@@ -951,7 +952,7 @@ class TestFirstPromptHook:
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
         from ucode.smart_routing import prompt_route as prompt_route_module
 
-        monkeypatch.setattr(prompt_route_module, "_router_hook_token", lambda *a, **_k: "token")
+        monkeypatch.setattr(prompt_route_module, "router_hook_token", lambda *a, **_k: "token")
         # A priced root, so a routed pick can win the price gate instead of the
         # missing-price pre-check stopping the route.
         from ucode.constants import SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR
@@ -5091,6 +5092,44 @@ def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure,
     assert result == {"deny": expected}
 
 
+def test_reviewer_spawn_past_its_budget_keeps_the_spawn(monkeypatch):
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    # The same prices make a router failure deny this reviewer in the test above.
+    price = pricing.ModelPrice(
+        input=Decimal(1), output=Decimal(1), cache_read=Decimal(1), cache_write_5m=Decimal(1)
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("system.ai.root", {"root": price, "child": price}),
+    )
+    release = threading.Event()
+
+    def stall(*_args, **_kwargs):
+        release.wait(5)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", stall)
+    payload = {
+        "session_id": "s1",
+        "root_model": "system.ai.root",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
+    }
+    try:
+        result = v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["model"],
+            deadline=time.monotonic() + 0.2,
+        )
+    finally:
+        release.set()
+    assert result is None
+
+
 def test_reviewer_router_outage_with_unknown_prices_keeps_the_spawn(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
@@ -6047,3 +6086,128 @@ def test_pinned_and_headless_launches_wait_for_no_prompt_route_rates(
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     assert _launch_wait(agent, services, tool_args=tool_args, launch_model=launch_model) is None
     assert _launch_wait(agent, services) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("legacy_hook_registered", [True, None, False])
+def test_expired_mod_attempt_stops_the_retained_legacy_hook(
+    monkeypatch, tmp_path, legacy_hook_registered
+):
+    from ucode import cli
+
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    controls = tmp_path / "session.env"
+    controls.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    fetched = []
+
+    def auth(*_args, **_kwargs):
+        fetched.append(True)
+        return "token"
+
+    monkeypatch.setattr(cli, "_router_hook_token", auth)
+    monkeypatch.setattr(
+        v2, "request_claude_routing_decision", lambda *_a, **_k: (None, "routing failed")
+    )
+    call = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "inspect parser"},
+    }
+    marker = orchestrator._mod_route_marker(call)
+    hook = ["claude-router-hook", "--host", "https://routing.invalid"]
+    # The mod's settings read used the routing time; the hook keeps only its emission margin.
+    mod_call = {**call, "_routing_timeout_ms": 2000}
+    if legacy_hook_registered is not None:
+        mod_call["_legacy_hook_registered"] = legacy_hook_registered
+    mark = CliRunner().invoke(
+        cli.app, [hook[0], "route-subagent-mod", *hook[1:]], input=json.dumps(mod_call)
+    )
+    assert mark.exit_code == 0, mark.output
+    assert mark.stdout == ""
+    # Only a mod that verified no legacy hook leaves the call unmarked.
+    assert marker.is_file() is (legacy_hook_registered is not False)
+    legacy = CliRunner().invoke(
+        cli.app, [hook[0], "route-subagent", *hook[1:]], input=json.dumps(call)
+    )
+    assert legacy.exit_code == 0, legacy.output
+    assert legacy.stdout == ""
+    assert fetched == ([] if legacy_hook_registered is not False else [True])
+    assert not marker.is_file()
+
+
+@pytest.mark.parametrize(
+    ("command", "event", "stalled"),
+    [
+        (command, event, stalled)
+        for command, event in [
+            ("claude-router-hook", "route-subagent-mod"),
+            ("claude-router-hook", "route-subagent"),
+            ("codex-router-hook", "route-subagent"),
+        ]
+        for stalled in ["auth", "attachments", "selection"]
+        # The mod entry point exercises the Claude attachment adapter already.
+        if (command, event, stalled) != ("claude-router-hook", "route-subagent", "attachments")
+    ],
+)
+def test_spawn_hook_drops_a_late_pick(monkeypatch, tmp_path, command, event, stalled):
+    from ucode import cli
+    from ucode.smart_routing import codex_routing
+
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    controls = tmp_path / "session.env"
+    controls.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    if event != "route-subagent-mod":
+        monkeypatch.setattr(routing, "SPAWN_ROUTE_BUDGET_S", 0.25)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    release = threading.Event()
+    reached = threading.Event()
+
+    def stage(name):
+        if name == stalled:
+            reached.set()
+            release.wait(5)
+
+    def auth(*args, **kwargs):
+        stage("auth")
+        return "token"
+
+    def attachments(*args, **kwargs):
+        stage("attachments")
+        return None, 1.0
+
+    def select(*args, **kwargs):
+        stage("selection")
+        return routing.RoutingDecision(model="late-model", rationale="late"), None
+
+    monkeypatch.setattr(cli, "_router_hook_token", auth)
+    monkeypatch.setattr(v2, "routing_payload_within", attachments)
+    monkeypatch.setattr(codex_routing, "routing_payload_within", attachments)
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
+    monkeypatch.setattr(codex_routing, "request_routing_decision", select)
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "spawn_agent" if command == "codex-router-hook" else "Agent",
+        "tool_input": {"prompt": "inspect parser", "subagent_type": "general-purpose"},
+        # The mod has 2.25 s left; after its emission margin, every stage shares 0.25 s.
+        "_routing_timeout_ms": 2250,
+    }
+    try:
+        started = time.monotonic()
+        result = CliRunner().invoke(
+            cli.app,
+            [command, event, "--host", "https://routing.invalid"],
+            input=json.dumps(payload),
+        )
+        # The stalled stage waits up to five seconds; the hook must return on its budget.
+        elapsed = time.monotonic() - started
+        assert elapsed < 4.0, elapsed
+        assert result.exit_code == 0, result.output
+        assert reached.is_set()
+        assert "late-model" not in result.stdout
+        if command == "claude-router-hook":
+            assert result.stdout == ""
+    finally:
+        release.set()

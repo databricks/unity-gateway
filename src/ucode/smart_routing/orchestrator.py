@@ -1322,13 +1322,18 @@ def note_subagent_start(payload: object, *, agent: str) -> None:
         _record_spawn_id(payload, payload.get("agent_id"))
 
 
+_SPAWN_HISTORY_LOCK_TIMEOUT_S = 2.0
+
+
 def _record_spawn_id(payload: dict, spawn_id: object) -> None:
     path = _session_file(payload, "spawned-tool-uses")
     if not isinstance(spawn_id, str) or not spawn_id or path is None:
         return
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
-            acquire_exclusive_file_lock(lock)
+            # A held lock must not stall the hook past its registered limit; a skipped record
+            # only loses one spawn id from the history.
+            acquire_exclusive_file_lock(lock, timeout=_SPAWN_HISTORY_LOCK_TIMEOUT_S)
             try:
                 try:
                     entries = path.read_text(encoding="utf-8").splitlines()

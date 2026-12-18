@@ -1133,6 +1133,8 @@ for (const failure of ['rejected', 'missing'] as const) {
 test('a stalled legacy settings read routes after the five-second deadline', async () => {
   let hook: any;
   let request: any;
+  let routerTimeoutMs: number | undefined;
+  let now = 0;
   let entered!: () => void;
   const reading = new Promise<void>((resolve) => { entered = resolve; });
   const deadlines: { ms: number; fire: () => void }[] = [];
@@ -1141,12 +1143,13 @@ test('a stalled legacy settings read routes after the five-second deadline', asy
   const engine = {
     session: { id: async () => 's1', model: async () => 'root' }, env: { get: async () => undefined },
     settings: { read: async () => { entered(); return new Promise(() => {}); } },
-    process: { run: async (_command: string[], init: {stdin: string}) => {
+    process: { run: async (_command: string[], init: {stdin: string; timeoutMs: number}) => {
       request = JSON.parse(init.stdin);
+      routerTimeoutMs = init.timeoutMs;
       return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
     } },
-    clock: { now: () => 0, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => {
-      deadlines.push({ ms, fire }); return { cancel() {} };
+    clock: { now: () => now, every: () => ({ cancel() {} }), after: (ms: number, fire: () => void) => {
+      deadlines.push({ ms, fire: () => { now += ms; fire(); } }); return { cancel() {} };
     } },
     ui: { invalidate() {}, log() {} },
   };
@@ -1156,7 +1159,67 @@ test('a stalled legacy settings read routes after the five-second deadline', asy
   deadlines[0].fire();
   await call;
   expect(request._legacy_hook_registered).toBe(true);
+  // The kill limit includes the hook's startup allowance; the logical budget stays five seconds.
+  expect(routerTimeoutMs).toBe(8000);
+  expect(request._routing_timeout_ms).toBe(5000);
 });
+
+for (const stage of ['root', 'settings', 'clock']) {
+  test(`a spawn budget interrupted at ${stage} leaves no routing spinner`, async () => {
+    let hook: any;
+    let render: any;
+    let now = 0;
+    let settingsReads = 0;
+    let rootWaits = 0;
+    const logs: string[] = [];
+    const timeouts: number[] = [];
+    const requests: any[] = [];
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+      if (event === 'ui.render' && args[0]?.component === 'Spinner') render = args.at(-1);
+    }) as any, { routeCommand: ['/bin/ug'] } as any, undefined,
+    async () => { rootWaits++; now = stage === 'root' ? 10000 : 0; });
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' },
+      // The read ends at its own timer, which keeps the marker reserve for the router process.
+      settings: { read: async () => { settingsReads++; now = 8000; return {}; } },
+      process: { run: async (_: unknown, init: {stdin: string; timeoutMs: number}) => {
+        timeouts.push(init.timeoutMs); requests.push(JSON.parse(init.stdin));
+        return { exitCode: 0, stderr: '', stdout: '' };
+      } },
+      clock: {
+        now: () => { if (stage === 'clock') throw new Error('unavailable'); return now; },
+        after: () => ({ cancel() {} }), every: () => ({ cancel() {} }),
+      },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    const result = await hook(
+      engine,
+      { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
+      async () => ({ result: 'original spawn' }),
+    );
+    await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
+      async () => ({ result: 'original spawn' }));
+    expect(rootWaits).toBe(1);
+    if (stage === 'root') expect(logs.some((text) => text.includes('could not route'))).toBe(true);
+    // Without an initial clock the settings read is skipped and the hook marks the call.
+    expect(settingsReads).toBe(stage === 'settings' ? 1 : 0);
+    // Every stage that leaves the hook running gets the marker reserve, so it writes the
+    // per-call marker; the clockless stage keeps its five-second routing window.
+    // Kill limits include the hook's startup allowance on top of the logical budget.
+    const expectedTimeouts: Record<string, number[]> = { root: [5000], settings: [5000], clock: [8000] };
+    expect(timeouts).toEqual(expectedTimeouts[stage]);
+    if (stage !== 'settings') expect(requests[0]._legacy_hook_registered).toBe(true);
+    if (stage === 'settings') {
+      expect([requests[0].tool_use_id, requests[0]._routing_timeout_ms, requests[0]._legacy_hook_registered]).toEqual(['tool-1', 2000, false]);
+      expect(requests[0].tool_input.prompt).toBe('inspect');
+      expect(logs.some((text) => text.includes('could not route'))).toBe(true);
+    }
+    expect(result).toEqual({ result: 'original spawn' });
+    const spinner = { props: { message: 'Working' } };
+    expect(await render(engine, spinner, async (e: any) => e)).toEqual(spinner);
+  });
+}
 
 test('a registered stream reports its matching legacy hook', {
   options: { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
@@ -1972,3 +2035,99 @@ test('a held brief with no review rewrite API is refused at the spawn, not run a
     async () => ({ result: 'ok' }));
   expect(result.deny).toBe(BRIEF_NOT_ATTACHED_DENY);
 });
+
+test('a clock lost mid-call still starts the hook with the marker reserve', async () => {
+  let hook: any;
+  let clockReads = 0;
+  const timeouts: number[] = [];
+  const requests: any[] = [];
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' },
+    settings: { read: async () => ({}) },
+    process: { run: async (_: unknown, init: {stdin: string; timeoutMs: number}) => {
+      timeouts.push(init.timeoutMs); requests.push(JSON.parse(init.stdin));
+      return { exitCode: 0, stderr: '', stdout: '' };
+    } },
+    clock: {
+      now: async () => { clockReads++; if (clockReads === 1) return 0; throw new Error('clock lost'); },
+      after: () => ({ cancel() {} }), every: () => ({ cancel() {} }),
+    },
+    ui: { invalidate() {}, log() {} },
+  };
+  const result = await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
+    async () => ({ result: 'original spawn' }));
+  // The hook still starts with the marker reserve, so it writes the per-call marker.
+  expect(timeouts).toEqual([5000]);
+  expect(requests[0]._routing_timeout_ms).toBe(2000);
+  expect(requests[0]._legacy_hook_registered).toBe(true);
+  expect(result).toEqual({ result: 'original spawn' });
+});
+
+test('parallel spawns that wait on one root publication each keep five seconds to route', async () => {
+  let hook: any;
+  let now = 0;
+  let settingsReads = 0;
+  const timeouts: number[] = [];
+  const requests: any[] = [];
+  let releaseRoot!: () => void;
+  const root = new Promise<void>((resolve) => { releaseRoot = resolve; });
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any, undefined,
+    () => root);
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' },
+    settings: { read: async () => { settingsReads++; return {}; } },
+    process: { run: async (_: unknown, init: {stdin: string; timeoutMs: number}) => {
+      timeouts.push(init.timeoutMs); requests.push(JSON.parse(init.stdin));
+      return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
+    } },
+    clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  const spawn = (id: string) => hook(engine, { tool: 'Agent', tool_use_id: id, prompt: 'inspect', subagent_type: 'worker' },
+    async () => ({ result: 'ok' }));
+  // Both spawns enter at time zero and wait on the same root publication, which finishes at 5 s.
+  const calls = Promise.all([spawn('tool-1'), spawn('tool-2')]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  now = 5000;
+  releaseRoot();
+  await calls;
+  // The settings read would take the routing window, so it is skipped; each spawn routes with
+  // five seconds, and the kill limit adds the startup allowance.
+  expect(settingsReads).toBe(0);
+  expect(timeouts).toEqual([8000, 8000]);
+  expect(requests.map((request) => request._routing_timeout_ms)).toEqual([5000, 5000]);
+  expect(requests.map((request) => request._legacy_hook_registered)).toEqual([true, true]);
+});
+
+// The router's answer arrives after the root wait and the hook's startup. A pick inside the
+// spawn's budget is applied; one that lands at 10.5 s is dropped, with the fallback logged.
+for (const [name, finishedAt, applied] of [
+  ['a pick inside the spawn budget is applied', 9000, true],
+  ['a pick that arrives after the spawn budget is not applied', 10500, false],
+] as const) {
+  test(name, async () => {
+    let hook: any;
+    let now = 0;
+    const logs: string[] = [];
+    registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+      { routeCommand: ['/bin/ug'] } as any, undefined,
+      async () => { now = 5000; });
+    const engine = {
+      session: { id: async () => 's1', model: async () => 'root' },
+      settings: { read: async () => ({}) },
+      process: { run: async () => {
+        now = finishedAt;
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ model: 'sonnet', rationale: '' }) };
+      } },
+      clock: { now: () => now, after: () => ({ cancel() {} }), every: () => ({ cancel() {} }) },
+      ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+    };
+    await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
+      async () => ({ result: 'original spawn' }));
+    expect(logs.some((text) => text.includes('could not route'))).toBe(!applied);
+  });
+}
+

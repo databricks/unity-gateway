@@ -235,11 +235,13 @@ from ucode.skills_list import configured_skill_counts_by_agent, list_configured_
 from ucode.skills_state import records_for_scope
 from ucode.smart_routing import codex_first_prompt_util
 from ucode.smart_routing import config as smart_routing_config
+from ucode.smart_routing import routing as smart_routing_routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
+    ROUTE_SUBAGENT_MOD_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
@@ -3930,37 +3932,16 @@ def otel_headers_cmd(
     )
 
 
-def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
-    import base64
-    import binascii
-    import json
-    import time
+def _router_hook_token(
+    host: str, profile: str | None, use_pat: bool, deadline: float | None = None
+) -> str | None:
+    from ucode.smart_routing import prompt_route
 
-    try:
-        payload = token.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        expires_at = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
-    except (IndexError, KeyError, TypeError, ValueError, binascii.Error, json.JSONDecodeError):
-        return False
-    return time.time() < expires_at - buffer_seconds
-
-
-def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
-    # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
-    if use_pat and not ensure_pat_bearer(profile):
-        return None
-    token = os.environ.get("DATABRICKS_BEARER", "").strip()
-    if token:
-        return token
-    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(oauth_token):
-        return oauth_token
-    # Refresh through the same client the launch used, including CLI-backed custom OAuth.
-    state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
-    try:
-        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
-    except RuntimeError:
-        return None
+    if deadline is None:
+        return prompt_route.router_hook_token(host, profile, use_pat)
+    return prompt_route.router_hook_token(
+        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
+    )
 
 
 # The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
@@ -4060,7 +4041,10 @@ def codex_router_hook_cmd(
     if enabled:
         if not host:
             return
-        token = _router_hook_token(host, profile, use_pat)
+        deadline = time.monotonic() + smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
         if token:
             output = route_pre_tool_use(
                 payload,
@@ -4069,6 +4053,7 @@ def codex_router_hook_cmd(
                 available_models=model or [],
                 audit_decision=True,
                 show_notice=show_subagent_model,
+                deadline=deadline,
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
@@ -4302,6 +4287,12 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
+    if event == "route-subagent":
+        from ucode.smart_routing import orchestrator
+
+        # A matching native mod attempt already owns this call; skip the token wait too.
+        if orchestrator.consume_mod_route(payload):
+            return
     # A refusal needs no router token, so it holds even when the token cannot be fetched.
     refusal = smart_routing_v2.installed_skill_refusal(
         payload, hook_output=event == "route-subagent"
@@ -4309,8 +4300,26 @@ def claude_router_hook_cmd(
     if refusal is not None:
         sys.stdout.write(json.dumps(refusal))
         return
-    token = _router_hook_token(host, profile, use_pat)
+    deadline: float | None = None
+    if event == ROUTE_VALIDATION_MOD_EVENT:
+        token = _router_hook_token(host, profile, use_pat)
+    else:
+        budget = smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        remaining_ms = payload.get("_routing_timeout_ms")
+        if isinstance(remaining_ms, (int, float)) and not isinstance(remaining_ms, bool):
+            from ucode.smart_routing import prompt_route
+
+            # Leave startup and output time before the mod kills this hook.
+            budget = min(budget, prompt_route.mod_spawn_budget_s(remaining_ms))
+        deadline = time.monotonic() + budget
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
     if not token:
+        if event == ROUTE_SUBAGENT_MOD_EVENT:
+            # The mod's attempt owns this call even without a token, so a retained legacy
+            # hook does not start a second routing wait for it.
+            smart_routing_v2.note_mod_attempt(payload)
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:
         result = smart_routing_v2.validate_claude_model_list(
@@ -4331,6 +4340,7 @@ def claude_router_hook_cmd(
         # Hooks persisted by earlier UG versions still call route-subagent and expect a
         # PreToolUse response; the mod's route-subagent-mod event takes the plain details.
         hook_output=event == "route-subagent",
+        deadline=deadline,
     )
     if output is not None:
         sys.stdout.write(json.dumps(output))

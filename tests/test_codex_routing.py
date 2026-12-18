@@ -582,6 +582,36 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
     assert "Review the parser" not in caplog.text
 
 
+def test_late_pick_does_not_deny_the_spawn(monkeypatch):
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *args, **kwargs: (
+            codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol"),
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        codex_routing.orchestrator,
+        "selective_decline",
+        lambda *args, **kwargs: "declined",
+    )
+
+    def discard_late_result(_deadline, decision_fn):
+        decision_fn()
+        return None
+
+    monkeypatch.setattr(codex_routing.routing, "run_within", discard_late_result)
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=10**9,
+    )
+    assert output is None
+
+
 def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
