@@ -146,16 +146,6 @@ class TestLaunchAndRevert:
             lambda ws, prof=None: token_calls.append((ws, prof)) or "tok",
         )
 
-        launchctl_calls: list[list[str]] = []
-        monkeypatch.setattr(cursor_ide, "_launchctl_binary", lambda: "/bin/launchctl")
-        monkeypatch.setattr(
-            cursor_ide.subprocess_cross_os,
-            "run",
-            lambda argv, **k: (
-                launchctl_calls.append(argv) or SimpleNamespace(returncode=0, stdout="")
-            ),
-        )
-
         execs: list[tuple[list[str], str | None, str | None]] = []
 
         def fake_exec(argv):
@@ -191,34 +181,29 @@ class TestLaunchAndRevert:
                 str(cursor.CURSOR_GATEWAY_HELPER_TTL_MS),
             )
         ]
-        assert launchctl_calls == [
-            ["/bin/launchctl", "setenv", cursor.CURSOR_GATEWAY_HELPER_ENV, expected_helper],
-            [
-                "/bin/launchctl",
-                "setenv",
-                cursor.CURSOR_GATEWAY_HELPER_TTL_ENV,
-                str(cursor.CURSOR_GATEWAY_HELPER_TTL_MS),
-            ],
-        ]
 
-    def test_revert_removes_helper_and_unsets_macos_env(self, tmp_path, monkeypatch):
+    def test_revert_removes_helper(self, tmp_path, monkeypatch):
         monkeypatch.setattr(cursor, "APP_DIR", tmp_path)
-        monkeypatch.setattr(cursor_ide.sys, "platform", "darwin")
         helper = cursor.write_gateway_helper({"workspace": WS}, app_dir=tmp_path)
         assert helper.is_file()
 
-        unset_calls: list[list[str]] = []
-        monkeypatch.setattr(cursor_ide, "_launchctl_binary", lambda: "/bin/launchctl")
-        monkeypatch.setattr(
-            cursor_ide.subprocess_cross_os,
-            "run",
-            lambda argv, **k: unset_calls.append(argv) or SimpleNamespace(returncode=0, stdout=""),
-        )
-
         assert cursor_ide.revert_cursor_ide() == "removed"
         assert not helper.exists()
-        assert unset_calls == [
-            ["/bin/launchctl", "unsetenv", cursor.CURSOR_GATEWAY_HELPER_ENV],
-            ["/bin/launchctl", "unsetenv", cursor.CURSOR_GATEWAY_HELPER_TTL_ENV],
-        ]
         assert cursor_ide.revert_cursor_ide() == "unchanged"
+
+    def test_ide_only_install_is_detected_for_mcp_and_cimd(self, tmp_path, monkeypatch):
+        from ucode import mcp
+
+        binary = _make_macos_cursor_app(tmp_path, "3.35.11")
+        monkeypatch.setattr(cursor_ide.sys, "platform", "darwin")
+        monkeypatch.setattr(mcp.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(cursor.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(
+            cursor.subprocess_cross_os,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=1, stdout=""),
+        )
+        monkeypatch.setattr(cursor_ide, "find_cursor_ide_binary", lambda: binary)
+
+        assert mcp._mcp_cli_available("cursor") is True
+        assert cursor.supports_cimd() is True

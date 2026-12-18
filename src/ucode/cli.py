@@ -2887,7 +2887,12 @@ def _configure_agents_for_mcp(
     workspace_entries: list[tuple[str, str | None]] | None = None,
 ) -> set[str]:
     """Select MCP clients for one workspace without changing agent model settings."""
-    scope = {a if a in {"cursor", AGENT_GENIE} else normalize_tool(a) for a in requested}
+    scope = {
+        "cursor"
+        if a == "cursor-ide"
+        else (a if a in {"cursor", AGENT_GENIE} else normalize_tool(a))
+        for a in requested
+    }
     installed = available_mcp_clients()
     # A named client whose user MCP config UG writes directly needs no CLI on PATH.
     not_installed = sorted(scope - set(installed) - CONFIG_WRITABLE_MCP_CLIENTS.keys())
@@ -6661,9 +6666,9 @@ def cursor_ide_cmd(
     """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper (experimental).
 
     Requires ``--experimental``, Cursor IDE 3.34 or newer, and LLM Gateway
-    (Client Token Local) enabled in Cursor Team Settings. On macOS, also sets
-    ``CURSOR_LLM_GATEWAY_API_KEY_HELPER`` via ``launchctl setenv`` so
-    Dock/Spotlight launches and ``grok-agents`` inherit it.
+    (Client Token Local) enabled in Cursor Team Settings. Sets
+    ``CURSOR_LLM_GATEWAY_API_KEY_HELPER`` and ``CURSOR_LLM_GATEWAY_API_KEY_HELPER_TTL_MS``
+    in Cursor's startup environment.
     """
     from ucode.agents.desktop import cursor_ide
 

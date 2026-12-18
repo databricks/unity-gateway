@@ -85,7 +85,15 @@ def cursor_cli_version(binary: str | None = None) -> tuple[int, int, int] | None
 def supports_cimd() -> bool:
     """Older Cursor builds ignore auth.CLIENT_ID and attempt unsupported DCR."""
     version = cursor_cli_version()
-    return version is not None and version >= MINIMUM_CIMD_VERSION
+    if version is not None:
+        return version >= MINIMUM_CIMD_VERSION
+    from ucode.agents.desktop import cursor_ide
+
+    ide_bin = cursor_ide.find_cursor_ide_binary()
+    if ide_bin is None:
+        return False
+    ide_version = cursor_ide.cursor_ide_version(ide_bin)
+    return ide_version is not None and ide_version[:2] >= cursor_ide.MINIMUM_GATEWAY_IDE_VERSION
 
 
 def require_gateway_cli_version(binary: str | None = None) -> tuple[int, int, int]:

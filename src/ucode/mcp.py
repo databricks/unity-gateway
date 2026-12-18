@@ -327,7 +327,13 @@ def available_mcp_clients() -> list[str]:
 
 
 def _mcp_cli_available(client: str) -> bool:
-    return shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None
+    if shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None:
+        return True
+    if client == "cursor":
+        from ucode.agents.desktop import cursor_ide
+
+        return cursor_ide.find_cursor_ide_binary() is not None
+    return False
 
 
 def _config_only_mcp_client(client: str) -> bool:

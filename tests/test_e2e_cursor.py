@@ -41,13 +41,21 @@ def _run_ug(
     extra_env: dict[str, str] | None = None,
     timeout: int = 30,
 ) -> subprocess.CompletedProcess[str]:
+    # Inherit OS essentials (e.g. SYSTEMROOT/COMSPEC on Windows for asyncio/Winsock) while
+    # stripping Databricks/Cursor/UG variables for clean test isolation.
     env = {
-        "HOME": os.fspath(home),
-        "USERPROFILE": os.fspath(home),
-        "PATH": os.environ.get("PATH", ""),
-        "UG_SKIP_OS_SETTINGS": "1",
-        "DATABRICKS_BEARER": "synthetic-cursor-e2e-token",
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("DATABRICKS_", "CURSOR_LLM_GATEWAY_", "UG_", "UCODE_"))
     }
+    env.update(
+        {
+            "HOME": os.fspath(home),
+            "USERPROFILE": os.fspath(home),
+            "UG_SKIP_OS_SETTINGS": "1",
+            "DATABRICKS_BEARER": "synthetic-cursor-e2e-token",
+        }
+    )
     if extra_env:
         env.update(extra_env)
     return subprocess.run(

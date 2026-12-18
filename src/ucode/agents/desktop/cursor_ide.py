@@ -11,9 +11,7 @@ Because Cursor has no settings/policy file for the helper path yet, ``ug cursor-
    across Cmd+Q and cause ``LLM gateway credential missing`` in chat).
 3. Generates ``~/.ucode/cursor-gateway-helper.{sh,cmd}`` pinning the current
    ``sys.executable -m ucode.cli auth-token`` command and preflights workspace auth.
-4. On macOS, also applies ``launchctl setenv`` (best-effort) so Dock/Spotlight
-   launches and detached ``grok-agents`` workers in the same session inherit it.
-5. Launches the Cursor IDE binary with the helper environment variables set.
+4. Launches the Cursor IDE binary with the helper environment variables set.
 """
 
 from __future__ import annotations
@@ -25,7 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from ucode.agents import cursor
@@ -34,7 +32,7 @@ from ucode.databricks import get_databricks_token, resolve_pat_token
 from ucode.launcher import exec_or_spawn
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.os_compatibility.system_cross_os import windows_program_files_dir
-from ucode.ui import print_success, print_warning
+from ucode.ui import print_success
 
 MINIMUM_GATEWAY_IDE_VERSION = (3, 34)
 MINIMUM_GATEWAY_IDE_VERSION_STR = ".".join(str(part) for part in MINIMUM_GATEWAY_IDE_VERSION)
@@ -224,63 +222,6 @@ def _check_no_stale_agent_host() -> None:
         )
 
 
-def _launchctl_binary() -> str | None:
-    if sys.platform != "darwin":
-        return None
-    if Path("/bin/launchctl").is_file():
-        return "/bin/launchctl"
-    return shutil.which("launchctl")
-
-
-def set_macos_gui_env(env_vars: Mapping[str, str]) -> bool:
-    """Propagate helper env vars to the macOS GUI launchd session (best-effort)."""
-    launchctl = _launchctl_binary()
-    if not launchctl:
-        return False
-    ok = True
-    for key, value in env_vars.items():
-        try:
-            result = subprocess_cross_os.run(
-                [launchctl, "setenv", key, value],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode != 0:
-                ok = False
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-    if not ok:
-        print_warning(
-            "Could not propagate LLM Gateway helper variables via `launchctl setenv`; "
-            "Cursor launched from this command will still inherit them."
-        )
-    return ok
-
-
-def unset_macos_gui_env(keys: Sequence[str]) -> bool:
-    """Clear helper env vars from the macOS GUI launchd session (best-effort)."""
-    launchctl = _launchctl_binary()
-    if not launchctl:
-        return False
-    ok = True
-    for key in keys:
-        try:
-            result = subprocess_cross_os.run(
-                [launchctl, "unsetenv", key],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode != 0:
-                ok = False
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-    return ok
-
-
 def launch(state: dict, tool_args: list[str], *, binary: Path | None = None) -> None:
     """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper configured."""
     resolved = binary if binary is not None else find_cursor_ide_binary()
@@ -312,18 +253,12 @@ def launch(state: dict, tool_args: list[str], *, binary: Path | None = None) -> 
 
     helper_path = cursor.write_gateway_helper(state)
     env_vars = cursor.gateway_helper_env(helper_path)
-    if sys.platform == "darwin":
-        set_macos_gui_env(env_vars)
     os.environ.update(env_vars)
     print_success("Starting Cursor IDE")
     exec_or_spawn([os.fspath(resolved), *tool_args])
 
 
 def revert_cursor_ide() -> str:
-    """Remove generated Cursor gateway helper scripts and clear macOS GUI session env."""
+    """Remove generated Cursor gateway helper scripts."""
     removed = cursor.remove_gateway_helper()
-    if removed and sys.platform == "darwin":
-        unset_macos_gui_env(
-            (cursor.CURSOR_GATEWAY_HELPER_ENV, cursor.CURSOR_GATEWAY_HELPER_TTL_ENV)
-        )
     return "removed" if removed else "unchanged"
