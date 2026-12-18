@@ -1251,6 +1251,7 @@ def _route_claude_prompt(
     model_ids: list[str] | None = None,
     *,
     session_id: str | None = None,
+    deadline: float | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -1264,9 +1265,18 @@ def _route_claude_prompt(
             )
     # The PTY launch passes the held prompt's session id; a headless first prompt
     # runs before a Claude session exists and passes None.
+    selection_timeout = CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+    if deadline is not None:
+        selection_timeout = min(selection_timeout, deadline - time.monotonic())
+    if selection_timeout <= 0:
+        raise RuntimeError("first-prompt routing deadline expired")
     attachments, selection_timeout = routing_payload_within(
-        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+        selection_timeout, prompt, session_id, agent=AGENT_CLAUDE
     )
+    if deadline is not None:
+        selection_timeout = min(selection_timeout, deadline - time.monotonic())
+    if selection_timeout <= 0:
+        raise RuntimeError("first-prompt routing deadline expired")
     decision, error = request_claude_routing_decision(
         workspace,
         token,
@@ -1942,8 +1952,12 @@ def launch_claude(
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
+    def route_prompt(
+        prompt: str, session_id: str | None = None, deadline: float | None = None
+    ) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(
+            state, token, prompt, model_ids, session_id=session_id, deadline=deadline
+        )
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),
