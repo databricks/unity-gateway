@@ -382,6 +382,7 @@ def _assert_standing(output, payload, *, agent):
     if agent == AGENT_CLAUDE:
         assert orchestrator.CONTEXT_ID_PREFIX in output["hookSpecificOutput"]["additionalContext"]
     additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
     assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE not in additional
     # The standing marker: Claude's delivery id, Codex's condensed root guidance.
     marker = (
@@ -2002,8 +2003,10 @@ def test_prompt_route_revision_off_toggles_make_no_router_calls(monkeypatch, age
         monkeypatch.setenv("ENABLE_SUBAGENT_ROUTING", "1")
     else:
         # Drop the selector so the consumed preset cannot expand back over the
-        # toggle: the session's routing itself is off.
+        # toggle: the session's routing itself is off, while its prompt-route
+        # flag stays on so the routing-off gate is the only barrier left.
         monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "0")
         monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0")
     _priced_root(monkeypatch, agent)
@@ -2107,7 +2110,9 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
         assert orchestrator.INLINE_TASK_GUIDANCE in additional
     else:
-        # And the Claude root keeps its standing delivery context.
+        # And the Claude root keeps its standing delivery context, with none of
+        # the Codex forced-delegation text leaking across agents.
+        assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
         assert orchestrator.CONTEXT_ID_PREFIX in additional
 
 

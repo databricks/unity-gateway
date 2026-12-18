@@ -1115,9 +1115,11 @@ decisions.
 The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
 other per-prompt-route revisions carry the route with their selection. Existing no-selector
 orchestrated sessions — an unknown selector is a no-op — retain
-`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement, and a session's explicit
-`0` override still turns the route off, as with routed effort. Select a revision without
-the per-prompt route to keep the standing workflow. Managed routing still selects savings
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement. A session's explicit
+`0` override turns the route off wherever the first-prompt hold does not already own the
+prompt; on a first-prompt-routing preset the hold keeps routing, and the override only
+keeps the native verdict's no-spawning instruction. Select a revision without the
+per-prompt route to keep the standing workflow. Managed routing still selects savings
 v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
