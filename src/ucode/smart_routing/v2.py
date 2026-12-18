@@ -192,15 +192,22 @@ class ClaudeRoutingSetupError(RuntimeError):
     """Routing setup failed before Claude started; the caller can launch Claude normally."""
 
 
-def _prepare_smart_router_session(agent: str, *, directory: Path | None = None) -> Path:
+def _prepare_smart_router_session(
+    agent: str, *, directory: Path | None = None, relay_skill_directory: Path | None = None
+) -> Path:
     skills = [SMART_ROUTER_SKILL]
     if orchestrator.feature_enabled(agent=agent):
         skills.append(SMART_ROUTER_ORCHESTRATOR_SKILL)
+    homes = [config_io.APP_DIR.parent]
+    if relay_skill_directory is not None:
+        relay_skill_directory.mkdir(parents=True, exist_ok=True)
+        homes.append(relay_skill_directory)
     for skill in skills:
-        try:
-            install_skill(skill, agent, config_io.APP_DIR.parent)
-        except (OSError, RuntimeError) as exc:
-            print_warning(f"Could not install the {skill} skill: {exc}")
+        for home in homes:
+            try:
+                install_skill(skill, agent, home)
+            except (OSError, RuntimeError) as exc:
+                print_warning(f"Could not install the {skill} skill: {exc}")
     return start_session(directory=directory)
 
 
@@ -2008,7 +2015,10 @@ def launch_claude(
             plugin_dir = launch_dir / "plugin"
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
-            session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            relay_skill_directory = launch_dir / "skills-project" if relayed else None
+            session_path = _prepare_smart_router_session(
+                "claude", directory=launch_dir, relay_skill_directory=relay_skill_directory
+            )
             record_session_revision(selected_version())
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
@@ -2152,6 +2162,7 @@ def launch_claude(
             argv = [
                 binary,
                 *source_args,
+                *(["--add-dir", str(relay_skill_directory)] if relay_skill_directory else []),
                 "--settings",
                 str(settings_path),
                 *_claude_mod_launch_args(mod_options),

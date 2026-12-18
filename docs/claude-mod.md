@@ -4,6 +4,10 @@ UG's Claude launcher loads `hooks/register.ts` through the existing launch-scope
 `ug-smart-router` plugin in sessions launched with smart routing. Claude Code 2.1.290 or
 newer is required.
 
+Relayed launches exclude user settings to protect subscription authentication. Routed relayed
+launches expose the Smart Router skills under their usual bare names from a launch-scoped project
+directory; other user skills remain subject to Claude's setting-source rules.
+
 Orchestrated headless launches (`claude -p`/`isaac -p` with the orchestrator enabled) wait
 for background helpers by default on Claude Code 2.1.325 or newer, using a five-minute
 per-helper inactivity window. Set `UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS` to `0` to opt out

@@ -2,6 +2,7 @@
 via the hybrid re-route, Databricks-hosted models."""
 
 import json
+import re
 import urllib.request
 
 import pytest
@@ -16,6 +17,7 @@ pytestmark = [pytest.mark.live, pytest.mark.claude, pytest.mark.claude_relay]
 # Anthropic gateway model catalog; a Databricks-hosted id here is namespace-qualified, which is
 # what the relayed proxy re-routes to gateway auth (bare Anthropic ids stay on the relay path).
 ANTHROPIC_MODELS_PATH = "/ai-gateway/anthropic/v1/models"
+MANAGED_MOD_WARNING_MARKER = "requires the current UG managed mods"
 
 
 def _databricks_hosted_model(workspace: str, token: str) -> str:
@@ -108,8 +110,9 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
     """Scenario: configure a subscription-relay MPS and GLM in a managed static catalog,
     open /model in the real Claude TUI, then delegate a hidden-file task with smart routing.
 
-    Expected: startup validation accepts both models, which appear in numbered picker rows.
-    The parent uses the subscription relay, every router response selects an offered model from this mixed
+    Expected: startup validation accepts both models, which appear in numbered picker rows;
+    /smart-router is offered without a managed-mod warning. The parent uses the subscription relay,
+    every router response selects an offered model from this mixed
     catalog, and the routed child and parent return the hidden value. Inference completes
     with real HTTP 200 responses and the native TUI exits normally.
     """
@@ -136,6 +139,18 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             session, "claude", [str(session.binary), "claude"], "relay-picker-smart-routing"
         ) as tui:
             tui.boot()
+            tui.send("/smart-router", "show Smart Router skill")
+            tui.wait_for(
+                lambda screen: bool(
+                    re.search(r"(?m)^[ \t]+[❯›>�]\s*/smart-router(?:[ \t]|$)", screen)
+                ),
+                "the bare /smart-router skill suggestion",
+            )
+            tui.send("\x15", "clear skill search")
+            tui.wait_for(
+                lambda screen: bool(re.search(r"(?m)^[ \t]*[❯›>�][ \t\xa0]*$", screen)),
+                "the cleared prompt",
+            )
             validation = recorder.expect_request(path="/ai-gateway/routing/v1/routes:validate")
             validation_response = recorder.response_for(validation)
             session.record(
@@ -172,6 +187,8 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
+            transcript = session.redact("".join(tui.output))
+            assert "".join(MANAGED_MOD_WARNING_MARKER.split()) not in "".join(transcript.split())
 
         task.assert_completed(session, "claude")
         task.assert_completed(session, "claude", child=True)

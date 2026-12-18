@@ -1918,8 +1918,9 @@ MPS, with no `ug configure` step, and completes a file task on two models: a bar
 directly (`route=relay`) and a Databricks-hosted `system.ai` id the loopback proxy
 re-routes to gateway auth (`route=databricks`) — one relayed session reaching both.
 It needs a subscription OAuth token (see below). The adjacent mixed-catalog smart-routing
-case checks both the relay MPS and GLM in `/model`, then completes a delegated file task.
-It opens and dismisses the picker; manually switching the parent model remains uncovered.
+case checks both the relay MPS and GLM in `/model`, checks that `/smart-router` is offered
+without a managed-mod warning, then completes a delegated file task. It opens and dismisses
+the picker; manually switching the parent model remains uncovered.
 
 The Codex relay check (`test_ug_codex_relayed.py`) uses a fresh home to run
 `codex login --with-access-token`, passing the credential on stdin. It then launches
