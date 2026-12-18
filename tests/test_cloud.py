@@ -140,6 +140,7 @@ class FakeCloud:
         self.terminal_sandboxes: dict[str, tuple[str, ...]] = {}
         self.terminal_metadata: dict[str, str] = {}
         self.probed_sandboxes: list[str] = []
+        self.login_banner = ""
         self.terminal_status = _ok("ended\n")
         self.state: dict = {}
         # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
@@ -235,7 +236,7 @@ class FakeCloud:
                     return _ok(state)
                 name, attached, title = fields
                 lines.append(f"{terminal}:{name}:{attached}:123:{metadata}:{title}\n")
-            return _ok("".join(lines))
+            return _ok(self.login_banner + "".join(lines) + "UG-DISCOVERY-COMPLETE\n")
         if "has-session" in command:
             return self.terminal_status
         if "UG_VERSION=" in command:
@@ -1337,7 +1338,10 @@ def test_discovery_skips_a_terminal_whose_agent_already_exited(tmp_path):
         )
         for server in bound:
             server.close()
-        assert [line.split(":")[0] for line in result.stdout.splitlines()] == [live]
+        assert [line.split(":")[0] for line in result.stdout.splitlines()] == [
+            live,
+            "UG-DISCOVERY-COMPLETE",
+        ]
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
@@ -2034,7 +2038,26 @@ def test_picker_does_not_open_latest_when_selected_terminal_ends(fake, monkeypat
     assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] == second
 
 
-def test_picker_skips_foreign_profiles_and_invalid_terminal_ids(fake, monkeypatch):
+def test_picker_ignores_a_login_banner_but_not_a_missing_completion_marker(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "codex")
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: "agent:0:Retry policy"}
+    fake.login_banner = "Welcome to the Sandbox\nlast login: yesterday\n"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert list(displayed) == [terminal]
+    # Output cut short before the marker is a failed lookup, not an empty list. The shortcut
+    # saved on this computer is then offered, not opened.
+    fake.terminal_states = {terminal: "garbled"}
+    fake.session_argv = None
+    shown = _stub_pick(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert "existing" in shown["prompt"] and fake.session_argv is None
+
+
+def test_picker_skips_a_cached_terminal_saved_under_another_profile(fake, monkeypatch):
     interactive(monkeypatch)
     fake.rows = [_running("existing")]
     t = fake.target()

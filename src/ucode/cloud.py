@@ -2546,6 +2546,7 @@ for sock in "$state/tmux-$(id -u)"/ug-cloud-*; do
     [[ $line != *$'\n'* ]] || continue
     printf '%s:%s\n' "${name#ug-cloud-}" "$line"
 done
+echo UG-DISCOVERY-COMPLETE
 exit 0
 """
 
@@ -2563,10 +2564,15 @@ def _discover_sessions(t: Target, sid: str) -> list[tuple[dict, _TerminalState]]
     endpoint = ssh_endpoint(t, sid, log_tunnel_stderr=False, timeout=15)
     output = remote_checked(t, endpoint, login_shell(_DISCOVER_TERMINALS), timeout=15)
     sessions = []
-    for line in output.splitlines():
+    lines = output.splitlines()
+    # A login banner can print anything first, so only the completion marker proves the whole
+    # listing arrived; lines that are not terminal records are not ours.
+    if "UG-DISCOVERY-COMPLETE" not in lines:
+        raise RuntimeError("Unexpected terminal status.")
+    for line in lines[: lines.index("UG-DISCOVERY-COMPLETE")]:
         match = re.fullmatch(r"([0-9a-f]{32}):agent:([0-9]+):([0-9]{1,12}):([0-9a-f]*):(.*)", line)
         if not match:
-            raise RuntimeError("Unexpected terminal status.")
+            continue
         terminal, attached, created, metadata, title = match.groups()
         if metadata:
             try:
