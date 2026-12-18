@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2563
 
-One throwing release callback stopped pending-capture cleanup. Remaining holders are now released before the first error is rethrown.
+A throwing release could leave a stale holder and stop pending-capture cleanup. Holders are removed even on error, and clear releases the rest before rethrowing.

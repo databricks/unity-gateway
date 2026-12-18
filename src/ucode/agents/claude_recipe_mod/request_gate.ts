@@ -155,10 +155,13 @@ export class PendingCaptures<T> {
     holder.release = () => {
       if (released) return;
       released = true;
-      release();
-      const entries = this.pending.get(agent)?.filter(item => item !== holder) ?? [];
-      if (entries.length) this.pending.set(agent, entries);
-      else this.pending.delete(agent);
+      try {
+        release();
+      } finally {
+        const entries = this.pending.get(agent)?.filter(item => item !== holder) ?? [];
+        if (entries.length) this.pending.set(agent, entries);
+        else this.pending.delete(agent);
+      }
     };
     this.pending.set(agent, [...(this.pending.get(agent) ?? []), holder]);
     return holder.release;

@@ -227,3 +227,12 @@ test('clearing releases remaining holders before rethrowing a failure', () => {
   expect(() => captures.clear()).toThrow('denied'); expect(released).toBe(1);
   captures.releaseMatching('second', () => true); expect(released).toBe(1);
 });
+
+
+test('a throwing release does not leave a stale capture match', () => {
+  const captures = new PendingCaptures<string>(); let released = 0;
+  const first = captures.hold('child', 'model', () => {throw new Error('denied');});
+  expect(() => first()).toThrow('denied');
+  captures.hold('child', 'model', () => {released++;});
+  captures.releaseMatching('child', () => true); expect(released).toBe(1);
+});
