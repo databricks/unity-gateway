@@ -176,16 +176,34 @@ COMPACT_WORKFLOW = """Workflow (compact):
 - Read the full workflow file named above only for a situation these rules do not cover."""
 # One prompt-time routing decision picks the session's path before the root runs.
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
+# Every delegation text closes with the same acceptance check, so a root never relays an
+# owner's summary on bare file existence: it confirms the artifacts, inspects the edit
+# diffs and cited evidence itself, then relays what it accepted.
+ACCEPTANCE_RELAY_INSTRUCTION = (
+    "When it returns, confirm required artifacts exist, inspect edit diffs and cited "
+    "evidence, then relay the accepted result to the user faithfully and in full."
+)
 # The attach instruction is Claude-only: Codex keeps native permission review when
 # routing is skipped, so its root always writes the owner's full brief itself.
+# The routed texts carry only the narrow easy-task escape — a greeting, a known one-line
+# answer or an explicit no-subagent request — so a trivial prompt still gets a direct reply
+# while everything else follows the router's pick; the broader inline guidance would let
+# the root re-judge the router's decision.
+ROUTED_EASY_TASK_ESCAPE = (
+    "Answer directly, without spawning, only when the prompt is a greeting, a one-line "
+    "factual answer you already know, or an explicit no-subagent request; anything else "
+    "follows the router's pick."
+)
 PROMPT_DELEGATE_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
-        "verbatim and has already picked the owner's model. Do not read files first. When it "
-        "returns, confirm required artifacts exist, inspect edit diffs and cited evidence, then "
-        "relay the accepted result faithfully and in full."
+        "verbatim and has already picked the owner's model. For delegated work, do not "
+        "read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
 }
 # Server review never runs a rewritten brief unreviewed, telemetry opt-outs keep UG from
@@ -195,22 +213,25 @@ PROMPT_DELEGATE_CONTEXT = {
 # For Codex this is also the only instruction: its spawns never get an attached brief.
 PROMPT_FULL_BRIEF_CONTEXT = {
     "claude": (
-        "Smart Router: delegate this whole task now. Your first action is one Agent call with "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one Agent call with "
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
         "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
-        "starting from the user's request preserved in your own prompt. Do not read files "
-        "first. When it returns, confirm required artifacts exist, inspect edit diffs and "
-        "cited evidence, then relay the accepted result faithfully and in full."
+        "starting from the user's request preserved in your own prompt. For delegated work, "
+        "do not read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
     "codex": (
-        "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+        "Smart Router: delegate this whole task now. "
+        f"{ROUTED_EASY_TASK_ESCAPE} "
+        "Your first action for delegated work is one spawn_agent call "
         'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
         "already picked the owner's model, and this launch never edits a spawned brief, so "
         "write the owner's message yourself in full, starting from the user's request "
-        "preserved in your own prompt. Do not read files first. When it returns, confirm any "
-        "required output file exists, then relay the owner's result to the user faithfully "
-        "and in full."
+        "preserved in your own prompt. For delegated work, do not read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
 }
 # The unrouted Codex variant: no route has run for this prompt, so the owner's model
@@ -223,8 +244,7 @@ UNROUTED_DELEGATE_CONTEXT = (
     "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
     "write the owner's message yourself in full, starting from the user's request "
     "preserved in your own prompt. For delegated work, do not read files first. "
-    "When it returns, confirm any required output file exists, then relay the owner's result "
-    "to the user faithfully and in full."
+    f"{ACCEPTANCE_RELAY_INSTRUCTION}"
 )
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
@@ -1197,7 +1217,12 @@ def _write_private_text(path: Path, text: str) -> None:
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False, encoding="utf-8"
+            mode="w",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
+            encoding="utf-8",
+            newline="",
         ) as handle:
             temporary = Path(handle.name)
             handle.write(text)
@@ -1205,6 +1230,13 @@ def _write_private_text(path: Path, text: str) -> None:
     finally:
         if temporary is not None:
             _remove_state_file(temporary)
+
+
+def _read_private_text(path: Path) -> str:
+    # Exact text, as written: universal newlines would turn a prompt's "\r\n" into "\n", so the
+    # stored task would never equal the transcript's request and no brief would be composed.
+    with open(path, encoding="utf-8", newline="") as handle:
+        return handle.read()
 
 
 def _remember_user_task(payload: dict, *, agent: str) -> bool:
@@ -2068,7 +2100,7 @@ def pinned_pick(
             if agent == AGENT_CLAUDE and (
                 task_path is None
                 or not _claude_request_matches(
-                    payload, task_path.read_text(encoding="utf-8").strip(), request_cache
+                    payload, _read_private_text(task_path).strip(), request_cache
                 )
             ):
                 return None
@@ -2319,7 +2351,7 @@ def with_verbatim_brief(
     if field is None or path is None:
         return payload
     try:
-        task = path.read_text(encoding="utf-8").strip()
+        task = _read_private_text(path).strip()
     except FileNotFoundError:
         return payload
     except (OSError, UnicodeError) as error:
@@ -2336,7 +2368,12 @@ def with_verbatim_brief(
         # that only quotes part of the request inside a longer line is still composed.
         carries_request = _carries_request(note, task)
     else:
-        carries_request = note == task or note.startswith(f"{task}\n\n{VERBATIM_BRIEF_NOTE} ")
+        # A root that forwards the request verbatim may still normalize CRLF to LF.
+        lf_note = note.replace("\r\n", "\n")
+        lf_task = task.replace("\r\n", "\n")
+        carries_request = lf_note == lf_task or lf_note.startswith(
+            f"{lf_task}\n\n{VERBATIM_BRIEF_NOTE} "
+        )
     if not task or carries_request:
         return payload
     from ucode.smart_routing import routing

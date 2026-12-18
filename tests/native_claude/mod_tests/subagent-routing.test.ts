@@ -762,7 +762,7 @@ test('a waiting call shows a spinner on its row and its card keeps the routing t
 });
 
 for (const [delay, fails] of [[8000, false], [20000, true]] as const) {
-  test(`a ${delay / 1000}s router ${fails ? 'timeout' : 'reply'} keeps routing activity visible and releases the original call`, async ($, on) => {
+  test(`a ${delay / 1000}s router ${fails ? 'failure' : 'reply'} keeps routing activity visible and releases the original call`, async ($, on) => {
     let now = 10_000;
     let finish!: () => void;
     let entered!: () => void;

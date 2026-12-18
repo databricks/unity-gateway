@@ -6,7 +6,6 @@ import json
 import pytest
 
 from ucode.codex_config import custom_catalog_path as _custom_catalog_path
-from ucode.constants import ENABLE_SMART_ROUTING_EFFORT_ENV_VAR
 from ucode.smart_routing import routing, session_env, v2
 
 
@@ -114,8 +113,15 @@ def session_routing_catalog(tmp_path, monkeypatch):
     (tmp_path / "env.models.json").write_text(json.dumps(ROUTING_CATALOG), encoding="utf-8")
 
 
-def _claude_route_record(monkeypatch, model, effort, *, effort_enabled=True):
-    monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1" if effort_enabled else "0")
+@pytest.fixture(autouse=True)
+def _capable_revision(monkeypatch):
+    """A revision whose selects accept routed effort."""
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_savings_v2_blind_subagent_model"
+    )
+
+
+def _claude_route_record(monkeypatch, model, effort):
 
     def respond(request, timeout):
         option = json.loads(request.data)["route_options"][0]
@@ -162,6 +168,14 @@ def test_claude_route_record_carries_the_gated_effort(monkeypatch, model, effort
         assert "effort" not in output
     else:
         assert output["effort"] == expected
+
+
+def test_claude_route_record_without_a_capable_revision_leaves_effort_out(monkeypatch):
+    """A non-capable revision's hook output carries no effort field."""
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    output = _claude_route_record(monkeypatch, "system.ai.claude-opus-5-5", "high")
+    assert output is not None
+    assert "effort" not in output
 
 
 @pytest.mark.parametrize(
@@ -257,12 +271,6 @@ def test_malformed_catalog_entry_falls_through_to_the_next_catalog(tmp_path, mon
     monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: configured)
     # The session catalog's malformed entry resolves nothing; the configured one lists it.
     assert routing.codex_catalog_efforts("gpt-6-1-terra") == ("low", "high")
-
-
-def test_claude_route_record_without_the_effort_preset_changes_nothing(monkeypatch):
-    output = _claude_route_record(monkeypatch, "claude-haiku-5-5", "max", effort_enabled=False)
-    assert output is not None
-    assert "effort" not in output
 
 
 @pytest.mark.parametrize("model", ["system.ai.glm-5-2", "system.ai.kimi-k3"])

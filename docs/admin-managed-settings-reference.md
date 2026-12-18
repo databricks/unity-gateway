@@ -252,4 +252,14 @@ Check the tables for the `ug` version that your fleet runs.
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
 
+### Kilo Code: `kilo.managed_config`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. |
+
 <!-- END GENERATED OWNERSHIP TABLES -->

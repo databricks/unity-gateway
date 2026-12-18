@@ -1754,6 +1754,8 @@ def _configure_workspace_command(
         genie.register_setup()
         state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
         save_state(state)
+    if "kilo" not in managed_tools:
+        _withdraw_kilo_native_config()
     if managed is not None and managed_tools:
         _reject_managed_model_source(managed, model_location=model_location, provider=provider)
         if selected_tools is not None:
@@ -1781,9 +1783,16 @@ def _configure_workspace_command(
         # After every refusal that can still stop the run: the note says "applying", so it must
         # not print and then fail. `managed_tools` is the partitioned set this run configures.
         note_user_scope_over_managed_config(state.get("workspace"), managed, tools=managed_tools)
+        kilo_failed = False
+        if machine_wide_only() and "kilo" in managed_tools:
+            # Kilo's only machine-wide file is the admin's native config; its per-user config
+            # stays untouched under --global.
+            managed_tools = [tool for tool in managed_tools if tool != "kilo"]
+            kilo_failed = not _apply_kilo_native_config_machine_wide(managed, state)
         managed_tools = _machine_wide_tools(managed_tools)
         if not managed_tools:
-            # Only agents with per-user settings remain: nothing to write.
+            # Only agents with per-user settings remain: nothing more to write.
+            _fail_machine_wide_run(["kilo"] if kilo_failed else [])
             return 0
         enabled_agents = managed.get("enabled_agents")
         summary_managed = (
@@ -1892,7 +1901,7 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
-        _fail_machine_wide_run(failed_tools)
+        _fail_machine_wide_run([*failed_tools, *(["kilo"] if kilo_failed else [])])
         return 0
 
     available_on_workspace: list[str] = []
@@ -2021,6 +2030,21 @@ def _configure_workspace_command(
     return 0
 
 
+def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
+    """Write the admin's Kilo keys into Kilo's machine-wide ``kilo.json`` for ``--global``.
+
+    Returns False when the write failed, after warning, so the run can fail once everything ran.
+    """
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+    except RuntimeError as exc:
+        print_warning(f"Could not write managed Kilo Code settings: {exc}")
+        return False
+    return True
+
+
 def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """Fail ``ug configure --global`` once every agent and the MCP/skills setup have run.
 
@@ -2029,7 +2053,10 @@ def _fail_machine_wide_run(failed_tools: list[str]) -> None:
     """
     if not failed_tools or not machine_wide_only():
         return
-    names = ", ".join(TOOL_SPECS[tool]["display"] for tool in failed_tools)
+    # Kilo's machine-wide file covers every Kilo Code client, not just the `kilo` CLI.
+    names = ", ".join(
+        "Kilo Code" if tool == "kilo" else TOOL_SPECS[tool]["display"] for tool in failed_tools
+    )
     raise RuntimeError(
         f"`ug configure --global` could not configure {names}; see the warnings above."
     )
@@ -2415,7 +2442,9 @@ def revert() -> int:
     ):
         # The managed run's files come and go together, so the ordinary restores must not run
         # while they remain.
-        claude_managed_result = codex_managed_result = workspace_policy_result = (
+        claude_managed_result = codex_managed_result = kilo_managed_result = (
+            workspace_policy_result
+        ) = (
             "managed, left as is"
             if published_agent_config_result == "managed, left as is"
             else "see published agent configuration"
@@ -2425,6 +2454,9 @@ def revert() -> int:
         # ordinary `ug configure --global` left, such as the header mod and its backups.
         claude_managed_result = claude_agent.revert_managed_settings()
         codex_managed_result = codex_agent.revert_managed_config()
+        from ucode.published_agent_config import revert_kilo_native_config
+
+        kilo_managed_result = revert_kilo_native_config()
         workspace_policy_result = revert_machine_policy()
     from ucode.agents import vscode
 
@@ -2470,6 +2502,8 @@ def revert() -> int:
     _print_managed_revert_result(
         "Codex", codex_managed_result, codex_agent.codex_managed_config_path()
     )
+    # No path: Kilo's managed kilo.json is often the administrator's own file, not ug's.
+    _print_managed_revert_result("Kilo Code", kilo_managed_result, None)
     print_kv("Unity Gateway workspace policy", workspace_policy_result)
     if published_agent_config_result is not None:
         print_kv("Published agent configuration settings", published_agent_config_result)
@@ -6691,7 +6725,8 @@ def configure(
         bool,
         typer.Option(
             "--global",
-            help="Write only machine-wide Claude Code/Codex settings and, on macOS, provision Claude "
+            help="Write only machine-wide Claude Code/Codex settings and Kilo Code admin keys and, on "
+            "macOS, provision Claude "
             "Desktop through MDM, requesting sudo when needed. Leave per-user agent settings alone. "
             "When the workspace publishes an agent configuration, rebuild the machine-wide files "
             "from it (see docs/admin-managed-settings-reference.md). "
@@ -7321,6 +7356,10 @@ def _configure_global_from_agent_config(
 
 # Only these agents have machine-wide settings; every other agent is configured per user.
 MACHINE_WIDE_TOOLS = ("claude", "codex")
+# The agents a `ug configure --global` managed run writes files for: Kilo's only machine-wide file
+# is the admin's native config, so it isn't in MACHINE_WIDE_TOOLS. Matches
+# `published_agent_config.MANAGED_AGENTS`, which can't be imported at module load here.
+GLOBAL_RUN_TOOLS = (*MACHINE_WIDE_TOOLS, "kilo")
 
 
 def _check_machine_wide_only_request(
@@ -7383,7 +7422,7 @@ def _require_shared_installation() -> None:
 
 # Agents ug configures only through per-user settings, by any name `--agent`/`--agents` accept.
 _PER_USER_AGENT_NAMES = {
-    *(name for name, tool in TOOL_ALIASES.items() if tool not in MACHINE_WIDE_TOOLS),
+    *(name for name, tool in TOOL_ALIASES.items() if tool not in GLOBAL_RUN_TOOLS),
     "cursor",
     AGENT_GENIE,
     "vscode",
@@ -7409,12 +7448,28 @@ def _drop_per_user_agents(agent: str | None, agents: str | None) -> tuple[str | 
         return agent, agents
     print_note(
         f"Skipped {', '.join(skipped)}: `ug configure --global` writes only machine-wide "
-        "settings, and only Claude Code and Codex have them."
+        "settings, and only Claude Code, Codex and Kilo Code have them."
     )
     kept = [name for name in names if name not in skipped]
     if agent is not None:
         return (agent, None) if kept else (None, "")
     return None, ",".join(kept)
+
+
+def _withdraw_kilo_native_config() -> None:
+    """Remove the admin keys an earlier configure merged into Kilo's machine-wide ``kilo.json``.
+
+    Kilo's writer applies and refreshes them, but it doesn't run once the workspace stops enabling
+    Kilo, so configure withdraws them itself. A no-op when ug never wrote any.
+    """
+    if is_dry_run() or published_agent_config_used():
+        return
+    from ucode.published_agent_config import reconcile_kilo_native_config
+
+    try:
+        reconcile_kilo_native_config({}, announce=False)
+    except RuntimeError as exc:
+        print_warning(f"Could not remove managed Kilo Code settings: {exc}")
 
 
 def _machine_wide_tools(tools: list[str]) -> list[str]:

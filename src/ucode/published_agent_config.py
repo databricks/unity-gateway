@@ -78,7 +78,8 @@ from ucode.telemetry import agent_version, ug_version
 from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
 
-MANAGED_AGENTS = ("claude", "codex")
+MANAGED_AGENTS = ("claude", "codex", "kilo")
+_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex", "kilo": "Kilo Code"}
 MARKER_VERSION = 1
 # Legacy highest-precedence Codex config; its values outrank user settings, so ug only removes
 # copies it previously wrote.
@@ -693,6 +694,138 @@ def reconcile_codex_native_config(
     return wrote
 
 
+KILO_NATIVE_CONFIG_TOOL = "kilo-native-config"
+
+
+def _parse_kilo_managed_config(text: str) -> dict:
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(config, dict):
+        raise RuntimeError("the top-level JSON value must be an object")
+    return config
+
+
+def kilo_system_config_overrides_gateway() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
+
+    Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
+    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone.
+    """
+    path = managed_files.kilo_system_config_path()
+    text = read_managed_file(path) if path is not None else None
+    if text is None:
+        return False
+    try:
+        doc = _parse_kilo_managed_config(text)
+    except RuntimeError:
+        return False
+    table = ownership.load_table("kilo")
+    for entry in ownership.entries_by_class(table.section("managed_config"), ownership.RESERVED):
+        node: object = doc
+        for key in entry.path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            return True
+    return False
+
+
+def _dump_kilo_managed_config(config: dict) -> str:
+    return json.dumps(config, indent=2, sort_keys=True) + "\n"
+
+
+def compose_kilo_native(manifest: dict) -> ownership.Composed:
+    """The admin's ``agent_native_config.kilo.managed_config`` without the keys ug owns.
+
+    ug's providers and model live in its isolated Kilo config, so it adds none of its own values.
+    """
+    return ownership.compose(
+        ownership.load_table("kilo").section("managed_config"),
+        native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
+        ug_values={},
+        features=set(),
+    )
+
+
+def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Write the admin's Kilo managed config into Kilo's machine-wide ``kilo.json``.
+
+    Merges only the admin's keys into the file, so settings another tool put there stay, and
+    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    """
+    path = managed_files.kilo_system_config_path()
+    if managed_files.managed_settings_skipped() or path is None:
+        return False
+    manifest = state.get("kilo_native_config_manifest")
+    composed = compose_kilo_native(manifest if isinstance(manifest, dict) else {})
+    for item in composed.items:
+        if item.outcome == ownership.SKIPPED:
+            print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
+    native = composed.doc
+    _prune_empty_dicts(native)
+    snapshots = managed_files.managed_file_snapshots(
+        KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
+    )
+    plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+    if not plan.leaves and not snapshots.settings_passthrough:
+        return False
+    wrote = False
+    with managed_files.managed_write_session():
+        text = read_managed_file(path)
+        base = _parse_kilo_managed_config(text) if text is not None else {}
+        desired = managed_files.apply_settings_passthrough(
+            base,
+            plan,
+            previous_leaves=snapshots.settings_passthrough or [],
+            snapshots=snapshots,
+            restore_baseline=False,
+        )
+        if not desired and text is None:
+            return False
+        if (
+            not desired
+            and not is_dry_run()
+            and snapshots.original_before_ug is None
+            and snapshots.last_applied_by_ug is not None
+        ):
+            managed_files.revert_managed_file(
+                KILO_NATIVE_CONFIG_TOOL,
+                display="Kilo Code",
+                parser=_parse_kilo_managed_config,
+                dumper=_dump_kilo_managed_config,
+            )
+            return False
+        outcome = managed_files._reconcile_managed_file(
+            path,
+            _dump_kilo_managed_config(desired),
+            tool=KILO_NATIVE_CONFIG_TOOL,
+            display="Kilo Code",
+            owned_paths=plan.paths,
+            parser=_parse_kilo_managed_config,
+            dumper=_dump_kilo_managed_config,
+            expected_current_text=text,
+            quiet=True,
+        )
+        wrote = outcome in ("created", "written")
+        managed_files.record_settings_passthrough(KILO_NATIVE_CONFIG_TOOL, plan.record())
+    if wrote and announce and not managed_files._managed_write_batch:
+        print_success("Settings configured for Kilo Code")
+    return wrote
+
+
+def revert_kilo_native_config() -> str:
+    """Remove the admin keys ug merged into Kilo's machine-wide ``kilo.json``."""
+    return managed_files.revert_managed_file(
+        KILO_NATIVE_CONFIG_TOOL,
+        display="Kilo Code",
+        parser=_parse_kilo_managed_config,
+        dumper=_dump_kilo_managed_config,
+    )
+
+
 def _prune_empty_dicts(doc: dict) -> None:
     """Drop empty nested dicts so passthrough merges never overwrite existing tables with ``{}``."""
     for key in list(doc):
@@ -809,6 +942,9 @@ def agent_paths(agent: str) -> list[Path]:
     if agent == "claude":
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
+    if agent == "kilo":
+        path = managed_files.kilo_system_config_path()
+        return [path] if path is not None else []
     if managed_files.current_os() is managed_files.OS.WINDOWS:
         return [
             managed_files.windows_codex_managed_settings_path(),
@@ -821,6 +957,9 @@ def _recorded_paths(previous_state: dict | None, agent: str) -> list[Path]:
     """The files the marker says a managed run wrote for ``agent``."""
     info = ((previous_state or {}).get("agents") or {}).get(agent) or {}
     recorded = [Path(raw) for raw in info.get("paths") or [] if isinstance(raw, str)]
+    if agent == "kilo":
+        # Kilo's managed file may be the administrator's own, so remove it only if ug wrote it.
+        return recorded
     return recorded or agent_paths(agent)
 
 
@@ -847,7 +986,7 @@ def plan_agents(
     enabled = manifest.get("enabled_agents") or {}
     plans: list[AgentPlan] = []
     for agent in agents:
-        display = "Claude Code" if agent == "claude" else "Codex"
+        display = _AGENT_DISPLAY[agent]
         if agent not in enabled:
             if agent in previously_written:
                 plan = AgentPlan(agent, display, "dropped")
@@ -857,6 +996,22 @@ def plan_agents(
             plans.append(plan)
             continue
         plan = AgentPlan(agent, display, "written")
+        if agent == "kilo":
+            # Only the admin's native config is machine-wide; developers launch Kilo with `ug kilo`,
+            # which keeps ug's providers in its isolated config.
+            path = next(iter(agent_paths("kilo")), None)
+            if path is None:
+                raise ManagedRunError(
+                    EXIT_USAGE, "This platform has no machine-wide Kilo Code config file."
+                )
+            composed = compose_kilo_native(manifest)
+            if composed.doc:
+                plan.files[path] = _dump_kilo_managed_config(composed.doc)
+                plan.reports.append((path, composed))
+            elif path in _recorded_paths(previous_state, "kilo"):
+                plan.files[path] = None
+            plans.append(plan)
+            continue
         if agent == "claude":
             if not agent_paths("claude"):
                 raise ManagedRunError(
@@ -984,6 +1139,9 @@ def parse_agents(raw: str | None) -> list[str]:
         "claude-code": "claude",
         "claude_code": "claude",
         "codex": "codex",
+        "kilo": "kilo",
+        "kilo-code": "kilo",
+        "kilo_code": "kilo",
     }
     unknown = [name for name in names if name not in aliases]
     if unknown or not names:
@@ -1383,8 +1541,11 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
+    # Kilo's machine-wide file carries no provider, so only Claude Code and Codex can relay.
     provider_agents = [
-        agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
+        agent
+        for agent in agents
+        if agent in enabled and agent != "kilo" and managed_provider_service(manifest, agent)
     ]
     if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
         token = sign_in(host, profile, require_existing=dry_run)
