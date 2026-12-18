@@ -3297,9 +3297,12 @@ The journey presses "Continue as" and then Skip on "Connect your work", runs
 macOS waits for ug's plugin to restart it once (its `app-restart.log` and the app's pid). On
 Windows nothing the app starts can reopen it, so the plugin posts its restart hint instead (the
 extension's log says the restart is unsupported, and the app's session events hold the hint), and
-the journey quits and reopens the app once more. `ug status` shows the app's version only on macOS. It asserts the
-running app is the pinned build, `ug status` reports the models registered, and the picker's Model
-submenu lists the Databricks rows. It then chats on the Claude test model and the GPT test model:
+the journey quits and reopens the app once more. It asserts the running app is the pinned build,
+`ug status` reports the models registered (with the app's version on macOS only), and the picker's
+Model submenu lists the Databricks rows. UIA sees only the rows the submenu's scrolled list has
+rendered, so on Windows each row is found through the submenu's "Search models" box, and after
+revert a search for each test model must find no Databricks row. The journey opens the picker
+with its Ctrl+Shift+E (Command+Shift+E) shortcut from the composer. It then chats on the Claude test model and the GPT test model:
 each reply carries a random marker, every gateway request of the turn reaches the model's route
 through the request recorder, and the app's `session-state/<id>/events.jsonl` records the turn on
 that model with an API call id. Finally `ug revert` runs with the app open, the reopened picker

@@ -957,16 +957,22 @@ def open_model_rows(
     search: str = "",
 ) -> list[dict]:
     """Open the composer's Model submenu and return its rows once one matches ``rows``, or no
-    rows when ``empty`` and the submenu says it has no models. On Windows ``search`` is typed into
-    the submenu's model search first: UIA sees only the rows its scrolled list has rendered.
+    rows when ``empty`` and the submenu says it has no models (or a search for ``search`` matches
+    none). On Windows ``search`` goes into the submenu's model search first: UIA sees only the rows
+    its scrolled list has rendered.
 
     A press right after a pick can land while the last menu is still closing, so the menu is
     opened again then."""
+
+    searched = bool(search) and desktop.platform == "win32"
 
     def listed():
         found = desktop.find("model row", rows)
         if found or not empty:
             return found
+        # A settled search that matches nothing has answered too.
+        if searched:
+            return desktop.find("entry", r"^Search models$")
         return desktop.find("menu item", r"^No models available$")
 
     for attempt in range(4):
@@ -978,8 +984,8 @@ def open_model_rows(
                 )
             continue
         desktop.press("menu item", r"^Model, ")
-        if search and desktop.platform == "win32":
-            desktop.type_text(search)
+        if searched:
+            _search_models(desktop, search)
             if not attempt:
                 desktop.session.record(
                     f"copilot-app-model-search-{len(desktop.actions)}.json", desktop.tree()
@@ -990,6 +996,40 @@ def open_model_rows(
         desktop.key("Escape", "Escape")
     desktop.fail("The model picker never listed its Model submenu")
     raise AssertionError  # unreachable
+
+
+def _search_models(desktop: AppDesktop, text: str) -> None:
+    """Type ``text`` into the Model submenu's search and wait until its rows stop changing."""
+    desktop.press("entry", r"^Search models$")
+    desktop.type_text(text)
+    if not _wait_until(lambda: desktop.find("entry", f"^{re.escape(text)}$"), 5):
+        desktop.fail(f"The model search never showed {text!r}")
+    seen: list[list[str]] = []
+
+    def settled():
+        seen.append(sorted(row["name"] for row in desktop.find("model row", r".")))
+        return len(seen) >= 3 and seen[-1] == seen[-2] == seen[-3]
+
+    if not _wait_until(settled, 15):
+        desktop.fail(f"The Model submenu kept changing after the search for {text!r}")
+
+
+def _record_turn_failure(desktop: AppDesktop) -> None:
+    debug = plugin_dir(desktop.session) / "seat-relay-debug.log"
+    extension = debug.read_text(errors="replace")[-20000:] if debug.is_file() else ""
+    errors = [
+        record
+        for records in agent_sessions(desktop.session, "copilot").values()
+        for record in records
+        if record.get("type") in ("session.error", "session.warning", "model.call_failure")
+    ]
+    desktop.session.record(
+        f"copilot-app-turn-failure-{len(desktop.actions)}.json",
+        {
+            "extension_log": desktop.redact(extension),
+            "errors": json.loads(desktop.redact(json.dumps(errors))),
+        },
+    )
 
 
 def _chip_shows(desktop: AppDesktop, model: str) -> bool:
@@ -1036,6 +1076,7 @@ def send(desktop: AppDesktop, prompt: str, expect: str, timeout: float = 180) ->
 
     _wait_until(answered, timeout)
     if not replies:
+        _record_turn_failure(desktop)
         desktop.fail(f"The app showed no reply within {timeout}s")
     return "\n".join(replies)
 
