@@ -81,6 +81,7 @@ The root pytest plugin `fixture_isolation.py` checks every environment key and n
 `native_claude/mod_tests/register.test.ts` checks that the hint row shows only tool names while helpers work and clears each activity after completion or failure, including parallel calls and helpers stopped before or after a render, on the one-second refresh without per-tool redraws.
 `native_claude/mod_tests/subagent-routing.test.ts` checks that slow router replies and failures keep the routing spinner visible and release the original tool call.
 The savings tests cover complete accounting when an inspection step is stopped before inference.
+`native_claude/mod_tests/turn-timing.test.ts` checks debug-only completion and incomplete records; savings tests cover stalled completion clocks.
 These use controlled native events and provider responses; they do not measure live model quality or latency.
 
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
