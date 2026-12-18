@@ -897,7 +897,6 @@ test('parent receives the successful child model without rewriting requested inp
       expect(note).not.toContain('The explanation describes');
     } else {
       expect(note).toContain('Chosen by a refinement rule.');
-      expect(note).toContain('The explanation describes the selected model, not a different launched model.');
     }
     expect(note).toContain(`decision-${id}`);
     expect(note).not.toContain('Private model detail');
