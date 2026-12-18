@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-Windows published configuration failed to install the gate module because its managed target was not allowlisted. The path is now admitted.
+The stacked recipe branch now allows the exact gate module path so Windows published configuration can install it.

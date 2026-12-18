@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-Windows rejected the gate module as an unexpected managed target. Its exact plugin path is now allowlisted.
+The stacked recipe install failed on Windows because the gate module was not an allowed managed target; that branch now adds its exact path.

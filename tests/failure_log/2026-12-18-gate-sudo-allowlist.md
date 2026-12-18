@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-The recipe install added request_gate.ts without adding its privileged path; the Python and Unix shell allowlists now include it.
+The stacked recipe install added request_gate.ts without adding its privileged path; that branch now updates the Python and Unix shell allowlists.

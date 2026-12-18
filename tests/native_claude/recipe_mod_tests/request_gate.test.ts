@@ -182,3 +182,33 @@ test('settings snapshots are shared per turn and failed reads are retried', asyn
   cache.clear();
   expect(await cache.read('first', read)).toEqual({revision: 4});
 });
+
+test('rejected and synchronously thrown reads can be retried', async () => {
+  const cache = new RouteSettingsCache(); let asyncCalls = 0, syncCalls = 0;
+  const rejected = async () => {if (++asyncCalls === 1) throw new Error('denied'); return {ok: true};};
+  expect((await cache.read('async', rejected).catch(error => error)).message).toBe('denied');
+  expect(await cache.read('async', rejected)).toEqual({ok: true});
+  const thrown = () => {if (++syncCalls === 1) throw new Error('sync'); return Promise.resolve({ok: true});};
+  try {cache.read('sync', thrown);} catch (error) {expect((error as Error).message).toBe('sync');}
+  expect(await cache.read('sync', thrown)).toEqual({ok: true});
+  expect(asyncCalls).toBe(2); expect(syncCalls).toBe(2);
+});
+
+test('a capture holder releases its callback at most once', () => {
+  const captures = new PendingCaptures<string>(); let calls = 0;
+  const release = captures.hold('child', 'model', () => {calls++;});
+  release(); release(); captures.releaseMatching('child', () => true);
+  expect(calls).toBe(1);
+});
+
+test('later contention does not rearm a consumed degradation notice', async () => {
+  const gate = new RequestGate(), clock = timers();
+  const first = (await gate.enter('first', clock))!; first.ready();
+  const waiting = gate.enter('second', clock); clock.fire(GATE_WAIT_MS);
+  const second = (await waiting)!; expect(second.notice).toBe(true); second.ready();
+  const third = (await gate.enter('third', clock))!;
+  const next = gate.enter('fourth', clock); clock.fire(GATE_WAIT_MS);
+  await Promise.resolve(); await Promise.resolve(); third.ready();
+  const fourth = (await next)!; expect(fourth.notice).toBe(false);
+  fourth.release(); third.release(); second.release(); first.release();
+});

@@ -1,5 +1,5 @@
 export const GATE_WAIT_MS = 1000;
-export const PROTECTED_CONFLICT = Symbol();
+export const PROTECTED_CONFLICT = Symbol('PROTECTED_CONFLICT');
 
 export type GateLease = {
   release: () => void;
@@ -56,7 +56,7 @@ export class RequestGate {
       while (blocked()) {
         if (deadline?.aborted) throw PROTECTED_CONFLICT;
         if (timedOut) {
-          this.state = {kind: 'degraded', notice: true};
+          if (this.state.kind !== 'degraded') this.state = {kind: 'degraded', notice: true};
           timedOut = false;
           if (!blocked()) break;
         }
@@ -145,7 +145,10 @@ export class PendingCaptures<T> {
 
   hold(agent: string, value: T, release: () => void): () => void {
     const holder = {value, release: () => {}};
+    let released = false;
     holder.release = () => {
+      if (released) return;
+      released = true;
       release();
       const entries = this.pending.get(agent)?.filter(item => item !== holder) ?? [];
       if (entries.length) this.pending.set(agent, entries);
@@ -171,10 +174,18 @@ export class RouteSettingsCache {
   read(turnId: string, read: () => Promise<Readonly<Record<string, unknown>> | undefined>): Promise<Readonly<Record<string, unknown>> | undefined> {
     let cached = this.reads.get(turnId);
     if (!cached) {
-      cached = read().then(value => {
-        if ((!value || typeof value !== 'object' || Array.isArray(value)) && this.reads.get(turnId) === cached) this.reads.delete(turnId);
-        return value;
-      });
+      try {
+        cached = read().then(value => {
+          if ((!value || typeof value !== 'object' || Array.isArray(value)) && this.reads.get(turnId) === cached) this.reads.delete(turnId);
+          return value;
+        }, error => {
+          if (this.reads.get(turnId) === cached) this.reads.delete(turnId);
+          throw error;
+        });
+      } catch (error) {
+        this.reads.delete(turnId);
+        throw error;
+      }
       this.reads.set(turnId, cached);
       if (this.reads.size > 128) this.reads.delete(this.reads.keys().next().value!);
     }
