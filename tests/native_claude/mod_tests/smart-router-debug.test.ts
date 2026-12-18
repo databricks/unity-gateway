@@ -1,6 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
-import { freezeFeedbackEnvironment } from '../hooks/isaac-feedback.ts';
+import { freezeFeedbackEnvironment, restoreFeedbackEnvironment } from '../hooks/isaac-feedback.ts';
 
 const OPTIONS = { debugChatEnabled: '1', isaacExecutable: '/isaac', ENABLE_SMART_ROUTING_SUBAGENT_ONLY: '1' };
 const USAGE = { input_tokens: 20, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -853,4 +853,15 @@ test('Auto keeps the debug hint hidden without an Isaac executable', { options: 
     argumentHint: 'on|off|logs|usage', isHidden: false, immediate: true });
   expect(described.isHidden).toBe(true);
   expect(described.argumentHint).not.toContain('debug');
+});
+
+test('a saved capture and session controls that carry the retired attachment key still restore', { options: OPTIONS }, async () => {
+  const env = await freezeFeedbackEnvironment('session-1', {}, async () => '');
+  expect(restoreFeedbackEnvironment({ ...env, ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: '0' }, 'session-1')).toEqual(env);
+  const frozen = await freezeFeedbackEnvironment(
+    'session-1',
+    { UCODE_SESSION_ENV_FILE: '/controls.json' },
+    async () => JSON.stringify({ ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: '0', ENABLE_SMART_ROUTING_V2: '0' }),
+  );
+  expect(frozen.ENABLE_SMART_ROUTING_V2).toBe('0');
 });

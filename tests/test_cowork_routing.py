@@ -187,6 +187,7 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
     directory.mkdir()
     (directory / "resolver.py").write_text(
         "def routing_context(prompt, session_id, parent_session_id=None):\n"
+        f"    open({str(tmp_path / 'calls')!r}, 'a').write('x')\n"
         "    return {'items': []}\n",
         encoding="utf-8",
     )
@@ -209,6 +210,7 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
         for request, _kwargs in requests
     ]
     assert bodies
+    assert not (tmp_path / "calls").exists()
     assert not any(
         b.get("route_selector", {})
         .get("config", {})

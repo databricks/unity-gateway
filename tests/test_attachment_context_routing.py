@@ -442,6 +442,7 @@ class TestPayloadDegradation:
         sent = routing_on == "1"
         assert ("attachment_context" in smart_router_config(captured[0])) is sent
         assert (recorded_calls(tmp_path) != []) is sent
+        assert (recorded_calls(tmp_path) != []) is sent
 
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
@@ -888,6 +889,21 @@ class TestPayloadPrivacy:
         out, err = capfd.readouterr()
         for text in [out, err, *(record.getMessage() for record in caplog.records)]:
             assert MARKER not in text
+
+
+def test_declining_gate_time_still_comes_out_of_the_request_timeout(monkeypatch, tmp_path):
+    """A slow gate that declines resolution still charges its time to the request."""
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
+    (tmp_path / "resolver.py").write_text("", encoding="utf-8")
+
+    def slow_declining_gate(*args):
+        time.sleep(0.3)
+        return False
+
+    monkeypatch.setattr(attachment_context, "_resolver_enabled", slow_declining_gate)
+    payload, remaining = attachment_context.routing_payload_within(5.0, "task", agent=AGENT_CODEX)
+    assert payload is None
+    assert remaining < 4.8
 
 
 def test_exhausted_budget_skips_the_gate(monkeypatch, tmp_path):
