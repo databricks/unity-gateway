@@ -235,11 +235,13 @@ from ucode.skills_list import configured_skill_counts_by_agent, list_configured_
 from ucode.skills_state import records_for_scope
 from ucode.smart_routing import codex_first_prompt_util
 from ucode.smart_routing import config as smart_routing_config
+from ucode.smart_routing import routing as smart_routing_routing
 from ucode.smart_routing import v2 as smart_routing_v2
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     MOD_EVENTS,
     ROUTE_FIRST_PROMPT_EVENT,
+    ROUTE_SUBAGENT_MOD_EVENT,
     ROUTE_VALIDATION_MOD_EVENT,
 )
 from ucode.smart_routing.session_env import (
@@ -1029,7 +1031,7 @@ def configure_shared_state(
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
                 copilot_models = copilot_agent.catalog_from_listings(
-                    cached_model_service_entries(workspace),
+                    cached_model_service_entries(workspace, token),
                     [*claude_models.values(), *codex_models],
                     list_anthropic_model_catalog(workspace, token),
                 )
@@ -1411,6 +1413,12 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
+    elif apply_managed and tool == "kilo" and managed is not None:
+        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
+        # would hand the writer no list, and the write would withdraw the one an earlier bare
+        # configure installed.
+        managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
+        state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
     if model_location is not None or provider is not None:
         # The flag names this agent's source outright.
@@ -2039,7 +2047,9 @@ def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
     from ucode.published_agent_config import reconcile_kilo_native_config
 
     try:
-        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+        # The model allow-list written here must name the expanded wildcards, as the per-user write does.
+        expanded, _ = _expand_managed_model_sources(managed, state, "kilo")
+        reconcile_kilo_native_config(resolve_state(expanded, state, "kilo"))
     except RuntimeError as exc:
         print_warning(f"Could not write managed Kilo Code settings: {exc}")
         return False
@@ -2188,7 +2198,7 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
-            cached_model_service_entries(workspace),
+            cached_model_service_entries(workspace, token),
             [*claude_models.values(), *codex_models],
             gateway_listing,
         )
@@ -2660,6 +2670,31 @@ app.add_typer(
 def cloud_probe_command(host: str = typer.Argument(..., help="Workspace host.")) -> None:
     """Print this ug's cloud startup status as JSON. Used by ug cloud on a Sandbox."""
     typer.echo(cloud_probe_json(host))
+
+
+@app.command("cloud-bookmark", hidden=True)
+def cloud_bookmark_command(
+    key: str,
+    terminal: str,
+    agent: str,
+    directory: str,
+    session: str,
+    phase: str,
+    attempt: str,
+    parent: int,
+    parent_start: str,
+) -> None:
+    """Save a terminal bookmark without exposing details on failure."""
+    try:
+        from ucode import cloud_saved, tls
+
+        tls.apply()
+        if saved := cloud_saved.save(
+            key, terminal, agent, directory, session, phase, attempt, parent, parent_start
+        ):
+            typer.echo(saved)
+    except Exception:
+        typer.echo("ug could not save this cloud session for another computer.", err=True)
 
 
 configure_app = typer.Typer(add_completion=False, no_args_is_help=False)
@@ -3548,6 +3583,11 @@ def cowork_smart_routing_cmd(
         enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
+        if cowork.attachment_opt_out_saved():
+            print_note(
+                "Attachment context is opted out; `ug revert`, or reconfiguring with "
+                f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
+            )
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
@@ -3917,37 +3957,21 @@ def otel_headers_cmd(
     )
 
 
-def _oauth_token_is_fresh(token: str, buffer_seconds: float = 120) -> bool:
-    import base64
-    import binascii
-    import json
-    import time
+def _router_hook_token(
+    host: str, profile: str | None, use_pat: bool, deadline: float | None = None
+) -> str | None:
+    from ucode.smart_routing import prompt_route
 
-    try:
-        payload = token.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        expires_at = float(json.loads(base64.urlsafe_b64decode(payload))["exp"])
-    except (IndexError, KeyError, TypeError, ValueError, binascii.Error, json.JSONDecodeError):
-        return False
-    return time.time() < expires_at - buffer_seconds
+    if deadline is None:
+        return prompt_route.router_hook_token(host, profile, use_pat)
+    return prompt_route.router_hook_token(
+        host, profile, use_pat, prompt_route.refresh_deadline(deadline), allow_short_refresh=True
+    )
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | None:
-    # The launch-time OAUTH_TOKEN is never refreshed, so a long session must not reuse it expired.
-    if use_pat and not ensure_pat_bearer(profile):
-        return None
-    token = os.environ.get("DATABRICKS_BEARER", "").strip()
-    if token:
-        return token
-    oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
-    if _oauth_token_is_fresh(oauth_token):
-        return oauth_token
-    # Refresh through the same client the launch used, including CLI-backed custom OAuth.
-    state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
-    try:
-        return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
-    except RuntimeError:
-        return None
+# The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
+# skill text pins the same number, and test_codex_owner_contract asserts they match.
+CODEX_MAX_WAIT_MS = 600000
 
 
 @app.command("codex-router-hook", hidden=True)
@@ -3967,6 +3991,31 @@ def codex_router_hook_cmd(
     import sys
 
     try:
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    if event == "wait-agent":
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict):
+            timeout_ms = tool_input.get("timeout_ms")
+            if isinstance(timeout_ms, int) and timeout_ms > CODEX_MAX_WAIT_MS:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "allow",
+                                "updatedInput": {**tool_input, "timeout_ms": CODEX_MAX_WAIT_MS},
+                            }
+                        }
+                    )
+                )
+        return
+    # The wait clamp runs before this lookup on purpose: a missing or corrupt
+    # controls file fails it, and such a session still must not wait an hour.
+    try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
     except (OSError, UnicodeError, ValueError):
         return
@@ -3980,12 +4029,6 @@ def codex_router_hook_cmd(
         route_pre_tool_use,
     )
 
-    try:
-        payload = json.loads(sys.stdin.buffer.read() or b"{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
@@ -4023,7 +4066,10 @@ def codex_router_hook_cmd(
     if enabled:
         if not host:
             return
-        token = _router_hook_token(host, profile, use_pat)
+        deadline = time.monotonic() + smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
         if token:
             output = route_pre_tool_use(
                 payload,
@@ -4032,6 +4078,7 @@ def codex_router_hook_cmd(
                 available_models=model or [],
                 audit_decision=True,
                 show_notice=show_subagent_model,
+                deadline=deadline,
                 **({"provider": provider} if provider else {}),
             )
     record_spawn(payload, output, environment)
@@ -4265,6 +4312,12 @@ def claude_router_hook_cmd(
         return
     if (event != "route-subagent" and event not in MOD_EVENTS) or not host:
         return
+    if event == "route-subagent":
+        from ucode.smart_routing import orchestrator
+
+        # A matching native mod attempt already owns this call; skip the token wait too.
+        if orchestrator.consume_mod_route(payload):
+            return
     # A refusal needs no router token, so it holds even when the token cannot be fetched.
     refusal = smart_routing_v2.installed_skill_refusal(
         payload, hook_output=event == "route-subagent"
@@ -4272,8 +4325,23 @@ def claude_router_hook_cmd(
     if refusal is not None:
         sys.stdout.write(json.dumps(refusal))
         return
-    token = _router_hook_token(host, profile, use_pat)
+    deadline: float | None = None
+    if event == ROUTE_VALIDATION_MOD_EVENT:
+        token = _router_hook_token(host, profile, use_pat)
+    else:
+        from ucode.smart_routing import prompt_route
+
+        deadline = time.monotonic() + prompt_route.hook_budget_s(
+            payload, smart_routing_routing.SPAWN_ROUTE_BUDGET_S
+        )
+        token = smart_routing_routing.run_within(
+            deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)
+        )
     if not token:
+        if event == ROUTE_SUBAGENT_MOD_EVENT:
+            # The mod's attempt owns this call even without a token, so a retained legacy
+            # hook does not start a second routing wait for it.
+            smart_routing_v2.note_mod_attempt(payload)
         return
     if event == ROUTE_VALIDATION_MOD_EVENT:
         result = smart_routing_v2.validate_claude_model_list(
@@ -4294,6 +4362,7 @@ def claude_router_hook_cmd(
         # Hooks persisted by earlier UG versions still call route-subagent and expect a
         # PreToolUse response; the mod's route-subagent-mod event takes the plain details.
         hook_output=event == "route-subagent",
+        deadline=deadline,
     )
     if output is not None:
         sys.stdout.write(json.dumps(output))
@@ -5407,7 +5476,15 @@ def _launch_tool(
         if managed is not None:
             state = resolve_state(managed, state, tool)
             unservable = managed_unservable_models(managed, tool)
-            if unservable:
+            if unservable and tool == "kilo":
+                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
+                # falls back to the developer's own models.
+                print_warning(
+                    "Your workspace's managed config lists no Kilo Code-servable models "
+                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
+                    "admin changes the list."
+                )
+            elif unservable:
                 print_warning(
                     f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
                     f"models ({', '.join(unservable)}); using your discovered models instead."

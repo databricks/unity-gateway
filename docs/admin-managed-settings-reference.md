@@ -226,7 +226,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `permissions.deny` | Shared list |  | Yes |  | Unity Gateway adds `WebSearch`, because the gateway rejects Claude's hosted web search. |
 | `extraKnownMarketplaces.ucode-managed` | Reserved |  | Yes |  | Unity Gateway's managed marketplace: the directory its recipe mod loads from. |
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |
-| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway prepends its recipe mod, which runs ahead of every mod a user installs; the built-in guard stays in the list. |
+| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway keeps the built-in guard; configure prepends its header mod. |
+| `appendPlugins` | Shared list |  | Yes |  | Unity Gateway appends its recipe mod so it sees model changes made by user mods. |
 
 ### Codex: `codex.requirements`
 
@@ -257,9 +258,9 @@ Check the tables for the `ug` version that your fleet runs.
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
 | `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
-| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. |
-| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. |
-| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. |
-| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

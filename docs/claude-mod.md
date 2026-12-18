@@ -346,7 +346,15 @@ untouched, and UG no longer adds a recipe header to Claude's settings.
 Recipe line breaks and extra bodies that are not JSON objects are rejected.
 A failed write attempts to restore prior values and reports failure; the native environment API does not provide an atomic transaction.
 
-The launch and explicit toggles replace any existing `smart_router_recipe_name` body field.
+On Claude Code 2.1.321+, known UC routes carry recipes; classified legacy routes omit UG-written recipes while preserving caller-owned ones. Older or
+unknown versions stay ungated. Native aliases use their configured defaults; unreadable routes use
+unclassified behavior, which can send recipes to legacy. Marker-only sessions preserve callers' recipes.
+
+`CLAUDE_CODE_EXTRA_BODY` is process-wide. On 2.1.321+:
+- Compatible steps may run together; a matching engine capture or first chunk releases a child.
+- After one second of contention, UG may warn and use unclassified behavior; legacy may reject a recipe.
+- The gate deadline is nine seconds or remaining budget minus one second, if shorter (minimum zero); host I/O can extend it.
+- Successful settings reads are cached per turn; failed reads retry, each bounded at 500 ms.
 The gateway must support body-recipe parsing.
 
 A ug-launched session gets a root `default_model` in its request body, routed or not. `ug`
