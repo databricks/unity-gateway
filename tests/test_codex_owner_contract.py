@@ -2098,12 +2098,13 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
     if agent == AGENT_CODEX:
         # The Codex root still gets the forced delegation instruction an
         # unrouted prompt delivers, exactly as before the revisions: the
-        # owner's model is chosen at spawn time, the easy-task escape stays,
-        # and the instruction rides over the standing workflow.
+        # owner's model is chosen at spawn time, the unrouted text keeps the
+        # standing workflow's broad inline guidance (the narrow easy-task
+        # escape is the routed texts' alone), and the instruction rides over
+        # the standing workflow.
         assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
         assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-        for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
-            assert case in additional
+        assert orchestrator.INLINE_TASK_GUIDANCE in additional
     else:
         # And the Claude root keeps its standing delivery context.
         assert orchestrator.CONTEXT_ID_PREFIX in additional
