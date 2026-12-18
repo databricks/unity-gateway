@@ -82,6 +82,7 @@ type SavingsFixture = {
   nativeContext?: unknown;
   nativeStartedAt?: unknown;
   clockNow?: number;
+  clockDelay?: () => Promise<void>;
   denyNativeUsage?: boolean;
   storedUsage?: Record<string, unknown>;
   requestRows?: unknown[];
@@ -101,6 +102,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
     priceBarrier: null as Promise<void> | null,
     writeBarrier: null as Promise<void> | null,
+    afterWrite: null as (() => void) | null,
     stepBarrier: null as Promise<void> | null,
     stepStarted: null as (() => void) | null,
     controlReads: 0, savingsFlagReads: 0, failModelRead: false, showEstimate: true, validForMs: fixture.validForMs ?? 24 * 60 * 60 * 1000,
@@ -116,7 +118,13 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   };
   const files = new Map<string, string>();
   const initialPath = `${options.savings_usage_dir}/session.json`;
-  const clock = mock.clock(on, { now: fixture.clockNow ?? 0 });
+  const clockOn = ((...args: any[]) => {
+    if (args[0] === 'clock.now' && fixture.clockDelay) {
+      const handler = args[1]; args[1] = async (...event: any[]) => { await fixture.clockDelay!(); return handler(...event); };
+    }
+    return (on as any)(...args);
+  }) as On;
+  const clock = mock.clock(clockOn, { now: fixture.clockNow ?? 0 });
   const env: Record<string, unknown> = { ...options, ...fixture.launchOptions, UCODE_SESSION_ENV_FILE: '/session/env.json', UCODE_SMART_ROUTER_PYTHON: '/python' };
   on('env.get', (_, e) => {
     if (state.denyEnvironmentRead && e.name === 'ENABLE_SMART_ROUTING_V2') return { deny: 'environment unavailable' };
@@ -244,7 +252,9 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     // Session controls are an external CLI boundary; the mod must survive its failure.
     if (!e.init?.stdin) {
       if (!state.failControls) state.controls.ENABLE_SMART_ROUTING_SAVINGS = String(env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY);
-      return { value: { exitCode: state.failControls ? 1 : 0, stdout: '', stderr: '' } };
+      const stdout = e.argv.includes('ucode.smart_routing.session_env')
+        ? JSON.stringify({ changed: !state.failControls }) : '';
+      return { value: { exitCode: state.failControls ? 1 : 0, stdout, stderr: '' } };
     }
     const input = JSON.parse(e.init.stdin);
     if ('tool_input' in input) {
@@ -256,6 +266,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     if (state.writeBarrier) await state.writeBarrier;
     state.usage = JSON.parse(e.init.stdin);
     files.set(e.argv[e.argv.indexOf('--usage') + 1], e.init.stdin);
+    state.afterWrite?.();
     return e.argv.includes('--no-price')
       ? { value: { exitCode: 0, stderr: '', stdout: '{"savings":null}' } }
       : priceResult(state.usage);
@@ -285,6 +296,48 @@ const publicationOptions = {
   ...options, savings_statusline_receipt: '/session/env.savings-rendered.json',
   savings_publication_ttl_ms: 2500,
 };
+
+for (const scenario of ['full history', 'retired session', 'clock never settles'] as const) {
+  test(`a pending completion clock preserves ${scenario}`, { options }, async ($, on) => {
+    let afterResponse = false;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
+      before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
+    const requests = scenario === 'full history' ? Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 })) : [];
+    const { state, clock } = await savingsFixture($, on, {
+      clockNow: 201_000, storedUsage: { requests, request_history_complete: true },
+      clockDelay: async () => { if (afterResponse) await blocked; },
+    });
+    state.stepStarted = () => { afterResponse = true; };
+    let timer!: ReturnType<typeof setTimeout>;
+    const bounded = (p: Promise<string>) => Promise.race([p, new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); })]);
+    try {
+      const result = await bounded($.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel }).next().then(() => 'completed'));
+      clearTimeout(timer);
+      expect(result).toBe('completed');
+      await $.session.end({ reason: 'other', sessionId: state.sessionId });
+      expect(state.usage.entries.find((item: any) => item.agent === 'main').usage.output_tokens).toBe(1);
+      expect(state.usage.requests.find((item: any) => item.entry.agent === 'main')).toBeDefined();
+      if (scenario === 'clock never settles') {
+        afterResponse = false;
+        await clock.advance(5000);
+        await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+        expect(state.usageReads).toBe(1); return;
+      }
+      const saved = new Promise<void>(resolve => { state.afterWrite = resolve; });
+      afterResponse = false;
+      release();
+      const written = await bounded(saved.then(() => 'saved'));
+      expect(written).toBe('saved');
+      expect(state.usage.requests.find((item: any) => item.entry.agent === 'main').at).toBeDefined();
+    } finally {
+      clearTimeout(timer);
+      afterResponse = false;
+      release();
+    }
+  });
+}
 
 test('/smart-router usage opens before the first task and updates after it completes', { options }, async ($, on) => {
   const { state, clock, row, env } = await savingsFixture($, on, {

@@ -427,6 +427,7 @@ def test_runtime_discards_provisioning_auth_but_keeps_current_user_home(
         "DATABRICKS_CONFIG_PROFILE",
         "PYTHONPATH",
         "UCODE_MANAGED_CONFIG_STUB",
+        "VIRTUAL_ENV",
     ):
         monkeypatch.setenv(key, "administrator-only")
     monkeypatch.setenv("USERPROFILE", "consumer-home")

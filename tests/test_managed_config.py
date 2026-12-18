@@ -168,6 +168,20 @@ class TestNormalize:
             }
         }
 
+    def test_kilo_agent_and_native_config_variant(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_KILO",
+                    "config": {
+                        "agent_native_config": {"kilo": {"managed_config": {"share": "disabled"}}}
+                    },
+                }
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        assert agents["kilo"] == {"kilo": {"managed_config": {"share": "disabled"}}}
+
     def test_struct_integral_floats_normalize_to_ints(self):
         # protobuf's Struct serializes every JSON number as an IEEE-754 double, so an admin's
         # integers arrive as floats. The harness configs distinguish the two (Codex's Rust parser
@@ -2798,3 +2812,228 @@ class TestForceAgentConfig:
         monkeypatch.delenv("UG_FORCE_AGENT_CONFIG")
         monkeypatch.setattr(mc_mod, "get_managed_config", lambda ws, tok: (None, "HTTP 503"))
         assert refresh_managed_config(_state()) == (None, False)
+
+
+class TestPolicyReceipt:
+    """The receipt identifies the policy a launch applies, so a Sandbox can be checked against it."""
+
+    UPDATED = "2026-09-11T16:09:31.820Z"
+
+    @staticmethod
+    def _receipt(raw: dict, workspace: str = WORKSPACE) -> dict:
+        return mc_mod.policy_receipt(workspace, normalize_managed_config(raw))
+
+    def test_receipt_ignores_key_order_and_read_time(self):
+        reordered = {key: RAW_MANIFEST[key] for key in reversed(list(RAW_MANIFEST))}
+        reordered["retrieved_time"] = "2030-01-01T00:00:00Z"
+        assert self._receipt(reordered)["sha"] == self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_changes_with_config_content(self):
+        narrowed = {**RAW_MANIFEST, "enabled_agents": RAW_MANIFEST["enabled_agents"][:1]}
+        assert self._receipt(narrowed)["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_changes_with_the_config_update_time(self):
+        edited = {**RAW_MANIFEST, "update_time": "2030-01-01T00:00:00Z"}
+        assert self._receipt(edited)["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_is_bound_to_the_workspace(self):
+        other = self._receipt(RAW_MANIFEST, workspace="https://other.example.com")
+        assert other["sha"] != self._receipt(RAW_MANIFEST)["sha"]
+
+    def test_receipt_reports_the_update_time_it_applies(self):
+        receipt = self._receipt({**RAW_MANIFEST, "update_time": self.UPDATED})
+        assert receipt["update_time"] == self.UPDATED
+        assert receipt["workspace"] == WORKSPACE
+        assert len(receipt["sha"]) == mc_mod.RECEIPT_SHA_LENGTH
+
+    def test_no_config_has_no_receipt(self):
+        assert mc_mod.policy_receipt(WORKSPACE, None) is None
+        assert mc_mod.policy_receipt(WORKSPACE, {}) is None
+
+    def test_applied_receipt_is_the_fetched_policy(self, monkeypatch):
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
+        )
+        manifest, receipt = mc_mod.applied_policy_receipt(_state())
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert receipt == self._receipt(RAW_MANIFEST)
+
+    def test_applied_receipt_refuses_a_policy_newer_than_this_build(self, monkeypatch):
+        raw = {**RAW_MANIFEST, "spec_version": mc_mod.MAX_SPEC_VERSION + 1}
+        monkeypatch.setattr(mc_mod, "get_databricks_token", lambda ws, profile: "token")
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod, "fetch_managed_coding_agent_configs", lambda ws, tok, **_: ([raw], None)
+        )
+        with pytest.raises(mc_mod.ManagedPolicySpecIncompatible, match="spec_version"):
+            mc_mod.applied_policy_receipt(_state())
+
+
+class TestPolicyReceiptWithoutLogin:
+    """A probe reads the policy without starting a login; a configure still may."""
+
+    def test_expired_token_is_reported_without_starting_a_login(self, monkeypatch):
+        def expired(ws, profile):
+            raise RuntimeError("token expired")
+
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", expired)
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="token expired"):
+            mc_mod.applied_policy_receipt(_state(), allow_login=False)
+
+    def test_unauthorized_listing_is_reported_without_starting_a_login(self, monkeypatch):
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="HTTP 401"):
+            mc_mod.applied_policy_receipt(_state(), allow_login=False)
+
+    @staticmethod
+    def _sandbox_profile(monkeypatch, tmp_path, *, auth_type, token="dapi-sandbox-pat-0123456789"):
+        """The Sandbox's [DEFAULT] profile: the CLI's profile list is faked, the file is real."""
+        cfg = tmp_path / ".databrickscfg"
+        cfg.write_text(f"[DEFAULT]\nhost = {WORKSPACE}\ntoken = {token}\nauth_type = {auth_type}\n")
+        monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(cfg))
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        monkeypatch.setattr(
+            "ucode.databricks.list_profile_entries",
+            lambda **_: [{"name": "DEFAULT", "host": WORKSPACE, "auth_type": auth_type}],
+        )
+
+    @staticmethod
+    def _fail_on_oauth_or_login(monkeypatch):
+        def refuse(*_a, **_k):
+            pytest.fail("a PAT profile must not use `databricks auth token` or log in")
+
+        monkeypatch.setattr(mc_mod, "fetch_databricks_token_without_reauth", refuse)
+        monkeypatch.setattr(mc_mod, "get_databricks_token", refuse)
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+
+    def test_pat_profile_reads_the_policy_with_its_own_token(self, monkeypatch, tmp_path):
+        """Scenario: the Sandbox is configured `--use-pat`; `databricks auth token` knows no PAT.
+        Expected: the probe reads the policy with the profile's PAT and reports its receipt."""
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat")
+        self._fail_on_oauth_or_login(monkeypatch)
+        tokens: list[str] = []
+
+        def listing(ws, token, **_):
+            tokens.append(token)
+            return [RAW_MANIFEST], None
+
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", listing)
+        state = _state(profile="DEFAULT", use_pat=True)
+        manifest, receipt = mc_mod.applied_policy_receipt(state, allow_login=False)
+        assert tokens == ["dapi-sandbox-pat-0123456789"]
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert receipt == TestPolicyReceipt._receipt(RAW_MANIFEST)
+
+    def test_pat_the_server_rejects_is_reported_as_an_expired_credential(
+        self, monkeypatch, tmp_path
+    ):
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat")
+        self._fail_on_oauth_or_login(monkeypatch)
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+        )
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="HTTP 401"):
+            mc_mod.applied_policy_receipt(
+                _state(profile="DEFAULT", use_pat=True), allow_login=False
+            )
+
+    def test_pat_profile_without_a_token_is_unavailable_not_expired(self, monkeypatch, tmp_path):
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="pat", token="")
+        self._fail_on_oauth_or_login(monkeypatch)
+        with pytest.raises(mc_mod.ManagedCredentialUnavailable, match="no personal access token"):
+            mc_mod.applied_policy_receipt(
+                _state(profile="DEFAULT", use_pat=True), allow_login=False
+            )
+
+    def test_oauth_profile_still_reads_with_its_cli_token_and_never_its_pat(
+        self, monkeypatch, tmp_path
+    ):
+        """Without `use_pat`, a profile's PAT is never picked up implicitly."""
+        self._sandbox_profile(monkeypatch, tmp_path, auth_type="databricks-cli")
+        monkeypatch.setattr(
+            mc_mod,
+            "get_databricks_token",
+            lambda *_a: pytest.fail("a probe must not start a login"),
+        )
+        monkeypatch.setattr(
+            mc_mod, "fetch_databricks_token_without_reauth", lambda ws, profile: "oauth-token"
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        tokens: list[str] = []
+
+        def listing(ws, token, **_):
+            tokens.append(token)
+            return [RAW_MANIFEST], None
+
+        monkeypatch.setattr(mc_mod, "fetch_managed_coding_agent_configs", listing)
+        mc_mod.applied_policy_receipt(_state(profile="DEFAULT"), allow_login=False)
+        assert tokens == ["oauth-token"]
+
+    def test_configure_path_still_logs_in_when_allowed(self, monkeypatch):
+        logins: list[str] = []
+
+        def login(ws, profile):
+            logins.append(ws)
+            return "token"
+
+        monkeypatch.setattr(mc_mod, "get_databricks_token", login)
+        monkeypatch.setattr(
+            mc_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *a, **k: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            mc_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda ws, tok, **_: ([RAW_MANIFEST], None),
+        )
+        manifest, _receipt = mc_mod.applied_policy_receipt(_state())
+        assert manifest == normalize_managed_config(RAW_MANIFEST)
+        assert logins

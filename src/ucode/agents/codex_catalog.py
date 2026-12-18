@@ -12,7 +12,12 @@ from pathlib import Path
 from time import monotonic
 
 from ucode.codex_config import ModelVisibility
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
+from ucode.constants import (
+    CODEX_HOSTED_MODEL_EFFORTS,
+    GPT_FALLBACK_EFFORTS,
+    PRE_REASONING_GPT_PREFIXES,
+    match_codex_hosted_model,
+)
 from ucode.databricks import (
     bare_model_name,
     custom_model_services,
@@ -26,8 +31,6 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_FALLBACK_EFFORTS = ("low", "medium", "high")
-_PRE_REASONING_GPT_PREFIXES = ("gpt-3", "gpt-4")
 _DEFAULT_CONTEXT_WINDOW = 200_000
 
 
@@ -63,7 +66,7 @@ _HOSTED_DEFAULTS = {
     "context_window": _DEFAULT_CONTEXT_WINDOW,
     "max_context_window": _DEFAULT_CONTEXT_WINDOW,
     "default_reasoning_level": "medium",
-    "supported_reasoning_levels": _reasoning_levels(_FALLBACK_EFFORTS),
+    "supported_reasoning_levels": _reasoning_levels(GPT_FALLBACK_EFFORTS),
     "default_reasoning_summary": "none",
     "supports_image_detail_original": False,
     "supports_search_tool": False,
@@ -116,7 +119,7 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and key.startswith(_PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
             default_reasoning_level="none",
             supported_reasoning_levels=[
@@ -124,12 +127,12 @@ def _fallback_metadata(
             ],
         )
     capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
-    gemini_capabilities = _GEMINI_CAPABILITIES.get(key)
+    hosted_capabilities = _GEMINI_CAPABILITIES.get(key)
     if capabilities:
         modalities, efforts = capabilities
-        gemini_capabilities = (modalities, efforts, efforts[-1])
-    if gemini_capabilities:
-        modalities, efforts, default = gemini_capabilities
+        hosted_capabilities = (modalities, efforts, efforts[-1])
+    if hosted_capabilities:
+        modalities, efforts, default = hosted_capabilities
         model.update(
             input_modalities=list(modalities),
             context_window=1048576,
@@ -225,7 +228,9 @@ def build_codex_catalog(
     Preserve all native metadata (including unknown future fields), except picker
     slug/visibility/order and custom-service labels. Custom services and models without native
     metadata use their unqualified name, or the full id when labels collide. Only requested slugs are visible.
-    Hidden aliases for selected GPTs support the smart router's native-ID translation.
+    Hidden aliases cover every system-service destination and native GPT-ID translation.
+    The first destination retains service metadata; additional destinations use their own
+    bundled metadata when known, otherwise the service metadata.
     """
     by_slug = {model["slug"]: model for model in bundled_models}
     by_key = {_model_key(slug): model for slug, model in by_slug.items()}
@@ -266,11 +271,22 @@ def build_codex_catalog(
     requested = set(names)
     aliases = {}
     for model in models:
-        native_slug = codex_model_id(model["slug"])
-        if native_slug != model["slug"] and native_slug not in requested:
-            alias = copy.deepcopy(model)
-            alias.update(slug=native_slug, visibility=ModelVisibility.HIDE)
-            aliases.setdefault(native_slug, alias)
+        candidates = [(codex_model_id(model["slug"]), model)]
+        targets = (model_ids or {}).get(model["slug"], [])
+        # Destination lookup preserves primary order, then error and budget fallbacks.
+        for index, target in enumerate(targets):
+            if not target.startswith("system.ai."):
+                continue
+            source = model
+            if index > 0:
+                source = by_slug.get(target) or by_key.get(_model_key(target)) or model
+            candidates.extend((slug, source) for slug in (target, codex_model_id(target)))
+        for alias_slug, source in candidates:
+            if alias_slug == model["slug"] or alias_slug in requested:
+                continue
+            alias = copy.deepcopy(source)
+            alias.update(slug=alias_slug, visibility=ModelVisibility.HIDE)
+            aliases.setdefault(alias_slug, alias)
     models.extend(aliases.values())
     return {"models": models}
 
@@ -392,6 +408,10 @@ def prepare_codex_catalog(
                 bundled, names, warn=fallback_warnings.append, model_ids=model_ids
             )
             if include_bundled:
+                native_slugs = {model["slug"] for model in bundled}
+                catalog["models"] = [
+                    model for model in catalog["models"] if model["slug"] not in native_slugs
+                ]
                 priority = max(model.get("priority", 0) for model in bundled) + 1
                 for offset, model in enumerate(catalog["models"]):
                     model["priority"] = priority + offset

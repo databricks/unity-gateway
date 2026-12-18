@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from ucode.agents.copilot import reasoning_effort_supports
 from ucode.config_io import atomic_write_json
 from ucode.custom_oauth import CustomOAuthConfig, build_custom_auth_token_argv
 from ucode.databricks import build_auth_token_argv
@@ -88,6 +89,7 @@ class PluginModel:
     vision: bool = False
     # False stops the runtime from sending `reasoning_effort`; None keeps its default.
     reasoning_effort: bool | None = None
+    reasoning_efforts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -214,7 +216,9 @@ def _model_entry(model: PluginModel, provider: PluginProvider) -> dict:
     supports: dict = {}
     if model.vision:
         supports["vision"] = True
-    if model.reasoning_effort is not None:
+    if model.reasoning_efforts:
+        supports.update(reasoning_effort_supports(model.reasoning_efforts))
+    elif model.reasoning_effort is not None:
         supports["reasoningEffort"] = model.reasoning_effort
     if supports:
         entry["capabilities"] = {"supports": supports}

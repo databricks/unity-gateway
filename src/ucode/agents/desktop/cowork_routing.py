@@ -34,6 +34,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import resolve_environment
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
@@ -292,6 +293,19 @@ def _validation_path(config: dict, payload: dict) -> Path | None:
     return directory / f"{key}.json"
 
 
+def _validate_models(config: dict, token: str, *, retry_on_timeout: bool) -> dict:
+    # Only SessionStart has the 60 s hook budget that covers a second deadline; a retry
+    # that also times out still disables the session, and a spawn must not wait for one.
+    return route_validation.validate(
+        config["workspace"],
+        token,
+        routing.route_options_for(config["models"], "claude"),
+        router_name=config["router_name"],
+        provider=_provider(config),
+        retry_on_timeout=retry_on_timeout,
+    )
+
+
 def _validated(config: dict, payload: dict, token: str, controls_config: dict) -> bool:
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
@@ -299,13 +313,8 @@ def _validated(config: dict, payload: dict, token: str, controls_config: dict) -
         return False
     verdict = config_io.read_json_safe(path)
     if verdict.get("routing_inputs_key") != inputs.stem:
-        verdict = route_validation.validate(
-            config["workspace"],
-            token,
-            routing.route_options_for(config["models"], "claude"),
-            router_name=config["router_name"],
-            provider=_provider(config),
-        )
+        retry = payload.get("hook_event_name") == "SessionStart"
+        verdict = _validate_models(config, token, retry_on_timeout=retry)
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
@@ -424,6 +433,13 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
         policy_version = config.get("policy_version")
+        # The child's task text drives the attachment payload; the child's
+        # session id is not known at spawn time, so the payload's session id is
+        # the parent the child inherits items from. The resolver's time comes
+        # out of the request timeout.
+        attachments, request_timeout = routing_payload_within(
+            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id"), agent=AGENT_CLAUDE
+        )
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,
@@ -431,13 +447,14 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             routing.route_options_for(config["models"], "claude"),
             router_name=config["router_name"],
             provider=_provider(config),
-            timeout=ROUTE_TIMEOUT_SECONDS,
+            timeout=request_timeout,
             attribution_headers=attribution,
             # Cowork hook payloads carry the same session transcript_path as Claude Code.
             policy_version=policy_version,
             latest_user_instruction=(
                 claude_routing.latest_user_instruction(payload) if policy_version else None
             ),
+            attachment_context=attachments,
         )
         return decision, selection_error
 

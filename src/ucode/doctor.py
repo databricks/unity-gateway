@@ -214,6 +214,7 @@ def _check_copilot_models() -> Check | None:
 def _check_copilot_app() -> Check | None:
     """The GitHub Copilot app's view of ug's plugin, when Copilot is configured and the app is
     installed: its version, the plugin, its models and what the app refused."""
+    from ucode.agents.desktop import copilot_inference_url
     from ucode.agents.desktop import setup as desktop_setup
 
     state = load_state()
@@ -243,6 +244,8 @@ def _check_copilot_app() -> Check | None:
     if blocks:
         return Check("GitHub Copilot app", "warn", detail)
     healthy = "models registered" in detail or "models through " in detail
+    if copilot_inference_url.MACHINE_WIDE_NOTE in app.notes:
+        detail += f". {copilot_inference_url.MACHINE_WIDE_NOTE}"
     return Check("GitHub Copilot app", "ok" if healthy else "info", detail)
 
 
@@ -309,6 +312,25 @@ def _check_anthropic_env_collision() -> Check | None:
     )
 
 
+def _check_background_service() -> list[Check]:
+    """One line per listener in ug's background service."""
+    from ucode import background_service
+
+    return [
+        Check(
+            f"Background service: {name}",
+            "ok" if row.startswith("running") and "earlier ug" not in row else "warn",
+            row
+            + (
+                ""
+                if row.startswith("running")
+                else "; run `ug configure` for the agent that uses it"
+            ),
+        )
+        for name, row in background_service.describe()
+    ]
+
+
 def _check_ug() -> Check:
     """Report the installed build. Explicit updates are available via `ug upgrade`."""
     version = ug_version()
@@ -329,6 +351,7 @@ def _gather_checks() -> list[Check]:
         _check_copilot_app(),
     ]
     checks.extend(c for c in optional if c is not None)
+    checks.extend(_check_background_service())
     checks.extend(_check_agent_clis())
     checks.append(_check_ug())
     return checks

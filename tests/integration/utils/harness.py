@@ -63,6 +63,12 @@ def clean_environment(home: Path) -> dict[str, str]:
         "NO_PROXY",
         # Public package downloads can be shared without inheriting npm auth or settings.
         "NPM_CONFIG_CACHE",
+        # ug's background service is installed with the session's systemd user manager or, on
+        # Windows, as the session user's logon task.
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "USERNAME",
+        "USERDOMAIN",
     )
     env = {key: os.environ[key] for key in keep if key in os.environ}
     env.update(
@@ -222,6 +228,8 @@ def redact_text(text: str, env: dict[str, str], *, strip_ansi: bool = True) -> s
         "DATABRICKS_CLIENT_SECRET",
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
         "UG_BENCH_CLIENT_SECRET",
         "SLACK_WEBHOOK",
         "UG_COWORK_PAT",

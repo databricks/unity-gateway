@@ -10,10 +10,14 @@ model catalog). The expected model ids mirror that fixture; update both together
 
 import json
 import tomllib
-from pathlib import Path
 
 import pytest
-from utils.managed import use_managed_config_fixture
+from utils.evidence import FileTask
+from utils.managed import (
+    CLAUDE_MANAGED_SETTINGS_PATH,
+    UNITY_GATEWAY_POLICY_PATH,
+    use_managed_config_fixture,
+)
 from utils.terminal import AgentTerminal
 
 MANAGED_CLAUDE_MODELS = [
@@ -40,7 +44,8 @@ def test_ug_configure_managed_claude(live_session, workspace):
     assert "Select coding agents to configure:" not in result.stdout, result.stdout
 
     settings = json.loads((session.home / ".claude" / "ucode-settings.json").read_text())
-    assert settings.get("availableModels") == MANAGED_CLAUDE_MODELS, settings
+    assert "availableModels" not in settings, settings
+    assert "enforceAvailableModels" not in settings, settings
     options = (settings.get("modelPicker") or {}).get("options", [])
     assert [option.get("model") for option in options] == MANAGED_CLAUDE_MODELS, settings
 
@@ -111,9 +116,9 @@ def test_ug_configure_managed_is_idempotent(live_session, workspace):
         catalog = json.loads((session.home / ".ucode" / "codex-model-catalog.json").read_text())
         picker = [o.get("model") for o in (settings.get("modelPicker") or {}).get("options", [])]
         listed = [m.get("slug") for m in catalog.get("models", []) if m.get("visibility") == "list"]
-        runs.append((settings.get("availableModels"), picker, listed))
+        runs.append((picker, listed))
 
-    expected = (MANAGED_CLAUDE_MODELS, MANAGED_CLAUDE_MODELS, [MANAGED_CODEX_MODEL])
+    expected = (MANAGED_CLAUDE_MODELS, [MANAGED_CODEX_MODEL])
     assert runs == [expected, expected], runs
 
 
@@ -128,7 +133,7 @@ def test_ug_managed_config_launch_replays_saved_config(live_session, workspace):
     """
     session = live_session
     use_managed_config_fixture(session, "managed_workspace_default")
-    policy = Path("/etc/unitygateway/managed-settings.json")
+    policy = UNITY_GATEWAY_POLICY_PATH
     refresh = session.home / ".ucode" / "refresh_ts.json"
     workspace_key = workspace.rstrip("/")
 
@@ -173,7 +178,7 @@ def test_ug_managed_machine_refuses_foreign_workspace_launch(live_session, works
     session = live_session
     use_managed_config_fixture(session, "managed_workspace_default")
     session.run("configure", "--workspace", workspace, "--skip-upgrade", timeout=240)
-    policy = Path("/etc/unitygateway/managed-settings.json")
+    policy = UNITY_GATEWAY_POLICY_PATH
     refresh = session.home / ".ucode" / "refresh_ts.json"
     state = session.home / ".ucode" / "state.json"
     before = {path: path.read_bytes() for path in (policy, refresh, state)}
@@ -200,3 +205,62 @@ def test_ug_managed_machine_refuses_foreign_workspace_launch(live_session, works
                 installed_stat.st_mtime_ns,
                 installed_stat.st_ctime_ns,
             )
+
+
+@pytest.mark.managed_fixture
+@pytest.mark.claude
+def test_ug_configure_managed_user_scope(live_session, workspace):
+    """Scenario: run `ug configure --user` under an injected managed config, with no OS-managed files.
+
+    Expected: the run no longer refuses because the workspace publishes a managed config. It warns
+    that it applies the config to this user's settings only, writes Claude's user settings with
+    the admin's static models, and creates neither the OS-managed Claude file nor the installed
+    machine policy. A later `ug claude` launch answers through the gateway under the saved user
+    scope without creating the OS-managed file.
+    """
+    session = live_session
+    use_managed_config_fixture(session, "managed_workspace_default")
+    claude_managed = CLAUDE_MANAGED_SETTINGS_PATH
+    policy = UNITY_GATEWAY_POLICY_PATH
+    assert not claude_managed.exists(), "the journey needs a machine without OS-managed files"
+    policy_before = policy.read_bytes() if policy.exists() else None
+
+    result = session.run(
+        "configure",
+        "--user",
+        "--agents",
+        "claude",
+        "--workspace",
+        workspace,
+        "--skip-upgrade",
+        timeout=240,
+    )
+    output = " ".join(result.stdout.split())
+    assert "applying the managed config published by" in output, output
+    assert "user's settings only" in output, output
+
+    settings = json.loads((session.home / ".claude" / "ucode-settings.json").read_text())
+    picker = [
+        option.get("model") for option in (settings.get("modelPicker") or {}).get("options", [])
+    ]
+    assert picker == MANAGED_CLAUDE_MODELS, settings
+    assert not claude_managed.exists(), "`--user` must not write the OS-managed file"
+    assert (policy.read_bytes() if policy.exists() else None) == policy_before
+    assert session.state().get("config_scope") == "user"
+
+    task = FileTask(session)
+    task.assert_headless_answer(
+        "claude",
+        session.run(
+            "claude",
+            "--",
+            "-p",
+            task.prompt,
+            "--output-format",
+            "json",
+            "--allowedTools",
+            "Read",
+            timeout=180,
+        ),
+    )
+    assert not claude_managed.exists(), "A launch changed the OS-managed file"

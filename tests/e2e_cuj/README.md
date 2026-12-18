@@ -41,13 +41,15 @@ only that field in the next native attempt and end with a non-empty HTTP 200. Th
 inspect recorded traffic without modifying or replaying requests.
 Retries match system context and session metadata to exclude concurrent parent traffic.
 
-The test class selects the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
-The shared `cuj` fixture supplies its authenticated SDK client and isolated local session;
+The catalog test classes select the CUJ3 workspace, `https://dbc-bbdd5508-648e.cloud.databricks.com`.
+The shared `cuj` fixture supplies an authenticated SDK client and isolated local session;
 workspace configuration remains read-only. Each case cleans up with public `ug revert` before
 the next case configures, including after failures. Set `UG_CUJ_SP_CLIENT_ID` and
 `UG_CUJ_SP_CLIENT_SECRET` before a live run.
 
-CI discovers each test file and runs it on its own runner with both pinned agents. No catalog-specific workflow or workspace secret is needed. Locally,
+CI discovers each test file and runs it on its own runner. Catalog tests retain the
+requested version (0.156.0 by default).
+No catalog-specific workspace secret is needed. Locally,
 install ug, both agents, and the Databricks CLI on a clean POSIX host, then run:
 
 ```bash
@@ -63,6 +65,31 @@ Collection only (no authentication or inference):
 uv run pytest -c tests/e2e_cuj/pytest.ini --confcutdir=tests/e2e_cuj \
   --collect-only tests/e2e_cuj
 ```
+
+## Custom-model usage in CUJ7
+
+`test_ug_codex_custom_main_smart_router_usage` in `test_cuj7_model_discovery.py` selects
+the existing custom `ug_e2e.models.gpt_luna` service as its main model, delegates a file
+task through the hosted routing catalog, then invokes `$smart-router usage`. It requires
+completed native parent/child turns, paired successful gateway responses and a priced
+report, retaining the native color capture.
+
+The case uses CUJ7's unmanaged workspace, `https://dbc-14e376e8-6541.cloud.databricks.com`,
+with fresh local launch evidence and isolated session fixtures. It shares the existing
+Codex 0.171.0 lane and time limits. It does not change workspace configuration or create
+model services. Startup validation rejects unsupported routing candidates before
+inference and retains the gateway validation result. The earlier CUJ3 custom catalog
+rejected its Kimi candidate before inference; it cannot validate savings until that
+catalog supports routing.
+
+The journey saves service routing metadata, actual price responses and the session's
+usage and price snapshots before routing assertions and again before checking the report,
+so an unavailable estimate is diagnosable. Hosted gateway selections match the receipt
+exactly, while native Codex aliases and report names must identify the same models.
+Report evidence requires a new completed answer preserving all visible text and layout;
+invisible trailing table padding may be trimmed by native Markdown. Its current live
+result must be checked separately from component tests. Custom child billing retains
+[component coverage](../README.md#smart-routing-savings), not a live pass.
 
 ## Model sources in CUJ9
 
@@ -336,3 +363,35 @@ inference, successful paired responses, and a selected offered model applied to 
 These fixtures have small catalogs. The allow-all Bedrock startup and oversized-catalog cases
 remain separate staging validation and are not established by these CUJs.
 CI pins Codex 0.165.0 for CUJ7, matching CUJ4's routing-capable version.
+
+## Config overrides in CUJ10
+
+`test_cuj10_overrides.py` uses `https://dbc-02932cb9-3883.cloud.databricks.com`, workspace
+`7474659632952362` (with `databricks.aigo.aigateway.enableCodingAgentConfigOverrides` enabled),
+shared with the MDM E2E suite. The suite never creates, updates, or deletes the workspace's
+published `CodingAgentConfig` (GET-only, verified unchanged at teardown), while the wire-inference
+case sends billable `POST` Claude Code and Codex inference requests through the workspace gateway
+and SP2's `ug-e2e-child-group` override enables OTLP tracing (`tracing.enabled: true`), which
+exports spans to the workspace's `/ai-gateway/otel/v1/traces` endpoint.
+
+Two service principals exercise permission boundaries:
+
+- **SP1 (Admin):** `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET`, Workspace
+  Admin and member of none of the override groups.
+- **SP2 (Developer):** `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET`, non-admin with
+  `workspace-access` and direct member of `ug-e2e-child-group` (nested inside `ug-e2e-parent-group`).
+  `ug-e2e-other-group` has neither SP.
+
+The preconfigured `CodingAgentConfig` publishes a base config enabling Claude Code and Codex plus
+five ordered overrides (`SP2`, `ug-e2e-child-group`, `ug-e2e-parent-group`, `ug-e2e-other-group`,
+`ug-e2e-phantom@example.com`). Cases cover server/client `overrides` stripping, top-down precedence,
+RFC 7396 `managed_settings` merge and `null` key deletion, atomic model replacement, agent append,
+transitive group expansion, alias normalization, Codex native config, phantom/unmatched principals,
+fail-closed `PERMISSION_DENIED` (exit 4) for non-admin foreign targets, `--global --mdm` /
+`--dry-run` / `--user` / `UG_SKIP_OS_SETTINGS=1` self-resolve, and live
+Claude/Codex wire inference through `TuiRequestRecorder`.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj10_overrides.py -v
+```

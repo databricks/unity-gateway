@@ -17,7 +17,7 @@ from .helpers.session import (
     record_machine_wide_leak,
 )
 from .helpers.tui_request_recorder import TuiRequestRecorder
-from .helpers.workspace import Workspace
+from .helpers.workspace import Workspace, scrubbed_api_error
 
 
 def pytest_configure(config):
@@ -27,11 +27,6 @@ def pytest_configure(config):
     # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
     config.pluginmanager.import_plugin("tests.quarantine")
     config.pluginmanager.import_plugin("tests.retry_budget")
-
-
-def _scrubbed(error: DatabricksError) -> RuntimeError:
-    # Server messages may echo credentials; retain only the SDK error type.
-    return RuntimeError(f"Workspace API failed: {type(error).__name__}")
 
 
 @pytest.fixture(scope="class")
@@ -75,7 +70,7 @@ def cuj(request, setup_workspace, tmp_path_factory):
                             finally:
                                 record_machine_wide_leak(request)
                 except DatabricksError as error:
-                    raise _scrubbed(error) from None
+                    raise scrubbed_api_error(error) from None
         except BaseException as error:
             failure = error
             raise
@@ -91,7 +86,7 @@ def _refresh_cuj_bearer(request):
         try:
             refreshed = bearer(request.cls.workspace)
         except DatabricksError as error:
-            raise _scrubbed(error) from None
+            raise scrubbed_api_error(error) from None
         session.refresh_bearer(refreshed)
 
 

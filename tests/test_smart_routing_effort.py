@@ -7,8 +7,15 @@ import json
 
 import pytest
 
-from ucode.constants import ENABLE_SMART_ROUTING_EFFORT_ENV_VAR
-from ucode.smart_routing import codex_interposer, codex_routing, routing, session_log, v2
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.smart_routing import (
+    codex_interposer,
+    codex_routing,
+    routing,
+    session_env,
+    session_log,
+    v2,
+)
 
 WS = "https://example.com"
 MODELS = [("system.ai.claude-opus-4-8", "claude")]
@@ -31,8 +38,6 @@ def _selection_payload(params):
 
 
 def _select(monkeypatch, params, *, gate_on=True):
-    if gate_on:
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1")
     _respond(monkeypatch, _selection_payload(params))
     decision, error = routing.select_route(
         WS, "tok", "task", MODELS, router_name="stable", accept_reasoning_effort=gate_on
@@ -43,8 +48,12 @@ def _select(monkeypatch, params, *, gate_on=True):
 
 @pytest.fixture(autouse=True)
 def _isolate_effort_env(monkeypatch):
-    """Effort is opt-in; an inherited flag value must not skew these tests."""
-    monkeypatch.delenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, raising=False)
+    """A capable revision, with level lookups reading no session or host catalog."""
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.setenv(
+        "SMART_ROUTER_CONFIG_VERSION", "subagent_orch_savings_v2_blind_subagent_model"
+    )
+    monkeypatch.setattr("ucode.codex_config.custom_catalog_path", lambda: None)
 
 
 def _spawn_payload(tool_input):
@@ -54,6 +63,114 @@ def _spawn_payload(tool_input):
         "tool_name": "agent",
         "tool_input": tool_input,
     }
+
+
+@pytest.mark.parametrize(
+    ("revision", "expected_effort"),
+    [
+        ("subagent_orch_savings_v2_blind_subagent_model", "high"),
+        ("subagent_orch_v0", None),
+        ("unknown_v99", None),
+        ("", None),
+    ],
+    ids=["capable-revision", "v0-revision", "unknown-selector", "no-record"],
+)
+@pytest.mark.parametrize("legacy_routing", [False, True])
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_routed_effort_acceptance_follows_the_revision_record(
+    monkeypatch, tmp_path, agent, revision, expected_effort, legacy_routing
+):
+    """A server-returned effort reaches the decision only for a capable revision.
+
+    The launch records the selected revision beside the session controls; a
+    _v0 name, an unknown selector — a no-op, so the legacy flag answer still
+    applies — or no record at all keeps its existing behavior.
+    """
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1" if legacy_routing else "0")
+    if revision in ("unknown_v99", "") and legacy_routing:
+        expected_effort = "high"
+    if revision:
+        session_env.record_session_revision(
+            revision, env={session_env.SESSION_ENV_VAR: str(controls)}
+        )
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    if agent == AGENT_CODEX:
+        decision, error = codex_routing.request_routing_decision(
+            "https://example.com", "token", "task", ["system.ai.gpt-6-luna"]
+        )
+    else:
+        decision, error = v2.request_claude_routing_decision(
+            "https://example.com",
+            "token",
+            "task",
+            ["system.ai.claude-opus-5-5"],
+            accept_subagent_effort=True,
+        )
+    assert error is None
+    assert decision is not None
+    assert decision.reasoning_effort == expected_effort
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_a_session_effort_off_beats_a_capable_revision(monkeypatch, tmp_path, agent):
+    """A session override applies after the version: an explicit 0 turns effort off.
+
+    The restored regression for the capable-revision gate: the capability
+    check must still read the effective flag, not decide on the revision alone.
+    """
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": "0"}))
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
+    session_env.record_session_revision("subagent_orch_savings_v2_blind_subagent_model")
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    if agent == AGENT_CODEX:
+        decision, error = codex_routing.request_routing_decision(
+            "https://example.com", "token", "task", ["system.ai.gpt-6-luna"]
+        )
+    else:
+        decision, error = v2.request_claude_routing_decision(
+            "https://example.com",
+            "token",
+            "task",
+            ["system.ai.claude-opus-5-5"],
+            accept_subagent_effort=True,
+        )
+    assert error is None
+    assert decision is not None
+    assert decision.reasoning_effort is None
 
 
 class TestSelectRouteEffortParsing:
@@ -76,17 +193,11 @@ class TestSelectRouteEffortParsing:
         decision = _select(monkeypatch, params)
         assert decision.reasoning_effort == expected
 
-    def test_env_gate_off_drops_parsed_effort(self, monkeypatch):
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
-        decision = _select(monkeypatch, {"reasoning_effort": "high"}, gate_on=False)
-        assert decision.reasoning_effort is None
-
 
 class TestCodexSpawnToolEffort:
     MODEL = "system.ai.gpt-5-6-luna"
 
     def _route(self, monkeypatch, effort, tool_input, show_notice=False, model=None):
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1")
         selected = model or self.MODEL
         params = {"reasoning_effort": effort} if effort else {}
         payload = {
@@ -126,14 +237,14 @@ class TestCodexSpawnToolEffort:
         assert output["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "low"
         assert "Effort" not in output["systemMessage"]
 
-    def test_unlisted_gpt5_spawn_sends_no_effort(self, monkeypatch):
-        # The spawn hook cannot verify levels for a model the catalog does not list,
-        # so the child keeps the model's own default and the notice claims no effort.
+    def test_unlisted_gpt5_spawn_clamps_max_to_the_fallback_levels(self, monkeypatch):
+        # A gateway GPT model the catalog does not list takes Codex's fallback
+        # levels, so a routed `max` clamps to `high` and the notice claims it.
         output = self._route(
             monkeypatch, "max", {"task_name": "t", "message": "do it"}, show_notice=True
         )
-        assert "reasoning_effort" not in output["hookSpecificOutput"]["updatedInput"]
-        assert "Effort" not in output["systemMessage"]
+        assert output["hookSpecificOutput"]["updatedInput"]["reasoning_effort"] == "high"
+        assert "Effort : high" in output["systemMessage"]
 
     @pytest.mark.parametrize(
         ("model", "expected"),
@@ -153,8 +264,9 @@ class TestCodexSpawnToolEffort:
             ("system.ai.deepseek-v4-1-flash", "max"),
             ("system.ai.deepseek-v4-1-flash-1017", "max"),
             ("system.ai.databricks-deepseek-v4-1-flash-1017-fast", "max"),
-            # A GPT-5+ model the catalog does not list gets no effort on the spawn.
-            ("system.ai.gpt-5-6-luna", None),
+            # A GPT-5+ model the catalog does not list takes the GPT fallback
+            # levels, so a routed `max` clamps to `high`.
+            ("system.ai.gpt-5-6-luna", "high"),
         ],
     )
     def test_max_keeps_native_hosted_levels(self, monkeypatch, model, expected):
@@ -177,7 +289,7 @@ class TestCodexSpawnToolEffort:
         ],
     )
     def test_codex_effort_skips_models_without_reasoning(self, model, effort):
-        assert routing.codex_effort_level(effort, model) is None
+        assert routing.routed_effort_level(effort, model) is None
 
     def test_no_effort_key_without_router_effort(self, monkeypatch):
         output = self._route(monkeypatch, None, {"task_name": "t", "message": "do it"})
@@ -186,7 +298,6 @@ class TestCodexSpawnToolEffort:
 
 class TestClaudeSubagentEffort:
     def _route(self, monkeypatch, effort, tool_input, hook_output):
-        monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1")
         params = {"reasoning_effort": effort} if effort else {}
         _respond(monkeypatch, _selection_payload(params))
         return v2.route_claude_subagent(
@@ -201,11 +312,11 @@ class TestClaudeSubagentEffort:
         output = self._route(monkeypatch, "high", {"prompt": "task"}, hook_output=False)
         assert output["effort"] == "high"
 
-    def test_claude_max_falls_back_to_the_model_default(self, monkeypatch):
-        # Nothing at launch lists the routed Claude model's levels, so max cannot be
-        # verified: the child keeps the model's default and no effort is claimed.
+    def test_routed_max_clamps_to_high_on_claude(self, monkeypatch):
+        # Claude Code's routed spawns are only proven on low, medium and high, so
+        # the record carries the clamped level the mod forwards.
         output = self._route(monkeypatch, "max", {"prompt": "task"}, hook_output=False)
-        assert "effort" not in output
+        assert output["effort"] == "high"
 
     def test_plain_output_without_effort_is_unchanged(self, monkeypatch):
         output = self._route(monkeypatch, None, {"prompt": "task"}, hook_output=False)
@@ -302,7 +413,7 @@ class TestInterposerEffortState:
     )
 
     def _session(self):
-        def select(_prompt):
+        def select(_prompt, _session_id=None):
             decision = routing.RoutingDecision(
                 model="gpt-5.6-luna", rationale="trivial", reasoning_effort="high"
             )
@@ -416,7 +527,7 @@ class TestInterposerEffortState:
         sess = codex_interposer._Session(
             None,
             log=lambda _m: None,
-            route_decision=lambda _p: (
+            route_decision=lambda _p, _session_id=None: (
                 routing.RoutingDecision(
                     model="gpt-5.6-luna", rationale="trivial", reasoning_effort="high"
                 ),
@@ -468,3 +579,39 @@ class TestInterposerEffortState:
         # Without the thread/start seed the mirrored effort reads as the user's
         # explicit choice, and the forwarded frame would keep it.
         assert forwarded["params"]["collaborationMode"]["settings"]["reasoning_effort"] == "high"
+
+
+def test_env_gate_off_drops_parsed_effort(monkeypatch):
+    decision = _select(monkeypatch, {"reasoning_effort": "high"}, gate_on=False)
+    assert decision.reasoning_effort is None
+
+
+def test_claude_first_prompt_drops_effort_on_a_capable_revision(monkeypatch):
+    """A first prompt never accepts an effort level, even on a capable revision.
+
+    The autouse fixture's capable selector stands in for the session's
+    revision; the first-prompt request carries no effort either way.
+    """
+
+    def respond(request, timeout):
+        option = json.loads(request.data)["route_options"][0]
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {"route_option": option, "params": {"reasoning_effort": "high"}}
+                    ]
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
+    decision, error = v2.request_claude_routing_decision(
+        "https://example.com",
+        "token",
+        "task",
+        ["system.ai.claude-sonnet-5"],
+        accept_subagent_effort=False,
+    )
+    assert error is None
+    assert decision.reasoning_effort is None

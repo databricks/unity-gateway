@@ -34,7 +34,7 @@ from ucode import metrics
 from ucode.config_io import APP_DIR, is_dry_run
 from ucode.env import env_bool
 from ucode.os_compatibility import subprocess_cross_os, system_cross_os
-from ucode.ui import console, print_note, print_success, print_warning
+from ucode.ui import console, print_important, print_success, print_warning
 
 # Absolute path so a stripped PATH (desktop/GUI launchers) still finds it.
 _SUDO = "/usr/bin/sudo"
@@ -46,6 +46,11 @@ _config_scope = DEFAULT_CONFIG_SCOPE
 # Set by an explicit `ug configure --global`: that run writes machine-wide settings and no per-user
 # agent settings. Not saved; launches and other commands are unaffected.
 _machine_wide_only = False
+# Set by `ug configure --preserve-sessions`: skip writing files that break or disrupt running sessions.
+_preserve_sessions = False
+_preserve_sessions_skips: list[tuple[str, str]] = []
+_preserve_sessions_warned: set[tuple[str, str]] = set()
+_PRESERVE_SESSIONS_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex"}
 MANAGED_BACKUP_DIR = APP_DIR / "managed-backups"
 MANAGED_BACKUP_MANIFEST_PATH = MANAGED_BACKUP_DIR / "manifest.json"
 MANAGED_FINGERPRINT_VERSION = 1
@@ -55,6 +60,9 @@ MANAGED_FINGERPRINT_VERSION = 1
 _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH = Path("/etc/unitygateway/agents-state.json")
 CODEX_SYSTEM_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
 CODEX_SYSTEM_CONFIG_PATH = Path("/etc/codex/config.toml")
+# ug's machine-wide Codex catalog file name, the one constant every OS derives its catalog path
+# from (``codex.MANAGED_MODEL_CATALOG_NAME`` aliases it).
+CODEX_MODEL_CATALOG_NAME = "ug-model-catalog.json"
 _MISSING = object()
 _managed_write_batch: tuple[str, ...] = ()
 _managed_write_notice_shown = False
@@ -120,6 +128,22 @@ def current_os() -> OS:
 
 
 _POSIX_UNITY_GATEWAY_MANAGED_SETTINGS_PATH = Path("/etc/unitygateway/managed-settings.json")
+# Kilo Code's machine-wide managed config, which Kilo applies over user and project config.
+KILO_SYSTEM_CONFIG_PATHS = {
+    OS.LINUX: Path("/etc/kilo/kilo.json"),
+    OS.MACOS: Path("/Library/Application Support/kilo/kilo.json"),
+}
+COPILOT_MANAGED_SETTINGS_PATHS = {
+    OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
+    OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
+}
+
+
+def copilot_managed_settings_path() -> Path | None:
+    """GitHub Copilot's device managed settings, which every Copilot client on the machine reads."""
+    if current_os() is OS.WINDOWS:
+        return _windows_copilot_managed_settings_path()
+    return COPILOT_MANAGED_SETTINGS_PATHS.get(current_os())
 
 
 def unity_gateway_managed_settings_path() -> Path:
@@ -153,6 +177,8 @@ _SUDO_REPLACE_TARGETS = {
             _POSIX_PUBLISHED_AGENT_CONFIG_MARKER_PATH,
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
+            KILO_SYSTEM_CONFIG_PATHS[OS.LINUX],
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -168,6 +194,8 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_POLICY_PATH,
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
+            KILO_SYSTEM_CONFIG_PATHS[OS.MACOS],
+            COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
     ),
@@ -198,6 +226,85 @@ def machine_wide_only() -> bool:
     Databricks login are still written, since the machine-wide settings rely on them.
     """
     return _machine_wide_only
+
+
+def set_preserve_sessions(enabled: bool) -> None:
+    """Toggle ``ug configure --preserve-sessions`` and clear per-run skip records."""
+    global _preserve_sessions
+    _preserve_sessions = enabled
+    _preserve_sessions_skips.clear()
+    _preserve_sessions_warned.clear()
+
+
+def preserve_sessions() -> bool:
+    """Whether this run skips writing files that can disrupt running agent sessions."""
+    return _preserve_sessions
+
+
+def preserve_sessions_skips() -> list[tuple[str, str]]:
+    """``(agent, target)`` pairs skipped during this ``--preserve-sessions`` run."""
+    return list(_preserve_sessions_skips)
+
+
+def _preserve_sessions_agent_display(agent: str) -> str:
+    return _PRESERVE_SESSIONS_AGENT_DISPLAY.get(agent, agent)
+
+
+def preserve_sessions_skip_message(
+    agent: str, target: str, *, dry_run: bool = False, command: str = "ug configure"
+) -> str:
+    display = _preserve_sessions_agent_display(agent)
+    if dry_run:
+        return (
+            f"Would skip {target}: pending changes would not be written under "
+            f"--preserve-sessions. Re-run `{command}` without --preserve-sessions when no "
+            f"{display} sessions are running to apply."
+        )
+    return (
+        f"Skipped {target}: pending changes were not written under --preserve-sessions. "
+        f"Re-run `{command}` without --preserve-sessions when no {display} sessions are "
+        "running to apply."
+    )
+
+
+def record_preserve_sessions_skip(agent: str, target: str, *, warn: bool = True) -> None:
+    """Record a pending write skipped by ``--preserve-sessions`` and warn once per ``(agent, target)``."""
+    key = (agent, target)
+    if key in _preserve_sessions_warned:
+        return
+    _preserve_sessions_warned.add(key)
+    _preserve_sessions_skips.append((agent, target))
+    if not warn:
+        return
+    command = "ug configure --global" if machine_wide_only() else "ug configure"
+    dry_run = is_dry_run()
+    message = preserve_sessions_skip_message(agent, target, dry_run=dry_run, command=command)
+    print_warning(f"[dry run] {message}" if dry_run else message)
+
+
+def managed_file_has_changes(
+    current_text: str | None, current_doc: dict, desired_doc: dict
+) -> bool:
+    """Whether ``desired_doc`` differs semantically from the file on disk (UA versions masked)."""
+    if current_text is None:
+        return True
+    return not is_semantically_equal(
+        mask_user_agent_versions(current_doc),
+        mask_user_agent_versions(desired_doc),
+    )
+
+
+def privileged_files_have_changes(files: Mapping[Path, str | None]) -> bool:
+    """Whether any allowlisted privileged file differs in bytes from its desired content."""
+    for path, text in files.items():
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        desired = text.encode("utf-8") if text is not None else None
+        if current != desired:
+            return True
+    return False
 
 
 def per_user_paths(paths: list[str]) -> list[str]:
@@ -488,6 +595,29 @@ def codex_system_config_path() -> Path | None:
     return None
 
 
+def kilo_system_config_path() -> Path | None:
+    """Kilo Code's machine-wide managed ``kilo.json`` on the current OS, if ug writes one there."""
+    if current_os() is OS.WINDOWS:
+        return windows_kilo_managed_config_path()
+    return KILO_SYSTEM_CONFIG_PATHS.get(current_os())
+
+
+def windows_kilo_managed_config_path() -> Path:
+    """Kilo Code's machine-wide managed config on Windows: ``%ProgramData%\\kilo\\kilo.json``."""
+    return system_cross_os.windows_program_data_dir() / "kilo" / "kilo.json"
+
+
+def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
+    """ug's machine-wide Codex model catalog beside the system ``config.toml`` that names it."""
+    path = codex_system_config_path() if system_config is None else system_config
+    return path.with_name(CODEX_MODEL_CATALOG_NAME) if path is not None else None
+
+
+def windows_codex_model_catalog_path() -> Path:
+    """ug's machine-wide Codex model catalog beside the Windows system ``config.toml``."""
+    return windows_codex_system_config_path().with_name(CODEX_MODEL_CATALOG_NAME)
+
+
 def read_managed_file(path: Path) -> str | None:
     """Read a managed file strictly, returning ``None`` only when it is absent."""
     try:
@@ -497,6 +627,19 @@ def read_managed_file(path: Path) -> str | None:
         return None
     except OSError as exc:
         raise RuntimeError(f"Cannot read managed settings at {path}: {exc}") from exc
+
+
+def machine_managed_file_is_trusted(path: Path) -> bool:
+    """Whether an OS-managed file is owned by root or an administrator, not a developer."""
+    if current_os() is OS.WINDOWS:
+        from ucode.os_compatibility import windows_machine_paths
+
+        return windows_machine_paths.is_admin_owned(path)
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
 
 
 def managed_file_fingerprint(path: Path) -> dict[str, int | bool]:
@@ -573,8 +716,8 @@ _sudo_needs_password_cache: bool | None = None
 def _sudo_needs_password() -> bool:
     """False when sudo is passwordless, so the "Enter password" note would be misleading.
 
-    Only informs that note; whether and how writes happen is unchanged. Skips the probe (and
-    assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
+    Informs that note and interactive-wait metrics; whether and how writes happen is unchanged.
+    Skips the probe (and assumes a prompt) on Windows and in dry-run mode, where no sudo is run."""
     global _sudo_needs_password_cache
     if current_os() is OS.WINDOWS or is_dry_run():
         return True
@@ -591,7 +734,8 @@ def _sudo_needs_password() -> bool:
 
 def _print_password_note(message: str) -> None:
     if _sudo_needs_password():
-        print_note(message)
+        # print_important, not print_note: a headless Sandbox run must still see the prompt.
+        print_important(message)
 
 
 def request_explicit_managed_writes(command: str | None = "ug configure") -> None:
@@ -883,6 +1027,25 @@ def ug_agent_token(user_agent: str, agent: str) -> str | None:
 _UG_USER_AGENT = re.compile(rf"ucode/{_VERSION} ([a-z][a-z0-9-]*)/{_VERSION}( \([^()]*\))?")
 
 
+def same_ug_user_agent(first: str, second: str) -> bool:
+    """Whether two ug User-Agents name the same agent and platform; their versions may differ."""
+    a, b = _UG_USER_AGENT.fullmatch(first.strip()), _UG_USER_AGENT.fullmatch(second.strip())
+    return a is not None and b is not None and a.groups() == b.groups()
+
+
+# Stands in for both versions where a ug User-Agent must stay the same across upgrades.
+UNVERSIONED_TOKEN = "managed"
+
+
+def unversioned_ug_user_agent(user_agent: str) -> str:
+    """``user_agent`` with both versions replaced by ``UNVERSIONED_TOKEN`` if it is ug's, else as is."""
+    match = _UG_USER_AGENT.fullmatch(user_agent.strip())
+    if match is None:
+        return user_agent
+    agent, platform = match.group(1), match.group(2) or ""
+    return f"ucode/{UNVERSIONED_TOKEN} {agent}/{UNVERSIONED_TOKEN}{platform}"
+
+
 def mask_user_agent_versions(value: object, key: object = None) -> object:
     """Copy of a parsed managed document with the versions in ug's ``ucode/<v> <agent>/<v>``
     User-Agent masked. They change on every ug or agent upgrade, which alone must not rewrite (and
@@ -1140,7 +1303,9 @@ def _reconcile_managed_file(
                 f"Refusing to update {display} managed settings at {path} non-interactively. "
                 "Run the command from an interactive terminal."
             )
-        raise RuntimeError(_windows_admin_required_message(display, path, "ug configure"))
+        raise ManagedFileWriteUnavailable(
+            _windows_admin_required_message(display, path, "ug configure")
+        )
     if current_text == desired_text:
         return "unchanged"
     if current_text is not None:
@@ -1301,6 +1466,7 @@ def revert_managed_file(
     parser: ManagedParser,
     dumper: ManagedDumper,
     companion_reference: tuple[str, Path] | None = None,
+    companion_referenced_elsewhere: bool = False,
 ) -> str:
     """Restore one managed file from its baseline while preserving later external edits."""
     manifest = _load_manifest()
@@ -1361,7 +1527,7 @@ def revert_managed_file(
             # Preserve a later writer's catalog, just as we preserve their TOML edits.
             if fingerprint == snapshot.get("last_applied_sha256"):
                 desired_doc = parser(desired_text) if desired_text is not None else {}
-                if desired_doc.get(key) == str(companion_path):
+                if desired_doc.get(key) == str(companion_path) or companion_referenced_elsewhere:
                     original = _original_text(snapshot)
                     if original is not None:
                         companion = (companion_path, original)
@@ -2118,6 +2284,7 @@ def _windows_codex_targets() -> tuple[Path, ...]:
     return (
         windows_codex_managed_settings_path(),
         windows_codex_system_config_path(),
+        windows_codex_model_catalog_path(),
     )
 
 
@@ -2127,7 +2294,13 @@ def _windows_managed_targets() -> tuple[Path, ...]:
         *_windows_codex_targets(),
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
+        windows_kilo_managed_config_path(),
     )
+
+
+def _windows_copilot_managed_settings_path() -> Path:
+    return system_cross_os.windows_program_files_dir() / "GitHubCopilot" / "managed-settings.json"
 
 
 def _validate_windows_target(path: Path) -> None:
@@ -2147,7 +2320,12 @@ def _validate_windows_target(path: Path) -> None:
         for folder in (path.parent, path.parent.parent):
             if folder.is_symlink() or folder.is_junction():
                 raise RuntimeError(f"Refusing to write managed settings through link {folder}")
-    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+    elif path in (
+        UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        _windows_copilot_managed_settings_path(),
+        windows_kilo_managed_config_path(),
+    ):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
 
@@ -2209,7 +2387,12 @@ def _windows_replace(path: Path, desired_text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path in _windows_codex_targets():
         _secure_windows_codex_folders(path)
-    elif path in (UNITY_GATEWAY_MANAGED_SETTINGS_PATH, PUBLISHED_AGENT_CONFIG_MARKER_PATH):
+    elif path in (
+        UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
+        PUBLISHED_AGENT_CONFIG_MARKER_PATH,
+        windows_kilo_managed_config_path(),
+    ):
+        # A standard user can create a folder under ProgramData first and would keep control of it.
         _secure_windows_leaf_folder(path.parent)
     _validate_windows_target(path)  # a folder may have been created or swapped for a link meanwhile
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -2360,6 +2543,6 @@ def _sudo_command(*args: str) -> list[str]:
     when no terminal is available."""
     if _running_as_root():
         return list(args)
-    if _sudo_may_prompt() and not is_dry_run():
+    if _sudo_may_prompt() and not is_dry_run() and _sudo_needs_password():
         metrics.mark_interactive_wait()
     return [_SUDO, *([] if _sudo_may_prompt() else ["-n"]), *args]

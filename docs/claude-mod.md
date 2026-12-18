@@ -52,9 +52,9 @@ each `/smart-router on|off`, and hides once the next prompt's turn completes. Th
 input with the permission mode) carries `smart router ON` or `smart router OFF`, or
 `smart router ERROR (/smart-router logs for details)` once the startup check turns routing off
 until the next `/smart-router on|off`, followed by
-` · N subagents running: <name> <model> <elapsed>, ...` while Claude's native agent list has
+` · N subagents running: <name> <model> <elapsed> <tools>, ...` while Claude's native agent list has
 running agents (singular for one). Names are the routing mod's animals; elapsed time counts from
-when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. Entries
+when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. `<tools>` names the tools the helper has in flight, joined with `+`, truncated to 24 characters (possibly mid-name), and omitted when it has none. Entries
 past a 90-character budget collapse to `+N more`. With
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` the model is left out. The model is the launched one from
 the spawn receipt. Helpers with no routing record list by their description and show no model.
@@ -95,12 +95,30 @@ answered for each one, then replaces that `description` with
 header and the task list show the routed label. When the router also returned a brief, the
 same rewrite replaces the `prompt` only if Claude's permission check returns `ask` for both
 the original and the rewritten call, so the local review still covers the exact prompt the
-child receives. If either check returns `allow` or `deny`, or fails, the brief is omitted and the
-original prompt is kept. The rewrite voids the server-side verdict,
-so the local fallback check re-approves the rewritten call; that is one extra local
-auto-mode check per routed launch. When the fallback check is off — any of those variables
-set, with Claude's own read: any non-empty value for the first two, 1/true/yes/on for
-`DO_NOT_TRACK` — or `CLAUDE_CODE_AUTO_MODE_SERVER=1` keeps the server's verdict, the stream
+child receives.
+
+The prompt hook promises that attach only on a turn whose Claude permission mode is `auto` or
+`plan`, with the main TUI on and no Auto models. Any other turn gets the full-brief instruction,
+the root writes the request itself, and no spawn of that turn is composed.
+
+If either check returns `allow` or `deny`, or fails, the spawn is refused with a message to
+re-spawn with the full request written into the prompt. Every brief-less spawn with a held brief
+in that step is refused.
+
+A re-spawn counts as carrying the request only when the request is written as its own
+consecutive lines, after normalizing line endings, inner spacing and blank lines. Codex keeps its
+exact-prefix check.
+
+From the step after a refusal, every later owner spawn of the same turn sends `_brief_retry`.
+The hook then composes nothing, the router routes the exact text the child receives, and the mod
+forwards it as written, so none of them is refused again. The state ends with the turn, and the
+next turn starts fresh.
+
+The rewrite voids the server-side verdict, so the local fallback check re-approves the
+rewritten call; that is one extra local auto-mode check per routed launch. When the fallback
+check is off (Claude's own read: any non-empty `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or
+`DISABLE_TELEMETRY`, `DO_NOT_TRACK` set to 1/true/yes/on, or `CLAUDE_CODE_AUTO_MODE_SERVER=1`
+keeps the server's verdict), the stream
 passes through untouched and routing happens at `tool.call` instead, never changing an input
 auto mode has reviewed. The selected model is applied at `agent.spawn` on both paths, and
 parallel calls route as the host dispatches them. The spawn sets the task's description to
@@ -346,27 +364,31 @@ The baseline comes from native plugin options and survives `/clear`, `/compact`,
 plugin reloads. Toggles affect future requests and newly spawned hooks; already running
 child processes retain their inherited environment. No toggle writes settings or snapshots.
 
-An explicit `/smart-router on|off` also asks UG's CLI to replace the session controls that
-routing hooks apply over the environment, so an "off" saved earlier by the CLI or the skill
-cannot outlast the command. The mod writes no file itself: it runs the existing
-`--enable-smart-routing`/`--disable-smart-routing` entry point, which validates and replaces
-that file atomically. Session start restores only the launch baseline, so an override saved
-before `/clear` still survives it. The live skill-toggle journey covers the real CLI write;
-native component tests stub the process calls.
+An explicit `/smart-router on|off` also replaces the session controls that routing hooks
+apply over the environment, so an "off" saved earlier by the CLI or the skill cannot
+outlast the command. The mod writes no file itself: on uses UG's existing CLI, while
+native off invokes `ucode.smart_routing.session_env --disable-smart-routing` for a
+structured transition result. Both use the shared control writer, which locks the
+read/compare/replace operation across processes. Session start restores only the launch
+baseline, so an override saved before `/clear` still survives it. Native component tests
+exercise the real writer; module tests replace the process boundary.
 
-Set `SKIP_ISAAC_FEEDBACK_TO_DISABLE_SMART_ROUTING=1` before launch to skip the
-feedback requirement for `/smart-router off` and leaving Auto through `/model`.
-It defaults to `0`; unset and all values other than exactly `1` preserve the flow
-below. This does not disable manual `/isaac-feedback` submissions or change
-Omnigent's separate Codex CLI menu-state guard.
+The [routing-off feedback rules](../README.md#routing-off-feedback) define collection
+controls, prompt exemptions and Omni handling for both native agents.
+For an eligible `/smart-router off`, the command hands off the native session and
+pre-switch routing context, then
+confirms the writer's enabled-to-disabled transition using the same feedback ID.
+An already-off result does not confirm a report. Repeated off
+commands do not collect again, and capture failure does not prevent switching off.
+Isaac selects the preceding task from the captured transcript, excluding routing
+commands. The optional `run_id` is correlation metadata, not the report's task
+selector; a missing value does not prevent that lookup.
+The structured result does not depend on terminal width or quiet output. A missing
+acknowledgement leaves a successful off in place without confirming capture.
 
-Before each on-to-off change, Isaac sessions with
-`ISAAC_SMART_ROUTER_FEEDBACK=1` or `true` require a reason of at least 16 characters after
-trimming surrounding whitespace. Isaac sets this flag from its
-rollout setting or the user's explicit `1`/`0` or `true`/`false` override. As with UG's other
-boolean environment flags, `1`, `true`, `yes`, and `on` enable it (case-insensitive,
-with surrounding whitespace ignored); other values disable it. It controls Isaac feedback
-availability, so UG's routing presets and on/off toggles leave it unchanged.
+Leaving Auto through `/model` still requires a reason of at least 16 characters
+after trimming surrounding whitespace when the feedback rule is enabled and the
+prompt is not skipped.
 The native form keeps routing on until Enter accepts a valid reason. It closes the
 form and shows the sending message and feedback ID before starting Isaac. The existing
 native background callback runs `isaac feedback --with-evidence` to capture and upload
@@ -380,23 +402,8 @@ reason leaves routing off and reports the failure in the transcript. The form ma
 After the form turns routing off, the mod logs `Smart Router is off` to the transcript, the
 reply an off without the form gives.
 
-To turn routing off after collecting the reason somewhere other than the mod's form, first
-have Isaac save that feedback, then send `/smart-router off --feedback-collected`. The mod
-skips its form and turns routing off right away. A plain `/smart-router off` still opens the
-form. `--feedback-collected` works only after `off` and does nothing when the feedback rule
-is off.
-
-Today `--feedback-collected` is honored only when `ISAAC_LAUNCH_MODE=omni`, where Omnigent's
-Web UI is the caller. Those sessions also skip the CLI's reason rule. To support a caller in
-another launch mode, widen both checks: the one in `isaac-feedback.ts` and the one in
-`_toggle_current_smart_routing_session` in `cli.py`.
-
-The Codex CLI takes the same flag. With `ISAAC_LAUNCH_MODE=omni`,
-`ucode.cli codex --disable-smart-routing` keeps routing on unless the flag is passed, whether
-or not the feedback rule is on.
-
-In sessions with `ISAAC_SMART_ROUTER_FEEDBACK` enabled, `/isaac-feedback` uses the same native
-form, capture, and background uploader as `/smart-router off`. It remains available
+When manual feedback is enabled, `/isaac-feedback` uses the native
+form, evidence capture, and background uploader. It remains available
 after routing is turned off so users can report on an earlier routed task. It asks
 for a category when none was supplied, and for feedback text when the invocation is empty.
 `/isaac-feedback --category smart-routing <text>` submits directly. Smart-routing
@@ -415,34 +422,74 @@ files remain available through the existing Isaac CLI options.
 
 Claude sessions launched without smart routing use the existing feedback skill.
 
+The opt-in `ISAAC_DEBUG_CHAT_ENABLED=1` preview adds `/smart-router debug [question]`.
+It investigates the latest task and its captured children in a separate pane. Claude
+places it beside the transcript when space allows, or above the prompt. Answers use
+Markdown with separate question, answer and follow-up controls.
+
+The preview requires a debug-enabled Isaac client and receiver. Keep it disabled
+until both are released.
+An older Isaac build cannot run the diagnosis and directs users to `/isaac-feedback`,
+including after session resume. Choose **New investigation** after upgrading Isaac.
+
+Opening the pane displays an automatic-feedback notice. Submitting a question saves
+a bounded local capture; a question supplied in the command starts this immediately. Questions,
+answers, failures and cancellations are saved under the same feedback ID and uploaded
+in the background. Follow-ups and session resume reuse the original capture. Reports
+show the latest exchange and retain the complete conversation separately from independent
+analysis. Reporters need no direct access to stored feedback or internal telemetry.
+
+Diagnostics use the session's model, resolving Auto to its real model. They have no tools,
+do not inherit the full conversation, and stop after 45 seconds. Instructions ask for
+short, plain-language answers. The reply budget is 2,048 tokens, leaving room for the
+native client's reasoning allowance within the 4,096-token request limit.
+Saved answers are limited to 32 KiB of UTF-8 text, with a visible truncation notice.
+Follow-up context retains the latest exchange, shortening it when needed to fit.
+The main session's model, effort, routing controls and children remain unchanged.
+**Details** shows the selected task, feedback ID, model, timing and output tokens.
+
+Closing or stopping before capture dispatch prevents capture and inference. Once capture
+has started, it finishes saving feedback; stopping cancels the diagnosis and preserves
+that feedback with a cancellation result. A question
+cancelled before task selection stays in the input until the session ends. Failed capture
+or delivery can be retried explicitly; a pending result must be saved before another follow-up. **New
+investigation** starts a separate feedback ID. Model calls are not retried automatically.
+The first preview supports Claude terminal; Codex and selecting older tasks remain follow-ups.
+
 Each submission passes Claude's native session ID and the current routing controls
 to Isaac. Valid session-file overrides are copied into that child process's environment,
 so turning routing off or back on cannot change the report's recorded settings.
 These settings describe submission time; subagent execution still requires routing-log
 evidence. An invalid controls file remains unverified.
 
-These uploads belong to the running Claude session. Keep it open until completion;
+Manual uploads belong to the running Claude session. Keep it open until completion;
 if interrupted, retry the saved evidence ID on the same machine. If capture did not
-finish, submit the feedback again. No Isaac background worker or new CLI options are
-required. Evidence is collected in the background: the selected task stays fixed,
+finish, submit the feedback again. The automatic collector accepts prepare and
+commit in either order, using the same feedback ID and saved routing state.
+A rejected handoff is recorded
+in Claude's debug log without interrupting off. Unconfirmed preparations create
+no report and are discarded when the sampler processes its expired queue entries.
+Evidence is collected in the background: the selected task stays fixed,
 while transcript and file snapshots reflect capture time and available file history.
 
 `isaac-feedback.ts` owns this Databricks-specific policy, form, and submission.
-`register.ts` binds the routing callbacks before Isaac's command guard, then
-handles toggles the guard passes through. Claude's mod compiler requires engine
+`register.ts` binds routing callbacks before the off handler and handles the on
+command. Claude's mod compiler requires engine
 API calls to stay in the file that receives `$`.
 `routing-state.ts` supplies the shared enabled check; launch options, live
 environment values, and resolved session overrides use the same check on their
 respective values.
 
-The CLI/skill path, including Codex, enforces the same minimum through the session
-toggle's `--smart-router-feedback` argument. The skill asks for the reason before
-retrying the toggle and submits it through `/isaac-feedback` on success. The CLI
-validates the reason; the skill or native form owns submission.
+The direct CLI and skill fallback keep the existing reason requirement when
+feedback is enabled and no prompt exemption applies. The CLI validates the
+`--smart-router-feedback` argument but submits no feedback itself. Claude's skill
+fallback collects the reason and submits it through `/isaac-feedback` after a
+successful toggle. Omnigent's Codex CLI menu-state guard remains independent of
+feedback: use its model menu so the UI and session controls stay synchronized.
 
-Validate the form in Isaac, including the 16-character minimum, exact reason
-submission, cancellation, repeated toggles and failures. These scenarios and a live
-evidence upload are not covered by the automated suite.
+Component and native plugin tests cover prompt-free off, failed controls,
+duplicate commands, optional collector failures, and the retained manual form.
+They do not establish live receiver acceptance or deployed analysis.
 
 The existing Claude skill-toggle integration journey checks recorded inference
 payloads during its three calculation phases: launch recipe, `DISABLED` after off,

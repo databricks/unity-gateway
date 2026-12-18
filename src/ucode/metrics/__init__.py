@@ -52,8 +52,11 @@ CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS = "claude_gateway_catalog_refresh_dur
 HTTP_REQUEST_DURATION_MS = "http_request_duration_ms"
 HTTP_RETRY_COUNT = "http_retry_count"
 UG_USAGE_DURATION_MS = "ug_usage_duration_ms"
-ROUTING_DECISION_DURATION_MS = "routing_decision_duration_ms"
+ROUTING_DECISION_OPERATION = "routing_decision"
+ROUTING_DECISION_DURATION_MS = f"{ROUTING_DECISION_OPERATION}_duration_ms"
 SAVINGS_PRICE_REFRESH_OPERATION = "savings_price_refresh"
+ATTACHMENT_CONTEXT_RESOLVE_OPERATION = "attachment_context_resolve"
+SAVINGS_PRICE_REFRESH_DURATION_MS = f"{SAVINGS_PRICE_REFRESH_OPERATION}_duration_ms"
 SAVINGS_SETUP_OPERATION = "savings_setup"
 ROUTE_VALIDATION_DURATION_MS = "route_validation_duration_ms"
 PROXY_REQUEST_OPERATION = "proxy_request"
@@ -84,6 +87,7 @@ DURATION_METRICS = frozenset(
         SKILLS_REFRESH_DURATION_MS,
         ROUTING_DECISION_DURATION_MS,
         ROUTE_VALIDATION_DURATION_MS,
+        SAVINGS_PRICE_REFRESH_DURATION_MS,
         UG_USAGE_DURATION_MS,
         HTTP_REQUEST_DURATION_MS,
         PROXY_UPSTREAM_HEADERS_DURATION_MS,
@@ -711,6 +715,7 @@ def api_operation(url: str) -> str:
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),
         ("endpoint-rates:batchget", "endpoint_rates_batch_get"),
+        ("endpoint-rates:queryendpointrates", "endpoint_rates_query"),
         ("routes:validate", "routes_validate"),
         ("model-provider-services", "model_provider_services_list"),
         ("model-services", "model_services_list"),
@@ -797,6 +802,33 @@ def http_attempt(attempt: int) -> Iterator[None]:
         yield
     finally:
         _http_attempt.reset(token)
+
+
+@contextmanager
+def without_measurement() -> Iterator[None]:
+    """Run detached from the enclosing measurement, keeping only its workspace binding.
+
+    For a helper thread whose attempt an outer boundary may have abandoned (a retried
+    validation probe): its late annotations are dropped, while its own samples still
+    attribute to the bound workspace instead of whichever workspace was bound last.
+    """
+    current = _scope.get()
+    detached = (
+        {
+            "workspace": current["workspace"],
+            "labels": {},
+            "fallback": False,
+            "name": None,
+            "parent": None,
+        }
+        if current
+        else None
+    )
+    token = _scope.set(detached)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
 
 
 def attempt_number(default: int) -> int:

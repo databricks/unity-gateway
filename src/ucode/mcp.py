@@ -19,7 +19,7 @@ import questionary
 from rich.markup import escape
 from rich.table import Table
 
-from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, kilo, opencode
+from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, genie, kilo, opencode
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -49,6 +49,7 @@ from ucode.managed_files import (
     ManagedFileWriteUnavailable,
     explicit_managed_writes,
     machine_wide_only,
+    preserve_sessions_skips,
     published_agent_config_used,
 )
 from ucode.mcp_connection_login import connection_from_url
@@ -146,6 +147,11 @@ MCP_CLIENTS = {
         "display": "Cursor",
         "list_command": "cursor-agent mcp list",
     },
+    "genie": {
+        "binary": "genie",
+        "display": "Genie Code CLI",
+        "list_command": "genie mcp list",
+    },
     "antigravity": {
         "binary": "agy",
         "display": "Antigravity CLI",
@@ -158,13 +164,14 @@ MCP_CLIENTS = {
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
+    "genie": lambda: genie.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
 SKILL_LOCATIONS_BY_CLIENT_KEY = "skill_locations_by_client"
 # MCP-only clients ucode never launches for model routing, so they never land in
 # `available_tools`; they're eligible for MCP config purely on being installed.
-MCP_ONLY_CLIENTS = ("cursor",)
+MCP_ONLY_CLIENTS = ("cursor", "genie")
 EXTERNAL_MCP_SELECTION_PREFIX = "external:"
 SQL_MCP_VALUE = "managed:sql"
 GENIE_SPACE_SELECTION_PREFIX = "genie-space:"
@@ -546,6 +553,9 @@ def configure_client_mcp_server(
     if client == "cursor":
         removed = cursor.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
+    if client == "genie":
+        removed = genie.write_user_mcp_servers({name: genie.build_mcp_server_entry(argv)}, {name})
+        return [MCP_USER_SCOPE] if removed else []
     if client == "antigravity":
         removed = antigravity.write_mcp_server_config(name, argv)
         return [MCP_USER_SCOPE] if removed else []
@@ -572,6 +582,8 @@ def remove_client_mcp_server(client: str, name: str) -> list[str]:
         return [MCP_USER_SCOPE] if copilot.remove_mcp_server_config(name) else []
     if client == "cursor":
         return [MCP_USER_SCOPE] if cursor.remove_mcp_server_config(name) else []
+    if client == "genie":
+        return [MCP_USER_SCOPE] if genie.write_user_mcp_servers({}, {name}) else []
     if client == "antigravity":
         return [MCP_USER_SCOPE] if antigravity.remove_mcp_server_config(name) else []
     raise RuntimeError(f"Unsupported MCP client '{client}'.")
@@ -1482,6 +1494,9 @@ def reconcile_managed_mcp_servers(
         ]
     )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
+    if "genie" in agents and "genie" in (state.get("mcp_clients") or []):
+        # An explicitly configured Genie can receive its user TOML before the CLI is installed.
+        configured.add("genie")
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.
@@ -1504,6 +1519,17 @@ def reconcile_managed_mcp_servers(
         if not workspace:
             return []
         profile, clients, working = state.get("profile"), [], []
+    # Leave Genie One to Genie's native integration to avoid exposing its tools twice.
+    # Keep the previous set intact so reconfigure removes any UG-owned duplicate.
+    working = _servers_without_clients(
+        working,
+        {
+            (name, "genie")
+            for server in working
+            if server.get("url") == build_mcp_service_url(workspace, "system.ai.genie_one_mcp")
+            if (name := _server_name(server))
+        },
+    )
     delivery_key = state_workspace_key(state) or workspace
     use_pat = bool(state.get("use_pat"))
 
@@ -1540,6 +1566,7 @@ def reconcile_managed_mcp_servers(
     # Tracked per (name, client) so Claude can keep native mcp-services entries here while its other
     # servers fall back to the proxy.
     delivered: set[tuple[str, str]] = set()
+    deferred_managed_agents: set[str] = set()
     for agent, module in _MANAGED_FILE_AGENTS.items():
         if user_only:
             continue  # A first launch may update this user's MCP config, never MDM-owned files.
@@ -1572,6 +1599,7 @@ def reconcile_managed_mcp_servers(
             if agent == "claude"
             else {}
         )
+        skips_before = len(preserve_sessions_skips())
         try:
             written = module.reconcile_managed_mcp(state, entries, **extra)
         except RuntimeError as exc:
@@ -1580,6 +1608,8 @@ def reconcile_managed_mcp_servers(
                 raise
             print_warning(f"Could not update {MCP_CLIENTS[agent]['display']} managed MCP: {exc}")
             written = False
+        if not written and len(preserve_sessions_skips()) > skips_before:
+            deferred_managed_agents.add(agent)
         if is_eligible and written:
             delivered.update((name, agent) for name in entries)
 
@@ -1627,11 +1657,25 @@ def reconcile_managed_mcp_servers(
             }
         )
         if skipped:
-            print_warning(
-                "Skipped your workspace's MCP servers that can only be registered in per-user "
-                f"settings: {', '.join(skipped)}. Run `ug configure` without --global to register "
-                "them."
-            )
+            # Don't claim managed-only servers deferred by --preserve-sessions are user-only.
+            user_only_skipped = [
+                name
+                for name in skipped
+                if any(
+                    client in clients
+                    and client not in deferred_managed_agents
+                    and (name, client) not in delivered
+                    for server in working
+                    if _server_name(server) == name
+                    for client in _mcp_server_clients(server)
+                )
+            ]
+            if user_only_skipped:
+                print_warning(
+                    "Skipped your workspace's MCP servers that can only be registered in per-user "
+                    f"settings: {', '.join(user_only_skipped)}. Run `ug configure` without "
+                    "--global to register them."
+                )
         return working
 
     # Drop prior user-scope registrations for servers now on a managed file, but keep a (name,
@@ -1656,7 +1700,13 @@ def reconcile_managed_mcp_servers(
     # each server's own clients, so a client that is no longer configured is still unregistered.
     previous_fallback = _servers_without_clients(previous, delivered)
     working_fallback = _servers_without_clients(working, delivered)
-    ignored_user_pairs: set[tuple[str, str]] = set()
+    ignored_user_pairs: set[tuple[str, str]] = {
+        (name, agent)
+        for server in (*previous_fallback, *working_fallback)
+        if (name := _server_name(server))
+        for agent in deferred_managed_agents
+        if agent in _mcp_server_clients(server)
+    }
     if user_only and "codex" in configured:
         machine_urls = codex.read_managed_mcp_urls()
         current_machine_urls = codex.read_managed_mcp_urls(delivery_key)
@@ -1681,7 +1731,7 @@ def reconcile_managed_mcp_servers(
             if launch_agent is None or launch_agent == "codex":
                 raise ManagedMcpNativeConflict(message)
             print_warning(message)
-            ignored_user_pairs = {(name, "codex") for name in conflicts}
+            ignored_user_pairs.update((name, "codex") for name in conflicts)
     apply_previous = _servers_without_clients(previous_fallback, ignored_user_pairs)
     apply_working = _servers_without_clients(working_fallback, ignored_user_pairs)
     # A client write may succeed before another client fails. Record all names and clients that
@@ -1730,6 +1780,7 @@ def reconcile_managed_mcp_servers(
         for client in _mcp_server_clients(server)
         if client in _MCP_CLIENT_MODULES
     }
+    skips_before_apply = len(preserve_sessions_skips())
     apply_mcp_server_changes(
         apply_previous,
         apply_working,
@@ -1742,9 +1793,43 @@ def reconcile_managed_mcp_servers(
         login_required=login_required,
         force_reapply=retry_pending or delivery_workspace != delivery_key,
     )
-    state["managed_mcp_servers"] = apply_working
+    deferred_user_agents = {agent for agent, _ in preserve_sessions_skips()[skips_before_apply:]}
+    if deferred_user_agents:
+        # Keep prior user-scope ownership for deferred agents and leave the pending delivery
+        # ledger intact so the next ordinary configure applies pending additions and removals.
+        retained_previous = [
+            {
+                **server,
+                "clients": [c for c in _mcp_server_clients(server) if c in deferred_user_agents],
+            }
+            for server in apply_previous
+            if any(c in deferred_user_agents for c in _mcp_server_clients(server))
+        ]
+        applied_other = _servers_without_clients(
+            apply_working,
+            {
+                (name, client)
+                for server in apply_working
+                if (name := _server_name(server))
+                for client in deferred_user_agents
+            },
+        )
+        merged_state: dict[str, dict] = {}
+        for server in (*applied_other, *retained_previous):
+            name = _server_name(server)
+            if not name:
+                continue
+            if name not in merged_state:
+                merged_state[name] = {**server, "clients": list(_mcp_server_clients(server))}
+            else:
+                for client in _mcp_server_clients(server):
+                    if client not in merged_state[name]["clients"]:
+                        merged_state[name]["clients"].append(client)
+        state["managed_mcp_servers"] = list(merged_state.values())
+    else:
+        state["managed_mcp_servers"] = apply_working
     save_state(state)
-    if not ignored_user_pairs and not cleanup_failed:
+    if not ignored_user_pairs and not deferred_user_agents and not cleanup_failed:
         save_user_mcp_delivery(delivery_key, working_fallback)
     return working
 
@@ -1955,6 +2040,7 @@ _MCP_CLIENT_MODULES = {
     "gemini": gemini,
     "copilot": copilot,
     "cursor": cursor,
+    "genie": genie,
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
@@ -1998,6 +2084,8 @@ def _managed_mcp_entry(
         return codex.managed_mcp_entry(argv)
     if client == "cursor":
         return cursor.build_mcp_server_entry(argv)
+    if client == "genie":
+        return genie.build_mcp_server_entry(argv)
     if client == "gemini":
         return gemini.build_mcp_server_entry(argv)
     if client == "copilot":

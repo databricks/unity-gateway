@@ -1,0 +1,3829 @@
+"""Component coverage of ug cloud transport and lifecycle; does not claim live inference.
+
+The fake CLI and remote below model the Databricks CLI's documented `sandbox` output and OpenSSH
+argv handling. Assertions check what the user or the Sandbox would observe, not call counts.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shlex
+import signal
+import stat
+import subprocess
+import sys
+from importlib import metadata
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from rich.panel import Panel
+from typer.testing import CliRunner
+
+from ucode import cloud, cloud_compat, cloud_probe, cloud_remote, cloud_version, ui
+from ucode import managed_config as managed_config_mod
+from ucode.constants import UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.managed_files import OS
+
+SSH = "/usr/bin/ssh"
+SANDBOX_ALIAS = "5f2c1a9e" * 8
+# `ssh -G` prints an absolute local path; a POSIX-looking one is relative on a Windows runner.
+IDENTITY_FILE = Path("/home/u/.ssh/sandbox/id_ed25519").absolute()
+# Matches real `ssh -G` output for the CLI's settings: booleans print as true/false, and no
+# controlpath line appears once the CLI sets ControlPath=none.
+G_CONFIG = f"""user sandbox-agent
+hostname sandbox-{SANDBOX_ALIAS}
+port 22
+identityfile {IDENTITY_FILE}
+userknownhostsfile /home/u/.ssh/sandbox/known_hosts
+hostkeyalias sandbox-{SANDBOX_ALIAS}
+proxycommand databricks sandbox ssh test-sbx --proxy --profile test
+stricthostkeychecking true
+connecttimeout 900
+"""
+MODERN_PAYLOAD = {
+    "protocol": 1,
+    "version": "0.2.1",
+    "executable": "/usr/local/bin/ug",
+    "quiet_startup": True,
+    "credential_available": True,
+    "configured": True,
+    "workspace": "https://test.cloud.databricks.com",
+    "profile": "DEFAULT",
+    "use_pat": True,
+}
+
+# ug cloud refuses Windows hosts; these exercise the Sandbox-side probe ($HOME, ~/.databrickscfg),
+# POSIX signal delivery, and terminal line handling, which only run on Linux and macOS.
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="ug cloud is Linux/macOS only")
+
+
+WORKSPACE = MODERN_PAYLOAD["workspace"]
+
+
+def _ok(stdout: str = "", returncode: int = 0, stderr: str = ""):
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def coding_agent_config(
+    *, update_time: str = "2026-12-01T09:00:00Z", agents=("CODING_AGENT_CLAUDE_CODE",)
+) -> dict:
+    """A CodingAgentConfig in the wire shape the workspace listing returns."""
+    return {
+        "update_time": update_time,
+        "enabled_agents": [{"agent": agent, "config": {}} for agent in agents],
+    }
+
+
+def receipt_for(raw: dict) -> dict:
+    """The receipt the workspace policy produces. The Sandbox reports the same one when it matches."""
+    return managed_config_mod.policy_receipt(
+        WORKSPACE, managed_config_mod.normalize_managed_config(raw)
+    )
+
+
+def remote_receipt(**overrides) -> dict:
+    """A receipt as the Sandbox's ug reports it, for a configuration that is not this machine's."""
+    return {
+        "workspace": WORKSPACE,
+        "update_time": "2026-11-01T00:00:00Z",
+        "sha": "0123456789ab",
+        "source": "machine",
+    } | overrides
+
+
+def plain(text: str) -> str:
+    """Terminal output with wrapping collapsed, so assertions read sentences, not line breaks."""
+    return " ".join(text.split())
+
+
+class FakeCloud:
+    """Fake Databricks CLI, OpenSSH and remote ug. Records what would reach the Sandbox."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.rows: list[dict] | None = [{"name": "sandboxes/existing"}]
+        self.deleted: list[str] = []
+        self.created_names: list[str] = []
+        self.created_images: list[str | None] = []
+        self.child_commands: list[str] = []
+        self.probe_commands: list[str] = []
+        self.configure_commands: list[str] = []
+        self.probe = dict(MODERN_PAYLOAD)
+        self.probe_after_configure: dict | None = None
+        self.legacy_image = False
+        self.image_ug_missing = False
+        self.child_returncode = 0
+        self.child_stdin = "not run"
+        self.on_child = None
+        self.on_probe = None
+        self.on_delete = None
+        self.on_list = None
+        self.credentials_missing = False
+        # Remote transcript files, keyed by the exact `<session-id>.jsonl` name ug searches for.
+        self.transcripts: dict[str, str] = {}
+        self.find_names: list[str] = []
+        self.exec_argv: list[str] | None = None
+        # The spawned interactive ssh session, which replaces the exec handoff.
+        self.session_argv: list[str] | None = None
+        self.session_returncode = 0
+        self.session_wait_raises: BaseException | None = None
+        self.session_terminated = False
+        self.state: dict = {}
+        # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
+        # what reached the Sandbox. The image's own ug is `probe` (or the legacy image).
+        self.managed: dict | None = None
+        self.marker: dict | None = None
+        self.remote_commands: list[str] = []
+        self.install_commands: list[str] = []
+        self.uploads: dict[str, bytes] = {}
+        self.install_error: str | None = None
+        self.installed_version: str | None = None  # Overrides what a successful install reports.
+        self.upload_corrupts = False
+        # The workspace's listing for this machine's identity; None means no managed config.
+        self.local_listing: list[dict] = []
+
+        monkeypatch.setattr(managed_config_mod, "get_databricks_token", lambda *_a: "token")
+        monkeypatch.setattr(
+            managed_config_mod,
+            "fetch_databricks_token_without_reauth",
+            lambda *_a: "token",
+        )
+        monkeypatch.setattr(
+            managed_config_mod,
+            "resolve_managed_coding_agent_config",
+            lambda *_a, **_kw: (None, "HTTP 404 Not Found"),
+        )
+        monkeypatch.setattr(
+            managed_config_mod,
+            "fetch_managed_coding_agent_configs",
+            lambda *_a, **_kw: (list(self.local_listing), None),
+        )
+        # The existing scenarios model the image's own ug; the managed-ug scenarios opt in.
+        monkeypatch.setenv(cloud_version.ENV_VAR, "image")
+        monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "sessions")
+        # cloud.py binds APP_DIR at import, so the test state dir does not reach its run logs.
+        monkeypatch.setattr(cloud, "CLOUD_LOG_DIR", tmp_path / "cloud-logs")
+        monkeypatch.setattr(cloud, "load_state", lambda: self.state)
+        monkeypatch.setattr(cloud.shutil, "which", lambda name: SSH if name == "ssh" else None)
+        monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+        monkeypatch.setattr(
+            cloud,
+            "list_profile_entries",
+            lambda: [{"name": "test", "host": "https://test.cloud.databricks.com"}],
+        )
+        monkeypatch.setattr(cloud, "apply_environment", lambda _t: None)
+        monkeypatch.setattr(cloud, "ensure_cli", lambda: None)
+        monkeypatch.setattr(cloud, "run", self.run)
+        monkeypatch.setattr(cloud, "create_sandbox", self.create)
+        monkeypatch.setattr(cloud, "popen", self.spawn_session)
+        monkeypatch.setattr(cloud, "exec_or_spawn", self.exec)
+        monkeypatch.setattr(cloud, "_checked_clis", set())
+
+    def create(self, t, name):
+        self.created_names.append(name)
+        self.created_images.append(t.image_uri)
+        self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
+        return json.dumps({"name": "sandboxes/test-sbx", "display_name": name})
+
+    def exec(self, argv):
+        self.exec_argv = argv
+
+    def spawn_session(self, argv, **kwargs):
+        self.session_argv = argv
+
+        def wait():
+            if self.session_wait_raises is not None:
+                exc, self.session_wait_raises = self.session_wait_raises, None
+                raise exc
+            return self.session_returncode
+
+        return SimpleNamespace(
+            wait=wait, terminate=lambda: setattr(self, "session_terminated", True)
+        )
+
+    def run(self, args, **kwargs):
+        if args[0] == "databricks":
+            return self._cli(args)
+        assert args[0] == SSH, args
+        command = args[-1]
+        self.remote_commands.append(command)
+        if "UG_VERSION=" in command:
+            return self._managed_state()
+        if "sha256sum -c" in command:
+            return self._upload(command, kwargs.get("stdin"))
+        if "uv tool install" in command:
+            return self._install(command)
+        if "ug-origin.json" in command and "printf" in command:
+            self.marker = json.loads(shlex.split(shlex.split(command)[2])[-3])
+            return _ok()
+        if "cloud-probe" in command or "python3" in command and "credential_available" in command:
+            return self._probe(command)
+        if "ug configure" in command or "'configure'" in command or " configure " in command:
+            self.configure_commands.append(command)
+            if self.probe_after_configure is not None:
+                self.probe = self.probe_after_configure
+            return _ok()
+        if "find " in command:
+            # Only the exact saved `<session>.jsonl` exists remotely, as on a real Sandbox.
+            match = re.search(r"-name (\S+\.jsonl)", command)
+            name = match[1].strip("'\"") if match else ""
+            self.find_names.append(name)
+            return _ok(self.transcripts.get(name, ""))
+        if "mkdir -p -- " in command:
+            self.child_commands.append(command)
+            self.child_stdin = kwargs.get("stdin")
+            if self.on_child:
+                self.on_child()
+            return _ok(returncode=self.child_returncode)
+        return _ok()
+
+    def _managed_state(self):
+        if self.managed is None:
+            return _ok("UG_VERSION=\n")
+        marker = json.dumps(self.marker) if self.marker is not None else ""
+        return _ok(f"UG_VERSION={self.managed['version']}\n{marker}\n")
+
+    def _upload(self, command, stdin):
+        script = shlex.split(command)[2]
+        name = re.search(r'/ug-cloud"/(\S+\.whl)\.part', script)[1]
+        expected = re.search(r"printf '%s  %s\\n' ([0-9a-f]{64}) ", script)[1]
+        data = stdin.read() + (b"x" if self.upload_corrupts else b"")
+        if hashlib.sha256(data).hexdigest() != expected:
+            return _ok(returncode=1, stderr="sha256sum: WARNING: 1 computed checksum did NOT match")
+        self.uploads[name] = data
+        return _ok()
+
+    def _install(self, command):
+        script = shlex.split(command)[2]
+        self.install_commands.append(script)
+        self.marker = None  # The script removes the old marker before installing.
+        if self.install_error:
+            return _ok(returncode=1, stderr=self.install_error)
+        target = shlex.split(script.split("--reinstall-package unity-gateway ", 1)[1])[0]
+        if target.endswith(".whl"):
+            version = re.search(r"unity_gateway-(.+?)-py3", target)[1]
+        else:
+            ref = target.rsplit("@", 1)[1]
+            if re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+                version = ref.removeprefix("v")
+            elif re.fullmatch(r"[0-9a-f]{40}", ref):
+                version = f"0.2.1+999.g{ref[:8]}"
+            else:
+                version = "0.2.1+999.gabcdef12"  # A branch or tag resolves to some commit.
+        version = self.installed_version or version
+        self.managed = {"version": version}
+        return _ok(f"{version}\n")
+
+    def _probe(self, command):
+        self.probe_commands.append(command)
+        if self.on_probe:
+            self.on_probe()
+        if self.managed is not None and cloud_version.STRIP_MANAGED_PATH not in command:
+            # ~/.local/bin holds a managed ug and a login shell's ~/.profile puts it on PATH, so a
+            # probe that neither prepends nor strips the directory runs the managed ug, which
+            # speaks the current probe protocol.
+            payload = dict(
+                self.probe,
+                protocol=2,
+                version=self.managed["version"],
+                executable="/home/sandbox-agent/.local/bin/ug",
+            )
+            payload["credential_available"] = not self.credentials_missing
+            return _ok(json.dumps(payload))
+        if self.image_ug_missing and "cloud-probe" in command:
+            # The image-mode probe's own guard: no ug on the image's PATH.
+            return _ok(returncode=127, stderr="Sandbox image must provide ug on PATH.\n")
+        if self.legacy_image and "cloud-probe" in command:
+            return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
+        if self.legacy_image:
+            return _ok(
+                json.dumps(
+                    {
+                        "credential_available": not self.credentials_missing,
+                        "configured": self.probe.get("configured", False),
+                        "workspace": self.probe.get("workspace"),
+                        "profile": self.probe.get("profile"),
+                        # The legacy compatibility probe reports the image ug's own version.
+                        "version": "0.2.0",
+                    }
+                )
+            )
+        payload = dict(self.probe)
+        payload["credential_available"] = not self.credentials_missing
+        return _ok(json.dumps(payload))
+
+    def _cli(self, args):
+        if "--version" in args:
+            return _ok("Databricks CLI v1.31.0\n")
+        if args[-1] == "-G":
+            return _ok(G_CONFIG)
+        sub = args[args.index("sandbox") + 1]
+        if sub == "list":
+            if self.on_list:
+                self.on_list()
+            return _ok(json.dumps(self.rows) if self.rows else "null")
+        if sub == "delete":
+            if self.on_delete:
+                self.on_delete()
+            self.deleted.append(args[args.index("delete") + 1])
+            return _ok()
+        raise AssertionError(f"unexpected databricks call: {args}")
+
+    def target(self, sandbox=None, directory="/home/sandbox-agent/project"):
+        return cloud.Target("https://test.cloud.databricks.com", "test", sandbox, directory)
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path):
+    # ug cloud refuses Windows hosts; these tests exercise the Linux/macOS launcher on every runner.
+    monkeypatch.setattr(cloud, "current_os", lambda: OS.LINUX)
+    return FakeCloud(monkeypatch, tmp_path)
+
+
+def interactive(monkeypatch, value=True):
+    monkeypatch.setattr(cloud, "_terminal_attached", lambda: value)
+
+
+# Plain, wide help and error output, whatever the runner's terminal settings are.
+_PLAIN_TERMINAL = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb", "FORCE_COLOR": None}
+
+
+def invoke(*args, input=None):
+    return CliRunner().invoke(cloud.app, list(args), env=_PLAIN_TERMINAL, input=input)
+
+
+def remote_argv(command: str) -> list[str]:
+    """The argv the remote shell runs for a launch command: `bash -lc <script>` then the words."""
+    script = shlex.split(command)[2]
+    return shlex.split(script.split(" && exec ", 1)[1])
+
+
+def fake_endpoint(command=None, *, tty=False):
+    endpoint = cloud.SSHEndpoint(
+        ssh=SSH,
+        user="sandbox-agent",
+        hostname="sandbox-x",
+        port="22",
+        identity="/keys/id",
+        options=(),
+    )
+    return endpoint.argv(command, tty=tty)
+
+
+# Transport: what OpenSSH and the remote shell actually do with the command.
+
+
+def test_remote_command_survives_openssh_word_join(tmp_path):
+    """Scenario: prompt with spaces, quotes, $ and a newline reaches the remote ug intact.
+
+    OpenSSH joins its remote argv with spaces and the remote shell splits it again. The launcher
+    sends one quoted command, so simulate that join and run the result in a shell.
+    """
+    recorded = tmp_path / "argv.json"
+    fake_ug = tmp_path / "ug"
+    fake_ug.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, os, sys\n"
+        f"open({str(recorded)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:],"
+        " 'quiet': os.environ.get('UCODE_QUIET_STARTUP'),"
+        " 'guard': os.environ.get('_UCODE_DISPATCH_ACTIVE')}))\n"
+    )
+    fake_ug.chmod(0o755)
+    prompt = "Say \"hi\" $HOME; echo 'x' && rm -rf /nope\nnext"
+    project = tmp_path / "my project"
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, str(project))
+    command = cloud.remote_command(
+        t, cloud.modern_launch_argv("claude", ["-p", prompt], t.host, str(fake_ug))
+    )
+    argv = fake_endpoint(command)
+    joined = " ".join(argv[argv.index("sandbox-agent@sandbox-x") + 1 :])
+    env = {**os.environ, "HOME": str(tmp_path)}
+    result = subprocess.run(
+        ["sh", "-c", joined], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    got = json.loads(recorded.read_text())
+    assert got == {
+        "argv": ["claude", "--workspace", t.host, "-p", prompt],
+        "quiet": "1",
+        "guard": "1",
+    }
+    assert project.is_dir()
+
+
+def test_ssh_endpoint_keeps_cli_routing_and_host_key_policy(fake):
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+    argv = endpoint.argv("true", tty=False)
+    assert endpoint.user == "sandbox-agent"
+    # The tunnel's stderr goes to this run's log, so only ssh's own output reaches the terminal.
+    proxy = endpoint.settings["ProxyCommand"]
+    assert proxy.startswith("databricks sandbox ssh test-sbx --proxy --profile test 2>>")
+    assert endpoint.log is not None and endpoint.log.parent == cloud.CLOUD_LOG_DIR
+    assert f"ProxyCommand={proxy}" in argv
+    assert "StrictHostKeyChecking=yes" in argv
+    assert f"HostKeyAlias=sandbox-{SANDBOX_ALIAS}" in argv
+    assert "UserKnownHostsFile=/home/u/.ssh/sandbox/known_hosts" in argv
+    assert "ConnectTimeout=900" in argv
+    assert "accept-new" not in " ".join(argv)
+    assert argv[-2] == "sandbox-agent@sandbox-" + SANDBOX_ALIAS
+    assert argv[-1] == "true"
+
+
+def test_direct_ssh_never_uses_multiplexing(fake):
+    """S2: `-G` prints no controlpath once the CLI sets ControlPath=none, so ug must force it."""
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+    argv = endpoint.argv("true", tty=False)
+    assert "ControlPath=none" in argv
+    assert "ControlMaster=no" in argv
+    assert "controlpath" not in " ".join(endpoint.settings)
+
+
+def test_ssh_endpoint_passes_known_hosts_value_through_as_the_cli_set_it(fake, monkeypatch):
+    """S3: -G prints the value unquoted; a space inside a path must not be split or lost."""
+    config = G_CONFIG.replace(
+        "userknownhostsfile /home/u/.ssh/sandbox/known_hosts",
+        "userknownhostsfile /home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other",
+    )
+    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+    argv = endpoint.argv("true", tty=False)
+    assert "UserKnownHostsFile=/home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other" in argv
+
+
+@pytest.mark.parametrize("missing", ["proxycommand", "hostkeyalias", "userknownhostsfile"])
+def test_ssh_endpoint_fails_closed_without_the_cli_host_key_settings(fake, monkeypatch, missing):
+    """S3: without the CLI's proxy and host-key pin, connecting would weaken the check."""
+    config = "\n".join(line for line in G_CONFIG.splitlines() if not line.startswith(missing + " "))
+    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    with pytest.raises(RuntimeError, match="keeps host-key checking strict"):
+        cloud.ssh_endpoint(fake.target(), "test-sbx")
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        ("hostname", "bad host;name"),
+        ("identityfile", "relative/key"),
+        ("user", "sandbox agent"),
+        ("port", "ssh"),
+    ],
+)
+def test_ssh_endpoint_rejects_unexpected_settings(fake, monkeypatch, replacement):
+    key, value = replacement
+    lines = [
+        f"{k} {value}" if k == key else line
+        for line in G_CONFIG.splitlines()
+        for k in [line.split(" ", 1)[0]]
+    ]
+    monkeypatch.setattr(cloud, "checked", lambda t, args: "\n".join(lines))
+    with pytest.raises(RuntimeError, match="Could not resolve Sandbox SSH settings"):
+        cloud.ssh_endpoint(fake.target(), "test-sbx")
+
+
+def test_host_key_change_explains_strict_checking_guidance(fake, monkeypatch):
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+
+    def changed(args, **kwargs):
+        return _ok(
+            returncode=255,
+            stderr="@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n",
+        )
+
+    monkeypatch.setattr(cloud, "run", changed)
+    with pytest.raises(RuntimeError, match="did not connect") as error:
+        cloud.remote_checked(fake.target(), endpoint, "true")
+    assert "strict" in str(error.value)
+    assert f"sandbox-{SANDBOX_ALIAS}" in str(error.value)
+
+
+def test_remote_command_quotes_directory_and_keeps_tty_environment(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.setenv("TERM_PROGRAM", "test; $(touch /tmp/nope)")
+    monkeypatch.setenv("SECRET_TOKEN", "must-not-transfer")
+    monkeypatch.setattr(cloud.shutil, "get_terminal_size", lambda _: (100, 30))
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/a; touch nope")
+    command = cloud.remote_command(
+        t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
+    )
+    assert "must-not-transfer" not in command
+    outer = shlex.split(command)
+    assert outer[:2] == ["bash", "-lc"]
+    script = outer[2]
+    assert script.startswith(
+        "mkdir -p -- '/tmp/a; touch nope' && cd -- '/tmp/a; touch nope' && exec "
+    )
+    assert "TERM_PROGRAM=test; $(touch /tmp/nope)" in script
+    assert "stty rows 30 cols 100" in script
+    assert "UCODE_QUIET_STARTUP=1" in script
+
+
+def test_terminal_type_fallback(monkeypatch):
+    monkeypatch.delenv("TERM", raising=False)
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    command = cloud.remote_command(
+        t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
+    )
+    assert "TERM=xterm-256color" in command
+
+
+@_POSIX_ONLY
+def test_tunnel_stderr_is_redirected_into_the_run_log_by_the_shell(tmp_path):
+    """Scenario: the CLI tunnel's progress lines land in the run log, and its stdout still flows."""
+    tunnel = tmp_path / "bin dir" / "tunnel"
+    tunnel.parent.mkdir()
+    tunnel.write_text(
+        f"#!{sys.executable} -I\n"
+        "import sys\n"
+        "sys.stderr.write('Waiting for sandboxes/x to be running...\\n')\n"
+        "print('tunnel-bytes')\n"
+    )
+    tunnel.chmod(0o755)
+    log = tmp_path / "logs dir" / "run%.log"
+    log.parent.mkdir()
+    log.touch()
+    command = cloud._log_proxy_stderr(f"{shlex.quote(str(tunnel))} --proxy", log)
+    # OpenSSH expands % tokens in the whole ProxyCommand, so ssh's expansion is simulated here.
+    result = subprocess.run(
+        ["sh", "-c", "exec " + command.replace("%%", "%")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "tunnel-bytes\n"
+    assert "Waiting for sandboxes" not in result.stderr
+    assert "Waiting for sandboxes" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    "command", ["tunnel --a; rm x", "tunnel | tee", "tunnel $(id)", "tunnel `id`", "tunnel > out"]
+)
+def test_proxy_command_with_shell_syntax_is_left_unredirected(tmp_path, command):
+    assert cloud._log_proxy_stderr(command, tmp_path / "run.log") == command
+
+
+@_POSIX_ONLY
+def test_run_logs_are_private_and_only_the_newest_twenty_are_kept(fake):
+    cloud.CLOUD_LOG_DIR.mkdir(parents=True)
+    for day in range(1, 26):
+        (cloud.CLOUD_LOG_DIR / f"2020-01-{day:02d}.log").touch()
+    created = cloud._new_run_log()
+    kept = sorted(path.name for path in cloud.CLOUD_LOG_DIR.glob("*.log"))
+    assert len(kept) == cloud.CLOUD_LOG_KEEP
+    assert created is not None and created.name == kept[-1]
+    assert "2020-01-06.log" not in kept and "2020-01-07.log" in kept
+    assert stat.S_IMODE(cloud.CLOUD_LOG_DIR.stat().st_mode) == 0o700
+    assert stat.S_IMODE(created.stat().st_mode) == 0o600
+
+
+def test_failed_remote_command_shows_the_redacted_tunnel_log_tail(tmp_path):
+    log = tmp_path / "run.log"
+    log.write_text(
+        "Waiting for sandboxes/x to be running...\n"
+        "Error: tunnel closed; token=dapi0123456789abcdef0123\n"
+    )
+    endpoint = cloud.SSHEndpoint(
+        ssh=SSH, user="u", hostname="h", port="22", identity="/k", options=(), log=log
+    )
+    with pytest.raises(RuntimeError) as error:
+        cloud._remote_output(
+            endpoint, _ok(returncode=255, stderr="Connection closed by UNKNOWN port 65535\n")
+        )
+    message = str(error.value)
+    assert "Connection closed by UNKNOWN port 65535" in message
+    assert "Waiting for sandboxes/x to be running..." in message
+    assert "dapi0123456789abcdef0123" not in message
+    assert f"Full log: {log}" in message
+
+
+def test_headless_tunnel_failure_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    logs = []
+
+    def tunnel_failed():
+        log = max(cloud.CLOUD_LOG_DIR.glob("*.log"))
+        log.write_text("Preparing sandbox SSH server (checking or uploading the CLI executable)\n")
+        logs.append(log)
+
+    fake.on_child = tunnel_failed
+    fake.child_returncode = 255
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 255
+    assert "Preparing sandbox SSH server" in result.output
+    assert f"Full log: {logs[0]}" in result.output
+
+
+def test_interactive_tunnel_loss_points_at_the_run_log(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert "The connection to the Sandbox was lost" in result.output
+    assert "Full log: " in result.output
+
+
+# Launch lifecycle: Sandboxes this run creates are removed unless the agent takes them.
+
+
+def test_headless_new_sandbox_runs_remote_ug_then_is_deleted(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands and "claude" in fake.child_commands[0]
+    assert "-tt" not in fake.child_commands[0]
+    assert fake.deleted == ["test-sbx"]
+    assert "Deleted Sandbox test-sbx" in result.output
+    assert fake.session_argv is None and fake.exec_argv is None
+
+
+def test_created_sandbox_names_are_unique_per_launch(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    invoke("--profile", "test", "claude", "-p", "one")
+    invoke("--profile", "test", "claude", "-p", "two")
+    first, second = fake.created_names
+    assert first != second
+    for name in (first, second):
+        assert name.startswith("ug-cloud-claude-")
+        assert len(name) <= 256
+
+
+@pytest.mark.parametrize(("terminal", "forwarded"), [(True, False), (False, True)])
+def test_headless_run_forwards_stdin_only_when_it_is_piped(fake, monkeypatch, terminal, forwarded):
+    """Claude waits for piped input; a terminal has none, so the remote command gets /dev/null."""
+    interactive(monkeypatch, terminal)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert (fake.child_stdin is None) is forwarded
+    assert (fake.child_stdin == subprocess.DEVNULL) is not forwarded
+
+
+def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    fake.child_returncode = 7
+    result = invoke("--profile", "test", "codex", "--model", "m", "exec", "hi")
+    assert result.exit_code == 7
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_reused_headless_sandbox_is_never_deleted_and_is_named(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "--id", "existing", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+    assert "--profile test delete existing" in result.output
+
+
+def test_interactive_setup_failure_deletes_created_sandbox(fake, monkeypatch):
+    """H2: a failed setup before handoff must not leave a new Sandbox behind."""
+    interactive(monkeypatch)
+    fake.credentials_missing = True
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "Sandbox-provided Databricks authentication is missing" in result.output
+    assert fake.deleted == ["test-sbx"]
+    assert fake.session_argv is None
+
+
+def test_interactive_ctrl_c_before_handoff_deletes_created_sandbox(fake, monkeypatch):
+    interactive(monkeypatch)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    fake.on_probe = interrupt
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 130
+    assert fake.deleted == ["test-sbx"]
+    assert fake.session_argv is None
+
+
+def test_interactive_failure_on_reused_sandbox_retains_it_with_commands(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.credentials_missing = True
+    result = invoke("--profile", "test", "--id", "existing", "claude")
+    assert result.exit_code == 1
+    assert fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+    assert "Delete: ug cloud --profile test delete existing" in result.output
+
+
+@pytest.mark.parametrize(
+    "signum",
+    [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s],
+)
+@_POSIX_ONLY
+def test_termination_signal_during_headless_run_deletes_created_sandbox(fake, monkeypatch, signum):
+    """H1: SIGTERM/SIGHUP take the same cleanup path as Ctrl-C and restore the old handlers."""
+    interactive(monkeypatch, False)
+    before = signal.getsignal(signum)
+    fake.on_child = lambda: os.kill(os.getpid(), signum)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 128 + signum
+    assert fake.deleted == ["test-sbx"]
+    assert signal.getsignal(signum) is before
+
+
+def test_create_timeout_reconciles_by_unique_name_and_deletes(fake, monkeypatch):
+    """M5: a timed-out create may still have made a Sandbox; find it by its name and remove it."""
+    interactive(monkeypatch, False)
+
+    def timed_out(t, name):
+        fake.created_names.append(name)
+        fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
+        raise cloud.CreateTimedOut("timed out")
+
+    monkeypatch.setattr(cloud, "create_sandbox", timed_out)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "timed out" in result.output
+    assert fake.deleted == ["late-one"]
+
+
+def test_create_timeout_without_a_found_sandbox_names_it_and_points_at_list(fake, monkeypatch):
+    """N1: a create still finishing server-side is found later only through its unique name."""
+    interactive(monkeypatch, False)
+
+    def timed_out(t, name):
+        fake.created_names.append(name)
+        raise cloud.CreateTimedOut("timed out")
+
+    monkeypatch.setattr(cloud, "create_sandbox", timed_out)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert fake.created_names[0] in result.output
+    assert "ug cloud --profile test list" in result.output
+    assert fake.deleted == []
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@_POSIX_ONLY
+def test_second_signal_during_delete_still_deletes(fake, monkeypatch, signum):
+    """S1: the first signal's exit code stands; a second one during cleanup changes nothing."""
+    interactive(monkeypatch, False)
+    fake.on_child = lambda: os.kill(os.getpid(), signum)
+    fake.on_delete = lambda: os.kill(os.getpid(), signum)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    expected = 130 if signum == signal.SIGINT else 128 + signum
+    assert result.exit_code == expected
+    assert fake.deleted == ["test-sbx"]
+
+
+@pytest.mark.parametrize(
+    "signum", [s for s in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None)) if s]
+)
+@_POSIX_ONLY
+def test_second_termination_signal_during_cleanup_still_deletes(fake, monkeypatch, signum):
+    """L1: a second TERM fired inside the delete must not escape cleanup with a traceback."""
+    interactive(monkeypatch)
+    before = signal.getsignal(signum)
+    fake.on_probe = lambda: os.kill(os.getpid(), signum)
+    fake.on_delete = lambda: os.kill(os.getpid(), signum)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 128 + signum
+    assert fake.deleted == ["test-sbx"]
+    assert signal.getsignal(signum) is before
+
+
+@_POSIX_ONLY
+def test_second_ctrl_c_during_reconciliation_keeps_ownership(fake, monkeypatch):
+    """S1: dropping `owned` on a second signal would leak the Sandbox this run created."""
+    interactive(monkeypatch, False)
+
+    def interrupted_create(t, name):
+        fake.created_names.append(name)
+        fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cloud, "create_sandbox", interrupted_create)
+    fake.on_list = lambda: os.kill(os.getpid(), signal.SIGINT)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 130
+    assert fake.deleted == ["late-one"]
+
+
+def test_cleanup_deletes_even_when_stderr_writes_raise(fake, monkeypatch):
+    """S1: after a terminal hangup every stderr write raises OSError(EIO); delete first anyway."""
+    interactive(monkeypatch, False)
+    real_echo = cloud.typer.echo
+
+    def broken_echo(*echo_args, **kwargs):
+        message = str(echo_args[0]) if echo_args else ""
+        if any(
+            marker in message
+            for marker in (
+                "Deleted Sandbox",
+                "Cleanup failed",
+                "Sandbox retained",
+                "Could not reach",
+            )
+        ):
+            raise OSError("hangup")
+        real_echo(*echo_args, **kwargs)
+
+    monkeypatch.setattr(cloud.typer, "echo", broken_echo)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.deleted == ["test-sbx"]
+    assert "Deleted Sandbox test-sbx" not in result.output
+
+
+def test_spawn_failure_at_handoff_deletes_created_sandbox(fake, monkeypatch):
+    """N2/L4: when the session never starts, the terminal was never handed over and this run
+    still owns the Sandbox it created."""
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "popen", Mock(side_effect=OSError("ssh: not executable")))
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "ssh: not executable" in result.output
+    assert fake.session_argv is None
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_unreached_sandbox_is_not_advertised_as_retained(fake, monkeypatch):
+    """U2: shell/delete hints for a Sandbox this run never contacted would mislead."""
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(
+        cloud, "ssh_endpoint", Mock(side_effect=RuntimeError("SSH discovery failed"))
+    )
+    result = invoke("--profile", "test", "--id", "typo-sbx", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "Could not reach Sandbox typo-sbx; nothing was created or deleted." in result.output
+    assert "Sandbox retained: typo-sbx" not in result.output
+    assert fake.deleted == []
+
+
+def test_sandbox_named_matches_only_the_unique_display_name(fake):
+    fake.rows = [
+        {"name": "sandboxes/a", "display_name": "ug-cloud-claude-deadbeef"},
+        {"name": "sandboxes/b", "display_name": "other"},
+    ]
+    assert cloud.sandbox_named(fake.target(), "ug-cloud-claude-deadbeef") == "a"
+    assert cloud.sandbox_named(fake.target(), "ug-cloud-claude-00000000") is None
+
+
+# Interactive handoff and resume pointer.
+
+
+def test_interactive_handoff_allocates_pty_and_records_pointer(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    argv = fake.session_argv
+    assert argv[0] == SSH and "-tt" in argv
+    script = argv[-1]
+    assert "script -q -e -c" in script
+    assert "UCODE_QUIET_STARTUP=1" in script
+    target = fake.target()
+    saved = cloud.read_json_safe(cloud.session_path(target, "claude"))
+    assert saved["sandbox"] == "test-sbx"
+    assert saved["session"] in script
+    assert fake.deleted == []
+
+
+def test_reused_sandbox_handoff_is_retained(fake, monkeypatch):
+    interactive(monkeypatch)
+    invoke("--profile", "test", "--id", "existing", "codex")
+    assert fake.session_argv is not None
+    assert fake.deleted == []
+
+
+def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):
+    """L4: the session's own exit code is the launch's exit code; no remote printf."""
+    fake.session_returncode = 7
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 7
+    assert fake.deleted == []
+    assert "To continue from this machine:" in result.output
+    assert result.output.count("Sandbox retained: test-sbx") == 1
+
+
+def test_lost_ssh_session_prints_hints_and_keeps_the_sandbox(fake, monkeypatch):
+    """L4: killing the local ssh must still show how to get back; the Sandbox keeps running."""
+    fake.session_returncode = 255
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 255
+    assert fake.deleted == []
+    assert "The connection to the Sandbox was lost; the Sandbox keeps running." in result.output
+    assert "To continue from this machine:" in result.output
+    assert "Delete: ug cloud --profile test delete test-sbx" in result.output
+
+
+def test_termination_signal_during_session_stops_it_and_keeps_hints(fake, monkeypatch):
+    """L4: a TERM to the parent stops the session, keeps the signal's code, and still prints
+    hints."""
+    interactive(monkeypatch)
+    fake.session_wait_raises = cloud._Terminated(signal.SIGTERM)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 128 + signal.SIGTERM
+    assert fake.session_terminated
+    assert fake.deleted == []
+    assert "To continue from this machine:" in result.output
+
+
+@pytest.mark.parametrize("stderr_is_terminal", [True, False])
+@_POSIX_ONLY
+def test_hints_after_a_dropped_connection_start_on_a_clean_line(
+    fake, monkeypatch, stderr_is_terminal
+):
+    """A remote TUI leaves the cursor mid-line; only a terminal gets the line break."""
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: stderr_is_terminal)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 255
+    lost = "The connection to the Sandbox was lost"
+    assert lost in result.output
+    # The runner folds the carriage return, leaving an empty line before the first hint.
+    assert (f"\n\n{lost}" in result.output) is stderr_is_terminal
+
+
+def test_interactive_session_restores_terminal_state(fake, monkeypatch):
+    """L5a: a session that dies in raw mode must not leave the local tty that way."""
+    termios = pytest.importorskip("termios")
+    interactive(monkeypatch)
+    attrs = ["saved-tty-attrs"]
+    calls = []
+    monkeypatch.setattr(termios, "tcgetattr", lambda fd: attrs)
+    monkeypatch.setattr(
+        termios, "tcsetattr", lambda fd, when, value: calls.append((fd, when, value))
+    )
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert calls == [(0, termios.TCSADRAIN, attrs)]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_ssh_discovery_failure_preserves_previous_shortcut(fake, monkeypatch, agent):
+    """An SSH setup failure must not replace a working shortcut with an unstarted session."""
+    interactive(monkeypatch)
+    target = fake.target(directory="/tmp/project")
+    saved = {"sandbox": "previous", "session": "12345678-1234-1234-1234-123456789abc"}
+    cloud.atomic_write_json(cloud.session_path(target, agent), saved)
+    monkeypatch.setattr(
+        cloud, "ssh_endpoint", Mock(side_effect=RuntimeError("SSH discovery failed"))
+    )
+    with pytest.raises(cloud.typer.Exit):
+        cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=[]), agent)
+    assert cloud.read_json_safe(cloud.session_path(target, agent)) == saved
+    assert fake.session_argv is None
+
+
+def test_default_interactive_launch_ignores_previous_session(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target(directory="/tmp/project")
+    previous = "12345678-1234-1234-1234-123456789abc"
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"), {"sandbox": "existing", "session": previous}
+    )
+    read_saved = Mock(side_effect=AssertionError("Default launch must not read saved sessions"))
+    monkeypatch.setattr(cloud, "read_json_safe", read_saved)
+    cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=[]), "claude")
+    read_saved.assert_not_called()
+    assert fake.created_names
+    saved = json.loads(cloud.session_path(target, "claude").read_text())
+    assert saved["sandbox"] == "test-sbx"
+    assert saved["session"] != previous
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_explicit_cloud_resume_reuses_previous_session_without_creation(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    session = "12345678-1234-1234-1234-123456789abc"
+    target = fake.target(directory="/tmp/project")
+    target.resume = True
+    cloud.atomic_write_json(
+        cloud.session_path(target, agent), {"sandbox": "existing", "session": session}
+    )
+    fake.rows = [{"name": "sandboxes/existing"}]
+    fake.transcripts[f"{session}.jsonl"] = "/home/sandbox-agent/.claude/projects/x/a.jsonl\n"
+    cloud.launch(SimpleNamespace(obj=(None, "test", None, "/tmp/project", True), args=[]), agent)
+    assert fake.created_names == []
+    assert fake.session_argv is not None
+    if agent == "claude":
+        assert f"--resume {session}" in fake.session_argv[-1]
+        assert "--session-id" not in fake.session_argv[-1]
+    else:
+        assert "resume --last" in fake.session_argv[-1]
+
+
+def test_explicit_resume_of_deleted_sandbox_fails_without_creation(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    target.resume = True
+    cloud.atomic_write_json(cloud.session_path(target, "claude"), {"sandbox": "deleted"})
+    fake.rows = []
+    with pytest.raises(RuntimeError, match="no longer exists"):
+        cloud.choose_previous(target, "claude", [], [])
+    assert not cloud.session_path(target, "claude").exists()
+    assert fake.created_names == []
+
+
+def test_resume_after_incomplete_onboarding_fails_without_creating(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [{"name": "sandboxes/existing"}]
+    target = fake.target(directory="/tmp/project")
+    target.resume = True
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"),
+        {"sandbox": "existing", "session": "12345678-1234-1234-1234-123456789abc"},
+    )
+    with pytest.raises(cloud.typer.Exit):
+        cloud.launch(
+            SimpleNamespace(obj=(None, "test", None, "/tmp/project", True), args=[]), "claude"
+        )
+    assert fake.created_names == []
+    assert fake.session_argv is None
+
+
+def _save_claude_pointer(fake, *, sandbox="existing", directory="/tmp/project"):
+    session = "12345678-1234-1234-1234-123456789abc"
+    target = fake.target(directory=directory)
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"), {"sandbox": sandbox, "session": session}
+    )
+    fake.rows = [{"name": f"sandboxes/{sandbox}"}]
+    fake.transcripts[f"{session}.jsonl"] = "/home/sandbox-agent/.claude/projects/x/a.jsonl\n"
+    return target, session
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["resume", "claude"],
+        ["resume"],
+    ],
+    ids=["resume-command", "bare-resume"],
+)
+def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch, argv):
+    """B1: a fresh --session-id alongside --resume is rejected by claude, so never add one."""
+    interactive(monkeypatch)
+    target, session = _save_claude_pointer(fake)
+    result = invoke("--profile", "test", "--directory", "/tmp/project", *argv)
+    assert result.exit_code == 0, result.output
+    assert fake.created_names == []
+    script = fake.session_argv[-1]
+    assert f"--resume {session}" in script
+    assert "--session-id" not in script
+    # The transcript check searched the saved session's file, not a fresh ID's.
+    assert fake.find_names == [f"{session}.jsonl"]
+    saved = cloud.read_json_safe(cloud.session_path(target, "claude"))
+    assert saved["sandbox"] == "existing" and saved["session"] == session
+
+
+# Workspace selection and hints.
+
+
+def test_saved_workspace_with_trailing_slash_selects_saved_profile(fake):
+    fake.state = {"workspace": "https://test.cloud.databricks.com/", "profile": "test"}
+    t = cloud.target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    assert t.profile == "test"
+    assert t.key == "https://test.cloud.databricks.com"
+
+
+def test_saved_custom_oauth_profile_selects_and_hints_with_it(fake):
+    fake.state = {
+        "workspace": "https://test.cloud.databricks.com",
+        "profile": "test",
+        "custom_oauth": {"profile": "test-custom-oauth"},
+    }
+    t = cloud.target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    assert t.profile == "test-custom-oauth"
+    assert cloud.ug_cloud_command(t, "delete", "x") == "ug cloud delete x"
+    generic = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    assert cloud.ug_cloud_command(generic, "delete", "x") == "ug cloud --profile test delete x"
+
+
+def test_session_key_is_normalized_across_equivalent_workspace_strings(fake):
+    a = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/p")
+    b = cloud.Target("https://test.cloud.databricks.com/", "test", None, "/tmp/p")
+    assert cloud.session_path(a, "claude") == cloud.session_path(b, "claude")
+
+
+def test_hints_include_profile_when_saved_state_differs(fake):
+    fake.state = {"workspace": "https://other.cloud.databricks.com", "profile": "other"}
+    t = fake.target()
+    hint = cloud.sandbox_retained_hint(t, "test-sbx")
+    assert "--profile test shell test-sbx" in hint
+    assert "--profile test delete test-sbx" in hint
+
+
+def test_hints_omit_selection_only_when_saved_state_matches(fake):
+    fake.state = {"workspace": "https://test.cloud.databricks.com/", "profile": "test"}
+    assert cloud.ug_cloud_command(fake.target(), "delete", "x") == "ug cloud delete x"
+
+
+def test_resume_hint_keeps_nondefault_scope_and_save_failure_fallback(fake):
+    target = cloud.Target(
+        "https://other.cloud.databricks.com", "other-profile", "existing", "/custom project"
+    )
+    hint = cloud.resume_instructions(target, "existing", "claude", "session")
+    assert "--profile other-profile --directory '/custom project' resume claude" in hint
+    assert "Shell: ug cloud --profile other-profile shell existing" in hint
+    fallback = cloud.resume_instructions(target, "existing", "claude", "session", shortcut=False)
+    assert "--id existing --directory '/custom project' claude --resume session" in fallback
+
+
+def test_resume_errors_hint_the_exact_scope(fake, monkeypatch):
+    """N3: a hint without --profile/--directory would start a conversation somewhere else."""
+    target = fake.target(directory="/custom project")
+    target.resume = True
+    with pytest.raises(RuntimeError) as missing:
+        cloud.choose_previous(target, "claude", [], [])
+    assert "ug cloud --profile test --directory '/custom project' claude" in str(missing.value)
+
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+    monkeypatch.setattr(cloud, "remote_checked", lambda *args, **kwargs: "")
+    with pytest.raises(RuntimeError) as no_transcript:
+        cloud._require_saved_transcript(
+            target, endpoint, "sbx-1", "12345678-1234-1234-1234-123456789abc"
+        )
+    assert "ug cloud --profile test --id sbx-1 --directory '/custom project' claude" in str(
+        no_transcript.value
+    )
+
+
+def test_resume_hint_prints_once_locally_after_the_session(fake, monkeypatch):
+    """L4/L6: hints print once from the local launcher, each on its own plain line, after the
+    session ends — including when the connection is lost."""
+    interactive(monkeypatch)
+    fake.state = {"workspace": "https://test.cloud.databricks.com", "profile": "test"}
+    result = invoke("--profile", "test", "claude")
+    output = result.output
+    assert "To continue from this machine:" in output
+    assert "Resume: ug cloud resume claude" in output
+    assert "Shell: ug cloud shell test-sbx" in output
+    assert "Delete: ug cloud delete test-sbx" in output
+    assert output.count("Sandbox retained: test-sbx") == 1
+    # Locally printed, never through the remote session's command line.
+    assert "Resume:" not in fake.session_argv[-1]
+    assert "ug_status" not in fake.session_argv[-1]
+
+
+# Forwarded arguments and option boundaries.
+
+
+def test_profile_workspace_mismatch_rejected(fake):
+    result = invoke(
+        "--workspace",
+        "https://wrong.cloud.databricks.com",
+        "--profile",
+        "test",
+        "claude",
+        "-p",
+        "hi",
+    )
+    assert result.exit_code == 1
+    assert "does not match" in result.output
+    assert fake.child_commands == []
+
+
+def test_forwarded_workspace_cannot_select_another_gateway(fake):
+    result = invoke("--profile", "test", "claude", "--workspace", "https://other", "-p", "hi")
+    assert result.exit_code != 0
+    assert "before the agent" in result.output
+    assert fake.child_commands == []
+
+
+def test_profile_does_not_inherit_unrelated_token(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_TOKEN", "not-used")
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    assert "DATABRICKS_TOKEN" not in t.env()
+    assert t.env()["DATABRICKS_CONFIG_PROFILE"] == "test"
+
+
+def test_help_has_no_remote_side_effects(fake):
+    assert CliRunner().invoke(cloud.app, ["--help"]).exit_code == 0
+    assert fake.child_commands == [] and fake.deleted == []
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "resume"])
+def test_agent_help_explains_the_option_boundary(fake, agent):
+    """U3: agent subcommands show no shared options, so their help must point at them."""
+    result = invoke(agent, "--help")
+    assert result.exit_code == 0
+    # Rich may colour and wrap help inside a box depending on the runner's terminal.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
+    assert "ug cloud --help" in text
+    if agent != "resume":
+        assert f"ug cloud {agent} -- --help" in text
+    assert fake.child_commands == []
+
+
+def _remote_agent(fake):
+    """The agent the remote `ug` was asked to run in the interactive session."""
+    return re.search(r"/ug (claude|codex) --workspace", fake.session_argv[-1])[1]
+
+
+def _managed_default(monkeypatch, agent):
+    """The workspace's saved managed config, read from the same place plain `ug` reads it."""
+    config = {"default_agent": agent, "enabled_agents": {agent: {}}} if agent else None
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+
+
+@pytest.mark.parametrize("args", [(), ("--profile", "test")])
+def test_bare_cloud_launches_claude_like_the_claude_command(fake, monkeypatch, args):
+    """Scenario: `ug cloud` alone starts Claude, as `ug cloud claude` does."""
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    fake.state = {"workspace": "https://test.cloud.databricks.com", "profile": "test"}
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert len(fake.created_names) == 1
+    assert fake.created_names[0].startswith("ug-cloud-claude")
+    assert fake.session_argv is not None and "-tt" in fake.session_argv
+    assert _remote_agent(fake) == "claude"
+
+
+def test_bare_cloud_without_a_terminal_prints_help_and_creates_nothing(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert "Usage" in result.output and "claude" in result.output
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
+
+
+@pytest.mark.parametrize(
+    "args", [("-p", "hi"), ("--model", "x"), ("--profile", "test", "-p", "hi")]
+)
+def test_agent_arguments_without_an_agent_name_get_a_clear_error(fake, monkeypatch, args):
+    interactive(monkeypatch)
+    result = invoke(*args)
+    assert result.exit_code == 2
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.output).split())
+    assert 'Put agent arguments after the agent name: ug cloud claude -p "task"' in text
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, "codex")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names[0].startswith("ug-cloud-codex")
+    assert _remote_agent(fake) == "codex"
+
+
+def test_bare_cloud_without_a_default_agent_uses_the_first_enabled_one(fake, monkeypatch):
+    """Plain `ug` does the same when the managed config names no default agent."""
+    interactive(monkeypatch)
+    config = {"enabled_agents": {"codex": {}, "claude": {}}}
+    monkeypatch.setattr(cloud, "load_managed_state", lambda _workspace: config)
+    assert invoke("--profile", "test").exit_code == 0
+    assert _remote_agent(fake) == "codex"
+
+
+@pytest.mark.parametrize("agent", ["gemini", "cursor", ""])
+def test_bare_cloud_falls_back_to_claude_for_an_agent_cloud_cannot_run(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, agent)
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    assert _remote_agent(fake) == "claude"
+
+
+def test_group_help_says_bare_cloud_starts_an_agent(fake):
+    text = " ".join(re.sub(r"[│╭╮╰╯─]", " ", invoke("--help").output).split())
+    assert "ug cloud alone starts the default agent" in text
+
+
+def test_help_after_the_separator_reaches_the_agent(fake, monkeypatch):
+    """U3: `--help` after `--` goes to the Sandbox's ug command, not to ug cloud."""
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude", "--", "--help")
+    assert result.exit_code == 0, result.output
+    assert fake.session_argv is not None
+    assert "--help" in fake.session_argv[-1]
+    assert "Usage" not in result.output
+
+
+def test_delete_asks_ug_and_only_yes_skips_the_prompt(monkeypatch, fake):
+    """L5b: ug asks for confirmation itself, so a Databricks prompt never sits on a tty the
+    remote TUI may have left in raw mode."""
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    declined = invoke("--profile", "test", "delete", "test-sbx", input="n\n")
+    assert declined.exit_code == 0
+    assert "Not deleted." in declined.output
+    assert handoff.call_args is None
+    accepted = invoke("--profile", "test", "delete", "test-sbx", input="y\n")
+    assert accepted.exit_code == 0, accepted.output
+    assert "Delete Sandbox test-sbx and its files?" in accepted.output
+    assert "--auto-approve" in handoff.call_args.args[0]
+    skipped = invoke("--profile", "test", "delete", "test-sbx", "--yes")
+    assert skipped.exit_code == 0, skipped.output
+    assert "Delete Sandbox test-sbx and its files?" not in skipped.output
+    assert "--auto-approve" in handoff.call_args.args[0]
+
+
+@pytest.mark.parametrize("args", [["claude", "-p", "hi"], ["codex", "exec", "hi"]])
+def test_cloud_resume_rejects_headless_jobs(fake, args):
+    result = invoke("--profile", "test", "resume", *args)
+    assert result.exit_code != 0
+    assert "interactive conversations" in result.output
+    assert fake.child_commands == []
+
+
+def test_cloud_resume_rejects_conflicting_sandbox_selection(fake):
+    result = invoke("--profile", "test", "--id", "existing", "resume", "claude")
+    assert result.exit_code != 0
+    assert "not both" in result.output
+
+
+def test_cloud_resume_without_agent_picks_most_recent_conversation(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"),
+        {"sandbox": "older", "opened_at": "2026-12-01T10:00:00+00:00"},
+    )
+    cloud.atomic_write_json(
+        cloud.session_path(target, "codex"),
+        {"sandbox": "newer", "opened_at": "2026-12-02T10:00:00+00:00"},
+    )
+    fake.rows = [{"name": "sandboxes/older"}, {"name": "sandboxes/newer"}]
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names == []
+    assert "resume --last" in fake.session_argv[-1]
+
+
+def test_cloud_resume_without_saved_conversation_explains_how_to_start(fake):
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1
+    assert "No previous cloud conversation" in result.output
+    assert fake.created_names == []
+
+
+def test_bare_resume_skips_a_pointer_whose_sandbox_is_gone(fake, monkeypatch):
+    """N9: a stale pointer falls back to the other agent instead of failing the whole resume."""
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"),
+        {"sandbox": "gone", "opened_at": "2026-12-03T10:00:00+00:00"},
+    )
+    cloud.atomic_write_json(
+        cloud.session_path(target, "codex"),
+        {"sandbox": "existing", "opened_at": "2026-12-02T10:00:00+00:00"},
+    )
+    fake.rows = [{"name": "sandboxes/existing"}]
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert "resume --last" in fake.session_argv[-1]
+    assert not cloud.session_path(target, "claude").exists()
+
+
+def test_bare_resume_with_only_stale_pointers_explains_how_to_start(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(
+        cloud.session_path(target, "claude"),
+        {"sandbox": "gone", "opened_at": "2026-12-03T10:00:00+00:00"},
+    )
+    fake.rows = []
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1
+    assert "No previous cloud conversation" in result.output
+    assert not cloud.session_path(target, "claude").exists()
+
+
+def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    cloud.atomic_write_json(cloud.session_path(target, "codex"), {"sandbox": "existing"})
+    fake.rows = [{"name": "sandboxes/existing"}]
+    result = invoke("--profile", "test", "resume", "codex", "--model", "m")
+    assert result.exit_code == 0, result.output
+    assert "resume --last --model m" in fake.session_argv[-1]
+
+
+# Spellings that never shipped are refused; --sandbox after the agent name is the agent's option.
+
+
+def test_sandbox_after_agent_name_goes_to_the_agent(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "--sandbox", "read-only", "exec", "hi")
+    assert result.exit_code == 0, result.output
+    assert len(fake.created_names) == 1
+    assert "--sandbox read-only exec hi" in fake.child_commands[-1]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--sandbox", "existing", "claude", "-p", "hi"],
+        ["--resume", "codex"],
+        ["--resume", "list"],
+        ["ssh", "test-sbx"],
+    ],
+    ids=["sandbox-flag", "resume-flag", "resume-flag-before-list", "ssh-command"],
+)
+def test_unshipped_spellings_are_refused_before_any_sandbox_work(fake, monkeypatch, argv):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", *argv)
+    assert result.exit_code != 0
+    assert fake.created_names == [] and fake.child_commands == []
+    assert fake.session_argv is None and fake.exec_argv is None
+
+
+def test_shell_opens_in_the_agent_directory_with_login_shell(fake, monkeypatch):
+    """The shell must land where the agent's files are, not in the home directory."""
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    result = invoke("--profile", "test", "--directory", "/custom project", "shell", "test-sbx")
+    assert result.exit_code == 0, result.output
+    argv = handoff.call_args.args[0]
+    assert argv[0] == SSH and "-tt" in argv
+    script = shlex.split(argv[-1])[2]
+    assert script.startswith("cd -- '/custom project' 2>/dev/null || cd --; exec")
+    assert '"${SHELL:-/bin/bash}" -l' in script
+
+
+@_POSIX_ONLY
+def test_shell_keeps_tunnel_errors_on_stderr(fake, monkeypatch, tmp_path):
+    tunnel = tmp_path / "failing-tunnel"
+    tunnel.write_text("#!/bin/sh\nprintf 'Sandbox not found\\n' >&2\nexit 1\n")
+    tunnel.chmod(0o700)
+    config = G_CONFIG.replace(
+        "databricks sandbox ssh test-sbx --proxy --profile test", shlex.quote(str(tunnel))
+    )
+    monkeypatch.setattr(cloud, "checked", lambda _target, _args: config)
+    result = invoke("--profile", "test", "shell", "test-sbx")
+    assert result.exit_code == 0, result.output
+    proxy = next(arg.split("=", 1)[1] for arg in fake.exec_argv if arg.startswith("ProxyCommand="))
+    error = subprocess.run(["/bin/sh", "-c", proxy], capture_output=True, text=True, timeout=10)
+    assert error.returncode == 1
+    assert "Sandbox not found" in error.stderr
+
+
+def test_detached_launch_not_misclassified(fake):
+    result = invoke("--profile", "test", "claude", "--bg")
+    assert result.exit_code != 0
+    assert "not supported" in result.output
+    assert fake.child_commands == []
+
+
+def test_leading_passthrough_separator_is_not_a_flag(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "--", "--model", "m", "exec", "hello")
+    assert result.exit_code == 0, result.output
+    assert "exec" in remote_argv(fake.child_commands[0])
+
+
+def test_prompt_text_after_separator_is_not_rejected_as_a_nested_flag(fake, monkeypatch):
+    """L4a: `--background` after `--` is prompt text, so the launch is not refused."""
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "exec", "--", "--background")
+    assert result.exit_code == 0, result.output
+    assert "--background" in remote_argv(fake.child_commands[0])
+
+
+def test_nested_cloud_flag_before_separator_is_rejected(fake):
+    result = invoke("--profile", "test", "claude", "--cloud", "-p", "hi")
+    assert result.exit_code != 0
+    assert "not supported" in result.output
+    assert fake.child_commands == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--model", "example-model", "exec", "hello"],
+        ["--model=example-model", "e", "hello"],
+        ["-m", "example-model", "review", "--uncommitted"],
+        ["-mexample-model", "exec", "hello"],
+        ["-c", 'model="example-model"', "--search", "exec", "hello"],
+        ["--config=model=example-model", "exec", "hello"],
+        ["--profile", "exec", "--enable", "review", "exec", "hello"],
+        ["--provider", "catalog.schema.provider", "--skip-preflight", "exec", "hello"],
+        ["--model-location", "catalog.schema", "--disable-smart-routing", "exec", "hello"],
+        ["--sandbox", "workspace-write", "--cd", "/tmp/project", "exec", "hello"],
+    ],
+)
+def test_codex_options_before_command_keep_headless_transport(fake, monkeypatch, args):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", *args)
+    assert result.exit_code == 0, result.output
+    assert remote_argv(fake.child_commands[0])[-len(args) :] == args
+    assert fake.deleted == ["test-sbx"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--model", "exec"],
+        ["--model", "example-model", "Explain exec"],
+        ["--profile", "review", "Explain this code"],
+        ["--model", "example-model", "--", "review"],
+    ],
+)
+def test_codex_option_values_and_prompts_do_not_become_headless_commands(fake, args):
+    result = invoke("--profile", "test", "codex", *args)
+    assert result.exit_code != 0
+    assert "Interactive launch needs a terminal" in result.output
+    assert fake.child_commands == []
+
+
+@pytest.mark.parametrize(
+    ("args", "command"),
+    [
+        (["exec", "hello"], "exec"),
+        (["e", "hello"], "e"),
+        (["review", "--uncommitted"], "review"),
+        (["--model", "m", "exec"], "exec"),
+        (["-mm", "exec"], "exec"),
+        (["-cmodel=x", "resume", "--last"], "resume"),
+        (["--config=model=x", "fork"], "fork"),
+        (["--search", "--oss", "exec"], "exec"),
+        (["--model", "exec"], None),
+        (["--profile", "review", "Explain this code"], "Explain this code"),
+        (["--model", "m", "--", "review"], None),
+        (["--", "exec"], None),
+        (["--unknown", "exec"], None),
+        ([], None),
+    ],
+)
+def test_codex_command_locates_first_native_command(args, command):
+    assert cloud.codex_command(args) == command
+
+
+@pytest.mark.parametrize(
+    ("args", "headless"),
+    [
+        (["-p", "hi"], True),
+        (["--print=hi"], True),
+        (["--model", "opus"], False),
+        # A leading separator is only a passthrough marker, so the agent still sees -p.
+        (["--", "-p", "hi"], True),
+        # After a prompt, `--` ends the options: a later -p is prompt text.
+        (["hi", "--", "-p"], False),
+    ],
+)
+def test_claude_print_flag_is_detected_only_before_separator(fake, monkeypatch, args, headless):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", *args)
+    if headless:
+        assert result.exit_code == 0, result.output
+        assert fake.child_commands
+    else:
+        assert result.exit_code != 0
+        assert fake.child_commands == []
+
+
+def test_codex_terminal_hint_is_actionable_for_ambiguous_options(fake):
+    result = invoke("--profile", "test", "codex", "--unknown-option", "exec")
+    assert result.exit_code != 0
+    assert "ug cannot tell whether an unknown option" in result.output
+
+
+def test_claude_fork_does_not_overwrite_saved_resume_pointer(fake, monkeypatch):
+    interactive(monkeypatch)
+    target = fake.target()
+    previous = {"sandbox": "previous", "session": "12345678-1234-1234-1234-123456789abc"}
+    cloud.atomic_write_json(cloud.session_path(target, "claude"), previous)
+    fake.rows = [{"name": "sandboxes/previous"}]
+    result = invoke(
+        "--profile",
+        "test",
+        "--id",
+        "previous",
+        "claude",
+        "--resume",
+        "12345678-1234-1234-1234-123456789abc",
+        "--fork-session",
+    )
+    assert result.exit_code == 0, result.output
+    assert cloud.read_json_safe(cloud.session_path(target, "claude")) == previous
+
+
+def test_claude_fork_does_not_print_a_shortcut_with_the_original_id(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke(
+        "--profile",
+        "test",
+        "--id",
+        "existing",
+        "claude",
+        "--resume",
+        "12345678-1234-1234-1234-123456789abc",
+        "--fork-session",
+    )
+    assert result.exit_code == 0, result.output
+    assert "resume claude" not in result.output
+    assert "ug cloud --profile test --id existing claude --continue" in result.output
+
+
+# Authentication repair.
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_remote_auth_repairs_only_an_unconfigured_sandbox(fake, configured):
+    fake.probe = dict(MODERN_PAYLOAD, configured=configured)
+    fake.probe["workspace"] = "https://test.cloud.databricks.com" if configured else None
+    if not configured:
+        fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert bool(fake.configure_commands) is (not configured)
+    if fake.configure_commands:
+        assert "--profile DEFAULT --agents claude --use-pat" in fake.configure_commands[0]
+        assert "local-user" not in fake.configure_commands[0]
+        assert "auth login" not in fake.configure_commands[0]
+
+
+def test_sandbox_auth_repair_skips_machine_wide_writes(fake):
+    """A non-tty ssh cannot answer sudo, so the repair must never reach ug's machine-wide step."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert len(fake.configure_commands) == 1
+    assert "UG_SKIP_OS_SETTINGS=1" in fake.configure_commands[0]
+
+
+def test_missing_remote_credential_blocks_agent_launch(fake):
+    fake.credentials_missing = True
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    with pytest.raises(RuntimeError, match="Remote browser login will not be started"):
+        cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert fake.configure_commands == []
+
+
+def test_auth_saved_for_another_workspace_is_not_overwritten(fake):
+    fake.probe = dict(
+        MODERN_PAYLOAD, configured=False, workspace="https://other.cloud.databricks.com"
+    )
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    with pytest.raises(RuntimeError, match="will not overwrite"):
+        cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert fake.configure_commands == []
+
+
+def test_auth_with_another_profile_on_same_workspace_fails_closed(fake):
+    """N5: launching under another profile could start a remote browser login; refuse it."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, profile="OAUTH")
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    with pytest.raises(RuntimeError, match="different profile or authentication mode"):
+        cloud.ensure_remote_auth(target, endpoint, "claude", status)
+    assert fake.configure_commands == []
+
+
+def test_failed_remote_auth_repair_does_not_proceed(fake):
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    status = cloud.remote_status(target, endpoint)
+    with pytest.raises(RuntimeError, match="did not save"):
+        cloud.ensure_remote_auth(target, endpoint, "claude", status)
+
+
+# Remote startup: modern probe, quiet mode, compatibility path, and version skew.
+
+
+def test_modern_sandbox_starts_with_quiet_startup_and_absolute_ug(fake, monkeypatch):
+    interactive(monkeypatch)
+    invoke("--profile", "test", "claude")
+    script = fake.session_argv[-1]
+    assert "UCODE_QUIET_STARTUP=1" in script
+    assert "/usr/local/bin/ug claude --workspace" in script
+
+
+def test_headless_stdout_holds_only_the_agent_output(fake, monkeypatch, capsys):
+    """L2/L3: launcher and remote-setup diagnostics go to stderr, never to headless stdout.
+    The runner mixes the streams, so this drives launch() directly under capsys."""
+    interactive(monkeypatch, False)
+    fake.legacy_image = True
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None, profile=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    cloud.launch(
+        SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=["-p", "hi"]), "claude"
+    )
+    out, err = capsys.readouterr()
+    # The agent's output stream stays clean: diagnostics, the legacy-image warning and the
+    # repair's captured ug configure output never reach it.
+    assert out == ""
+    assert "predates ug cloud-probe" in err
+    assert "Deleted Sandbox test-sbx" in err
+    assert fake.configure_commands
+
+
+def test_legacy_adapter_sends_surviving_output_to_stderr(capsys):
+    """L3: on a legacy image, diagnostics the adapter does not filter go to stderr, so a
+    headless launch's stdout belongs to the agent alone."""
+    console = cloud_remote.StartupConsole(Mock())
+    console.print("[bold yellow]![/bold yellow] Preserving web_search: review it.")
+    console.print("[bold yellow]![/bold yellow] Preserving web_search: review it.")
+    console.print("[bold green]✔ Unity Gateway connected")
+    console.print("[dim]•[/dim] Using your settings")
+    console.print(Panel("done", title="Configuration Complete"))
+    console.print("An unfiltered diagnostic line")
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.count("Preserving web_search") == 1  # warnings pass through, deduplicated
+    assert "An unfiltered diagnostic line" in err
+    assert "connected" not in err and "Using your settings" not in err
+
+
+def test_legacy_image_uses_compatibility_probe_and_adapter(fake, monkeypatch, capsys):
+    interactive(monkeypatch, False)
+    fake.legacy_image = True
+    fake.probe = dict(MODERN_PAYLOAD, configured=True)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    command = fake.child_commands[0]
+    assert "python3 -c" in command
+    assert "UCODE_QUIET_STARTUP" not in command
+    assert "predates ug cloud-probe" in result.output
+
+
+def test_legacy_image_saved_for_another_workspace_is_not_overwritten(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    fake.legacy_image = True
+    fake.probe = dict(
+        MODERN_PAYLOAD, configured=False, workspace="https://other.cloud.databricks.com"
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "will not overwrite" in result.output
+    assert fake.configure_commands == []
+
+
+@pytest.mark.parametrize(
+    ("state", "workspace", "profile"),
+    [
+        (
+            {"workspace": "https://other.cloud.databricks.com", "profile": "DEFAULT"},
+            "https://other.cloud.databricks.com",
+            "DEFAULT",
+        ),
+        ({"workspace": None, "profile": None}, None, None),
+    ],
+)
+@_POSIX_ONLY
+def test_legacy_probe_reports_saved_workspace_and_tolerates_null(
+    monkeypatch, tmp_path, capsys, state, workspace, profile
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = https://test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr("ucode.state.load_state", lambda: state)
+    argv = cloud_compat.legacy_probe_argv("https://test.cloud.databricks.com")
+    monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
+    exec(compile(argv[2], "<legacy-probe>", "exec"), {})
+    payload = json.loads(capsys.readouterr().out)
+    # The version lets the launcher name the image's ug; it is the installed distribution's.
+    assert payload.pop("version") == metadata.version("unity-gateway")
+    assert payload == {
+        "credential_available": True,
+        "configured": False,
+        "workspace": workspace,
+        "profile": profile,
+    }
+
+
+@_POSIX_ONLY
+def test_legacy_probe_matches_a_scheme_less_host_like_the_modern_probe(
+    monkeypatch, tmp_path, capsys
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com/\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {"workspace": "test.cloud.databricks.com", "profile": "DEFAULT", "use_pat": True},
+    )
+    argv = cloud_compat.legacy_probe_argv("https://test.cloud.databricks.com")
+    monkeypatch.setattr(sys, "argv", ["-c", *argv[3:]])
+    exec(compile(argv[2], "<legacy-probe>", "exec"), {})
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
+
+
+def test_legacy_probe_without_ucode_on_python3_points_at_a_local_ug(fake, monkeypatch):
+    """A legacy image's python3 that cannot import ucode gets an actionable message, not a traceback."""
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    real_run = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "python3 -c" in args[-1]:
+            return _ok(returncode=1, stderr="ModuleNotFoundError: No module named 'ucode'\n")
+        if args[0] == SSH and "cloud-probe" in args[-1]:
+            return _ok(returncode=2, stderr="Error: No such command 'cloud-probe'.\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    with pytest.raises(RuntimeError, match="--ug-version local") as error:
+        cloud.remote_status(target, endpoint)
+    assert "Traceback" not in str(error.value)
+
+
+def test_unreadable_probe_output_is_reported_as_version_skew(fake, monkeypatch):
+    target = fake.target()
+    endpoint = cloud.ssh_endpoint(target, "test-sbx")
+    monkeypatch.setattr(cloud, "remote_run", lambda t, e, c: _ok("not json"))
+    with pytest.raises(RuntimeError, match="Upgrade ug in the Sandbox image"):
+        cloud.remote_status(target, endpoint)
+
+
+def test_newer_protocol_warns_without_blocking(fake, monkeypatch, capsys):
+    interactive(monkeypatch)
+    fake.probe = dict(MODERN_PAYLOAD, protocol=cloud_probe.PROBE_PROTOCOL + 1)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "newer cloud protocol" in result.output
+
+
+@_POSIX_ONLY
+def test_cloud_probe_reports_readiness_without_credentials(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = https://test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    payload = cloud_probe.status("https://test.cloud.databricks.com")
+    assert payload["configured"] is True
+    assert payload["credential_available"] is True
+    assert payload["protocol"] == cloud_probe.PROBE_PROTOCOL
+    assert "dapi-secret-value" not in json.dumps(payload)
+
+
+@_POSIX_ONLY
+def test_cloud_probe_matches_a_scheme_less_profile_host(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = test.cloud.databricks.com\ntoken = dapi-secret-value-0123456789\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com/",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    payload = cloud_probe.status("https://test.cloud.databricks.com")
+    assert payload["credential_available"] is True
+    assert payload["configured"] is True
+
+
+def test_legacy_detection_only_matches_unknown_cloud_probe(fake):
+    assert cloud_compat.is_legacy_image("Error: No such command 'cloud-probe'.")
+    assert not cloud_compat.is_legacy_image("Error: No such command 'other'.")
+
+
+def test_quiet_startup_hides_status_but_keeps_warnings(monkeypatch, capsys):
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    ui.print_success("Unity Gateway connected")
+    ui.print_note("Using your settings")
+    ui.print_important("No managed coding agent config found; using your own settings")
+    ui.print_section("Launching Claude")
+    ui.print_warning("Review your MCP configuration.")
+    ui.print_err("Authentication failed")
+    output = capsys.readouterr()
+    assert "connected" not in output.out and "Using your settings" not in output.out
+    assert "Launching" not in output.out
+    assert "No managed coding agent config found" in output.out
+    assert "Review your MCP configuration." in output.out
+    assert "Authentication failed" in output.err
+
+
+def test_ssh_timeout_reports_briefly_without_the_proxy_command(fake, monkeypatch):
+    """N6: a raw TimeoutExpired carries the whole ssh argv, ProxyCommand included."""
+    interactive(monkeypatch, False)
+    real_run = fake.run
+
+    def timed_out_ssh(args, **kwargs):
+        if args[0] == SSH:
+            raise subprocess.TimeoutExpired(args, 300)
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", timed_out_ssh)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "Sandbox command timed out after 300 seconds." in result.output
+    assert "ProxyCommand" not in result.output
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_cli_error_prefix_is_printed_once(fake, monkeypatch):
+    """U1: the Databricks CLI's messages already start with `Error:`; do not double it."""
+    interactive(monkeypatch, False)
+    real_run = fake.run
+
+    def failing_ssh(args, **kwargs):
+        if args[0] == SSH:
+            return _ok(returncode=1, stderr="Error: A new access token could not be issued.\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", failing_ssh)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "Error: A new access token could not be issued." in result.output
+    assert "Error: Error" not in result.output
+
+
+def test_quiet_startup_keeps_the_budget_recommendation(monkeypatch, capsys):
+    from ucode import cli
+
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    recommendation = {
+        "current_spend": 450.0,
+        "effective_threshold": 500.0,
+        "agent": "claude",
+        "model": "databricks-claude-sonnet",
+    }
+    cli._print_budget_panel(recommendation, "claude")
+    out = capsys.readouterr().out
+    assert "90%" in out and "databricks-claude-sonnet" in out
+    assert "Launching" not in out
+
+
+def test_quiet_startup_is_not_inherited_by_the_agent(tmp_path):
+    """The agent's shell, and any ug run in it, must not inherit quiet startup."""
+    script = (
+        "import os, sys\n"
+        "from ucode import ui\n"
+        "assert ui.is_quiet_startup()\n"
+        "assert ui.QUIET_STARTUP_ENV not in os.environ\n"
+        "sys.exit(0)\n"
+    )
+    env = {**os.environ, ui.QUIET_STARTUP_ENV: "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_headless_remote_output_wraps_to_the_local_terminal_width(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS=132" in fake.child_commands[0]
+
+
+def test_interactive_session_keeps_its_own_terminal_size(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setattr(cloud, "_stderr_columns", lambda: 132)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_COLUMNS" not in fake.session_argv[-1]
+
+
+def test_stderr_width_is_read_only_from_a_terminal(monkeypatch):
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: False)
+    assert cloud._stderr_columns() is None
+    monkeypatch.setattr(cloud, "_stderr_attached", lambda: True)
+    monkeypatch.setattr(cloud.os, "get_terminal_size", lambda _fd: os.terminal_size((132, 40)))
+    assert cloud._stderr_columns() == 132
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("132", "132"), ("5", "default"), ("wide", "default"), ("99999", "default")],
+)
+def test_columns_request_is_applied_once_and_never_reaches_the_agent(raw, expected):
+    """The width a launcher passes applies to both consoles and is removed before any agent runs."""
+    script = (
+        "import os\n"
+        "from rich.console import Console\n"
+        "from ucode import ui\n"
+        f"expected = {expected!r}\n"
+        "default = Console(highlight=False).width\n"
+        "want = int(expected) if expected != 'default' else default\n"
+        "assert ui.console.width == ui.err_console.width == want, (ui.console.width, want)\n"
+        "assert ui.COLUMNS_ENV not in os.environ\n"
+    )
+    env = {**os.environ, ui.COLUMNS_ENV: raw}
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_phase_timings_print_once_when_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"create", "ssh-endpoint", "probe", "auth", "policy-verify", "agent", "delete"} <= set(
+        names
+    )
+    assert names[-1] == "total"
+
+
+def test_bare_cloud_reports_one_complete_timing_summary(fake, monkeypatch):
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    result = invoke("--profile", "test")
+    assert result.exit_code == 0, result.output
+    timings = [line for line in result.output.splitlines() if line.startswith("Timings: ")]
+    assert len(timings) == 1
+    names = [name for name, _seconds in re.findall(r"([a-z-]+) (\d+\.\d)s", timings[0])]
+    assert {"resolve", "create", "agent"} <= set(names)
+    assert names[-1] == "total"
+
+
+def test_phase_timings_are_silent_unless_requested(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    monkeypatch.delenv(cloud.TIMING_ENV, raising=False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "Timings:" not in result.output
+
+
+def test_phase_timings_still_print_when_the_launch_fails(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setenv(cloud.TIMING_ENV, "1")
+    fake.credentials_missing = True
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert "Timings: " in result.output and " total " in result.output
+
+
+def test_status_spinner_is_interactive_only(fake, monkeypatch):
+    spinner = Mock(side_effect=lambda message: contextlib.nullcontext())
+    monkeypatch.setattr(cloud.ui, "spinner", spinner)
+    interactive(monkeypatch, False)
+    invoke("--profile", "test", "claude", "-p", "hi")
+    assert spinner.call_args_list == []
+    interactive(monkeypatch)
+    invoke("--profile", "test", "claude")
+    messages = [call.args[0] for call in spinner.call_args_list]
+    assert "Creating Sandbox..." in messages
+
+
+# Claude's first-run onboarding and folder trust, pre-accepted for the launch directory only.
+
+# Root reads a file whatever its mode, so the unreadable-file case only means something otherwise.
+_PROTECTED_FILES_ENFORCED = os.name != "nt" and os.geteuid() != 0
+
+
+def run_trust_snippet(home: Path, directory: Path, *, config_dir: Path | None = None):
+    """Run the Sandbox snippet with this interpreter, as the Sandbox's python3 would."""
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    return subprocess.run(
+        [sys.executable, "-c", cloud.CLAUDE_TRUST_SNIPPET, str(directory)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+TRUSTED_PROJECT = {"hasTrustDialogAccepted": True}
+
+
+@_POSIX_ONLY
+def test_trust_snippet_creates_the_config_when_missing(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((home / ".claude.json").read_text()) == {
+        "hasCompletedOnboarding": True,
+        "projects": {os.path.realpath(project): TRUSTED_PROJECT},
+    }
+
+
+@_POSIX_ONLY
+def test_trust_snippet_keeps_every_other_setting_and_project(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "my project"
+    project.mkdir()
+    existing = {
+        "theme": "dark",
+        "numStartups": 4,
+        "projects": {
+            "/elsewhere": {"allowedTools": ["Bash"]},
+            os.path.realpath(project): {"allowedTools": ["Read"]},
+        },
+    }
+    (home / ".claude.json").write_text(json.dumps(existing))
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["numStartups"] == 4
+    assert config["hasCompletedOnboarding"] is True
+    assert config["projects"]["/elsewhere"] == {"allowedTools": ["Bash"]}
+    assert config["projects"][os.path.realpath(project)] == {
+        "allowedTools": ["Read"],
+        "hasTrustDialogAccepted": True,
+    }
+
+
+@_POSIX_ONLY
+def test_trust_snippet_honours_claude_config_dir_and_writes_privately(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    config_dir = tmp_path / "claude config"
+    config_dir.mkdir()
+    (config_dir / ".claude.json").write_text("{}")
+    (config_dir / ".claude.json").chmod(0o644)
+    project = tmp_path / "project"
+    project.mkdir()
+    result = run_trust_snippet(home, project, config_dir=config_dir)
+    assert result.returncode == 0, result.stderr
+    assert not (home / ".claude.json").exists()
+    config = json.loads((config_dir / ".claude.json").read_text())
+    assert config["hasCompletedOnboarding"] is True
+    if os.name != "nt":
+        assert stat.S_IMODE((config_dir / ".claude.json").stat().st_mode) == 0o600
+    assert sorted(path.name for path in config_dir.iterdir()) == [".claude.json"]
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("contents", ["[1, 2]", '"just a string"', "not json", '{"projects": []}'])
+def test_trust_snippet_leaves_a_config_it_cannot_safely_extend_untouched(tmp_path, contents):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    (home / ".claude.json").write_text(contents)
+    result = run_trust_snippet(home, project)
+    assert result.returncode == 0, result.stderr
+    assert (home / ".claude.json").read_text() == contents
+    assert sorted(path.name for path in home.iterdir()) == [".claude.json"]
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(not _PROTECTED_FILES_ENFORCED, reason="needs a non-root POSIX user")
+def test_trust_snippet_leaves_an_unreadable_config_untouched(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    config = home / ".claude.json"
+    config.write_text("{}")
+    config.chmod(0)
+    try:
+        result = run_trust_snippet(home, project)
+        assert result.returncode == 0, result.stderr
+        assert stat.S_IMODE(config.stat().st_mode) == 0
+    finally:
+        config.chmod(0o600)
+    assert json.loads(config.read_text()) == {}
+
+
+@_POSIX_ONLY
+def test_trust_prelude_runs_in_the_sandbox_shell_before_the_launch(tmp_path):
+    """Scenario: the single remote command trusts the directory, then the launch runs in it."""
+    recorded = tmp_path / "launched.json"
+    fake_ug = tmp_path / "ug"
+    fake_ug.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, sys\n"
+        f"open({str(recorded)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+    )
+    fake_ug.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text('{"theme": "dark"}')
+    project = tmp_path / "my project"
+    t = cloud.Target(WORKSPACE, None, None, str(project))
+    command = cloud.remote_command(
+        t,
+        cloud.modern_launch_argv("claude", ["-p", "hi"], t.host, str(fake_ug)),
+        prelude=cloud.claude_trust_prelude(str(project)),
+    )
+    argv = fake_endpoint(command)
+    joined = " ".join(argv[argv.index("sandbox-agent@sandbox-x") + 1 :])
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    env["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), env.get("PATH", "")])
+    result = subprocess.run(
+        ["sh", "-c", joined], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(recorded.read_text()) == ["claude", "--workspace", t.host, "-p", "hi"]
+    config = json.loads((home / ".claude.json").read_text())
+    assert config["theme"] == "dark" and config["hasCompletedOnboarding"] is True
+    assert config["projects"][os.path.realpath(project)] == TRUSTED_PROJECT
+
+
+def test_interactive_claude_runs_the_trust_prelude_before_the_launch(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    script = shlex.split(fake.session_argv[-1])[2]
+    assert "python3 -c" in script
+    assert script.index("python3 -c") < script.index("exec ")
+    assert shlex.quote("/home/sandbox-agent/project") in script
+
+
+def test_interactive_codex_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "codex")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in shlex.split(fake.session_argv[-1])[2]
+
+
+def test_headless_claude_skips_the_trust_prelude(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "python3 -c" not in fake.child_commands[0]
+
+
+def test_headless_claude_asks_the_sandbox_ug_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO=1" in fake.child_commands[0]
+
+
+def test_interactive_claude_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.session_argv[-1]
+
+
+def test_headless_codex_does_not_ask_for_auto_permission_mode(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    result = invoke("--profile", "test", "codex", "exec", "hi")
+    assert result.exit_code == 0, result.output
+    assert "UCODE_CLOUD_HEADLESS_AUTO" not in fake.child_commands[0]
+
+
+# Sandbox creation, CLI support and error surfaces.
+
+
+def test_quota_rejection_stops_retries_and_hides_debug_secrets(monkeypatch):
+    import time
+
+    processes = []
+
+    def start(args, **kwargs):
+        assert "--debug" in args
+        code = (
+            "import sys,time; "
+            "print('Authorization: secret-test-value', file=sys.stderr, flush=True); "
+            "print('RESOURCE_EXHAUSTED: Cannot create sandboxes because it would exceed "
+            "the configured limit of 200.', file=sys.stderr, flush=True); time.sleep(60)"
+        )
+        process = subprocess.Popen([sys.executable, "-c", code], **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(cloud, "popen", start)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="configured limit: 200") as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+    assert "secret-test-value" not in str(error.value)
+    assert time.monotonic() - started < 10
+    assert processes[0].poll() is not None
+
+
+def test_create_failure_shows_redacted_cli_error_line(monkeypatch):
+    code = (
+        "import sys; print('DEBUG Authorization: Bearer dapi0123456789abcdef0123', file=sys.stderr);"
+        "print('Error: failed to create sandbox: workspace rejected the request', file=sys.stderr);"
+        "sys.exit(1)"
+    )
+    monkeypatch.setattr(
+        cloud,
+        "popen",
+        lambda args, **kwargs: subprocess.Popen([sys.executable, "-c", code], **kwargs),
+    )
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    with pytest.raises(RuntimeError, match="workspace rejected the request") as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+    assert "dapi0123456789abcdef0123" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("client_secret=abc123", "client_secret=<redacted>"),
+        ('"access_token": "abc123"', '"access_token": "<redacted>"'),
+        ("refresh_token=xyz456", "refresh_token=<redacted>"),
+        ('{"token": "t0k3nvalue"}', '{"token": "<redacted>"}'),
+        ("DATABRICKS_TOKEN=dapi0123456789abc", "DATABRICKS_TOKEN=<redacted>"),
+        ("Cookie: session=s3ss10nvalue", "Cookie: session=<redacted>"),
+        ("password=hunter2", "password=<redacted>"),
+        # Plain lines, including plural keys and token counts, stay intact.
+        ("Sandbox: test-sbx", "Sandbox: test-sbx"),
+        ("hostname sandbox-5f2c1a9e", "hostname sandbox-5f2c1a9e"),
+        ("tokens used: 1234", "tokens used: 1234"),
+        ("session-count 3", "session-count 3"),
+        ("user sandbox-agent", "user sandbox-agent"),
+    ],
+)
+def test_redact_covers_secret_key_shapes_and_keeps_plain_lines(line, expected):
+    assert cloud.redact(line) == expected
+
+
+def test_create_success_returns_json(monkeypatch):
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    monkeypatch.setattr(
+        cloud,
+        "popen",
+        lambda args, **kwargs: subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import json; print(json.dumps(dict(name='sandboxes/created')))",
+            ],
+            **kwargs,
+        ),
+    )
+    t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+    assert json.loads(cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")) == {
+        "name": "sandboxes/created"
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "ok"),
+    [
+        ("Databricks CLI v1.28.0", False),
+        ("Databricks CLI v1.29.0", True),
+        ("Databricks CLI v1.31.0", True),
+    ],
+)
+def test_cli_version_gate_names_the_minimum(monkeypatch, version, ok):
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    monkeypatch.setattr(cloud, "_checked_clis", set())
+    monkeypatch.setattr(cloud, "run", Mock(return_value=_ok(version + "\n")))
+    if ok:
+        cloud.ensure_cli()
+    else:
+        with pytest.raises(RuntimeError, match="Upgrade it to 1.29.0"):
+            cloud.ensure_cli()
+
+
+@pytest.mark.parametrize(
+    ("os_name", "command"),
+    [(OS.MACOS, "brew upgrade databricks"), (OS.LINUX, "setup-cli/main/install.sh")],
+)
+def test_old_cli_error_gives_the_upgrade_command_and_binary_path(monkeypatch, os_name, command):
+    monkeypatch.setattr(cloud, "current_os", lambda: os_name)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "/opt/old/databricks")
+    monkeypatch.setattr(cloud, "_checked_clis", set())
+    monkeypatch.setattr(cloud, "run", Mock(return_value=_ok("Databricks CLI v1.20.0\n")))
+    with pytest.raises(RuntimeError) as raised:
+        cloud.ensure_cli()
+    message = str(raised.value)
+    assert "/opt/old/databricks" in message
+    assert command in message
+    assert "which -a databricks" in message
+
+
+def test_windows_is_rejected_with_a_clear_message(monkeypatch):
+    monkeypatch.setattr(cloud, "current_os", lambda: OS.WINDOWS)
+    monkeypatch.setattr(cloud, "load_state", lambda: {})
+    monkeypatch.setattr(cloud.shutil, "which", lambda _: SSH)
+    with pytest.raises(RuntimeError, match="not supported on Windows"):
+        cloud.target("https://test.cloud.databricks.com", None, None, "/tmp/project")
+
+
+def test_invalid_sandbox_id_is_rejected_before_any_call(fake):
+    with pytest.raises(RuntimeError, match="Invalid Sandbox ID"):
+        cloud.target("https://test.cloud.databricks.com", "test", "bad id", "/tmp/project")
+
+
+def test_profile_without_a_host_is_a_clear_error_not_a_crash(fake, monkeypatch):
+    monkeypatch.setattr(cloud, "list_profile_entries", lambda: [{"name": "nohost"}])
+    result = invoke("--profile", "nohost", "claude")
+    assert result.exit_code == 1
+    assert "has no host" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_list_stays_on_the_profile(monkeypatch, fake):
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    assert invoke("--profile", "test", "list").exit_code == 0
+    assert handoff.call_args.args[0][:3] == ["databricks", "sandbox", "list"]
+    assert "-p" in handoff.call_args.args[0]
+
+
+def test_sandbox_row_name_must_have_the_sandboxes_prefix():
+    assert cloud.sandbox_id({"name": "sandboxes/abc-123"}) == "abc-123"
+    assert cloud.sandbox_id({"name": "abc"}) is None
+    assert cloud.sandbox_id({"name": "sandboxes/bad id"}) is None
+    assert cloud.sandbox_id(None) is None
+
+
+# Coding agent configuration: a Sandbox must apply the workspace config this machine applies.
+
+
+def _sandbox_reports(fake, *, cac=None, cac_error=None, protocol=2):
+    fake.probe = dict(MODERN_PAYLOAD, protocol=protocol, cac=cac, cac_error=cac_error)
+
+
+def test_matching_configs_launch_and_print_the_receipt(fake, monkeypatch):
+    """Scenario: this machine and the Sandbox apply the same workspace config; `ug cloud claude -p`.
+    Expected: the agent runs in the Sandbox and the output names the matched revision."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "Sandbox applied coding agent config" in plain(result.output)
+    assert "matches local" in plain(result.stderr)
+    assert "matches local" not in result.stdout
+    assert receipt_for(raw)["sha"] in result.output
+
+
+def test_configs_match_by_revision_even_when_the_hashes_differ(fake):
+    """Scenario: the Sandbox's ug normalizes the config differently, so its receipt's hash differs
+    from this machine's. Expected: the server-assigned revision is what matches, so the launch
+    proceeds."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=remote_receipt(update_time=raw["update_time"], sha="ffffffffffff"))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "matches local" in plain(result.stderr)
+
+
+def test_configs_differ_when_the_revision_differs_even_if_the_hash_matches(fake):
+    """Scenario: two configs whose receipts happen to carry the same content hash but different
+    revisions. Expected: the differing revision refuses the launch."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    _sandbox_reports(
+        fake, cac=remote_receipt(update_time="2026-11-01T00:00:00Z", sha=receipt_for(raw)["sha"])
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "Launch refused before the agent started" in plain(result.output)
+
+
+def test_receipts_fall_back_to_the_hash_when_the_revision_is_missing(fake):
+    """Scenario: one side's receipt predates the `update_time` field.
+    Expected: the content hash decides, matching or refusing by itself."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=remote_receipt(update_time=None, sha=receipt_for(raw)["sha"]))
+    assert invoke("--profile", "test", "claude", "-p", "hi").exit_code == 0
+    launched = len(fake.child_commands)  # The FakeCloud records across both invocations.
+    _sandbox_reports(fake, cac=remote_receipt(update_time=None, sha="0123456789ab"))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert len(fake.child_commands) == launched
+
+
+def test_mismatched_configs_refuse_before_the_agent_and_delete_the_owned_sandbox(fake):
+    """Scenario: the Sandbox applies a config that differs from this machine's.
+    Expected: the agent never starts, both revisions are shown, and the Sandbox this run created is
+    deleted."""
+    local = coding_agent_config()
+    fake.local_listing = [local]
+    _sandbox_reports(fake, cac=remote_receipt())
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert fake.deleted == ["test-sbx"]
+    output = plain(result.output)
+    assert "Launch refused before the agent started" in output
+    assert receipt_for(local)["sha"] in result.output
+    assert "0123456789ab" in result.output
+    assert "Per-identity overrides" in output
+
+
+def test_mismatch_on_a_reused_sandbox_refuses_and_keeps_it(fake):
+    """Scenario: the same mismatch against a Sandbox selected with --id.
+    Expected: refused before the agent; the Sandbox is retained with its commands, not deleted."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=remote_receipt())
+    result = invoke("--profile", "test", "--id", "existing", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+
+
+def test_sandbox_applying_no_config_is_refused_when_this_machine_applies_one(fake):
+    """Scenario: the workspace config reaches this machine but the Sandbox's ug applies none.
+    Expected: refused before the agent; the reason says the Sandbox applies none."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "the Sandbox applies none" in plain(result.output)
+
+
+def test_unreadable_sandbox_config_is_refused_when_this_machine_applies_one(fake):
+    """Scenario: the Sandbox's ug cannot read the workspace config, but this machine can.
+    Expected: refused before the agent, with the Sandbox's read error shown."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None, cac_error="HTTP 503 Service Unavailable")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "HTTP 503 Service Unavailable" in result.output
+
+
+def test_unreadable_sandbox_config_warns_when_this_machine_applies_none(fake):
+    """Scenario: neither side has a config for this identity, but the Sandbox's read failed.
+    Expected: the launch proceeds with a warning that the Sandbox was not verified."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None, cac_error="HTTP 503 Service Unavailable")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "could not read its coding agent config" in plain(result.output)
+
+
+def test_sandbox_config_is_reported_when_this_machine_applies_none(fake):
+    """Scenario: the Sandbox applies a workspace config and this machine applies none.
+    Expected: the launch proceeds with a warning naming the Sandbox's revision."""
+    raw = coding_agent_config()
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "this machine applies none" in plain(result.output)
+
+
+def test_no_config_on_either_side_launches_without_a_receipt(fake):
+    """Scenario: neither this machine nor the Sandbox has a managed config.
+    Expected: the launch proceeds and no receipt line is printed."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "coding agent config" not in plain(result.output)
+
+
+def test_protocol_one_sandbox_is_refused_when_this_machine_applies_a_config(fake):
+    """Scenario: an image whose ug predates the receipt, with a workspace config on this machine.
+    Expected: refused before the agent, since the Sandbox cannot show it applies the same config."""
+    fake.local_listing = [coding_agent_config()]
+    fake.probe = dict(MODERN_PAYLOAD)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "cannot report its config" in plain(result.output)
+
+
+def test_protocol_one_sandbox_still_launches_without_a_local_config(fake):
+    """Scenario: an older image and no workspace config on this machine.
+    Expected: the launch proceeds unchanged on the modern startup path."""
+    fake.local_listing = []
+    fake.probe = dict(MODERN_PAYLOAD)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "/usr/local/bin/ug" in fake.child_commands[0]
+
+
+def test_config_applied_during_sandbox_setup_is_the_one_verified(fake):
+    """Scenario: the Sandbox is unconfigured, so its setup writes its config before the check.
+    Expected: the receipt compared is the one the configured Sandbox reports, and it matches."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, configured=False, workspace=None, cac=None)
+    fake.probe_after_configure = dict(
+        MODERN_PAYLOAD, protocol=2, configured=True, cac=receipt_for(raw)
+    )
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.configure_commands
+    assert "matches local" in plain(result.output)
+
+
+def test_local_policy_newer_than_this_build_stops_before_any_sandbox(fake):
+    """Scenario: the workspace publishes a config this ug cannot read.
+    Expected: refused with the spec error, and no Sandbox is created."""
+    raw = {**coding_agent_config(), "spec_version": managed_config_mod.MAX_SPEC_VERSION + 1}
+    fake.local_listing = [raw]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert "spec_version" in result.output
+
+
+def test_agent_the_config_does_not_enable_is_refused_before_any_sandbox(fake):
+    """Scenario: the workspace enables only Codex and the user runs `ug cloud claude`.
+    Expected: refused before a Sandbox is created, with the same guidance as a local launch."""
+    fake.local_listing = [coding_agent_config(agents=("CODING_AGENT_CODEX",))]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert "doesn't enable Claude" in plain(result.output)
+
+
+def _install_policy(workspace: str, raw: dict | None = None) -> None:
+    """Install this machine's policy for ``workspace``, as `ug configure` does for the machine."""
+    path = managed_config_mod.MANAGED_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"workspace": workspace, "config": raw or coding_agent_config()}),
+        encoding="utf-8",
+    )
+
+
+def test_workspace_guard_refuses_another_installed_workspace_before_any_sandbox(fake):
+    """Scenario: this machine's policy is installed for another workspace, and the launch targets
+    this one. Expected: refused before a Sandbox is created, naming the installed workspace."""
+    installed = "https://installed.cloud.databricks.com"
+    _install_policy(installed)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert f"This machine is managed for {installed}" in plain(result.output)
+
+
+def test_explicit_workspace_conflicting_with_installed_policy_is_refused(fake):
+    """Scenario: `--workspace` names a workspace other than the one this machine is managed for.
+    Expected: refused before a Sandbox is created, as `ug claude --workspace` is refused."""
+    _install_policy(WORKSPACE)
+    result = invoke("--workspace", "https://other.cloud.databricks.com", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.created_names == []
+    assert f"This machine is managed for {WORKSPACE}" in plain(result.output)
+
+
+def test_saved_workspace_that_differs_from_the_installed_policy_follows_the_installed_one(fake):
+    """Scenario: the saved selection names a workspace other than the installed policy's, and the
+    launch names none. Expected: the launch targets the installed workspace, with the note
+    `ug claude` prints, and no Sandbox is created for the stale one."""
+    raw = coding_agent_config()
+    fake.state = {"workspace": "https://saved.cloud.databricks.com"}
+    _install_policy(WORKSPACE, raw)
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert f"{WORKSPACE}" in fake.probe_commands[0]
+    assert "saved.cloud.databricks.com" not in fake.probe_commands[0]
+    assert (
+        f"This machine is managed for {WORKSPACE}; switching your workspace from "
+        "https://saved.cloud.databricks.com" in plain(result.output)
+    )
+
+
+def test_installed_workspace_is_used_when_nothing_is_saved(fake):
+    """Scenario: this machine has a policy installed and no saved workspace, and the launch names
+    none. Expected: the installed workspace is used, as a first `ug claude` launch uses it."""
+    raw = coding_agent_config()
+    fake.state = {}
+    _install_policy(WORKSPACE, raw)
+    fake.local_listing = [raw]
+    _sandbox_reports(fake, cac=receipt_for(raw))
+    result = invoke("claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert WORKSPACE in fake.probe_commands[0]
+    assert "switching your workspace" not in plain(result.output)
+
+
+def test_force_agent_config_reaches_the_sandbox_probe_and_launch(fake, monkeypatch):
+    """Scenario: the user opts in to opt-in configs locally with UG_FORCE_AGENT_CONFIG.
+    Expected: the Sandbox's probe and launch both see the same setting."""
+    monkeypatch.setenv(UG_FORCE_AGENT_CONFIG_ENV_VAR, "1")
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}=1" in fake.probe_commands[0]
+    assert f"{UG_FORCE_AGENT_CONFIG_ENV_VAR}=1" in fake.child_commands[0]
+
+
+def test_force_agent_config_is_not_sent_when_unset(fake, monkeypatch):
+    monkeypatch.delenv(UG_FORCE_AGENT_CONFIG_ENV_VAR, raising=False)
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert UG_FORCE_AGENT_CONFIG_ENV_VAR not in fake.child_commands[0]
+
+
+def test_important_notes_stay_visible_under_quiet_startup(monkeypatch, capsys):
+    """Scenario: a Sandbox's ug runs with quiet startup.
+    Expected: notes marked important (fail-open notices) still print,
+    on stderr when asked, while ordinary notes stay hidden."""
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    ui.print_note("ordinary note")
+    ui.print_important("No managed coding agent config found; using your own settings")
+    ui.print_important("Coding agent config: https://ws rev x (abc)", stderr=True)
+    output = capsys.readouterr()
+    assert "ordinary note" not in output.out
+    assert "No managed coding agent config found" in output.out
+    assert "Coding agent config: https://ws rev x (abc)" in output.err
+    assert "Coding agent config" not in output.out
+
+
+def _probe_home(monkeypatch, tmp_path, *, token: bool = True) -> None:
+    home = tmp_path / "probe-home"
+    home.mkdir(exist_ok=True)
+    body = "token = dapi-secret-value-0123456789\nauth_type = pat\n" if token else ""
+    (home / ".databrickscfg").write_text(f"[DEFAULT]\nhost = {WORKSPACE}\n{body}")
+    monkeypatch.setenv("HOME", str(home))
+    # The Sandbox's profile is a PAT profile; the CLI's profile listing is the external boundary.
+    monkeypatch.setattr(
+        "ucode.databricks.list_profile_entries",
+        lambda **_: [{"name": "DEFAULT", "host": WORKSPACE, "auth_type": "pat"}],
+    )
+    monkeypatch.setattr(
+        cloud_probe,
+        "load_state",
+        lambda: {"workspace": WORKSPACE, "profile": "DEFAULT", "use_pat": True},
+    )
+
+
+@_POSIX_ONLY
+def test_probe_reports_the_applied_config_and_keeps_stdout_a_single_json_object(
+    fake, monkeypatch, tmp_path, capsys
+):
+    """Scenario: the Sandbox's ug reads a saved config while the live read fails and warns.
+    Expected: the probe reports the saved config's receipt, and its prints go to stderr."""
+    _probe_home(monkeypatch, tmp_path)
+    raw = coding_agent_config()
+    managed_config_mod.save_managed_state(WORKSPACE, raw)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "fetch_managed_coding_agent_configs",
+        lambda *_a, **_kw: ([], "HTTP 503 Service Unavailable"),
+    )
+    payload = json.loads(cloud_probe.probe_json(WORKSPACE))
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Could not read your managed configuration" in captured.err
+    assert payload["cac"]["sha"] == receipt_for(raw)["sha"]
+    assert payload["cac_error"] is None
+    assert payload["protocol"] == cloud_probe.PROBE_PROTOCOL == 2
+
+
+def test_probe_without_the_sandbox_credential_reads_no_token(fake, monkeypatch, tmp_path):
+    """Scenario: the Sandbox has no service-mounted credential.
+    Expected: the probe does not look up a token (which could start a browser login) and says why."""
+    _probe_home(monkeypatch, tmp_path, token=False)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "get_databricks_token",
+        lambda *_a: pytest.fail("the probe must not look up a token without a credential"),
+    )
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert "authentication is missing" in payload["cac_error"]
+
+
+@_POSIX_ONLY
+def test_probe_reports_a_policy_newer_than_this_build_as_an_error(fake, monkeypatch, tmp_path):
+    """Scenario: the workspace publishes a config newer than the Sandbox's ug supports.
+    Expected: the probe reports an error rather than a receipt, so the launcher refuses."""
+    _probe_home(monkeypatch, tmp_path)
+    raw = {**coding_agent_config(), "spec_version": managed_config_mod.MAX_SPEC_VERSION + 1}
+    fake.local_listing = [raw]
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert "newer Unity Gateway" in payload["cac_error"]
+
+
+def test_remote_status_parses_only_a_receipt_with_a_sha(fake):
+    good = cloud._status({"protocol": 2, "cac": remote_receipt(), "cac_error": None})
+    assert good.cac is not None and good.cac_error is None
+    malformed = cloud._status({"protocol": 2, "cac": {"update_time": "x"}, "cac_error": ""})
+    assert malformed.cac is None and malformed.cac_error is None
+
+
+@_POSIX_ONLY
+def test_probe_reports_an_expired_credential_without_starting_a_login(fake, monkeypatch, tmp_path):
+    """Scenario: the Sandbox's PAT is present but the workspace rejects it (HTTP 401).
+    Expected: the probe reports `credential expired`, and never reaches for a browser login."""
+    _probe_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        managed_config_mod,
+        "fetch_managed_coding_agent_configs",
+        lambda *_a, **_kw: ([], "HTTP 401 Unauthorized: credential rejected"),
+    )
+    monkeypatch.setattr(
+        managed_config_mod,
+        "get_databricks_token",
+        lambda *_a: pytest.fail("the probe must not start a login"),
+    )
+    payload = cloud_probe.status(WORKSPACE)
+    assert payload["cac"] is None
+    assert payload["cac_error"] == "credential expired"
+
+
+def test_expired_sandbox_credential_refuses_when_this_machine_applies_a_config(fake):
+    """Scenario: the Sandbox reports an expired credential and this machine applies a config.
+    Expected: refused before the agent, with the reason shown."""
+    fake.local_listing = [coding_agent_config()]
+    _sandbox_reports(fake, cac=None, cac_error="credential expired")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1, result.output
+    assert fake.child_commands == []
+    assert "credential expired" in plain(result.output)
+
+
+def test_expired_sandbox_credential_warns_when_this_machine_applies_none(fake):
+    """Scenario: the Sandbox's credential expired and this machine applies no config.
+    Expected: the launch proceeds with a warning that the Sandbox was not verified."""
+    fake.local_listing = []
+    _sandbox_reports(fake, cac=None, cac_error="credential expired")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.child_commands
+    assert "credential expired" in plain(result.output)
+
+
+# ug in the Sandbox: `--ug-version` chooses which ug the Sandbox runs. The default (`auto`) uses
+# the image's own ug when it can report its coding agent config, and otherwise installs this
+# machine's build so the Sandbox can report and verify it.
+
+OFFICIAL = "https://github.com/databricks/unity-gateway"
+HEAD = "4375018652331f5aa902b13bd8351c683afe4420"
+MANAGED_UG = "/home/sandbox-agent/.local/bin/ug"
+
+
+class FakeLocalUg:
+    """This machine's side of `--ug-version local` (and of `auto`'s fallback): installed metadata,
+    git and `uv build`.
+
+    Installed metadata, git and uv are external to ug, so they are faked at that boundary: the
+    distribution lookup and the subprocess runner. Defaults describe a clean, pushed, editable
+    checkout.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.checkout = tmp_path / "checkout"
+        self.checkout.mkdir()
+        self.version = "0.2.1+577.g43750186"
+        self.direct_url: dict | None = {
+            "url": f"file://{self.checkout}",
+            "dir_info": {"editable": True},
+        }
+        self.head = HEAD
+        self.is_git = True
+        self.dirty = ""
+        self.remotes = {"origin": f"{OFFICIAL}.git"}
+        self.pushed_to = {"origin"}
+        self.tags = {"v0.2.1"}  # Tags the official repository has; None simulates no answer.
+        self.build_returncode = 0
+        self.wheel_name = "unity_gateway-0.2.1+577.g43750186-py3-none-any.whl"
+        self.wheel_bytes = b"PK-fake-wheel-contents"
+        self.built_into: list[Path] = []
+        self.git_calls: list[list[str]] = []
+        self.build_calls: list[list[str]] = []
+
+        original = cloud_version.metadata.distribution
+        local = self
+
+        class Dist:
+            # A property, so a test can retarget the installed version after the fixture ran.
+            @property
+            def version(self):
+                return local.version
+
+            @staticmethod
+            def read_text(name):
+                if name == "direct_url.json" and local.direct_url is not None:
+                    return json.dumps(local.direct_url)
+                return None
+
+        def distribution(name):
+            if name == "unity-gateway":
+                return Dist()
+            if name == "ucode":
+                raise cloud_version.metadata.PackageNotFoundError(name)
+            return original(name)
+
+        monkeypatch.setattr(cloud_version.metadata, "distribution", distribution)
+        monkeypatch.setattr(cloud_version, "_source_checkout", lambda: None)
+        monkeypatch.setattr(cloud_version, "run", self.run)
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            if argv[1] == "ls-remote":
+                self.git_calls.append(argv[1:])
+                if self.tags is None:
+                    return _ok(returncode=128, stderr="fatal: could not resolve github.com")
+                return _ok(f"{HEAD}\trefs/tags/{argv[3]}\n" if argv[3] in self.tags else "")
+            args = argv[3:]  # git -C <path> ...
+            self.git_calls.append(args)
+            if not self.is_git:
+                return _ok(returncode=128, stderr="fatal: not a git repository")
+            if args[0] == "rev-parse":
+                return _ok(f"{self.head}\n")
+            if args[0] == "status":
+                return _ok(self.dirty)
+            if args[:2] == ["config", "--get-regexp"]:
+                return _ok("".join(f"remote.{n}.url {u}\n" for n, u in self.remotes.items()))
+            if args[:2] == ["branch", "-r"]:
+                remote = args[-1].removesuffix("/*")
+                return _ok(f"  {remote}/main\n" if remote in self.pushed_to else "")
+            raise AssertionError(f"unexpected git call: {argv}")
+        assert argv[:3] == ["uv", "build", "--wheel"], argv
+        self.build_calls.append(argv)
+        out_dir = Path(argv[argv.index("--out-dir") + 1])
+        self.built_into.append(out_dir)
+        if self.build_returncode:
+            return _ok(returncode=self.build_returncode, stderr="error: build backend failed")
+        (out_dir / self.wheel_name).write_bytes(self.wheel_bytes)
+        return _ok()
+
+
+@pytest.fixture
+def local_ug(fake, monkeypatch, tmp_path):
+    """The default `--ug-version auto` (no option, no environment), with this machine described by
+    FakeLocalUg. The default FakeCloud image ug cannot report its config, so these launches take
+    auto's fallback; a test that wants the image kept sets `fake.probe["protocol"] = 2`."""
+    monkeypatch.delenv(cloud_version.ENV_VAR)
+    return FakeLocalUg(monkeypatch, tmp_path)
+
+
+def headless(*args):
+    return invoke("--profile", "test", *args, "claude", "-p", "hi")
+
+
+def ug_line(result):
+    """The one `Sandbox ug ...` line the launcher prints."""
+    lines = [line for line in result.stderr.splitlines() if line.startswith("Sandbox ug ")]
+    assert len(lines) == 1, result.stderr
+    return lines[0]
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind", "ref"),
+    [
+        (None, "auto", None),
+        ("", "auto", None),
+        ("auto", "auto", None),
+        ("local", "local", None),
+        ("image", "image", None),
+        ("0.2.1", "release", "v0.2.1"),
+        ("v0.2.1", "release", "v0.2.1"),
+        ("git:main", "git", "main"),
+        ("git:rohit.a/cloud-agents-cac", "git", "rohit.a/cloud-agents-cac"),
+        ("git:0.1.0+d227798", "git", "0.1.0+d227798"),
+        (f"git:{HEAD}", "git", HEAD),
+    ],
+)
+def test_ug_version_spec_values(raw, kind, ref):
+    spec = cloud_version.parse_spec(raw)
+    assert (spec.kind, spec.ref) == (kind, ref)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "git:",
+        "git:main; rm -rf /",
+        "git:$(id)",
+        "git:`id`",
+        "git:main'",
+        'git:main"',
+        "git:a b",
+        "git:a\nb",
+        "git:-rf",
+        "git:--upload-pack=x",
+        "git:a..b",
+        "git:/abs",
+        "git:main@evil",
+        "git:main#frag",
+        "git:ma|in",
+        "git:a&b",
+        "0.2",
+        "0.2.1; id",
+        "latest",
+        "pypi:unity-gateway",
+        "unity-gateway==0.0.0b0",
+    ],
+)
+def test_unsafe_or_unknown_ug_version_is_rejected(raw, fake):
+    with pytest.raises(cloud_version.VersionSpecError):
+        cloud_version.parse_spec(raw)
+    result = invoke("--profile", "test", "--ug-version", raw, "claude", "-p", "hi")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.remote_commands == []
+
+
+def test_unsafe_ug_version_in_the_environment_is_rejected_for_a_launch_only(fake, monkeypatch):
+    monkeypatch.setenv(cloud_version.ENV_VAR, "git:x;y")
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 2 and fake.created_names == []
+    # A typo in the environment must not block commands that never install ug.
+    assert invoke("--profile", "test", "delete", "existing", "--yes").exit_code == 0
+    assert fake.exec_argv[:3] == ["databricks", "sandbox", "delete"]
+
+
+def test_ug_version_option_is_documented_in_help():
+    result = invoke("--help")
+    assert "--ug-version" in result.output
+    assert cloud_version.ENV_VAR in result.output
+
+
+def test_auto_with_an_old_image_ug_falls_back_to_this_machines_build(
+    fake, local_ug, headless_launch
+):
+    """Scenario: no option is given (the default `auto`) and the image's ug cannot report its
+    config. Expected: this machine's exact commit is installed from GitHub, never a wheel and
+    never PyPI, and the line names the image's ug it replaced."""
+    local_ug.direct_url = {
+        "url": OFFICIAL,
+        "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
+    }
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"'unity-gateway @ git+{OFFICIAL}@{HEAD}'" in script
+    assert "pypi" not in script.lower() and "--index" not in script
+    assert local_ug.build_calls == [] and fake.uploads == {}
+    assert fake.marker["source"] == "git" and fake.marker["rev"] == HEAD
+    assert ug_line(result) == (
+        f"Sandbox ug 0.2.1+999.g{HEAD[:8]} (installed: the image's ug 0.2.1 predates ug cloud)"
+    )
+
+
+def test_auto_default_uses_the_image_ug_when_it_reports_its_config(fake, local_ug, headless_launch):
+    """Scenario: no option is given (the default `auto`) and the image's ug can report its
+    config. Expected: nothing is installed or built locally, the line says the image's ug ran,
+    and the launch uses the image's executable."""
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2)
+    # A dirty checkout would build a wheel if the fallback plan were resolved; auto must not.
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands == [] and fake.uploads == {}
+    assert local_ug.build_calls == []
+    assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
+    assert "/usr/local/bin/ug" in fake.child_commands[0]
+    assert ".local/bin" not in fake.child_commands[0]
+
+
+def test_auto_fallback_when_the_local_ug_cannot_be_identified_fails_with_guidance(
+    fake, local_ug, headless_launch
+):
+    """Scenario: the default `auto` falls back for an old image, but nothing says which ug build
+    this machine runs. Expected: the existing reinstall guidance, and the Sandbox this run
+    created is deleted."""
+    local_ug.direct_url = None
+    result = headless()
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "ug upgrade" in message and "--ug-version 0.2.1" in message
+    assert "git:<ref>" in message and "--ug-version image" in message
+    assert fake.child_commands == []
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_auto_falls_back_when_the_image_has_no_ug_at_all(fake, local_ug, headless_launch):
+    """Scenario: the default `auto` on an image whose PATH provides no ug. Expected: the launch
+    falls back to this machine's build instead of refusing, as the old default did, and the line
+    names the image's ug as unknown."""
+    fake.image_ug_missing = True
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).endswith("(installed: the image has no usable ug)")
+
+
+def test_auto_falls_back_when_the_legacy_images_python3_lacks_ucode(
+    fake, local_ug, headless_launch, monkeypatch
+):
+    """Scenario: a legacy image whose python3 cannot import ucode, so its ug can report nothing.
+    Expected: the default falls back to this machine's build instead of refusing."""
+    fake.legacy_image = True
+    real_run = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "python3 -c" in args[-1] and "cloud-probe" not in args[-1]:
+            return _ok(returncode=1, stderr="ModuleNotFoundError: No module named 'ucode'\n")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands and MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).endswith("(installed: the image has no usable ug)")
+
+
+def test_auto_fallback_with_a_failed_local_build_deletes_the_sandbox(
+    fake, local_ug, headless_launch
+):
+    """Scenario: the default `auto` falls back for an old image, and the local wheel build fails.
+    Expected: a clear error, no install, and the Sandbox this run created is deleted."""
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    local_ug.build_returncode = 1
+    result = headless()
+    assert result.exit_code == 1
+    assert "Could not build this machine's ug" in plain(result.stderr)
+    assert fake.install_commands == [] and fake.child_commands == []
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_local_still_always_installs_this_machines_build(fake, local_ug, headless_launch):
+    """Scenario: `--ug-version local` on an image whose ug is new enough for `auto` to keep.
+    Expected: the local build is installed anyway; local is opt-in for testing unreleased code."""
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2)
+    result = headless("--ug-version", "local")
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands
+    assert ug_line(result).endswith("(installed to match your local ug)")
+
+
+@pytest.fixture
+def headless_launch(monkeypatch):
+    interactive(monkeypatch, False)
+
+
+def test_clean_pushed_checkout_installs_its_commit_from_github(fake, local_ug, headless_launch):
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"'unity-gateway @ git+{OFFICIAL}@{HEAD}'" in script
+    assert local_ug.build_calls == [] and fake.uploads == {}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda local: setattr(local, "dirty", " M src/ucode/cloud.py\n"),
+        lambda local: setattr(local, "dirty", "?? src/ucode/new_module.py\n"),
+        lambda local: setattr(local, "pushed_to", set()),
+        lambda local: setattr(local, "remotes", {"origin": "https://github.com/someone/fork.git"}),
+    ],
+    ids=["modified", "untracked-source", "unpushed", "origin-is-a-fork"],
+)
+def test_dirty_or_unpushed_checkout_installs_a_wheel_built_locally(
+    fake, local_ug, headless_launch, change
+):
+    """Scenario: the local checkout has changes GitHub does not have.
+    Expected: its wheel is built, streamed to the Sandbox under its real name, installed from
+    there, and the local build directory is gone afterwards."""
+    change(local_ug)
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.uploads == {local_ug.wheel_name: local_ug.wheel_bytes}
+    (script,) = fake.install_commands
+    assert f'"$HOME/.cache/ug-cloud"/{local_ug.wheel_name}' in script
+    assert "git+" not in script
+    assert fake.marker == {
+        "version": "0.2.1+577.g43750186",
+        "source": "wheel",
+        "sha256": hashlib.sha256(local_ug.wheel_bytes).hexdigest(),
+    }
+    assert ug_line(result) == (
+        "Sandbox ug 0.2.1+577.g43750186 (installed: the image's ug 0.2.1 predates ug cloud)"
+    )
+    (build_dir,) = local_ug.built_into
+    assert not build_dir.exists()
+
+
+def test_failed_local_build_stops_before_any_sandbox(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    local_ug.build_returncode = 1
+    result = headless("--ug-version", "local")
+    assert result.exit_code == 1
+    assert "Could not build this machine's ug" in plain(result.stderr)
+    assert fake.created_names == [] and fake.remote_commands == []
+    assert not local_ug.built_into[0].exists()
+
+
+@_POSIX_ONLY
+def test_wheel_install_of_a_file_that_still_exists_uses_that_file(
+    fake, local_ug, headless_launch, tmp_path
+):
+    wheel = tmp_path / local_ug.wheel_name
+    wheel.write_bytes(b"PK-installed-wheel")
+    local_ug.direct_url = {"url": f"file://{wheel}", "archive_info": {"hash": "sha256=x"}}
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.uploads == {wheel.name: b"PK-installed-wheel"}
+    assert local_ug.build_calls == []
+
+
+@pytest.mark.parametrize(
+    "direct_url",
+    [
+        None,
+        {"url": "file:///gone/unity_gateway-0.2.1-py3-none-any.whl", "archive_info": {}},
+        {"url": "file:///gone/checkout", "dir_info": {"editable": True}},
+        {"url": "https://github.com/someone/fork", "vcs_info": {"vcs": "git", "commit_id": HEAD}},
+    ],
+    ids=["no-source-recorded", "deleted-wheel", "deleted-checkout", "foreign-git-source"],
+)
+def test_unidentifiable_local_ug_fails_with_guidance_before_any_sandbox(
+    fake, local_ug, headless_launch, direct_url
+):
+    """Scenario: nothing says which ug build this machine runs (for example a wheel installed from
+    a temp file that is gone), and `local` names the build explicitly. Expected: refuse, say how
+    to fix it, and create nothing."""
+    local_ug.direct_url = direct_url
+    result = headless("--ug-version", "local")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "ug upgrade" in message and "--ug-version 0.2.1" in message
+    assert "git:<ref>" in message and "--ug-version image" in message
+    assert fake.created_names == [] and fake.remote_commands == []
+
+
+def test_non_editable_install_from_a_moved_on_checkout_is_not_guessed(
+    fake, local_ug, headless_launch
+):
+    local_ug.direct_url = {"url": f"file://{local_ug.checkout}", "dir_info": {}}
+    local_ug.head = "f" * 40
+    result = headless("--ug-version", "local")
+    assert result.exit_code == 1
+    assert "built from commit 43750186" in plain(result.stderr)
+    assert fake.created_names == []
+
+
+def test_index_install_of_a_final_release_installs_the_official_tag(
+    fake, local_ug, headless_launch
+):
+    """Scenario: ug was installed with `uv tool install unity-gateway` (PYPI.md), which records no
+    source of its own. Expected: the release's tag is confirmed on GitHub and installed from there,
+    never from a package index."""
+    local_ug.version = "0.2.1"
+    local_ug.direct_url = None
+    result = headless()
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert f"git+{OFFICIAL}@v0.2.1" in script
+    assert "pypi" not in script.lower() and "--index" not in script
+    assert local_ug.git_calls[-1][:2] == ["ls-remote", OFFICIAL]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (installed: the image's ug 0.2.1 predates ug cloud)"
+
+
+@pytest.mark.parametrize(
+    "version", ["9.9.9", "0.2.1+577.g43750186"], ids=["no-such-tag", "dev-build"]
+)
+def test_unpublished_or_dev_version_without_a_source_refuses_with_guidance(
+    fake, local_ug, headless_launch, version
+):
+    """Scenario: the installed ug records no source and is either a release GitHub has no tag for or
+    a dev build, and `local` names the build explicitly. Expected: refuse before creating a
+    Sandbox, with the reinstall guidance."""
+    local_ug.version = version
+    local_ug.direct_url = None
+    result = headless("--ug-version", "local")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "ug upgrade" in message and "--ug-version 0.2.1" in message
+    assert "git:<ref>" in message and "--ug-version image" in message
+    assert fake.created_names == [] and fake.remote_commands == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "needle", "line"),
+    [
+        ("0.2.1", "git+https://github.com/databricks/unity-gateway@v0.2.1", "installed 0.2.1"),
+        ("git:main", "git+https://github.com/databricks/unity-gateway@main", "installed git:main"),
+        (
+            "git:rohit.a/x+y",
+            "git+https://github.com/databricks/unity-gateway@rohit.a/x+y",
+            "installed git:rohit.a/x+y",
+        ),
+    ],
+)
+def test_explicit_release_or_git_ref_installs_it_without_inspecting_local_ug(
+    fake, headless_launch, spec, needle, line
+):
+    result = headless("--ug-version", spec)
+    assert result.exit_code == 0, result.output
+    (script,) = fake.install_commands
+    assert needle in script
+    assert ug_line(result).endswith(f"({line})")
+
+
+def test_option_beats_environment_and_environment_beats_default(fake, monkeypatch, headless_launch):
+    monkeypatch.setenv(cloud_version.ENV_VAR, "0.2.1")
+    assert headless("--ug-version", "image").exit_code == 0
+    assert fake.install_commands == []
+    assert headless().exit_code == 0
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert headless("--ug-version", "git:main").exit_code == 0
+    assert "@main" in fake.install_commands[1]
+
+
+def test_bare_cloud_honours_the_ug_version_option_and_environment(fake, monkeypatch):
+    """Scenario: `ug cloud` alone installs the same ug a named agent launch would."""
+    interactive(monkeypatch)
+    _managed_default(monkeypatch, None)
+    monkeypatch.setenv(cloud_version.ENV_VAR, "git:main")
+    assert invoke("--profile", "test", "--ug-version", "0.2.1").exit_code == 0
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert invoke("--profile", "test").exit_code == 0
+    assert "@main" in fake.install_commands[1]
+
+
+def test_bare_cloud_rejects_an_unsafe_ug_version_before_any_sandbox(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--ug-version", "0.2.1; id")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_matching_managed_ug_is_reused_without_installing(fake, headless_launch):
+    """Scenario: a reused Sandbox already has this release installed by an earlier launch.
+    Expected: one version check, no install, and the line says it already matched."""
+    first = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert ug_line(first).endswith("(installed 0.2.1)")
+    second = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert second.exit_code == 0, second.output
+    assert len(fake.install_commands) == 1
+    assert ug_line(second) == "Sandbox ug 0.2.1 (already matched)"
+
+
+def test_different_release_or_unmarked_ug_is_reinstalled(fake, headless_launch):
+    headless("--id", "existing", "--ug-version", "0.2.1")
+    headless("--id", "existing", "--ug-version", "0.2.0")
+    assert len(fake.install_commands) == 2
+    # A managed ug nobody recorded cannot be trusted to be the requested build.
+    fake.marker = None
+    headless("--id", "existing", "--ug-version", "0.2.0")
+    assert len(fake.install_commands) == 3
+
+
+def test_marker_for_another_commit_does_not_count_as_a_match(fake, local_ug, headless_launch):
+    headless("--id", "existing")
+    local_ug.head = "a" * 40
+    result = headless("--id", "existing")
+    assert len(fake.install_commands) == 2
+    assert f"@{'a' * 40}" in fake.install_commands[1]
+    assert ug_line(result).endswith("(installed: the image's ug 0.2.1 predates ug cloud)")
+
+
+def test_branch_refs_are_always_reinstalled_because_they_move(fake, headless_launch):
+    headless("--id", "existing", "--ug-version", "git:main")
+    headless("--id", "existing", "--ug-version", "git:main")
+    assert len(fake.install_commands) == 2
+
+
+def test_local_wheel_is_reused_only_for_identical_contents(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    headless("--id", "existing")
+    result = headless("--id", "existing")
+    assert len(fake.install_commands) == 1
+    assert ug_line(result) == (
+        "Sandbox ug 0.2.1+577.g43750186 (already matched: the image's ug 0.2.1 predates ug cloud)"
+    )
+    local_ug.wheel_bytes = b"PK-different-contents"
+    headless("--id", "existing")
+    assert len(fake.install_commands) == 2
+
+
+def test_ug_that_reports_another_version_after_install_fails_closed(fake, headless_launch):
+    """Scenario: the install succeeds but the Sandbox's ug reports a different version.
+    Expected: no agent starts, no marker is left behind, and the Sandbox this run created is gone."""
+    fake.installed_version = "0.1.0+d227798"
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert "reports version 0.1.0+d227798" in plain(result.stderr)
+    assert fake.child_commands == [] and fake.marker is None
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_image_mode_runs_the_image_ug_on_a_reused_sandbox_with_a_managed_ug(fake, headless_launch):
+    """Scenario: a reused Sandbox has a managed ug an earlier launch installed, and Debian's
+    ~/.profile puts ~/.local/bin on PATH in a login shell. Expected: with --ug-version image the
+    probe, the configure and the launch all run the image's ug, and the printed line says so."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands == []
+    assert fake.probe_commands and all(
+        cloud_version.STRIP_MANAGED_PATH in command for command in fake.probe_commands
+    )
+    assert "/usr/local/bin/ug" in fake.child_commands[-1]
+    assert ".local/bin/ug" not in fake.child_commands[-1]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
+
+
+def test_image_mode_configure_also_avoids_the_managed_ug(fake, headless_launch):
+    """Scenario: an unconfigured reused Sandbox with a managed ug on the login PATH, launched with
+    --ug-version image. Expected: the repair configures with the image's ug, not the managed one."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    (configure,) = fake.configure_commands
+    assert cloud_version.STRIP_MANAGED_PATH in configure
+
+
+def test_image_mode_refuses_when_the_sandbox_still_resolves_the_managed_ug(fake, headless_launch):
+    """Scenario: an image puts ~/.local/bin on PATH by a route other than ~/.profile, so the probe
+    still resolves a managed ug despite the strip. Expected: the launch refuses rather than
+    quietly running the managed ug while claiming it is the image's."""
+    fake.managed = {"version": "0.2.3+2.g01234567"}
+    fake.probe = dict(
+        MODERN_PAYLOAD, executable="/home/sandbox-agent/.local/bin/ug", version="0.2.3+2.g01234567"
+    )
+    result = headless("--id", "existing", "--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "refused before the agent started" in message
+    assert fake.child_commands == []
+
+
+def test_install_failure_deletes_a_sandbox_this_run_created_and_names_github(fake, headless_launch):
+    fake.install_error = (
+        "error: Failed to fetch: https://github.com/databricks/unity-gateway\n"
+        "  Could not resolve host: github.com"
+    )
+    result = headless("--ug-version", "git:main")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "Could not install ug (git main)" in message
+    assert "could not reach github.com" in message and "--ug-version image" in message
+    assert fake.deleted == ["test-sbx"] and fake.child_commands == []
+
+
+def test_install_failure_keeps_a_sandbox_selected_with_id(fake, headless_launch):
+    fake.install_error = "error: no matching distribution"
+    result = headless("--id", "existing", "--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert fake.deleted == [] and "Sandbox retained: existing" in result.stderr
+    assert "could not reach github.com" not in plain(result.stderr)
+
+
+def test_install_that_times_out_names_its_source(fake, headless_launch, monkeypatch):
+    original = fake.run
+
+    def run(args, **kwargs):
+        if args[0] == SSH and "uv tool install" in args[-1]:
+            raise subprocess.TimeoutExpired(args, 300)
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "run", run)
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert (
+        "(release 0.2.1)" in plain(result.stderr) and "timed out after 300 seconds" in result.stderr
+    )
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_wheel_corrupted_in_transit_is_not_installed(fake, local_ug, headless_launch):
+    local_ug.dirty = " M src/ucode/cloud.py\n"
+    fake.upload_corrupts = True
+    result = headless()
+    assert result.exit_code == 1
+    assert fake.install_commands == [] and fake.managed is None
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_every_remote_ug_command_uses_the_managed_ug(fake, headless_launch):
+    """Scenario: the Sandbox is unconfigured, so the launch probes, configures, re-probes and
+    launches. Expected: each of those resolves ug to ~/.local/bin, never to the image's copy."""
+    fake.probe = dict(MODERN_PAYLOAD, configured=False, workspace=None, profile=None)
+    fake.probe_after_configure = dict(MODERN_PAYLOAD)
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 0, result.output
+    prefix = 'export PATH="$HOME/.local/bin:$PATH"; '
+    assert len(fake.probe_commands) == 2 and len(fake.configure_commands) == 1
+    for command in [*fake.probe_commands, *fake.configure_commands, *fake.child_commands]:
+        assert prefix in shlex.split(command)[2]
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+
+
+def test_launch_through_an_image_ug_that_shadows_the_managed_one_is_refused(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setattr(
+        fake,
+        "_probe",
+        lambda command: _ok(
+            json.dumps(dict(fake.probe, executable="/usr/local/bin/ug", protocol=2))
+        ),
+    )
+    result = headless("--ug-version", "0.2.1")
+    assert result.exit_code == 1
+    assert "still resolves ug to the image's copy" in plain(result.stderr)
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+def test_image_keeps_the_image_ug_and_current_behaviour(fake, headless_launch):
+    """Scenario: a fresh Sandbox in image mode. Expected: nothing is installed, and the probe and
+    launch run the image's ug; the probe removes ~/.local/bin from PATH so a managed ug from an
+    earlier launch cannot shadow it."""
+    result = headless("--ug-version", "image")
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands == [] and fake.uploads == {}
+    assert ug_line(result) == "Sandbox ug 0.2.1 (from image)"
+    command = fake.child_commands[0]
+    assert ".local/bin" not in command and "/usr/local/bin/ug" in command
+    assert all(cloud_version.STRIP_MANAGED_PATH in c for c in fake.probe_commands)
+
+
+def test_image_with_a_legacy_ug_refuses_a_local_config_and_points_at_local(fake, headless_launch):
+    """Scenario: the user's report. A legacy image ug cannot report config; this machine has one.
+    Expected: the same refusal as before, now naming the option that fixes it."""
+    fake.legacy_image = True
+    fake.local_listing = [coding_agent_config()]
+    result = headless("--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "this Sandbox image's ug cannot report its config" in message
+    assert "--ug-version local" in message
+    assert fake.child_commands == [] and fake.install_commands == []
+    assert ug_line(result).startswith("Sandbox ug ") and ug_line(result).endswith("(from image)")
+
+
+def test_auto_fallback_on_a_legacy_image_installs_and_matches_the_config(
+    fake, local_ug, headless_launch
+):
+    """Scenario: the legacy image of the user's report, this machine applying a workspace config.
+    Expected: the default falls back to this machine's build, the Sandbox then reports and
+    matches the config receipt, and the agent launches through the installed ug."""
+    raw = coding_agent_config()
+    fake.local_listing = [raw]
+    fake.legacy_image = True
+    fake.probe = dict(MODERN_PAYLOAD, cac=receipt_for(raw))
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert "predates ug cloud-probe" not in result.output
+    assert "matches local" in plain(result.stderr)
+    assert ug_line(result) == (
+        "Sandbox ug 0.2.1+999.g43750186 (installed: the image's ug 0.2.0 predates ug cloud)"
+    )
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert fake.deleted == ["test-sbx"]
+
+
+def test_the_ug_line_goes_to_stderr_and_headless_stdout_stays_clean(
+    fake, local_ug, monkeypatch, capsys
+):
+    """Drives launch() directly so stdout and stderr are separate streams."""
+    interactive(monkeypatch, False)
+    cloud.launch(
+        SimpleNamespace(obj=(None, "test", None, "/tmp/project"), args=["-p", "hi"]), "claude"
+    )
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "Sandbox ug " in err and "predates ug cloud" in err
+    assert fake.install_commands
+
+
+def test_resume_keeps_the_ug_version_choice(fake, monkeypatch):
+    interactive(monkeypatch)
+    _save_claude_pointer(fake)
+    result = invoke(
+        "--profile",
+        "test",
+        "--directory",
+        "/tmp/project",
+        "--ug-version",
+        "0.2.1",
+        "resume",
+        "claude",
+    )
+    assert result.exit_code == 0, result.output
+    assert "@v0.2.1" in fake.install_commands[0]
+    assert ug_line(result) == "Sandbox ug 0.2.1 (installed 0.2.1)"
+
+
+def test_every_command_prints_the_preview_notice_once(fake, monkeypatch):
+    handoff = Mock()
+    monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
+    result = invoke("--profile", "test", "list")
+    assert result.exit_code == 0, result.output
+    # Rich wraps and colors to the terminal; compare the words, not the layout.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert text.count(cloud.PREVIEW_NOTICE) == 1
+    # Help renders without running the callback, so it never carries the notice.
+    assert cloud.PREVIEW_NOTICE not in invoke("--help").output
+
+
+def test_preview_notice_is_one_line_on_stderr(capsys):
+    cloud._preview_notice()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert re.sub(r"\x1b\[[0-9;]*m", "", captured.err) == f"{cloud.PREVIEW_NOTICE}\n"
+
+
+def test_preview_notice_quiet_at_startup(capsys, monkeypatch):
+    # Quiet startup hides routine status, and this notice is routine.
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    cloud._preview_notice()
+    assert capsys.readouterr().err == ""
+
+
+# A custom Sandbox image: `--image-uri` / UG_CLOUD_IMAGE_URI.
+
+IMAGE = "main.agents.agent-base:v1"
+
+
+def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
+    """Run the real create_sandbox against a stand-in process; returns the argv it started."""
+    started = []
+
+    def start(args, **kwargs):
+        started.append(args)
+        return subprocess.Popen(
+            [sys.executable, "-c", "import json; print(json.dumps(dict(name='sandboxes/x')))"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(cloud, "popen", start)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    cloud.create_sandbox(t, name)
+    return started[0]
+
+
+def test_create_without_an_image_keeps_the_cli_create_command(monkeypatch):
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    argv = _recorded_create(monkeypatch, t)
+    assert argv[:3] == ["databricks", "sandbox", "create"]
+    assert "api" not in argv and "environment" not in " ".join(argv)
+
+
+def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=IMAGE
+    )
+    argv = _recorded_create(monkeypatch, t, "ug-cloud-claude-abcdef12")
+    assert argv[:4] == [
+        "databricks",
+        "api",
+        "post",
+        "/api/2.0/sandboxes?sandbox_id=ug-cloud-claude-abcdef12",
+    ]
+    assert argv[argv.index("-p") + 1] == "test"
+    body = json.loads(argv[argv.index("--json") + 1])
+    assert body["spec"]["environment"] == {"image_uri": IMAGE}
+    # The unique name stays the display name, so reconcile-by-name finds the Sandbox as before.
+    assert body["display_name"] == "ug-cloud-claude-abcdef12"
+
+
+def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch):
+    code = "import sys; print(\"Error: Schema 'main.agents' not found.\", file=sys.stderr); sys.exit(1)"
+    monkeypatch.setattr(
+        cloud,
+        "popen",
+        lambda args, **kwargs: subprocess.Popen([sys.executable, "-c", code], **kwargs),
+    )
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", None, None, "/tmp/project", image_uri=IMAGE
+    )
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+    assert IMAGE in str(error.value) and "Schema 'main.agents' not found" in str(error.value)
+
+
+def test_image_option_reaches_creation_and_is_shown(fake, headless_launch):
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [IMAGE]
+    assert f"Sandbox: test-sbx (image {IMAGE})" in result.stderr
+
+
+def test_image_environment_variable_is_the_default_and_the_option_wins(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, IMAGE)
+    assert headless().exit_code == 0
+    assert headless("--image-uri", "main.other.img:v2").exit_code == 0
+    assert fake.created_images == [IMAGE, "main.other.img:v2"]
+
+
+def test_no_image_creates_from_the_default_image_and_shows_none(fake, headless_launch):
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [None]
+    assert "(image " not in result.stderr
+
+
+def test_image_with_id_is_refused_before_any_sandbox_call(fake, headless_launch):
+    result = headless("--id", "existing", "--image-uri", IMAGE)
+    assert result.exit_code == 2, result.output
+    assert "--image-uri" in result.stderr and "existing Sandbox" in plain(result.stderr)
+    assert fake.created_names == [] and fake.child_commands == [] and fake.deleted == []
+
+
+def test_image_with_resume_is_refused_before_any_sandbox_call(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--image-uri", IMAGE, "resume")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_image_environment_default_does_not_block_reusing_a_sandbox(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, IMAGE)
+    result = headless("--id", "existing")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names == [] and fake.child_commands
+    assert cloud.IMAGE_URI_ENV_VAR in result.stderr
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "agent-base",
+        "main.agents.agent-base",
+        "main.agents:v1",
+        "a.b.c:",
+        "a.b.c:t g",
+        "ghcr.io/org/img:v1",
+        "main.agents.base:v1\nx",
+    ],
+)
+def test_malformed_image_is_rejected_before_any_sandbox_call(fake, headless_launch, bad):
+    result = headless("--image-uri", bad)
+    assert result.exit_code == 2, result.output
+    assert "--image-uri" in result.stderr
+    assert fake.created_names == []
+
+
+def test_image_is_not_checked_for_commands_that_do_not_launch(fake, monkeypatch):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, "not-an-image")
+    result = invoke("--profile", "test", "list")
+    assert result.exit_code == 0, result.output
+
+
+def test_custom_image_without_ug_gets_the_matching_ug_installed(fake, local_ug, headless_launch):
+    """Scenario: a custom image has no ug at all. Expected: `auto` treats it as too old and
+    installs this machine's build, then launches with it."""
+    fake.image_ug_missing = True
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).startswith("Sandbox ug ") and "no usable ug" in ug_line(result)
+
+
+def test_custom_image_without_uv_fails_with_an_actionable_message(fake, local_ug, headless_launch):
+    """Scenario: a custom image has no ug and no uv. Expected: one clear message naming the cause
+    and the remedy, no traceback, and the Sandbox this run created is deleted."""
+    fake.image_ug_missing = True
+    fake.install_error = "uv is not installed in this Sandbox."
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "has no uv" in message and "default agent image" in message
+    assert "Traceback" not in result.stderr
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+def test_image_ug_version_without_ug_refuses_clearly(fake, headless_launch):
+    """Scenario: `--ug-version image` on a custom image that has no ug. Expected: a refusal that
+    says what to change, before any agent starts."""
+    fake.image_ug_missing = True
+    result = headless("--image-uri", IMAGE, "--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "must provide ug" in message and "--ug-version auto" in message
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]

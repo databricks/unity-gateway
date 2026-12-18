@@ -11,8 +11,15 @@ import tomlkit
 from tomlkit.items import Item
 
 from ucode.config_io import read_json_safe, read_toml_safe
+from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.env import env_bool
-from ucode.managed_files import OS, current_os, windows_codex_managed_settings_path
+from ucode.managed_files import (
+    OS,
+    codex_system_config_path,
+    current_os,
+    machine_wide_only,
+    windows_codex_managed_settings_path,
+)
 from ucode.ui import print_warning
 
 CODEX_PROFILE_NAME = "ucode"
@@ -50,7 +57,7 @@ def codex_config_precedence_paths(
     managed_path: Path | None,
     profile_path: Path,
 ) -> tuple[Path, ...]:
-    """Return Codex config paths in managed, profile, then user precedence."""
+    """Return Codex config paths in managed, profile, user, then system precedence."""
     config_home = os.environ.get("CODEX_HOME")
     if config_home:
         profile_path = Path(config_home).expanduser() / f"{CODEX_PROFILE_NAME}.config.toml"
@@ -59,9 +66,16 @@ def codex_config_precedence_paths(
     managed_config = managed_path
     # Middle precedence: Unity Gateway's ucode.config.toml layer passed to Codex via the CLI.
     cli_config = profile_path
-    # Lowest precedence: $CODEX_HOME/config.toml, or ~/.codex/config.toml by default.
+    # Lower precedence: $CODEX_HOME/config.toml, or ~/.codex/config.toml by default.
     default_config = profile_path.parent / "config.toml"
-    return tuple(path for path in (managed_config, cli_config, default_config) if path is not None)
+    # Lowest precedence: the machine-wide system default, /etc/codex/config.toml (on Windows,
+    # %ProgramData%\OpenAI\Codex\config.toml), which every layer above can override.
+    system_config = codex_system_config_path()
+    return tuple(
+        path
+        for path in (managed_config, cli_config, default_config, system_config)
+        if path is not None
+    )
 
 
 def first_config_value(managed_path: Path | None, profile_path: Path, key: str) -> str | None:
@@ -79,12 +93,43 @@ def first_config_value(managed_path: Path | None, profile_path: Path, key: str) 
     return None
 
 
+def managed_catalog_path(managed_path: Path | None) -> Path | None:
+    """The managed config's `model_catalog_json`, a relative reference resolved
+    against the managed config's own directory, as the launcher resolves it."""
+    if managed_path is None:
+        return None
+    reference = read_toml_safe(managed_path).get("model_catalog_json")
+    if isinstance(reference, str) and reference.strip():
+        catalog = Path(reference).expanduser()
+        return catalog if catalog.is_absolute() else managed_path.parent / catalog
+    return None
+
+
 def custom_catalog_path() -> Path | None:
     """Resolve the configured model catalog using Codex config precedence."""
+    managed = managed_catalog_path(codex_managed_config_path())
+    if managed is not None:
+        return managed
     catalog_ref = first_config_value(
         codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH, "model_catalog_json"
     )
     return Path(catalog_ref).expanduser() if catalog_ref else None
+
+
+def skip_codex_catalog_build(
+    static_models: object, provider: str | None, parent_schema: str | None
+) -> bool:
+    """Interim opt-out: skip the static-list build, drop ug's own profile reference, and
+    leave every other catalog file and reference exactly as it is. Never applies to
+    `ug configure --global` or a run with a provider or model location."""
+    return bool(
+        env_bool(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR)
+        and isinstance(static_models, list)
+        and static_models
+        and not provider
+        and not parent_schema
+        and not machine_wide_only()
+    )
 
 
 def report_default_model(config: dict, model: str | None) -> None:

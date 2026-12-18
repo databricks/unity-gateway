@@ -44,23 +44,36 @@ def ensure_parent_dir(path: Path) -> None:
 
 
 def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True) -> None:
-    """Write ``payload`` as indented JSON to ``path`` with a closed temp file + atomic rename.
+    """Write ``payload`` as indented JSON to ``path`` atomically; raises RuntimeError.
 
-    The temp file is created in the destination directory and renamed into place, so a crash, a
-    full disk, or a concurrent reader never sees a half-written file. This is a raw writer: unlike
-    ``write_json_file`` it does not honor dry-run, so callers that should be skipped under dry-run
-    must guard the call themselves.
+    A closed temp file in the destination directory is renamed into place, so a
+    crash, a full disk, or a concurrent reader never sees a half-written file.
+    A raw writer: unlike ``write_json_file`` it does not honor dry-run, so
+    callers that should be skipped under dry-run must guard the call themselves.
     """
     if create_parent:
         ensure_parent_dir(path)
+    try:
+        atomic_write_text(path, json.dumps(payload, indent=2))
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write file: {path}") from exc
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically; raises OSError.
+
+    A closed temp file in the destination directory is renamed into place, so a
+    concurrent reader never sees a half-written value — the launch's session
+    records may already be read by a hook process.
+    """
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2))
+            handle.write(text)
         replace_file(tmp_name, path)
-    except OSError as exc:
+    except OSError:
         Path(tmp_name).unlink(missing_ok=True)
-        raise RuntimeError(f"Failed to write file: {path}") from exc
+        raise
 
 
 def backup_existing_file(config_path: Path, backup_path: Path) -> bool:
@@ -215,7 +228,7 @@ def read_toml_safe(path: Path) -> tomlkit.TOMLDocument:
         if not path.exists():
             return tomlkit.document()
         return tomlkit.parse(path.read_text(encoding="utf-8"))
-    except (OSError, tomlkit.exceptions.TOMLKitError):
+    except (OSError, ValueError, tomlkit.exceptions.TOMLKitError):
         return tomlkit.document()
 
 

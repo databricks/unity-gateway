@@ -1,7 +1,36 @@
 # Integration tests
 
-Headless inactivity-policy and savings-accounting component coverage is described
-in [the test index](../README.md). No live waiting-policy CI journey is claimed.
+The Smart Router debug preview has [native component coverage](../README.md).
+No automated live integration test covers this preview. Native live acceptance
+must verify answers and follow-ups, cancellation before capture and during inference,
+an unchanged main session, and
+capture/result delivery under the same feedback ID. Unsupported-client resume and
+overlong-follow-up messages have native component coverage; live acceptance must
+also inspect those messages on the relevant client build.
+Storage recovery and command availability have native component coverage. Live
+request validation must confirm that the diagnostic reply and reasoning budgets
+stay within 4,096 tokens.
+
+Smart Router demo and doctor have [component coverage](../README.md) only.
+Live acceptance still requires real sign-in, recipe eligibility and model access,
+paired task outcomes, router selections and correlated worker and reviewer usage.
+Offline checks cannot establish actual spend or quality on customer workloads.
+
+Managed Claude relay overlap has real subprocess/loopback component coverage in
+`tests/test_managed_claude_relay.py` (relative to repository root). Two launcher
+contexts join one helper; A/B tagged streaming requests preserve their own synthetic
+subscription auth before and after A exits or is killed. Final release (including
+last-wrapper kill), simultaneous joins, repeated shutdown/join handoffs, identity
+mismatch, unrelated-port refusal, bounded credential-free ownership probes and
+failed-bind recovery are covered. Subscription login is bypassed only in these
+component wrapper processes; upstream responses and Databricks credentials are
+synthetic. This does not establish live interactive Claude or native macOS/Windows
+validation. Ordinary dynamic relay coverage remains in `test_agent_claude.py`.
+
+
+Headless inactivity-policy and savings-accounting component coverage is described in
+[the test index](../README.md).
+No live waiting-policy CI journey is claimed.
 
 The macOS Cowork harness submits a setup-only warm-up task to request VM startup,
 then requires current-launch readiness before every actual test prompt. MCP tasks also
@@ -31,9 +60,11 @@ HTTP across shared relay, OTLP, and gateway-auth handlers. Node fetch's lone mod
 accepted only for inference; other browser markers remain rejected. No live agent or
 Desktop validation is claimed.
 
-Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and [test_interactive_picker.py](../test_interactive_picker.py).
+Component-only startup wait assertions are in [test_metrics.py](../test_metrics.py) and
+[test_interactive_picker.py](../test_interactive_picker.py). The metrics checks simulate terminal
+sudo with and without a password; they do not exercise a live sudo policy.
 
-Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
+Unit fixture teardown is covered by the root report-only environment/Mock leak guard and `../test_fixture_isolation.py` subprocess checks, including arbitrary environment keys and absent/empty/set bearer baselines. The shared product-selector fixture also isolates direct preset writes to the prompt-route flag in Codex launch tests. These use synthetic credentials. This standalone live suite runs with `--confcutdir` and does not load the root guard; these checks do not establish live authentication coverage.
 
 Managed-default Cowork activation has component coverage in `../test_cowork_routing.py`:
 the saved Claude policy enables plugin generation and routing without an enable command;
@@ -323,6 +354,13 @@ catalog passed native validation and completed the same task with recorded `medi
 External services and provisioned endpoints have no new live coverage.
 Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
 the prefix normalization has not been validated through live inference.
+All system-service destinations (and their translated native GPT IDs) have offline alias
+coverage in `../test_codex_catalog.py`, including a GPT-6 Luna service with a GPT-5.6 Luna
+fallback. The first alias copies service metadata; additional aliases use known native
+destination metadata or fall back to the service metadata. Tests cover primary/error/budget
+order, inactive/non-system exclusions, visible/first-service precedence, independent copies,
+and bundled menu retention without duplicates. Alias-based tool search has no new live
+Codex inference coverage; configure-scope write behavior is unchanged.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
@@ -837,6 +875,11 @@ both Claude and Codex. Two parameterized tests run all six
 context in inference input, and a completed explicitly requested native subagent, and a
 Claude-only one checking the status band and hint row at launch and across off/on toggles.
 This is not automatic orchestrator-delegation coverage. No workspace configuration is modified.
+The named-model bypass case requests Claude's native `sonnet` alias and Codex's offered
+`system.ai.gpt-6-luna` ID: Codex does not accept the family shorthand `luna` on `spawn_agent`.
+Both still require completed child and parent turns, served inference on the named model, and
+no route-selection request. Offline completion checks cover the full Codex ID, missing or
+wrong-model children, and incomplete parent turns; they do not prove live spawning.
 The `subagent_orch_v2` selector is covered offline only as an alias of the V1 flag set; it has
 no live run in this CUJ.
 CUJ4 matches both Codex 0.154.0's top-level tools and 0.162.1's Responses Lite
@@ -921,39 +964,29 @@ The Claude mod entry point has separate native component checks in
 `../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
-See the [Smart Router feedback coverage](../README.md) for bypass behavior and component-test limits.
+See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
+component checks, including capture setup diagnostics, rejected control processes and
+invalid control replies, and their limits.
+Collection controls and exemptions
+are defined in the [routing-off feedback rules](../../README.md#routing-off-feedback).
+The Auto form component scenario installs the bundled Smart Router skill and checks that
+an off command leaves routing enabled and the form open before completing manual selection;
+command errors fail with their saved diagnostic. It uses fixture Messages responses, not live inference.
+Failed routing writes during Auto-form submission are covered by the event-component
+suite in the linked coverage; those checks do not establish live delivery.
 
-Codex's native off-feedback selector has component coverage in
-`../test_smart_router_feedback.py` and `../test_codex_metadata.py`: native tool binding,
-explicit-command authorization, original-task selection, 16-character validation,
-exact reason text, pre-toggle routing context, cancellation, and the Omni exemption.
-Transport component cases also verify caller-owned same-name tool calls and replies
-pass through on thread start/resume while UG-owned controls continue working.
-The menu offers Provide a reason or Cancel. A short submission ends the attempt with
-an error; the user must explicitly retry. Interrupted open prompts send nothing.
-
-Submission follows Claude's existing `isaac feedback --with-evidence` command in the
-background, then routing turns off. Worker success/failure follows Isaac's exit code;
-delivery failures leave routing off. Retry uses `isaac feedback --retry` without
-recapturing. UG no longer persists target files, validates captured-receipt schemas,
-or offers its own status reader. Those tests were replaced with command/exit-result,
-worker timeout/cancellation, and re-enable/new-task checks. Isaac subprocesses and
-transport are controlled in these component tests; backend delivery remains unverified.
-Additional component checks cover an upload surviving Codex shutdown and completion
-tracking for overlapping retries while the transport stalls. Live journeys do not
-exercise those process-lifecycle and backpressure cases.
-Shared CLI toggles only validate reasons and change controls, as Claude's CLI does.
-Malformed protocol frames still pass through without ending the relay. Background
-completion notices wait for the originating turn to finish, without another model turn.
+Live acceptance requires an approved session running the matching UG and Isaac
+changes. Trigger off, open its feedback ID on the receiving side, and verify the
+native trace, surrounding context, empty manual text and analysis eligibility.
+In Omnigent, verify that its already-collected marker prevents an additional report.
+Component tests and synthetic signed-upload fixtures do not establish this result.
 
 The live skill-toggle and metadata journeys require completed native results,
 actual controls, and completed root answers; shell approval dialogs fail the journey.
-The attached TUI recording covers the menu, short input, explicit retry, and Cancel.
-It does not establish submission through the simplified background command.
-Manual validation should submit an authorized reason, verify original-task and routing
+Manual model-picker validation should submit an authorized reason, verify original-task and routing
 context, confirm the delivery result, and retry the saved report after a delivery
-failure. In Omnigent, off must skip collection. Updated submission and Omnigent behavior
-have not been rerun live. Existing threads created without the native tool still need
+failure. Live manual-picker submission and native off's Omnigent deduplication
+remain coverage gaps. Existing threads created without the native tool still need
 an updated launch/new thread, with no shell fallback or automatic conversation restart.
 
 The required Isaac feedback form, evidence submission, and background delivery
@@ -1158,8 +1191,11 @@ Claude launch component checks also cover a cold server-side-search launch with 
 that probes without listing, followed by a warm launch that reuses saved verification after
 process caches are cleared. Relayed launch checks retain the search-model lookup and assert the
 selected model is saved to state. Model-services requests use loopback HTTP; configuration and
-launch are faked at the CLI boundary. These cases do not exercise policy changes during startup
-or fallback discovery after restart. Unchanged native-deny selection has component coverage in
+launch are faked at the CLI boundary. `../test_cli.py::TestExternalCodexConfigCatalog` checks
+late managed-policy fallback, hidden-only catalog rejection with empty and stale saved model lists,
+and catalog source preservation using loopback model-list HTTP; agent handoff is captured rather
+than starting native Codex. Fallback after process restart is not exercised. Unchanged native-deny
+selection has component coverage in
 `../test_agent_claude.py::TestServerSideWebSearchOptIn`, including user/managed and project denies
 for normal and routed launches; this does not establish live policy behavior.
 Controlled failure checks cover abandoning the listing after a failed probe and propagating
@@ -1714,7 +1750,7 @@ test_ug_claude_managed_model_discovery.py # Claude MPS policy cases (claude_mps.
 test_ug_codex_managed_model_discovery.py  # Codex MPS policy cases (codex_mps.json)
 test_ug_claude_model_discovery.py       # unmanaged scenarios 9, 11, 13
 test_ug_codex_model_discovery.py        # unmanaged scenarios 10, 12, 14
-test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay
+test_ug_configure_managed.py            # stubbed static model list/catalog pointer, no agent selector, saved-config replay, --user best-effort apply
 test_ug_configure_managed_models.py     # stubbed model sources, smart-routing banner, Codex fallback metadata
 test_ug_configure_managed_mcp.py        # stubbed managed MCP list
 test_ug_configure_managed_skills.py     # stubbed managed skills: download, coexist, reconcile away
@@ -2112,6 +2148,7 @@ configured unmanaged cases 7 and 8 run in `e2e_cuj/test_cuj7_model_discovery.py`
 The complete integration suite collects 131 executions (128 with Claude and Codex selected).
 See the named coverage and gaps matrix in
 [../README.md](../README.md).
+The Claude debug-file launch marker is component-tested; this suite has no live marker journey.
 
 The native v2 assignment journey requires Codex 0.171.0 or newer. It uses a bundled
 v2 catalog and a user-owned observer hook, without test-supplied native feature flags.
@@ -2293,7 +2330,7 @@ It uploads `integration-headless-windows-claude` evidence and is part of the
 required gate. Codex's Windows CI
 journey is deferred while the npm proxy rejects its package metadata; the runner
 still supports explicitly selecting it once the requested package is available.
-Desktop model-service subscription relay has component coverage for the login service and
+Desktop model-service subscription relay has component coverage for the background service and
 credential selection. The macOS and Windows GUI inference jobs do not configure a subscription
 relay. There is no live Desktop GUI relay journey.
 
@@ -2551,7 +2588,10 @@ the same cache path as a live read (`published` outcome, no timestamp), so the
 saved-config replay journey holds unchanged. The Codex case also checks stderr guidance to restart the
 daemon after publication, that the shared app config points at the stable catalog, and that a
 fresh bare Codex app-server returns the expected visible model before the existing TUI
-prompt/input assertion. It does not claim GUI rendering or inference coverage.
+prompt/input assertion. It does not claim GUI rendering or inference coverage. The `--user`
+journey configures only Claude under the injected config: it requires the best-effort warning,
+the admin's static models in the user settings, no OS-managed file or machine policy, and a
+launch under the saved user scope.
 
 `test_unmanaged_claude_preserves_preexisting_family_defaults` is a live lifecycle journey against
 one real workspace. A read-only check first proves that the workspace publishes no
@@ -3086,6 +3126,12 @@ Configure loading indicators: skill download component coverage verifies the sha
 starts before bundle requests and reports completed/total downloads. MCP and skill
 reconciliation behavior retains existing component coverage; terminal appearance is not an E2E claim.
 
+## Cloud Sandbox launcher
+
+`ug cloud` component coverage lives in [tests/README.md](../README.md#cloud-sandbox-launcher).
+The opt-in live driver `tests/cloud_live.py` and the pytest suite `tests/cloud_integration/` create
+billable Sandboxes and are not part of this suite.
+
 GitHub Copilot seat relay journeys carry the `copilot_seat` marker and run in their own non-blocking
 lane. They need `main.ucode.ci_e2e_copilot_seat_relay_mps`, a Model Provider Service that relays
 Copilot seats and must exist on the e2e workspace (override it with `--copilot-seat-provider`), and
@@ -3131,20 +3177,13 @@ Untimed rows cannot crowd out new responses; malformed zero-token history rows
 mark the history incomplete without changing valid session totals.
 Native component startup checks cover resolved aliases and empty initial request history;
 they do not make live model calls.
-Codex savings accounting and footer component coverage includes
-stalled-accounting/controls forwarding, native raw-event subscriptions, colliding
-server-request IDs, invalid startup requests, exact response usage, hosted GPT base
-cache-write pricing (including dotted native aliases), Auto display rewriting with real
-billing models and delayed accounting, registered hook
-receipts, nested v2 and legacy spawns, absent child events, idle main-model switches,
-suppression after collector startup failures, recovery after footer write failures and
-queue overflow, non-GPT price aliases and dotted `system.ai` service names,
-delayed controls reads, failed saves during idle refresh, cold-resume suppression and warnings
-during validation updates. A real routed child, completed file task, correlated usage
-and native color recording are required for live savings evidence; the ordinary
-routing journeys alone do not establish it. See the
-[footer guide](../../docs/codex-smart-router-statusline.md#savings-estimate).
-Component collector cleanup joins the worker before fixture-owned accounting closes.
+Codex savings component coverage is described in the
+[detailed test index](../README.md#smart-routing-savings).
+These component tests use controlled native events. CUJ7 separately requires a
+completed native task with a custom main model, hosted children, correlated gateway
+responses and a readable usage report; see the [CUJ guide](../e2e_cuj/README.md).
+Custom-child billing remains component-only. A passing current-revision native run
+and its color recording are required for live savings evidence.
 `$smart-router usage` currently has component coverage, including the native tool
 request and response through the interposer, completed-turn pricing that excludes
 the requesting command, request-history limits and unchanged routing controls.
@@ -3277,3 +3316,10 @@ failures remain fatal. PAT tests cover safe phase diagnostics, the parent timeou
 DNS-only creation retries; quarantine/workflow contracts distinguish unavailable lists from
 valid empty lists and bound independent cleanup steps. These Linux component checks do not
 establish native macOS recovery or identify the observed PAT timeout's network cause.
+
+Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
+precedence have component regressions in `../test_cloud.py` and
+`../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.
+
+Router throttle retries and remaining-timeout accounting have component coverage in
+`../test_codex_routing.py`; these checks do not establish live gateway retry behavior.

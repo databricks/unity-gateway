@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,3 +31,4 @@ def test_file_prompt_identifies_the_selected_file_without_exposing_its_contents(
     assert task["expected"] not in task["prompt"]
     assert Path(task["expectedFile"]).read_text() == task["expected"]
     assert Path(task["expectedFile"]).parent == Path(task["folder"])
+    assert re.fullmatch(r"file-proof-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}", task["expected"])

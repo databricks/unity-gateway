@@ -283,10 +283,16 @@ class TestConfigureOptions:
             (["--user", "--group", "eng"], "require --global"),
         ],
     )
-    def test_invalid_combinations_exit_2(self, args, message):
+    def test_invalid_combinations_exit_2(self, args, message, monkeypatch, tmp_path):
+        machine_policy = tmp_path / "machine-managed-settings.json"
+        user_cache = tmp_path / "user-managed-config.json"
+        monkeypatch.setattr(mc_mod, "MANAGED_CONFIG_PATH", machine_policy)
+        monkeypatch.setattr(mc_mod, "USER_MANAGED_CONFIG_PATH", user_cache)
         result = runner.invoke(app, ["configure", *args])
         assert result.exit_code == 2
         assert message in result.output
+        assert not machine_policy.exists()
+        assert not user_cache.exists()
 
     def test_group_list_is_trimmed_and_deduplicated(self):
         assert cli_mod._validate_override_target(None, " eng, ml ,eng", None) == (
@@ -371,9 +377,6 @@ def global_chain(monkeypatch, tmp_path):
     monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_REQUIREMENTS_PATH", tmp_path / "codex" / "req.toml")
     monkeypatch.setattr(mf_mod, "CODEX_SYSTEM_CONFIG_PATH", tmp_path / "codex" / "config.toml")
     monkeypatch.setattr(pac_mod, "CODEX_MANAGED_CONFIG_PATH", tmp_path / "codex" / "mc.toml")
-    monkeypatch.setattr(
-        pac_mod, "CODEX_MANAGED_CATALOG_PATH", tmp_path / "codex" / "ug-model-catalog.json"
-    )
     monkeypatch.setattr(mf_mod, "UNITY_GATEWAY_MANAGED_SETTINGS_PATH", tmp_path / "ug" / "ms.json")
     written: dict = {}
 

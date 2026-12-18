@@ -222,7 +222,8 @@ def _assert_launch_options(session):
 
 def _assert_rates_request(transport):
     assert transport.validation_finished.wait(timeout=10)
-    assert transport.targets == ["rates.test:443", "rates.test:443"]
+    # Route validation, then the query POST (404 while its flag is off) and its fallback GET.
+    assert transport.targets == ["rates.test:443"] * 3
     assert len(transport.validation_requests) == 1
     validation = transport.validation_requests[0]
     assert validation["body"] == {
@@ -232,6 +233,14 @@ def _assert_rates_request(transport):
     for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
         assert validation["headers"][name] == WORKSPACE_ID
     assert validation["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
+    # The query endpoint answers 404 (its flag is off); the fallback GET carries the same names.
+    assert len(transport.post_requests) == 1
+    post = transport.post_requests[0]
+    assert post["path"] == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
+    assert post["body"] == {"model_sources": MODEL_SERVICES}
+    for name in ("x-databricks-org-id", "x-databricks-workspace-id"):
+        assert post["headers"][name] == WORKSPACE_ID
+    assert post["headers"]["authorization"] == f"Bearer {SYNTHETIC_BEARER}"
     assert len(transport.requests) == 1
     request = transport.requests[0]
     url = urlsplit(request["path"])
@@ -298,15 +307,13 @@ def test_savings_launch_completes_a_turn_before_rates_arrive(native_binary, tmp_
         deadline = time.monotonic() + 10
         while not cache_path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        cache = json.loads(cache_path.read_text())
-        assert cache["version"] == 2
-        assert {
-            model: {key: value for key, value in price.items() if key != "fetched_at"}
-            for model, price in cache["models"].items()
-        } == {
-            model.removeprefix("system.ai."): {"input": "1", "output": "5"}
+        assert pricing.read_price_cache(cache_path) == {
+            model.removeprefix("system.ai."): pricing.ModelPrice(
+                input=Decimal("1"), output=Decimal("5")
+            )
             for model in MODEL_SERVICES
         }
+        cache = json.loads(cache_path.read_text())
         for price in cache["models"].values():
             assert released_at <= price["fetched_at"] <= time.time()
         assert session.send("Reply with after rates.")["result"] == "after rates"

@@ -9,7 +9,7 @@ your workspace's coding-agent policy machine-wide. Users then run `ug claude` an
 Unity Gateway with no sudo, signing in with their own Databricks account.
 
 A service principal is used only while the Jamf policy runs, to download the workspace policy.
-The script installs Unity Gateway from `main`. To pin a commit SHA or tag, edit its `UG_REF` line
+The script installs the latest Unity Gateway release from PyPI. **For production fleets, pin a version**: releases ship daily and the script installs as root. To pin, edit the script's `UG_VERSION` line
 before uploading `macos-provision.sh` to Jamf; Jamf policy parameters do not set script environment
 variables.
 
@@ -94,6 +94,15 @@ when the workspace enables only that agent. There are no separate native agent d
 Mode helper symlinks. A nonzero configure exit fails the policy.
 Existing agent versions are subject to Unity Gateway's compatibility checks; the script does not
 otherwise update Node.js, the agents or the Databricks CLI.
+
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed. Overlapping launches by the
+same user, workspace and provider share one on-demand relay. Closing or killing the first
+launcher leaves other sessions running; the last launcher disconnect stops the relay and
+frees the port. Each request keeps its own subscription credentials and request tags.
+UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
+Close existing sessions before switching workspace, profile or provider.
 
 Macs provisioned by the older script keep their native agent installations; this is not an automatic
 migration to npm. Before moving those Macs to npm, remove the old native installations through your

@@ -89,7 +89,7 @@ Choose **Command line** as the installer type if the selector appears. In **Inst
 replace `<workspace-url>`, `<client-id>`, and `<client-secret>`:
 
 ```text
-C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>" -UgRef "main"
+C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\windows-provision.ps1" -Workspace "<workspace-url>" -ClientId "<client-id>" -ClientSecret "<client-secret>"
 ```
 
 To provision a workspace configuration override, append `-Principal "<user-email-or-username>"`
@@ -99,9 +99,20 @@ neither, the device gets the base configuration. All matching overrides compose 
 earlier entries win conflicts. The provisioning fails if the gateway can't resolve the overrides.
 
 The workspace URL is the complete `https://` origin without a trailing path. Enter the populated
-command only in Intune. This command installs Unity Gateway from `main`. To pin a version instead,
-pass a commit SHA or tag to `-UgRef` and package the script from that ref; the ref must include
-`windows-provision.ps1`.
+command only in Intune. This command installs the latest Unity Gateway release from PyPI. **For production fleets, pin a
+version**: releases ship daily and the script installs as SYSTEM — pass `-UgVersion <version>`
+(for example `-UgVersion 0.2.3`). To install a git ref (tag or commit)
+rather than a PyPI release, pass `-UgRef <ref>` and package the script from that ref; the ref must
+include `windows-provision.ps1`.
+
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed. Overlapping launches by the
+same user, workspace and provider share one on-demand relay. Closing or killing the first
+launcher leaves other sessions running; the last launcher disconnect stops the relay and
+frees the port. Each request keeps its own subscription credentials and request tags.
+UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
+Close existing sessions before switching workspace, profile or provider.
 
 For **Uninstall command**, use:
 

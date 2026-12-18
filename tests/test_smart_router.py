@@ -3,6 +3,8 @@
 import errno
 import hashlib
 import json
+import multiprocessing
+import ntpath
 import os
 import re
 import stat
@@ -10,7 +12,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock
 
 import pytest
@@ -19,6 +21,7 @@ from typer.testing import CliRunner
 from ucode import cli, config_io, skills
 from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, SMART_ROUTING_ENV_KEYS
 from ucode.os_compatibility.file_io_cross_os import open_text_read_shared
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
 from ucode.skills import SMART_ROUTER_SKILL
 from ucode.smart_routing import orchestrator, pricing, session_env, v2
 
@@ -46,6 +49,58 @@ def test_background_completion_does_not_replace_user_prompt(monkeypatch, tmp_pat
     untracked = notification.replace("tool-1", "user-pasted")
     orchestrator._remember_user_task({**payload, "prompt": untracked}, agent=AGENT_CLAUDE)
     assert task.read_text() == untracked
+
+
+def test_subagent_hand_back_continues_the_turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    payload = {"session_id": "s1", "prompt": "original request"}
+    orchestrator._remember_user_task(payload, agent=AGENT_CLAUDE)
+    orchestrator.note_spawn({"session_id": "s1", "tool_use_id": "tool-1"}, agent=AGENT_CLAUDE)
+    hand_back = (
+        '<agent-message from="a16b921d8775a3651">\n[Subagent hand-back] The text below is the '
+        "final report of a subagent.\n  Implemented the glue.\n</agent-message>"
+    )
+    # Only a started subagent's agent_id makes its hand-back a continuation.
+    assert not orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "a16b921d8775a3651"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._remember_user_task({**payload, "prompt": hand_back}, agent=AGENT_CLAUDE)
+
+    task = orchestrator._session_file(payload, "task")
+    assert task.read_text() == "original request"
+    assert orchestrator.synthetic_prompt({**payload, "prompt": hand_back})
+    # An unclosed envelope or one naming another agent is the user's own text.
+    for typed in (hand_back.removesuffix("</agent-message>"), hand_back.replace("a16b9", "ffff9")):
+        assert not orchestrator.synthetic_prompt({**payload, "prompt": typed})
+        orchestrator._remember_user_task({**payload, "prompt": typed}, agent=AGENT_CLAUDE)
+        assert task.read_text() == typed
+
+
+def test_subagent_hand_back_makes_no_prompt_route(monkeypatch, tmp_path):
+    from ucode.smart_routing.claude_hooks import FIRST_PROMPT_SOCKET_ENV
+
+    monkeypatch.delenv(FIRST_PROMPT_SOCKET_ENV, raising=False)
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+
+    def no_route(**_kwargs):
+        raise AssertionError("a subagent hand-back must not start a prompt route")
+
+    monkeypatch.setattr(orchestrator, "effective_environment", no_route)
+    orchestrator.note_subagent_start(
+        {"session_id": "s1", "agent_id": "agent-1"}, agent=AGENT_CLAUDE
+    )
+    hand_back = '<agent-message from="agent-1">\n[Subagent hand-back] done\n</agent-message>'
+
+    assert (
+        orchestrator.routed_prompt_output(
+            {"session_id": "s1", "prompt": hand_back}, agent=AGENT_CLAUDE, launch={"host": "h"}
+        )
+        is None
+    )
 
 
 def test_only_authenticated_inspection_preserves_user_task(monkeypatch, tmp_path):
@@ -98,6 +153,57 @@ def test_explorer_filter_empty_menu_uses_root_fallback(monkeypatch, tmp_path):
     assert orchestrator.explorer_route_models(payload, ["costly"], agent=AGENT_CLAUDE) == []
     pick = orchestrator.explorer_root_pick(payload, [], agent=AGENT_CLAUDE)
     assert pick is not None and pick.model == "root"
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_explorer_root_fallback_is_not_declined(
+    monkeypatch, tmp_path, isolated_codex_config, agent
+):
+    from ucode.smart_routing import codex_routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
+    prices = {"root": Decimal(10), "costly": Decimal(11)}
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", prices))
+    monkeypatch.setattr(orchestrator, "_blended", lambda rates, model: rates[model])
+    payload = {
+        "session_id": "s1",
+        "tool_name": "Agent" if agent == AGENT_CLAUDE else "spawn_agent",
+        "tool_input": (
+            {"subagent_type": "ug-smart-router:explorer", "prompt": "inspect"}
+            if agent == AGENT_CLAUDE
+            else {"agent_type": "explorer", "message": "inspect"}
+        ),
+    }
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(
+            v2,
+            "request_claude_routing_decision",
+            lambda *_args, **_kwargs: pytest.fail("empty explorer menu must use the root"),
+        )
+        output = v2.route_claude_subagent(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["costly"],
+        )
+        assert output["model"] == "root"
+    else:
+        monkeypatch.setattr(
+            codex_routing,
+            "request_routing_decision",
+            lambda *_args, **_kwargs: pytest.fail("empty explorer menu must use the root"),
+        )
+        output = codex_routing.route_pre_tool_use(
+            payload,
+            workspace="https://example.com",
+            token="token",
+            available_models=["costly"],
+        )
+        assert output["hookSpecificOutput"]["permissionDecision"] == "allow"
+        assert output["hookSpecificOutput"]["updatedInput"]["model"] == "root"
 
 
 @pytest.mark.parametrize(
@@ -451,6 +557,174 @@ def test_session_controls_reply_with_the_session_state(tmp_path, agent):
     ]
 
 
+@pytest.mark.parametrize(
+    ("current", "enabled"),
+    [
+        pytest.param({}, True, id="enabled"),
+        pytest.param(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False, id="disabled"),
+        pytest.param(
+            {"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"},
+            False,
+            id="partial-disabled",
+        ),
+    ],
+)
+def test_unchanged_session_controls_need_only_read_access(tmp_path, monkeypatch, current, enabled):
+    controls = tmp_path / "env.json"
+    controls.write_text(json.dumps(current))
+    before = controls.read_bytes()
+    env = {session_env.SESSION_ENV_VAR: str(controls)}
+    open_path = Path.open
+
+    def deny_control_writes(path, mode="r", *args, **kwargs):
+        # Model a sandbox that allows control reads but denies creating or opening a writer.
+        if path.parent == tmp_path and any(flag in mode for flag in "wax+"):
+            raise PermissionError("The sandbox permits only reads.")
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_control_writes)
+    assert session_env.set_session_environment(current, env=env) is False
+    if not enabled:
+        assert session_env.disable_session_routing(env=env) is False
+    changed = dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0") if enabled else {}
+    with pytest.raises(RuntimeError, match="controls"):
+        session_env.set_session_environment(changed, env=env)
+    assert controls.read_bytes() == before
+
+
+def _write_overlapping_session_controls(env, ready, release, results):
+    with pytest.MonkeyPatch.context() as patch:
+        if release is not None:
+            write = session_env.atomic_write_json
+
+            def paused_write(*args, **kwargs):
+                ready.set()
+                if not release.wait(15):
+                    raise TimeoutError("The competing writer did not finish.")
+                return write(*args, **kwargs)
+
+            # Pause the filesystem boundary; both processes use the real control writer.
+            patch.setattr(session_env, "atomic_write_json", paused_write)
+        else:
+            ready.set()
+        results.put(
+            session_env.set_session_environment(dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), env=env)
+        )
+
+
+def test_overlapping_session_writers_confirm_one_change(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    ready, competing_ready, release = (context.Event() for _ in range(3))
+    results = context.Queue()
+    env = {}
+    controls = session_env.start_session(env, directory=tmp_path)
+    first = context.Process(
+        target=_write_overlapping_session_controls, args=(env, ready, release, results)
+    )
+    second = context.Process(
+        target=_write_overlapping_session_controls, args=(env, competing_ready, None, results)
+    )
+    first.start()
+    try:
+        assert ready.wait(15), "The first writer never reached the filesystem."
+        second.start()
+        assert competing_ready.wait(15), "The competing writer never started."
+        second.join(1)
+        assert second.is_alive(), "A competing writer bypassed the unfinished change."
+    finally:
+        release.set()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(15)
+                if process.is_alive():
+                    process.kill()
+                    process.join(5)
+    assert first.exitcode == second.exitcode == 0
+    assert sorted(results.get(timeout=5) for _ in range(2)) == [False, True]
+    assert not session_env.session_routing_enabled(controls)
+
+
+def test_native_off_returns_only_actual_routing_transitions(tmp_path):
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+        "COLUMNS": "20",
+        "UCODE_QUIET_STARTUP": "1",
+    }
+    controls = session_env.start_session(env, directory=tmp_path)
+    for before, changed in (
+        ({}, True),
+        (dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"), False),
+        ({"ENABLE_SMART_ROUTING_V2": "0", "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "0"}, False),
+    ):
+        session_env.set_session_environment(before, env=env)
+        result = subprocess.run(
+            [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout) == {"changed": changed}
+        assert not session_env.session_routing_enabled(controls)
+
+
+def test_native_off_reports_invalid_controls_as_a_structured_error(tmp_path):
+    controls = tmp_path / "env.json"
+    controls.write_text("[]")
+    result = subprocess.run(
+        [sys.executable, "-m", "ucode.smart_routing.session_env", "--disable-smart-routing"],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).parents[1] / "src"),
+            session_env.SESSION_ENV_VAR: str(controls),
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message and "invalid" in message
+    assert controls.read_text() == "[]"
+
+
+def test_native_off_reports_busy_controls_without_requesting_approval(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    controls = session_env.start_session(env, directory=tmp_path)
+    before = controls.read_bytes()
+    with controls.with_suffix(".lock").open("a+b") as lock:
+        acquire_exclusive_file_lock(lock, timeout=0)
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "ucode.smart_routing.session_env",
+                    "--disable-smart-routing",
+                ],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            release_file_lock(lock)
+    assert result.returncode == 1
+    message = json.loads(result.stdout)["error"]
+    assert message == result.stderr.strip()
+    assert str(controls) in message
+    diagnostic = message.replace(str(controls), "").lower()
+    assert "busy" in diagnostic and "retry" in diagnostic
+    assert "approval" not in diagnostic
+    assert controls.read_bytes() == before
+
+
 def test_subagent_router_failure_reports_safe_http_status(caplog):
     from ucode.smart_routing import routing
 
@@ -731,16 +1005,18 @@ def test_named_claude_completion_requires_child_handback_and_later_parent_answer
 
 
 def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
+    from tests.e2e_cuj.helpers.constants import CODEX_LUNA_MODEL
     from tests.e2e_cuj.test_cuj4_smart_routing import _named_codex_child_completion
 
-    prompt = "pls spawn a luna subagent to run 1+1"
+    requested_model = CODEX_LUNA_MODEL
+    prompt = f"pls spawn a {requested_model} subagent to run 1+1"
     assignment = "Compute 1+1 and return the result."
     parent = "parent.jsonl"
     child = "child.jsonl"
     parent_rows = [
         {"type": "session_meta", "payload": {"id": "parent", "source": "vscode"}},
         {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn1"}},
-        {"type": "turn_context", "payload": {"turn_id": "turn1", "model": "system.ai.gpt-6-luna"}},
+        {"type": "turn_context", "payload": {"turn_id": "turn1", "model": requested_model}},
         {
             "type": "response_item",
             "payload": {
@@ -759,7 +1035,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
                     "kind": "started",
                     "agent_thread_id": "child1",
                     "agent_path": "/root/sum",
-                    "model": "system.ai.gpt-6-luna",
+                    "model": requested_model,
                 },
             },
         },
@@ -794,7 +1070,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
         },
     ]
     sessions = {parent: parent_rows, child: child_rows}
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -810,7 +1086,7 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) is None
     parent_rows.append(
         {
             "type": "event_msg",
@@ -821,10 +1097,12 @@ def test_named_codex_completion_requires_the_matching_child_and_parent_turn():
             },
         }
     )
-    assert _named_codex_child_completion(sessions, set(), prompt, "luna") == assignment
-    assert _named_codex_child_completion({parent: parent_rows}, set(), prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, set(), prompt, requested_model) == assignment
+    assert (
+        _named_codex_child_completion({parent: parent_rows}, set(), prompt, requested_model) is None
+    )
     assert _named_codex_child_completion(sessions, set(), prompt, "opus") is None
-    assert _named_codex_child_completion(sessions, {parent}, prompt, "luna") is None
+    assert _named_codex_child_completion(sessions, {parent}, prompt, requested_model) is None
 
 
 @pytest.mark.parametrize("contents", ["{corrupt", None])
@@ -865,6 +1143,7 @@ def test_caller_agent_takeover_disables_delegation_gates(monkeypatch, tmp_path):
         "tool_input": {"subagent_type": "explorer", "prompt": "inspect"},
     }
     orchestrator._delegation_marker(worker).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(worker)
     orchestrator._session_file(worker, "pick").write_text(json.dumps({"model": "pinned"}))
     orchestrator._session_file(worker, "task").write_text("private request")
 
@@ -920,8 +1199,12 @@ def test_missing_native_root_uses_recorded_then_launch_root(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize(
     "task",
-    ["start " + "x" * 9000, "<system-reminder>context</system-reminder>\nship it"],
-    ids=["long-prompt", "system-reminder"],
+    [
+        "start " + "x" * 9000,
+        "<system-reminder>context</system-reminder>\nship it",
+        "Review the PR.\r\nDescription:\r\nFix metric names.",
+    ],
+    ids=["long-prompt", "system-reminder", "crlf-line-endings"],
 )
 def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tmp_path, task):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
@@ -931,6 +1214,7 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     payload = {"session_id": "s1", "transcript_path": _user_transcript(tmp_path, task)}
     orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     spawn = {**payload, "tool_input": {"subagent_type": "worker", "prompt": "implement"}}
     assert (
         orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
@@ -938,7 +1222,27 @@ def test_current_long_or_reminder_request_retains_verbatim_brief(monkeypatch, tm
     )
 
 
-def test_explicit_reviewer_family_alias_is_priced_against_serving_model(monkeypatch):
+@pytest.mark.parametrize(
+    "suffix", ["", "\n\nParent note: implement"], ids=["request", "composed-brief"]
+)
+def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tmp_path, suffix):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "caller_agents_active", lambda _payload: False)
+    task = "Review the PR.\r\nDescription:\r\nFix metric names."
+    payload = {"session_id": "s1"}
+    orchestrator._remember_user_task({**payload, "prompt": task}, agent=AGENT_CODEX)
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    forwarded = "Review the PR.\nDescription:\nFix metric names." + suffix
+    spawn = {**payload, "tool_input": {"agent_type": "worker", "message": forwarded}}
+
+    routed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)
+
+    assert routed["tool_input"]["message"] == forwarded
+
+
+def test_explicit_reviewer_family_alias_is_preserved(monkeypatch):
     def price(value):
         rate = Decimal(value)
         return pricing.ModelPrice(input=rate, output=rate, cache_read=rate, cache_write_5m=rate)
@@ -965,9 +1269,7 @@ def test_explicit_reviewer_family_alias_is_priced_against_serving_model(monkeypa
 
     assert v2.route_claude_subagent(payload, **kwargs) is None
     expensive = {**payload, "tool_input": {**payload["tool_input"], "model": "opus"}}
-    assert v2.route_claude_subagent(expensive, **kwargs) == {
-        "deny": orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
-    }
+    assert v2.route_claude_subagent(expensive, **kwargs) is None
 
 
 def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatch, tmp_path):
@@ -987,6 +1289,7 @@ def test_explicit_owner_model_keeps_selection_and_gets_composed_brief(monkeypatc
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship the change"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["sonnet"]
@@ -1141,6 +1444,7 @@ def core_owner_case(monkeypatch, tmp_path):
         },
     }
     orchestrator._remember_user_task({**payload, "prompt": "ship it"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
     kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["model"]}
     return payload, kwargs
 
@@ -1160,9 +1464,12 @@ def test_core_parallel_owner_pin_arbitrates_model_and_effort(
     def select(*_args, **_kwargs):
         name = threading.current_thread().name
         barrier.wait(timeout=5)
+        first = name.endswith("_0")
         return routing.RoutingDecision(
-            model="model" if same_model else name,
-            reasoning_effort="high" if name.endswith("_0") else None,
+            # Real gateway slugs: the route record gates the effort against the
+            # selected model's levels, and a thread name is no model.
+            model="system.ai.claude-sonnet-5" if same_model or first else "system.ai.glm-5-3",
+            reasoning_effort="high" if first else None,
         ), None
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
@@ -1193,7 +1500,10 @@ def test_core_owner_effort_override_preserves_pin(monkeypatch, core_owner_case):
 
     def select(*_args, **_kwargs):
         calls.append(1)
-        return routing.RoutingDecision(model="model", reasoning_effort="high"), None
+        return (
+            routing.RoutingDecision(model="system.ai.claude-sonnet-5", reasoning_effort="high"),
+            None,
+        )
 
     monkeypatch.setattr(v2, "request_claude_routing_decision", select)
     explicit = {**payload, "tool_input": {**payload["tool_input"], "effort": "low"}}
@@ -1436,6 +1746,7 @@ def test_core_stale_exact_cap_request_is_not_composed(monkeypatch, core_owner_ca
     orchestrator._remember_user_task({**payload, "prompt": old}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     with transcript.open("a") as output:
         output.write(
             json.dumps({"type": "user", "message": {"content": "new instruction " + old}}) + "\n"
@@ -1511,6 +1822,7 @@ def test_owner_brief_contains_the_current_user_request(monkeypatch, tmp_path):
     prompt = {"session_id": "s1", "prompt": "original request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "original request"),
@@ -1594,6 +1906,7 @@ def test_spawn_event_uses_the_pinned_owner_pick(monkeypatch, tmp_path):
         {"session_id": "s1", "prompt": "ship the release"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     orchestrator._session_file(payload, "pick").write_text(
         json.dumps(
             {
@@ -1641,6 +1954,7 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
         "tool_use_id": "toolu-r1",
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         orchestrator,
         "_orchestrator_context",
@@ -1663,19 +1977,128 @@ def test_spawn_event_declines_a_reviewer_at_or_above_root_cost(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize(
-    ("field", "role"), [("subagent_type", "ug-smart-router:reviewer"), ("agent_type", "reviewer")]
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"prompt": "Do the task."}),
+        (AGENT_CLAUDE, {"subagent_type": "general-purpose", "prompt": "Do the task."}),
+        (AGENT_CODEX, {"agent_type": "worker", "message": "implement"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+        (AGENT_CODEX, {"agent_type": "default", "message": "implement"}),
+        (AGENT_CODEX, {"fork_context": True, "message": "Act as the sole owner (worker)."}),
+        (AGENT_CODEX, 'spawn_agent({fork_context: true, message: "Act as the owner"})'),
+        (AGENT_CODEX, 'spawn_agent({agent_type: "reviewer", message: "review"})'),
+    ],
+    ids=[
+        "claude-worker",
+        "claude-reviewer",
+        "claude-no-role",
+        "claude-general-purpose",
+        "codex-worker",
+        "codex-reviewer",
+        "codex-default",
+        "codex-no-role",
+        # Unit-only: resolve_spawn_route passes only dict tool_input to pinned_pick.
+        "unit-codex-script-no-role",
+        "unit-codex-script-reviewer",
+    ],
 )
-def test_reviewer_is_not_pinned_to_owner_model(monkeypatch, tmp_path, field, role):
+def test_every_owner_spawn_reuses_the_prompt_pick(monkeypatch, tmp_path, agent, tool_input):
     monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
-    payload = {"session_id": "s1", "tool_input": {field: role}}
+    payload = {"session_id": "s1", "tool_input": tool_input}
     orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
 
-    assert orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE) is None
-    worker = {**payload, "tool_input": {field: "worker"}}
-    pick = orchestrator.pinned_pick(worker, agent=AGENT_CLAUDE)
+    pick = orchestrator.pinned_pick(payload, agent=agent)
     assert pick is not None and pick.model == "owner-model"
+
+
+@pytest.mark.parametrize(
+    ("agent", "payload", "delegating"),
+    [
+        (AGENT_CODEX, {"tool_input": {"agent_type": "explorer", "message": "map"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:explorer"}}, True),
+        (AGENT_CODEX, {"tool_input": 'spawn_agent({agent_type: "explorer"})'}, True),
+        (AGENT_CODEX, {"agent_id": "child", "tool_input": {"message": "implement"}}, True),
+        (
+            AGENT_CLAUDE,
+            {"agent_id": "child", "tool_input": {"subagent_type": "ug-smart-router:worker"}},
+            True,
+        ),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Explore"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "Plan"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "statusline-setup"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "claude-code-guide"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:tester"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:researcher"}}, True),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "someplugin:worker"}}, True),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "someplugin:reviewer"}}, True),
+        (
+            AGENT_CODEX,
+            {
+                "tool_input": 'spawn_agent({agent_type: "worker"}); spawn_agent({agent_type: "explorer"})'
+            },
+            True,
+        ),
+        (AGENT_CODEX, {"tool_input": {"agent_type": "worker", "message": "implement"}}, False),
+        (AGENT_CODEX, {"tool_input": {"message": "implement"}}, False),
+        (AGENT_CLAUDE, {"tool_input": {"subagent_type": "ug-smart-router:reviewer"}}, False),
+    ],
+    ids=[
+        "codex-explorer",
+        "claude-explorer",
+        "codex-script-explorer",
+        "codex-child",
+        "claude-child",
+        "claude-native-explore",
+        "claude-plan",
+        "claude-statusline-setup",
+        "claude-code-guide",
+        "claude-tester",
+        "claude-researcher",
+        "claude-foreign-namespace-worker",
+        "codex-foreign-namespace-reviewer",
+        "unit-codex-script-worker-and-explorer",
+        "codex-worker-native-turn",
+        "codex-no-role-native-turn",
+        "claude-reviewer-native-turn",
+    ],
+)
+def test_non_owner_spawns_are_not_pinned(monkeypatch, tmp_path, agent, payload, delegating):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: delegating)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", **payload}
+    orchestrator._session_file(payload, "pick").write_text(json.dumps({"model": "owner-model"}))
+
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
+
+
+@pytest.mark.parametrize(
+    ("agent", "tool_input"),
+    [
+        (AGENT_CLAUDE, {"subagent_type": "ug-smart-router:reviewer", "prompt": "review"}),
+        (AGENT_CODEX, {"agent_type": "reviewer", "message": "review"}),
+    ],
+    ids=["claude", "codex"],
+)
+def test_reviewer_pins_only_to_a_prompt_time_pick(monkeypatch, tmp_path, agent, tool_input):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": tool_input}
+    orchestrator._session_file(payload, "task").write_text("review it")
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "prompt-pick"}))
+    assert orchestrator.pinned_pick(payload, agent=agent).model == "prompt-pick"
+
+    # A pick a worker recorded at spawn time carries the task digest; a reviewer of that
+    # worker's result routes afresh instead of inheriting it.
+    digest = orchestrator.owner_task_digest(payload)
+    pick.write_text(json.dumps({"model": "worker-pick", "task_sha256": digest}))
+    assert orchestrator.pinned_pick(payload, agent=agent) is None
 
 
 @pytest.mark.parametrize(
@@ -1726,6 +2149,422 @@ def test_root_record_replaces_complete_model_atomically(monkeypatch, tmp_path):
         assert previous.read() == "old-model"
 
     assert record.read_text() == "new-model"
+
+
+@pytest.fixture
+def isolated_codex_config(monkeypatch, tmp_path):
+    from ucode import codex_config
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+    monkeypatch.setattr(codex_config, "codex_managed_config_path", lambda: None)
+    monkeypatch.setattr(codex_config, "codex_system_config_path", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    return home
+
+
+@pytest.mark.parametrize(
+    "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
+)
+@pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
+@pytest.mark.parametrize("child_rate", [10, 11])
+def test_owned_role_at_or_above_root_price_is_declined(
+    monkeypatch, isolated_codex_config, agent, field, role, child_rate
+):
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value, cache_write_5m=value)
+
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "child": price(child_rate)}),
+    )
+    role_name = f"ug-smart-router:{role}" if agent == AGENT_CLAUDE else role
+    payload = {"session_id": "s1", "tool_input": {field: role_name}}
+
+    assert orchestrator.selective_decline(payload, "child", agent=agent) == (
+        orchestrator.SELECTIVE_DECLINE_REASON
+    )
+
+
+@pytest.mark.parametrize(
+    "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
+)
+@pytest.mark.parametrize(
+    "role,model",
+    [
+        ("other-plugin:worker", None),
+        ("other-plugin:reviewer", None),
+        ("general-purpose", None),
+        ("worker", "named-model"),
+    ],
+)
+def test_selective_decline_preserves_caller_agents_and_explicit_models(
+    monkeypatch, agent, field, role, model
+):
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"session_id": "s1", "tool_input": {field: role, "model": model}}
+    assert orchestrator.selective_decline(payload, "child", agent=agent) is None
+
+
+def test_codex_explicit_reviewer_model_keeps_caller_choice_but_router_pick_is_priced(
+    monkeypatch, tmp_path, isolated_codex_config
+):
+    from ucode.smart_routing import codex_routing, routing
+
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value)
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price(10), "child": price(20)}),
+    )
+    monkeypatch.setattr(
+        orchestrator, "explorer_route_models", lambda _payload, models, **_kwargs: models
+    )
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["child"]}
+    payload = {
+        "session_id": "s1",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "model": "child", "message": "review"},
+    }
+
+    def unexpected_route(*_args, **_kwargs):
+        pytest.fail("an explicit reviewer model must skip routing")
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", unexpected_route)
+    assert codex_routing.route_pre_tool_use(payload, **kwargs) is None
+    assert payload["tool_input"]["model"] == "child"
+
+    monkeypatch.setattr(
+        codex_routing,
+        "request_routing_decision",
+        lambda *_args, **_kwargs: (routing.RoutingDecision(model="child"), None),
+    )
+    routed = {
+        "session_id": "s1",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "reviewer", "message": "review"},
+    }
+    output = codex_routing.route_pre_tool_use(routed, **kwargs)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        output["hookSpecificOutput"]["permissionDecisionReason"]
+        == orchestrator.SELECTIVE_DECLINE_REASON
+    )
+
+
+@pytest.mark.parametrize(
+    "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
+)
+@pytest.mark.parametrize("condition", ["cheap", "missing-child", "missing-root", "native", "skill"])
+def test_owned_role_decline_preserves_existing_gates(
+    monkeypatch, isolated_codex_config, agent, field, condition
+):
+    def price(rate):
+        value = Decimal(rate)
+        return pricing.ModelPrice(input=value, output=value, cache_read=value)
+
+    prices = {"root": price(10), "child": price(1 if condition == "cheap" else 10)}
+    if condition == "missing-child":
+        del prices["child"]
+    if condition == "missing-root":
+        del prices["root"]
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: condition != "native")
+    monkeypatch.setattr(
+        orchestrator, "installed_skill_active", lambda _payload: condition == "skill"
+    )
+    monkeypatch.setattr(orchestrator, "_orchestrator_context", lambda *_args: ("root", prices))
+    payload = {"session_id": "s1", "tool_input": {field: "worker"}}
+    assert orchestrator.selective_decline(payload, "child", agent=agent) is None
+
+
+def test_selective_decline_preserves_caller_defined_unprefixed_role(monkeypatch, tmp_path):
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "worker.md").write_text("caller-defined worker")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(tmp_path), "tool_input": {"subagent_type": "worker"}}
+    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CLAUDE) is None
+
+
+@pytest.mark.parametrize("scope,role", [("user", "worker"), ("project", "tester")])
+def test_selective_decline_preserves_codex_caller_role(
+    monkeypatch, tmp_path, isolated_codex_config, scope, role
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    config_dir = isolated_codex_config if scope == "user" else project / ".codex"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "config.toml").write_text(f'[agents.{role}]\ndescription = "Custom role"\n')
+    if scope == "project":
+        (isolated_codex_config / "config.toml").write_text(
+            f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
+        )
+    cwd = project / "nested"
+    cwd.mkdir()
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(cwd), "tool_input": {"agent_type": role}}
+    assert orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is None
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("untrusted", True),
+        ("trusted", False),
+        ("outside-root", True),
+        ("nested-untrusted", True),
+        ("worktree-trusted", False),
+        ("custom-marker", False),
+        ("empty-markers", True),
+    ],
+)
+def test_codex_project_roles_follow_root_and_trust(
+    monkeypatch, tmp_path, isolated_codex_config, case, expected
+):
+    project = tmp_path / "project"
+    cwd = project / "nested"
+    cwd.mkdir(parents=True)
+    if case == "worktree-trusted":
+        main = tmp_path / "main"
+        main.mkdir()
+        (project / ".git").write_text(f"gitdir: {main}/.git/worktrees/project\n")
+    else:
+        (project / (".marker" if case == "custom-marker" else ".git")).mkdir()
+    role_dir = (
+        tmp_path if case == "outside-root" else cwd if case == "nested-untrusted" else project
+    )
+    (role_dir / ".codex").mkdir()
+    (role_dir / ".codex" / "config.toml").write_text('[agents.worker]\ndescription = "custom"\n')
+    config = ""
+    if case in ("trusted", "outside-root", "nested-untrusted", "custom-marker", "empty-markers"):
+        config += f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
+    if case == "worktree-trusted":
+        config += f'[projects.{json.dumps(str(main))}]\ntrust_level = "trusted"\n'
+    if case == "nested-untrusted":
+        config += f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "untrusted"\n'
+    if case in ("custom-marker", "empty-markers"):
+        markers = '[".marker"]' if case == "custom-marker" else "[]"
+        config = f"project_root_markers = {markers}\n" + config
+    (isolated_codex_config / "config.toml").write_text(config)
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(cwd), "tool_input": {"agent_type": "worker"}}
+    assert (
+        orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX) is not None
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    "trusted_path,resolved_path",
+    [
+        (r"C:\WORK\project", r"\\?\c:\work\Project"),
+        (r"\\SERVER\share\project", r"\\?\UNC\server\Share\project"),
+    ],
+)
+def test_codex_trust_matches_windows_canonical_path(
+    monkeypatch, tmp_path, isolated_codex_config, trusted_path, resolved_path
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    (project / ".codex").mkdir()
+    (project / ".codex" / "config.toml").write_text('[agents.worker]\ndescription = "custom"\n')
+    (isolated_codex_config / "config.toml").write_text(
+        f'[projects.{json.dumps(trusted_path)}]\ntrust_level = "trusted"\n'
+    )
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    original_resolve = Path.resolve
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "normcase", ntpath.normcase)
+        patch.setattr(
+            Path,
+            "resolve",
+            lambda path, *args, **kwargs: (
+                PureWindowsPath(resolved_path)
+                if path == project
+                else original_resolve(path, *args, **kwargs)
+            ),
+        )
+        payload = {"cwd": str(project), "tool_input": {"agent_type": "worker"}}
+        result = orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX)
+    assert result is None
+
+
+def test_claude_role_does_not_exempt_codex(monkeypatch, tmp_path, isolated_codex_config):
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "worker.md").write_text("caller-defined worker")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    payload = {"cwd": str(tmp_path), "tool_input": {"agent_type": "worker"}}
+    assert (
+        orchestrator.selective_decline(payload, "child", agent=AGENT_CODEX)
+        == orchestrator.SELECTIVE_DECLINE_REASON
+    )
+
+
+@pytest.mark.parametrize(
+    "agent,field", [(AGENT_CLAUDE, "subagent_type"), (AGENT_CODEX, "agent_type")]
+)
+@pytest.mark.parametrize("role", ["worker", "explorer"])
+def test_spawn_route_declines_same_cost_owned_role(
+    monkeypatch, tmp_path, isolated_codex_config, agent, field, role
+):
+    from ucode.smart_routing import codex_routing, routing
+
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(
+        orchestrator,
+        "_orchestrator_context",
+        lambda *_args: ("root", {"root": price, "child": price}),
+    )
+    monkeypatch.setattr(
+        orchestrator, "explorer_route_models", lambda _payload, models, **_kwargs: models
+    )
+    decision = routing.RoutingDecision(model="child")
+    payload = {
+        "session_id": "s1",
+        "tool_input": {field: role, "prompt" if agent == AGENT_CLAUDE else "message": "work"},
+    }
+    if agent == AGENT_CLAUDE:
+        payload["tool_name"] = "Agent"
+        monkeypatch.setattr(
+            v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (decision, None)
+        )
+        output = v2.route_claude_subagent(
+            payload, workspace="https://example.com", token="token", available_models=["child"]
+        )
+        assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
+    else:
+        payload["tool_name"] = "spawn_agent"
+        monkeypatch.setattr(
+            codex_routing, "request_routing_decision", lambda *_args, **_kwargs: (decision, None)
+        )
+        output = codex_routing.route_pre_tool_use(
+            payload, workspace="https://example.com", token="token", available_models=["child"]
+        )
+        assert (
+            output["hookSpecificOutput"]["permissionDecisionReason"]
+            == orchestrator.SELECTIVE_DECLINE_REASON
+        )
+        assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("role", ["worker", "explorer", "researcher", "tester"])
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_router_failure_keeps_every_non_reviewer_spawn(monkeypatch, tmp_path, agent, role):
+    from ucode.smart_routing import codex_routing
+
+    price = pricing.ModelPrice(input=Decimal(10), output=Decimal(10), cache_read=Decimal(10))
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_session_root_model", lambda *_args: "root")
+    monkeypatch.setattr(
+        orchestrator, "_orchestrator_context", lambda *_args: ("root", {"root": price})
+    )
+    monkeypatch.setattr(
+        orchestrator, "explorer_route_models", lambda _payload, models, **_kwargs: models
+    )
+    kwargs = {"workspace": "https://example.com", "token": "token", "available_models": ["root"]}
+    if agent == AGENT_CLAUDE:
+        monkeypatch.setattr(
+            v2, "request_claude_routing_decision", lambda *_args, **_kwargs: (None, "failed")
+        )
+        payload = {
+            "session_id": "s1",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": f"ug-smart-router:{role}", "prompt": "implement"},
+        }
+        assert v2.route_claude_subagent(payload, **kwargs) is None
+    else:
+        monkeypatch.setattr(
+            codex_routing, "request_routing_decision", lambda *_args, **_kwargs: (None, "failed")
+        )
+        payload = {
+            "session_id": "s1",
+            "tool_name": "spawn_agent",
+            "tool_input": {"agent_type": role, "message": "implement"},
+        }
+        output = codex_routing.route_pre_tool_use(payload, **kwargs)
+        assert not output or "permissionDecision" not in output.get("hookSpecificOutput", {})
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        'spawn_agent({agent_type: "reviewer", message: "review"})',
+        'spawn_agent({agent_type: "worker", message: "work"}); '
+        'spawn_agent({agent_type: "explorer", message: "inspect"})',
+    ],
+)
+def test_codex_exec_does_not_decline_script(monkeypatch, tmp_path, isolated_codex_config, script):
+    from ucode.smart_routing import codex_routing
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    payload = {"session_id": "s1", "tool_name": "exec", "tool_input": script}
+    assert (
+        codex_routing.route_pre_tool_use(
+            payload, workspace="https://example.com", token="token", available_models=["child"]
+        )
+        is None
+    )
 
 
 def test_missing_prices_allow_reviewer(monkeypatch):
@@ -1889,6 +2728,7 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
         {"session_id": "s1", "prompt": "PRIVATE-MARKER-735"}, agent=AGENT_CLAUDE
     )
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -1936,6 +2776,7 @@ def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established
         "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
 
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -1968,6 +2809,7 @@ def test_ug_owner_spawn_publishes_delegation_and_pinned_model(monkeypatch, tmp_p
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._remember_user_task({"session_id": "s1", "prompt": "build it"}, agent=AGENT_CLAUDE)
+    orchestrator.promise_brief_attachment(payload)
 
     first = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["model"]
@@ -2041,6 +2883,7 @@ def test_failed_new_request_write_never_reuses_old_user_task(
     orchestrator._remember_user_task({**payload, "prompt": old_request}, agent=AGENT_CLAUDE)
     marker = orchestrator._delegation_marker(payload)
     marker.write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     write_turn(new_request)
     monkeypatch.setattr(
         orchestrator, "_write_private_text", lambda *_args: (_ for _ in ()).throw(PermissionError())
@@ -2309,6 +3152,7 @@ def test_owner_pick_is_not_published_without_a_current_task(monkeypatch, tmp_pat
         "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "implement"},
     }
     orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
     monkeypatch.setattr(
         v2,
         "request_claude_routing_decision",
@@ -2605,6 +3449,7 @@ def test_claude_brief_does_not_compose_into_unforwarded_fields(monkeypatch, tmp_
     prompt = {"session_id": "s1", "prompt": "private request"}
     orchestrator._remember_user_task(prompt, agent=AGENT_CLAUDE)
     orchestrator._delegation_marker(prompt).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(prompt)
     spawn = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "private request"),

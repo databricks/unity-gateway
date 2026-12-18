@@ -46,6 +46,7 @@ from ucode.databricks import (
     fetch_model_recommendation,
     get_databricks_token,
     resolve_managed_coding_agent_config,
+    resolve_pat_token,
 )
 from ucode.env import env_bool
 from ucode.managed_files import (
@@ -96,6 +97,7 @@ AGENT_ENUM_TO_TOOL: dict[str, str] = {
     "CODING_AGENT_GITHUB_COPILOT": "copilot",
     "CODING_AGENT_PI": "pi",
     "CODING_AGENT_OPENCODE": "opencode",
+    "CODING_AGENT_KILO": "kilo",
 }
 
 _AGENT_ENUM_PREFIX = "CODING_AGENT_"
@@ -111,7 +113,7 @@ MAX_SPEC_VERSION = 2
 # holds one variant per agent, by proto field name. The normalized agent entry keeps each variant
 # under its own key.
 AGENT_NATIVE_CONFIG_FIELD = "agent_native_config"
-AGENT_NATIVE_CONFIG_VARIANTS = ("claude_code", "codex")
+AGENT_NATIVE_CONFIG_VARIANTS = ("claude_code", "codex", "kilo")
 
 # The last authoritative read's outcome, persisted alongside the config so a launch can replay it
 # without a GET. "none" and "feature_disabled" both persist an empty config, so the outcome is what
@@ -495,6 +497,14 @@ class ManagedPolicyInstallDenied(RuntimeError):
 
 class ManagedPolicySpecIncompatible(RuntimeError):
     """The workspace policy requires a newer ug; no policy can be installed."""
+
+
+class ManagedCredentialUnavailable(RuntimeError):
+    """A read run without login was refused: the credential is missing, expired, or unauthorized.
+
+    Raised only when a caller disabled login (a Sandbox probe); a launch keeps its saved-policy
+    fallback instead.
+    """
 
 
 class ManagedConfigResult(NamedTuple):
@@ -919,6 +929,52 @@ def _policy_hash(workspace: str, config: dict) -> str:
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+# Hex digits of the policy hash shown in receipts: enough to tell two configs apart on one line.
+RECEIPT_SHA_LENGTH = 12
+
+
+def policy_receipt(workspace: str, manifest: dict | None) -> dict | None:
+    """Identify the normalized policy a launch applies, so two machines can be compared.
+
+    ``manifest`` is the normalized config as fetched, before launch-time model expansion adds
+    per-run lists. The sha is the same hash the installed-policy change check uses, so it covers
+    the workspace and every config field, and no field the read itself changes.
+    """
+    if not manifest:
+        return None
+    workspace = normalize_workspace_url(workspace)
+    return {
+        "workspace": workspace,
+        "update_time": managed_update_time(manifest),
+        "sha": _policy_hash(workspace, manifest)[:RECEIPT_SHA_LENGTH],
+        "source": _managed_policy_source(workspace),
+    }
+
+
+def receipt_revision(receipt: dict) -> str:
+    """``rev <update_time> (<sha>)``: the part of a receipt a person compares by eye."""
+    return f"rev {receipt.get('update_time') or 'unknown'} ({receipt['sha']})"
+
+
+def applied_policy_receipt(
+    state: dict, *, allow_login: bool = True
+) -> tuple[dict | None, dict | None]:
+    """The ``(manifest, receipt)`` a launch from ``state`` applies, read the way a launch reads it.
+
+    Raises :class:`ManagedPolicySpecIncompatible` when the policy needs a newer ug, so the caller
+    refuses rather than silently falling back to a saved copy, and ``RuntimeError`` when the
+    installed policy names a different workspace. ``allow_login=False`` also raises
+    :class:`ManagedCredentialUnavailable` and never starts a login.
+    """
+    manifest = refresh_managed_config(
+        state, fail_on_incompatible_spec=True, allow_login=allow_login
+    ).manifest
+    workspace = managed_launch_workspace(state_workspace_key(state))
+    if manifest is None or workspace is None:
+        return None, None
+    return manifest, policy_receipt(workspace, manifest)
+
+
 def save_managed_state(
     workspace: str,
     config: dict,
@@ -1171,6 +1227,26 @@ def managed_state_workspace(*, include_user_cache: bool = False) -> str | None:
     return None
 
 
+def stale_saved_workspace(requested: str | None, saved: str | None) -> str | None:
+    """The installed workspace a launch switches to when an unrequested saved selection is stale.
+
+    The installed policy's workspace is authoritative for a launch that names no workspace: a saved
+    selection of another workspace is stale, because an administrator switched the machine since it
+    was saved. None when nothing is stale. An explicit request is checked by
+    :func:`managed_launch_workspace` instead.
+    """
+    if requested or not saved:
+        return None
+    installed = managed_state_workspace()
+    if not installed or normalize_workspace_url(saved) == normalize_workspace_url(installed):
+        return None
+    return normalize_workspace_url(installed)
+
+
+def stale_selection_note(installed: str, saved: str) -> str:
+    return f"This machine is managed for {installed}; switching your workspace from {saved}."
+
+
 def managed_launch_workspace(workspace: str | None) -> str | None:
     """Resolve launch policy from the installed workspace, refusing a different selection."""
     installed = managed_state_workspace()
@@ -1249,12 +1325,47 @@ def _record_refresh(
         print_warning(f"Could not save the workspace policy refresh record: {exc}")
 
 
-def _policy_read_token(host: str, state: dict, *, allow_reauth: bool) -> str:
-    """Re-auth only when ``allow_reauth`` is set; otherwise fail fast to the saved policy."""
+def _policy_read_token(
+    host: str, state: dict, *, allow_reauth: bool, allow_login: bool = True
+) -> str:
+    """Re-auth only when ``allow_reauth`` is set; otherwise fail fast to the saved policy.
+
+    ``allow_login=False`` never re-auths, whatever ``allow_reauth`` says, and reports a failed
+    token as :class:`ManagedCredentialUnavailable`.
+    """
     profile = state_cli_profile(state)
-    if allow_reauth:
+    if allow_reauth and allow_login:
         return get_databricks_token(host, profile)
-    return fetch_databricks_token_without_reauth(host, profile)
+    if allow_login:
+        return fetch_databricks_token_without_reauth(host, profile)
+    return _token_without_login(host, profile, use_pat=state.get("use_pat") is True)
+
+
+def _token_without_login(host: str, profile: str | None, *, use_pat: bool = False) -> str:
+    """The token a probe reads with, never logging in or refreshing.
+
+    A ``--use-pat`` profile's credential is its static PAT, which `databricks auth token` does
+    not know, so it is read the way a PAT launch exports it (environment bearer, else the
+    profile's PAT). A rejected PAT is reported by the server's 401, not here.
+    """
+    if use_pat:
+        bearer = os.environ.get("DATABRICKS_BEARER", "").strip()
+        pat = bearer or resolve_pat_token(profile)
+        if pat:
+            return pat
+        raise ManagedCredentialUnavailable(
+            f"The Databricks profile {profile or 'DEFAULT'} has no personal access token."
+        )
+    try:
+        return fetch_databricks_token_without_reauth(host, profile)
+    except RuntimeError as exc:
+        raise ManagedCredentialUnavailable(str(exc)) from exc
+
+
+def _is_unauthorized(reason: str) -> bool:
+    """True when the read was refused for its credential (HTTP 401 or UNAUTHENTICATED)."""
+    lowered = reason.lower()
+    return "http 401" in lowered or "unauthenticated" in lowered
 
 
 def _managed_policy_source(workspace: str) -> Literal["published", "user", "machine"]:
@@ -1272,6 +1383,7 @@ def refresh_managed_config(
     force_refresh: bool = False,
     fail_on_incompatible_spec: bool = False,
     allow_reauth: bool = False,
+    allow_login: bool = True,
 ) -> ManagedConfigResult:
     """Read the workspace policy; a launch replays what ``ug configure`` saved.
 
@@ -1291,6 +1403,8 @@ def refresh_managed_config(
     Fetch failures retain the existing installed-policy fallback and record nothing.
     No-config and ``FEATURE_DISABLED`` remove a matching installed policy; if removal fails, launches
     keep using it with a warning rather than pretending it was removed.
+    ``allow_login=False`` (a non-interactive Sandbox probe) never re-auths and raises
+    :class:`ManagedCredentialUnavailable` for a credential it cannot use, instead of falling back.
     """
     selected = state_workspace_key(state)
     workspace = selected if force_refresh else managed_launch_workspace(selected)
@@ -1317,6 +1431,7 @@ def refresh_managed_config(
             force_refresh=force_refresh,
             fail_on_incompatible_spec=fail_on_incompatible_spec,
             allow_reauth=may_reauth,
+            allow_login=allow_login,
         )
     if config_io.is_dry_run() and not force_refresh:
         return ManagedConfigResult(load_managed_state(workspace), False)
@@ -1325,14 +1440,23 @@ def refresh_managed_config(
         cached = _saved_result(workspace, include_opt_in=include_opt_in)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
+                _reject_incompatible_spec_on_cached_read(
+                    host,
+                    state_cli_profile(state),
+                    allow_login=allow_login,
+                    use_pat=state.get("use_pat") is True,
+                )
             return cached
     try:
-        token = _policy_read_token(host, state, allow_reauth=may_reauth)
+        token = _policy_read_token(host, state, allow_reauth=may_reauth, allow_login=allow_login)
+    except ManagedCredentialUnavailable:
+        raise
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
+        if not allow_login and _is_unauthorized(reason):
+            raise ManagedCredentialUnavailable(reason)
         if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
             raise ManagedPolicySpecIncompatible(reason)
         if not _is_feature_disabled(reason):
@@ -1437,15 +1561,23 @@ def _can_install_policy(explicit_configure: bool) -> bool:
     return _machine_policy_installable() and explicit_configure
 
 
-def _reject_incompatible_spec_on_cached_read(host: str, profile: str | None) -> None:
+def _reject_incompatible_spec_on_cached_read(
+    host: str, profile: str | None, *, allow_login: bool = True, use_pat: bool = False
+) -> None:
     """Check a cached explicit configure against the current spec without installing policy.
 
-    Only explicit configure reaches this check, so it keeps the full fetch with re-auth."""
-    try:
-        token = get_databricks_token(host, profile)
-    except RuntimeError:
-        return  # An unavailable read keeps the existing cached-policy fallback.
+    Only explicit configure reaches this check, so it keeps the full fetch with re-auth. Without
+    login (a probe) a refused credential raises :class:`ManagedCredentialUnavailable` instead."""
+    if not allow_login:
+        token = _token_without_login(host, profile, use_pat=use_pat)
+    else:
+        try:
+            token = get_databricks_token(host, profile)
+        except RuntimeError:
+            return  # An unavailable read keeps the existing cached-policy fallback.
     _, reason = get_managed_config(host, token)
+    if reason is not None and not allow_login and _is_unauthorized(reason):
+        raise ManagedCredentialUnavailable(reason)
     if reason is not None and is_unsupported_spec_reason(reason):
         raise ManagedPolicySpecIncompatible(reason)
 
@@ -1457,6 +1589,7 @@ def _refresh_user_cache(
     force_refresh: bool,
     fail_on_incompatible_spec: bool = False,
     allow_reauth: bool,
+    allow_login: bool = True,
 ) -> ManagedConfigResult:
     """Cache policy per user when machine installation is unavailable.
 
@@ -1470,14 +1603,23 @@ def _refresh_user_cache(
         cached = _saved_user_result(workspace, include_opt_in=include_opt_in)
         if cached is not None:
             if fail_on_incompatible_spec:
-                _reject_incompatible_spec_on_cached_read(host, state_cli_profile(state))
+                _reject_incompatible_spec_on_cached_read(
+                    host,
+                    state_cli_profile(state),
+                    allow_login=allow_login,
+                    use_pat=state.get("use_pat") is True,
+                )
             return cached
     try:
-        token = _policy_read_token(host, state, allow_reauth=allow_reauth)
+        token = _policy_read_token(host, state, allow_reauth=allow_reauth, allow_login=allow_login)
+    except ManagedCredentialUnavailable:
+        raise
     except RuntimeError as exc:
         return ManagedConfigResult(_persisted_fallback(workspace, str(exc)), False)
     raw, reason = get_managed_config(host, token)
     if reason is not None:
+        if not allow_login and _is_unauthorized(reason):
+            raise ManagedCredentialUnavailable(reason)
         if fail_on_incompatible_spec and is_unsupported_spec_reason(reason):
             raise ManagedPolicySpecIncompatible(reason)
         if _is_feature_disabled(reason):

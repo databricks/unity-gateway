@@ -55,6 +55,9 @@ configuration, not just headers; ug preserves raw fields rather than silently re
   for it, as on a first launch. The other workspace's saved setup is kept. Explicit administrator
   configure can replace the machine workspace; launch cannot switch it.
 - Unchanged policy does not invoke sudo or touch installed bytes/metadata.
+- `ug cloud` also reads the workspace policy once per launch, to refuse a spec this ug cannot read
+  and to compare its receipt with the Sandbox's. Local `ug claude` launches are unchanged. See
+  [cloud.md](cloud.md#coding-agent-configuration).
 - Launches never install, update, or remove workspace policy, whether run as root or not, in a
   terminal or with cached sudo access. They do not run `sudo -n -l`, start a sudo worker, or request a password.
   This avoids elevation attempts on MDM machines; `ug configure` (including root/IT provisioning

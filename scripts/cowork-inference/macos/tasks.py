@@ -157,7 +157,10 @@ def prepare_task(capability, desktop):
         "prompt": f"Task {uuid.uuid4().hex[:8]}. {prompt}",
     }
     if not capability.startswith("routing-"):
-        task["expected"] = f"{capability}-proof-{uuid.uuid4().hex[:12]}"
+        # Hyphen-separated groups keep the copied token sequence short; one model repeated part of an
+        # unbroken hex run.
+        nonce = uuid.uuid4().hex
+        task["expected"] = f"{capability}-proof-{nonce[:4]}-{nonce[4:8]}-{nonce[8:12]}"
     if expected_model := os.environ.get("UG_COWORK_VERIFY_MODEL"):
         task["expectedModel"] = expected_model
     if capability in {"file", "routing-on", "routing-off"}:
@@ -802,7 +805,7 @@ def _capture_sessions(desktop, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     for index, path in enumerate(session_root().glob("**/*.jsonl")):
         try:
-            if path.stat().st_mtime < started:
+            if not session_evidence["mtime_is_current"](path.stat().st_mtime, started):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:

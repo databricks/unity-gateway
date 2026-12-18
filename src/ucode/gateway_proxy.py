@@ -46,7 +46,7 @@ from urllib.parse import unquote
 import httpx
 
 from ucode import metrics
-from ucode.constants import AGENT_CLAUDE, AGENT_CODEX
+from ucode.constants import AGENT_CLAUDE, AGENT_CODEX, CLAUDE_RELAY_PATH
 from ucode.env import env_bool
 from ucode.workspace import workspace_headers
 
@@ -794,6 +794,27 @@ class _RelayProxyHandler(_ProxyHandler):
         return AUTHORIZATION_HEADER, self.gateway_strip, "databricks"
 
 
+class _ManagedClaudeRelayHandler(_RelayProxyHandler):
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None
+
+    def _handle(self) -> None:
+        from ucode.os_compatibility.loopback_peer_cross_os import same_user
+
+        if not self.path.startswith(CLAUDE_RELAY_PATH + "/"):
+            self._reject(404, "Not found")
+            return
+        if not same_user(
+            self.client_address[1], cast(ThreadingHTTPServer, self.server).server_port
+        ):
+            self._reject(403, "Forbidden")
+            return
+        if self.path == CLAUDE_RELAY_PATH + "/_ug/lease" and self.managed_lease:
+            self.managed_lease(self)
+            return
+        self.path = self.path.removeprefix(CLAUDE_RELAY_PATH)
+        super()._handle()
+
+
 # Gateway model routes a gateway-auth proxy session may reach. Everything else
 # (workspace REST APIs included) is refused, so the session secret only buys inference.
 GATEWAY_MODEL_PATH_PREFIXES = (
@@ -1152,8 +1173,12 @@ def _start_proxy(
     handler_attrs: Mapping[str, object] | None = None,
     metrics_proxy_mode: str = "gateway_auth",
     on_refresh_failure: Callable[[BaseException], None] = log_token_refresh_failure,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the loopback refresh proxy + its background token refresher.
+
+    Without ``bind``, the server has no socket of its own: ug's background service passes it the
+    connections for its route on the shared ``port`` (see ``ucode.background_service``).
 
     Binds ``port``, optionally falling back to an OS-assigned port when occupied.
     The caller reads ``server.server_address[1]`` for the actual port. Desktop
@@ -1193,6 +1218,13 @@ def _start_proxy(
             },
         ),
     )
+    if not bind:
+        server = _LoopbackHTTPServer(("127.0.0.1", port), handler, bind_and_activate=False)
+        server.socket.close()
+        server.server_port = port
+        metrics.start_periodic()
+        threading.Thread(target=cache.run_refresher, daemon=True).start()
+        return server, cache, client
     try:
         server = _LoopbackHTTPServer(("127.0.0.1", port), handler)
     except OSError:
@@ -1225,8 +1257,10 @@ def start_relay_proxy(
     port: int,
     *,
     agent: str = AGENT_CLAUDE,
+    managed_lease: Callable[[BaseHTTPRequestHandler], None] | None = None,
     fallback_on_bind_error: bool = True,
     routes_to_subscription_relay: Callable[[str, str], bool] | None = None,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start ``agent``'s subscription relay proxy (see ``_RELAY_ROUTES``).
 
@@ -1234,6 +1268,10 @@ def start_relay_proxy(
     services keep the relay credentials."""
     upstream_path, handler_type = _RELAY_ROUTES[agent]
     handler_attrs: dict[str, object] = {"allowed_path_prefixes": ("/v1/",)}
+    if managed_lease is not None:
+        handler_type = _ManagedClaudeRelayHandler
+        fallback_on_bind_error = False
+        handler_attrs["managed_lease"] = staticmethod(managed_lease)
     if routes_to_subscription_relay:
         handler_attrs["routes_to_subscription_relay"] = staticmethod(routes_to_subscription_relay)
     if agent == AGENT_CODEX and routes_to_subscription_relay:
@@ -1258,6 +1296,7 @@ def start_relay_proxy(
         fallback_on_bind_error=fallback_on_bind_error,
         handler_attrs=handler_attrs,
         metrics_proxy_mode="relay",
+        bind=bind,
     )
 
 
@@ -1266,6 +1305,7 @@ def start_otel_proxy(
     token_provider: Callable[[bool], str],
     *,
     port: int = 0,
+    bind: bool = True,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start the Codex OTLP proxy, optionally on desktop's persistent port."""
     return _start_proxy(
@@ -1278,6 +1318,7 @@ def start_otel_proxy(
         handler_type=_OtelProxyHandler,
         force_refresh_near_expiry=True,
         fallback_on_bind_error=False,
+        bind=bind,
     )
 
 

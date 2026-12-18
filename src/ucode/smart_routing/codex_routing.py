@@ -21,7 +21,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -29,7 +29,10 @@ from ucode.smart_routing import (
     session_env,
     session_log,
 )
+from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.config import routed_effort_accepted
 from ucode.smart_routing.routing import RoutingDecision
+from ucode.smart_routing.session_env import session_revision
 
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
@@ -90,6 +93,7 @@ def request_routing_decision(
     provider: str | None = None,
     policy_version: str | None = None,
     latest_user_instruction: str | None = None,
+    attachment_context: dict | None = None,
 ) -> tuple[RoutingDecision | None, str | None]:
     """Ask the router for a servable Codex model."""
     route_options = codex_route_options(available_models)
@@ -102,6 +106,7 @@ def request_routing_decision(
     router_name = routing.configured_router_name()
     if log is not None:
         # latest_user_instruction is user content, so it stays out of the logged body.
+        # attachment_context is user content too and stays out of the logged body.
         payload = {
             "route_options": [
                 {"model": model, "harness": harness} for model, harness in route_options
@@ -111,9 +116,12 @@ def request_routing_decision(
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
-    environment = session_env.effective_environment(agent=AGENT_CODEX)
-    effort_enabled = (
-        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a codex select accepts an effort level
+    # only on a revision that enables it (a routed session only), and a
+    # session's explicit effort off beats the revision.
+    revision = session_revision()
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
     )
     return routing.select_route(
         workspace,
@@ -123,7 +131,8 @@ def request_routing_decision(
         router_name=router_name,
         timeout=timeout,
         attribution_headers=attribution_headers,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        attachment_context=attachment_context,
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         **({"provider": provider} if provider else {}),
         **(
             {
@@ -184,7 +193,7 @@ def route_pre_tool_use(
                 else None,
             )
             # The decisions file is the pending store subagent starts reconcile
-            # against, and a declined reviewer never starts: writing its pick
+            # against, and a declined agent never starts: writing its pick
             # would leave a decision pending that a later spawn in the session
             # gets attributed to. The declined pick and the router call it cost
             # stay visible in the session log, marked "(declined)".
@@ -210,29 +219,37 @@ def route_pre_tool_use(
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = orchestrator.pinned_pick(
-            payload, agent=AGENT_CODEX
-        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
-        decision, reason = (
-            (pinned, None)
-            if pinned is not None
-            else request_routing_decision(
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+        explorer_root_fallback = False
+        if pinned is None:
+            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+            explorer_root_fallback = pinned is not None
+        if pinned is not None:
+            decision, reason = pinned, None
+        else:
+            # The spawn's own task text drives the attachment payload; the
+            # child's Codex session is not born yet, so the routing hook's
+            # session id is the parent the child inherits items from.
+            attachments, request_timeout = routing_payload_within(
+                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
+            )
+            decision, reason = request_routing_decision(
                 workspace,
                 token,
                 task,
                 available_models,
-                timeout=timeout,
+                timeout=request_timeout,
                 attribution_headers=attribution,
                 policy_version=policy_version,
                 latest_user_instruction=user_instruction,
+                attachment_context=attachments,
                 **({"provider": provider} if provider else {}),
             )
-        )
         # An unknown price does not establish that the pick costs at least the root;
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None
+            if decision is not None and not explorer_root_fallback
             else None
         )
         return decision, reason

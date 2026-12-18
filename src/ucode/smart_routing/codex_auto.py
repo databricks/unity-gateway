@@ -415,7 +415,10 @@ class CodexAutoPicker:
         if reason is not None:
             arguments["reason"] = reason
         return await asyncio.to_thread(
-            self.router.execute, {"threadId": self.thread_id, "arguments": arguments}, verdict
+            self.router.execute,
+            {"threadId": self.thread_id, "arguments": arguments},
+            verdict,
+            manual_model_selection=True,
         )
 
     async def report_delivery(self, report_id: str) -> None:

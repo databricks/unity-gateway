@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 
 from ucode.constants import AI_GATEWAY_REQUEST_TAGS_ENV_VAR
@@ -36,6 +37,83 @@ def _snapshot(started, process):
         }
     except Exception:
         return {"at": None, "elapsed_seconds": None, "process_alive": None, "exit_code": None}
+
+
+def _socket_ids(fds):
+    sockets = set()
+    partial = False
+    for fd in fds:
+        try:
+            target = os.readlink(fd)
+        except FileNotFoundError:
+            partial = True
+            continue
+        match = re.fullmatch(r"socket:\[([0-9]+)\]", target)
+        if match:
+            sockets.add(match.group(1))
+    return sockets, partial
+
+
+def _linux_timeout_state(pid):
+    """Return aggregate process and TCP state, never addresses or process arguments."""
+    if sys.platform != "linux":
+        return None
+    try:
+        processes = [pid]
+        sockets = set()
+        partial = False
+        for current in processes:
+            root = Path("/proc") / str(current)
+            try:
+                threads = list(islice((root / "task").iterdir(), 33))
+                fds = list(islice((root / "fd").iterdir(), 257))
+            except FileNotFoundError:
+                partial = True
+                continue
+            if len(threads) > 32 or len(fds) > 256:
+                return None
+            for thread in threads:
+                try:
+                    children = (thread / "children").read_text().split()
+                except FileNotFoundError:
+                    partial = True
+                    continue
+                for child in children:
+                    child_pid = int(child)
+                    if child_pid not in processes:
+                        processes.append(child_pid)
+                        if len(processes) > 16:
+                            return None
+            observed_sockets, missing_fd = _socket_ids(fds)
+            sockets.update(observed_sockets)
+            partial |= missing_fd
+        tcp = {"established": 0, "connecting": 0, "other": 0}
+        # /proc/<pid>/net covers the parent's network namespace, not necessarily every child.
+        for name in ("tcp", "tcp6"):
+            with (Path("/proc") / str(pid) / "net" / name).open() as table:
+                next(table)
+                for index, line in enumerate(table):
+                    if index >= 10000:
+                        return None
+                    fields = line.split()
+                    if fields[9] in sockets:
+                        state = fields[3]
+                        category = (
+                            "established"
+                            if state == "01"
+                            else "connecting"
+                            if state == "02"
+                            else "other"
+                        )
+                        tcp[category] += 1
+        return {
+            "descendants": len(processes) - 1,
+            "sockets": len(sockets),
+            "tcp": tcp,
+            "partial": partial,
+        }
+    except Exception:
+        return None
 
 
 def _byte_count(output):
@@ -106,6 +184,32 @@ def _record(
         pass
 
 
+def _workspace_input_rate_limited(result):
+    if result.returncode == 0 or result.stdout.strip():
+        return False
+    try:
+        error = json.loads(result.stderr)
+    except ValueError:
+        return False
+    return (
+        isinstance(error, dict)
+        and error.get("error_code") == "REQUEST_LIMIT_EXCEEDED"
+        and isinstance(error.get("message"), str)
+        and "Exceeded workspace input tokens per minute rate limit" in error["message"]
+    )
+
+
+def run_pi_validation(command, env, timeout, family, model):
+    # A retry must not replay tools, extension hooks, MCP calls, or a persisted session.
+    command = [*command, "--no-tools", "--no-extensions", "--no-mcp", "--no-session"]
+    result = run_pi(command, env, timeout, family, model)
+    if _workspace_input_rate_limited(result):
+        print("Pi validation hit the workspace input token rate limit; retrying in 65s", flush=True)
+        time.sleep(65)
+        return run_pi(command, env, timeout, family, model)
+    return result
+
+
 def run_pi(command, env, timeout, family, model):
     started = time.monotonic()
     try:
@@ -126,6 +230,8 @@ def run_pi(command, env, timeout, family, model):
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as error:
             timed_out = _snapshot(started, process)
+            if env.get("GITHUB_ACTIONS") == "true":
+                timed_out["linux_process_state"] = _linux_timeout_state(process.pid)
             process.kill()
             _record(env, "spawn", started, family, model, process, snapshot=spawned)
             _record(

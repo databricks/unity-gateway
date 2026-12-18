@@ -596,7 +596,12 @@ def render_detail(
     fields.append(("Rationale:", _clean(" ".join(rationale.split()))))
     if markdown:
         rows = [(label.removesuffix(":"), value) for label, value in fields]
-        lines = [f"### {_markdown_text(title)}", "", _markdown_table(("Field", "Value"), rows)]
+        heading = (
+            f"**{_markdown_text(title)}**"
+            if record.get("harness") == COWORK_HARNESS
+            else f"### {_markdown_text(title)}"
+        )
+        lines = [heading, "", _markdown_table(("Field", "Value"), rows)]
     else:
         lines = [title, "", *(line for label, value in fields for line in _labeled(label, value))]
     if record["candidates"]:

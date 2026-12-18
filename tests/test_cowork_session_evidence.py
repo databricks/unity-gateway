@@ -17,6 +17,7 @@ session_evidence = runpy.run_path(
 )
 evaluate = session_evidence["evaluate"]
 inspect_sessions = session_evidence["inspect_sessions"]
+MTIME_SLACK_S = session_evidence["MTIME_SLACK_S"]
 evaluate_routing = session_evidence["evaluate_routing"]
 
 
@@ -528,6 +529,8 @@ def test_session_selection_rejects_a_recently_rewritten_task_with_a_different_no
                 "\n".join(json.dumps({**row, "agentId": "child"}) for row in children["child"])
             )
         current.write_text("\n".join(map(json.dumps, records)))
+        earlier = datetime.fromisoformat(task["startedAfter"]).timestamp() - 0.5
+        os.utime(current, (earlier, earlier))
     # A native metadata append can make the previous task the newest candidate.
     recent = time.time() + 60
     os.utime(stale, (recent, recent))
@@ -1611,3 +1614,22 @@ def test_session_inspector_failure_has_nonzero_exit_and_stderr(tmp_path):
     )
     assert result.returncode != 0
     assert "FileNotFoundError" in result.stderr
+
+
+def test_session_selection_skips_a_transcript_older_than_the_mtime_slack(routed_evidence, tmp_path):
+    _, _, _, task = routed_evidence
+    started = datetime.now(UTC)
+    task.update(
+        capability="routing",
+        prompt="Task 22222222. Delegate",
+        startedAfter=started.isoformat(),
+        routerLogDirectory=str(tmp_path / "logs"),
+    )
+    path = tmp_path / "projects/session/current.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"message": {"role": "user", "content": task["prompt"]}}))
+    for age, selected in ((MTIME_SLACK_S - 1, True), (MTIME_SLACK_S + 1, False)):
+        os.utime(path, (started.timestamp() - age,) * 2)
+        assert inspect_sessions(tmp_path, task).get("transcript") == (
+            str(path) if selected else None
+        )

@@ -8,6 +8,7 @@ export interface Turn {
   readonly messages: readonly vscode.LanguageModelChatRequestMessage[];
   readonly tools: readonly vscode.LanguageModelChatTool[];
   readonly toolRequired: boolean;
+  readonly effort?: string;
 }
 
 export type Reply = vscode.LanguageModelTextPart | vscode.LanguageModelToolCallPart | vscode.LanguageModelDataPart;
@@ -244,6 +245,7 @@ export function responsesRequest(turn: Turn): object {
     input,
     stream: true,
     store: false,
+    ...(turn.effort ? { reasoning: { effort: turn.effort } } : {}),
     ...toolOptions(turn, (tool) => ({ type: "function", name: tool.name, description: tool.description, parameters: parametersOf(tool), strict: false })),
   };
 }
@@ -345,6 +347,13 @@ export function anthropicMessagesRequest(turn: Turn, maxTokens: number): object 
     ...(system.length ? { system } : {}),
     messages,
     stream: true,
+    ...(turn.effort
+      ? {
+          // Anthropic rejects thinking with a forced tool use.
+          ...(turn.toolRequired ? {} : { thinking: { type: "adaptive" } }),
+          output_config: { effort: turn.effort },
+        }
+      : {}),
     ...(turn.tools.length
       ? {
           tools: turn.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: parametersOf(tool) })),

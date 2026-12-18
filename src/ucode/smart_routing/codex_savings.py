@@ -32,6 +32,8 @@ from ucode.smart_routing.session_env import SESSION_ENV_VAR, _read
 
 _DISPLAY_LIFETIME_SECONDS = 3
 _REQUEST_HISTORY_LIMIT = 200
+_DEFERRED_EVENT_LIMIT = 1024
+_USAGE_EVENTS = ("turn/started", "rawResponse/completed", "turn/completed", "error")
 USAGE_UNAVAILABLE = (
     "A Smart Routing usage estimate is not available yet. "
     "It requires savings enabled in a fresh session, complete usage and current endpoint prices."
@@ -104,7 +106,7 @@ def record_spawn(payload: dict, output: dict | None, environment: dict[str, str]
         )
 
 
-def message_usage(raw: object, *, model: str | None = None) -> dict[str, int] | None:
+def message_usage(raw: object) -> dict[str, int] | None:
     """Normalize native Responses counts to the shared pricer's token classes."""
     if not isinstance(raw, dict):
         return None
@@ -115,14 +117,13 @@ def message_usage(raw: object, *, model: str | None = None) -> dict[str, int] | 
         return None
     if raw["reasoningOutputTokens"] > raw["outputTokens"]:
         return None
-    # Native Codex drops the cache-write TTL. Hosted GPT Responses use the
-    # existing base-write contract; other providers' writes remain ambiguous.
+    # Native Codex drops the cache-write TTL. Retain its counts until pricing can
+    # resolve the billing model; a custom service's metadata may arrive later.
     writes = raw.get("cacheWriteInputTokens", 0)
     if (
         type(writes) is not int
         or writes < 0
         or raw["cachedInputTokens"] + writes > raw["inputTokens"]
-        or (writes and not savings.uses_base_cache_writes(model or "", native_responses=True))
     ):
         return None
     usage = {
@@ -141,14 +142,6 @@ def _text(value: object) -> str | None:
 
 def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
-
-
-def _set_cache_creation(usage: dict) -> None:
-    # Only known base-write Responses models reach accounting with cache writes.
-    if usage.get("cache_creation_input_tokens"):
-        usage["cache_creation"] = {
-            "ephemeral_5m_input_tokens": usage["cache_creation_input_tokens"]
-        }
 
 
 def _report_cost(value: object) -> str:
@@ -217,7 +210,21 @@ class _Turn:
     baseline: str | None
     enabled: bool | None
     responses: list[tuple[str, dict | None, bool | None, float]] = field(default_factory=list)
+    compaction_response: bool = False
     completed: bool = False
+
+
+@dataclass
+class _DeferredEvent:
+    message: dict
+    enabled: bool | None
+    at: float
+    baselines: dict[str, str | None]
+
+
+def _disabled_usage_event(message: dict, enabled: bool | None) -> bool:
+    # Disabled model and parentage updates still govern later enabled work.
+    return enabled is False and message.get("method") in _USAGE_EVENTS
 
 
 class Accounting:
@@ -231,6 +238,10 @@ class Accounting:
         self.roots: dict[str, dict] = {}
         self.threads: dict[str, dict] = {}
         self.turns: dict[tuple[str, str], _Turn] = {}
+        # Threads between a compaction item's start and completion; their responses
+        # in that window are compaction work and stay out of the totals.
+        self.compacting: set[str] = set()
+        self.deferred: dict[str, list[_DeferredEvent]] = {}
         self.requests: dict[str | int, str] = {}
         self.selected: str | None = None
         self.locks: dict[str, Any] = {}
@@ -337,7 +348,14 @@ class Accounting:
     def route(self, thread: str, model: str) -> None:
         self._model(thread, model, routed=True)
 
-    def engine(self, message: dict, enabled: bool | None, at: float | None = None) -> None:
+    def engine(
+        self,
+        message: dict,
+        enabled: bool | None,
+        at: float | None = None,
+        *,
+        baselines: dict[str, str | None] | None = None,
+    ) -> None:
         method = message.get("method")
         params, result = _object(message.get("params")), _object(message.get("result"))
         request = message.get("id")
@@ -356,31 +374,64 @@ class Accounting:
             if selected and model and model_key(selected) != model_key(model):
                 document["incomplete_usage"] = True
             self._model(tid, _text(thread_info.get("model")))
+            self._replay(tid)
         elif requested and tid and not parent:
             self._open(
                 tid,
                 _text(result.get("model") or thread_info.get("model")),
                 resumed=requested == "thread/resume",
             )
-        thread = _text(params.get("threadId"))
+        thread = _text(params.get("threadId")) or (parent if tid else None)
         if not thread:
             return
         document = self._root(thread)
         if document is None:
-            if method in ("turn/started", "rawResponse/completed") and enabled is not False:
-                # A missed child-start notification must not silently omit its
-                # billable work from an otherwise valid root estimate.
-                for root in self.roots.values():
-                    root["incomplete_usage"] = True
+            # A child's turn can arrive before its parent's spawn notification.
+            # Keep the original controls and baseline. Usage holds possibly
+            # affected roots pending until native parentage and the hook receipt agree.
+            if self.roots and method in (
+                "thread/started",
+                "turn/started",
+                "rawResponse/completed",
+                "turn/completed",
+                "thread/settings/updated",
+                "item/started",
+                "item/completed",
+                "model/rerouted",
+                "error",
+            ):
+                if sum(map(len, self.deferred.values())) >= _DEFERRED_EVENT_LIMIT:
+                    # Only disabled usage can be lost without invalidating totals;
+                    # missing metadata could misprice later enabled work.
+                    if not _disabled_usage_event(message, enabled) or any(
+                        not _disabled_usage_event(event.message, event.enabled)
+                        for events in self.deferred.values()
+                        for event in events
+                    ):
+                        for doc in self.roots.values():
+                            doc["incomplete_usage"] = True
+                    self.deferred.clear()
+                else:
+                    self.deferred.setdefault(thread, []).append(
+                        _DeferredEvent(
+                            message,
+                            enabled,
+                            time.time() if at is None else at,
+                            {root: self._baseline(doc) for root, doc in self.roots.items()},
+                        )
+                    )
             return
         if method == "thread/settings/updated":
             self._model(thread, _text(_object(params.get("threadSettings")).get("model")))
         elif method in ("item/started", "item/completed"):
             if _object(params.get("item")).get("type") == "contextCompaction":
-                # Compaction may use a different model; native events do not
-                # identify its request model, so these totals cannot be priced.
-                if enabled is not False:
-                    document["incomplete_usage"] = True
+                # Compaction runs a request whose model the native events do not
+                # identify, so its responses are skipped instead of poisoning the
+                # whole session's totals.
+                if method == "item/started":
+                    self.compacting.add(thread)
+                else:
+                    self.compacting.discard(thread)
             else:
                 self._spawn(params, document)
         elif method == "model/rerouted" and enabled is not False:
@@ -391,7 +442,13 @@ class Accounting:
                 self.threads[thread]["observed"] = True
                 self.turns.setdefault(
                     (thread, turn),
-                    _Turn(self.threads[thread].get("model"), self._baseline(document), enabled),
+                    _Turn(
+                        self.threads[thread].get("model"),
+                        self._baseline(document)
+                        if baselines is None
+                        else baselines.get(document["session_id"]),
+                        enabled,
+                    ),
                 )
         elif method == "rawResponse/completed":
             self._response(params, enabled, document, time.time() if at is None else at)
@@ -400,17 +457,24 @@ class Accounting:
             turn_id = _text(turn.get("id"))
             if turn_id is None:
                 return
+            # An interrupted compaction never completes its item; the turn's end bounds it.
+            self.compacting.discard(thread)
             key = (thread, turn_id)
             pending = self.turns.get(key)
             if pending:
                 pending.completed = True
                 if pending.enabled is not False and (
-                    turn.get("status") != "completed" or not pending.responses
+                    turn.get("status") != "completed"
+                    or not (pending.responses or pending.compaction_response)
                 ):
                     document["incomplete_usage"] = True
                 self._finish(key)
         elif method == "error" and enabled is not False:
             document["incomplete_usage"] = True
+
+    def _replay(self, thread: str) -> None:
+        for event in self.deferred.pop(thread, []):
+            self.engine(event.message, event.enabled, event.at, baselines=event.baselines)
 
     def _spawn(self, params: dict, document: dict) -> None:
         item = _object(params.get("item"))
@@ -447,7 +511,11 @@ class Accounting:
                 continue
             details = self.threads.setdefault(child, {"root": document["session_id"]})
             requested = _text(item.get("model"))
-            actual = details.get("model") or requested
+            # Replay can supply the native model before its first turn. Keep
+            # completed turns pending until that model agrees with this receipt.
+            details.update(routed=None, model=details.get("model") or requested, selected=selected)
+            self._replay(child)
+            actual = details.get("model")
             child_routed = routed
             if child_routed and (
                 not selected
@@ -457,7 +525,7 @@ class Accounting:
                 or model_key(selected) != model_key(actual)
             ):
                 child_routed = None
-            details.update(routed=child_routed, model=actual, selected=selected)
+            details["routed"] = child_routed
             for key in list(self.turns):
                 if key[0] == child:
                     self._finish(key)
@@ -473,16 +541,19 @@ class Accounting:
             if enabled is not False and (pending is None or pending.enabled is not False):
                 document["incomplete_usage"] = True
             return
-        model = (pending.model if pending is not None else None) or self.threads.get(
-            _text(thread) or "", {}
-        ).get("model")
-        usage = message_usage(params.get("usage"), model=model)
+        usage = message_usage(params.get("usage"))
         seen = document["codex"]["responses"]
         key = json.dumps([thread, response])
         digest = hashlib.sha256(json.dumps([turn, usage], sort_keys=True).encode()).hexdigest()
         if key in seen:
             if seen[key] != digest:
                 document["incomplete_usage"] = True
+            return
+        if thread in self.compacting:
+            # Keep identities for replays, but never price the unidentified model.
+            seen[key] = digest
+            if pending is not None:
+                pending.compaction_response = True
             return
         if pending is None:
             if enabled is not False:
@@ -538,14 +609,13 @@ class Accounting:
                     "served": model,
                     "baseline": baseline,
                     "routed": routed,
+                    "native_responses": True,
                     "usage": {},
                 }
                 document["entries"].append(entry)
             for name, value in usage.items():
                 entry["usage"][name] = entry["usage"].get(name, 0) + value
-            _set_cache_creation(entry["usage"])
             counts: dict = dict(usage)
-            _set_cache_creation(counts)
             document["requests"].append({"entry": {**entry, "usage": counts}, "at": at})
         # Responses from overlapping turns can be accounted in a different order.
         document["requests"].sort(key=lambda row: row["at"])
@@ -555,12 +625,25 @@ class Accounting:
         del self.turns[key]
 
     def _pending_steps(self, root: str, excluding: tuple[str, str] | None = None) -> int:
-        return sum(
-            self.threads.get(key[0], {}).get("root") == root and key != excluding
-            for key in self.turns
-        ) + sum(
-            details.get("root") == root and tid != root and not details.get("observed")
-            for tid, details in self.threads.items()
+        return (
+            sum(
+                self.threads.get(key[0], {}).get("root") == root and key != excluding
+                for key in self.turns
+            )
+            + sum(
+                details.get("root") == root and tid != root and not details.get("observed")
+                for tid, details in self.threads.items()
+            )
+            + sum(
+                # Metadata alone need not belong to an observed session.
+                any(
+                    event.enabled is not False
+                    and event.message.get("method") in _USAGE_EVENTS
+                    and root in event.baselines
+                    for event in events
+                )
+                for events in self.deferred.values()
+            )
         )
 
     def usage_report(self, thread: str, turn: str) -> str:
@@ -644,6 +727,7 @@ class Accounting:
     def invalidate(self) -> None:
         for document in self.roots.values():
             document["incomplete_usage"] = True
+        self.deferred.clear()
         # A lost startup response cannot establish a complete new session either.
         self.requests.clear()
 
@@ -743,12 +827,20 @@ class Collector:
             ):
                 value = _object(source.get(key))
                 if value:
-                    if key == "item" and value.get("type") not in (
-                        "collabAgentToolCall",
-                        "subAgentActivity",
-                        "contextCompaction",
-                    ):
-                        return {}
+                    if key == "item":
+                        # Only spawns and compaction affect accounting. Progress,
+                        # waits and other activity can otherwise fill the deferred
+                        # queue for a thread that never belongs to this session.
+                        item_type = value.get("type")
+                        if not (
+                            item_type == "contextCompaction"
+                            or (item_type == "subAgentActivity" and value.get("kind") == "started")
+                            or (
+                                item_type == "collabAgentToolCall"
+                                and value.get("tool") == "spawnAgent"
+                            )
+                        ):
+                            return {}
                     selected[key] = {name: value[name] for name in fields if name in value}
             result[section] = selected
         # Decouple mutable protocol objects from the background reader.
