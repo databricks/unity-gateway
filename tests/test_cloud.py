@@ -4970,6 +4970,7 @@ def test_storage_notice_hint_selects_the_same_target(fake, local_ug, monkeypatch
         "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
     }
     monkeypatch.setenv(cloud_version.ENV_VAR, "auto")
+    fake.probe = dict(MODERN_PAYLOAD, protocol=cloud_probe.CAC_PROTOCOL)
     result = invoke("--profile", "test", *args)
     assert result.exit_code == 0, result.output
     assert expected in plain(result.stderr)
