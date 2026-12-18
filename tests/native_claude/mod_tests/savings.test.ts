@@ -100,6 +100,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
     startupVerdict: null as { routing_disabled: boolean; validation_failed?: boolean } | null,
     selectedModel: fixture.selectedModel ?? 'claude-opus-4-8',
     responseUsage: { input_tokens: 1, output_tokens: 1 } as any,
+    beforeControlRead: null as (() => Promise<void>) | null,
     priceBarrier: null as Promise<void> | null,
     writeBarrier: null as Promise<void> | null,
     afterWrite: null as (() => void) | null,
@@ -149,10 +150,11 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
       mtimeMs: usageFile === 'unknown_mtime' ? NaN : clock.now() - (files.has(e.path) ? 0 : fixture.usageAgeMs ?? 0),
     } };
   });
-  on('fs.read', (_, e) => {
+  on('fs.read', async (_, e) => {
     if (e.path === '/session/env.validation.json') return { value: JSON.stringify(state.startupVerdict) };
     if (e.path === '/session/env.json') {
       state.controlReads += 1;
+      if (state.beforeControlRead) await state.beforeControlRead();
       return { value: JSON.stringify(state.controls) };
     }
     if (files.has(e.path)) {
@@ -383,6 +385,55 @@ for (const saved of [true, false]) {
   });
 }
 
+async function appendFollowUp($: any) {
+  try {
+    await $.session.append({
+      door: 'prompt', origin: { kind: 'person' }, uuid: 'follow-up',
+      message: { type: 'user', content: [{ type: 'text', text: 'Continue' }] },
+    });
+  } catch (error) {
+    // Native component tests have no transcript sink after the append hook.
+    if (!String(error).includes('no implementation for session.append')) throw error;
+  }
+}
+
+test('a follow-up during the automatic usage control read keeps focus', { options: liveDemo }, async ($, on) => {
+  let appended = false;
+  on('agent.list', () => {
+    state.beforeControlRead = async () => {
+      state.beforeControlRead = null;
+      await appendFollowUp($);
+      appended = true;
+    };
+    return { value: [] };
+  });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+  await $.prompt.submit({ text: 'Fix pagination' });
+  await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(2000);
+  expect(appended).toBe(true);
+  await $.prompt.submit({ text: 'Continue' });
+  await $.turn.complete({ answer: 'follow-up', isAborted: false });
+  await clock.advance(2000);
+  expect(state.openedPanes).toBe(0);
+});
+
+test('a failed helper lookup ends the automatic usage attempt', { options: liveDemo }, async ($, on) => {
+  let unavailable = true;
+  on('agent.list', () => unavailable ? { deny: 'unavailable' } : { value: [] });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+  await $.prompt.submit({ text: 'Fix pagination' });
+  await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(2000);
+  expect(state.logs.join(' ')).toContain('/smart-router usage');
+  unavailable = false;
+  await $.turn.complete({ answer: 'notification', isAborted: false });
+  await clock.advance(2000);
+  expect(state.openedPanes).toBe(0);
+});
+
 for (const mode of ['normal', 'abort', 'new prompt', 'manual usage']) {
   test(`usage never takes focus automatically after ${mode}`, { options: mode === 'normal' ? options : liveDemo }, async ($, on) => {
     on('agent.list', () => ({ value: [] }));
@@ -390,7 +441,11 @@ for (const mode of ['normal', 'abort', 'new prompt', 'manual usage']) {
     await $.prompt.submit({ text: 'Preview exports' });
     await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'done', isAborted: mode === 'abort' });
-    if (mode === 'new prompt') await $.prompt.submit({ text: 'Continue' });
+    if (mode === 'new prompt') {
+      await $.prompt.submit({ text: 'Continue' });
+      await appendFollowUp($);
+      await $.turn.complete({ answer: 'follow-up', isAborted: false });
+    }
     if (mode === 'manual usage') await $.command.run({ command: 'smart-router', args: 'usage' });
     await clock.advance(3000);
     expect(state.openedPanes).toBe(mode === 'manual usage' ? 1 : 0);

@@ -5089,6 +5089,23 @@ def launch_interactive_demo(ctx: typer.Context, project: Path, prompt: str, work
         else:
             os.environ.pop(UG_HEADERS_ENV_VAR, None)
         with chdir(project), _smart_routing_v2_flag(True, agent=AGENT_CLAUDE):
+            if not _routes_launch(
+                AGENT_CLAUDE,
+                launch.args,
+                smart_routing_enabled=smart_routing_v2.smart_routing_enabled(
+                    None, default=False, agent=AGENT_CLAUDE
+                ),
+                explicit_prompt=_has_explicit_prompt(launch),
+                model=None,
+                provider=None,
+            ):
+                raise RuntimeError(
+                    "The live demo requires Smart Routing. Check ug smart-router doctor."
+                )
+            if not smart_routing_v2.savings_enabled():
+                raise RuntimeError(
+                    "The live demo requires a Smart Routing preset with savings enabled."
+                )
             _launch_tool(
                 AGENT_CLAUDE,
                 launch,
@@ -5829,10 +5846,6 @@ def _launch_tool(
             launch_model=managed_model if tool == "copilot" else session_model,
         )
         if tool == AGENT_CLAUDE:
-            if interactive_demo and not launch_options.launch_smart_routing:
-                raise RuntimeError(
-                    "The live demo requires Smart Routing. Check ug smart-router doctor."
-                )
             launch_options = replace(
                 launch_options,
                 claude_gateway_catalog=launch_catalog,

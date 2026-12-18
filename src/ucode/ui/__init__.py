@@ -720,6 +720,9 @@ def prompt_for_selection(
             value, label = option
             choices.append(questionary.Choice(title=label, value=value))
             continue
+        if searchable:
+            # Questionary filters by calling lower() on the plain choice title.
+            raise ValueError("Searchable pickers require plain labels without descriptions.")
         value, label, description = option
         # Align the second line and any wrapped text with the three-column pointer gutter.
         detail = textwrap.fill(

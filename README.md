@@ -1280,11 +1280,20 @@ press Enter to start.
    off and on. See results in your terminal and browser. Use Claude Code by default
    or pass `--codex` to start the comparison directly.
 2. **Watch a task live in Claude Code** opens a real, billable Claude session
-   in a fresh temporary Git project. Claude asks two helpers to investigate an
-   invoice pagination bug, fixes it and runs the tests. Watch the model choices
-   as Claude works. Normal folder trust and tool permissions apply.
+   in a fresh Git project. Claude asks two helpers to investigate an invoice
+   pagination bug, fixes it and runs the tests. Watch the model choices as
+   Claude works. Normal folder trust and tool permissions apply. The demo
+   prints the project path under your system temporary directory
+   (`ug-tinyledger-*/tinyledger`). It leaves the copy there after launch so
+   you can inspect changes. Save any work you want to keep before OS cleanup.
 
-Use `ug smart-router demo --interactive` to go straight to the live task.
+Passing any demo option skips the picker. For example, `demo --profile NAME`
+starts the comparison. Use `ug smart-router demo --interactive` for the live
+task. It starts without a separate billing prompt, requires a terminal and
+accepts only `--profile` and `--workspace` alongside `--interactive`.
+Comparison options such as `--yes`, `--codex`, `--open` and `--json` exit with
+code 2 when combined with `--interactive`.
+
 After the task, the Smart Router usage panel opens automatically. Press Esc to
 keep coding. When Claude can't place the panel, the summary appears inline.
 Run `/smart-router usage` for details. Estimates compare recorded tokens at

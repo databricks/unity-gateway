@@ -19,7 +19,6 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
-from typer import _click
 
 from ucode.config_io import APP_DIR
 from ucode.ui import prompt_for_selection
@@ -296,7 +295,7 @@ def demo(
         bool,
         typer.Option(
             "--interactive",
-            help="Watch Claude Code solve one task with Smart Routing and show usage when it finishes.",
+            help="Start one billable Claude Code task with Smart Routing and no demo cost cap. Requires a terminal.",
         ),
     ] = False,
     open_browser: Annotated[
@@ -356,17 +355,17 @@ def demo(
     supplied = {
         key
         for key in ctx.params
-        if ctx.get_parameter_source(key) == _click.core.ParameterSource.COMMANDLINE
+        if (origin := ctx.get_parameter_source(key)) is not None and origin.name == "COMMANDLINE"
     }
     terminal = (interactive or not supplied) and sys.stdin.isatty() and sys.stdout.isatty()
     mode = "live" if interactive else "compare"
     if terminal and not supplied:
         mode = _choose_demo()
     if mode == "live":
-        unsupported = supplied - {"interactive", "profile", "workspace", "yes"}
+        unsupported = supplied - {"interactive", "profile", "workspace"}
         if unsupported:
             raise typer.BadParameter(
-                "The live Claude Code demo accepts only --workspace, --profile and --yes with --interactive."
+                "The live Claude Code demo accepts only --workspace and --profile with --interactive."
             )
         if not terminal:
             raise typer.BadParameter("--interactive needs an interactive terminal.")

@@ -176,6 +176,11 @@ class TestPromptForTools:
             ) == ["codex"]
 
 
+def test_searchable_picker_requires_plain_labels():
+    with pytest.raises(ValueError, match="Searchable"):
+        prompt_for_selection("Pick", [("demo", "Title", "Details")], searchable=True)
+
+
 def test_picker_description_has_its_own_line_and_style(monkeypatch):
     def inspect_prompt(question):
         control = next(

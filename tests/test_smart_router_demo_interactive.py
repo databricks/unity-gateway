@@ -41,14 +41,19 @@ def invoke_with_keys(args, keys):
         return CliRunner().invoke(cli.app, DEMO + args)
 
 
-@pytest.mark.parametrize("args,keys", [([], "\x1b[B\r"), (["--interactive"], "")])
-@pytest.mark.parametrize("scope", [None, "global", "user"], ids=["bare", "global", "user"])
-def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, keys, scope):
-    monkeypatch.setattr(state, "load_full_state", lambda: {"config_scope": scope} if scope else {})
+@pytest.fixture
+def sample_project(monkeypatch, tmp_path):
     root = Path(__file__).resolve().parents[1]
     if (root / "PKG-INFO").is_file() and not (root / "demo/smart-router").exists():
         pytest.skip("Demo content is excluded from source distributions.")
     monkeypatch.setattr(interactive.tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize("args,keys", [([], "\x1b[B\r"), (["--interactive"], "")])
+@pytest.mark.parametrize("scope", [None, "global", "user"], ids=["bare", "global", "user"])
+def test_interactive_demo_handoff(terminal, monkeypatch, sample_project, args, keys, scope):
+    monkeypatch.setattr(state, "load_full_state", lambda: {"config_scope": scope} if scope else {})
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_auto_v0")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "0")
     monkeypatch.setenv("UG_HEADERS", "Databricks-Custom-Coding-Agent: parent\nX-Test: value")
@@ -73,7 +78,11 @@ def test_interactive_demo_handoff(terminal, monkeypatch, tmp_path, args, keys, s
     monkeypatch.setattr(cli, "_launch_tool", launch)
     result = invoke_with_keys(args, keys)
     assert result.exit_code == 0, (result.output, result.exception)
-    assert len(launches) == 1 and launches[0].is_relative_to(tmp_path.resolve())
+    assert (
+        len(launches) == 1
+        and launches[0].is_relative_to(sample_project.resolve())
+        and launches[0].is_dir()
+    )
     assert Path.cwd() == original
     assert os.environ["SMART_ROUTER_CONFIG_VERSION"] == "subagent_auto_v0"
     assert os.environ["ENABLE_SMART_ROUTING_SAVINGS"] == "0"
@@ -102,7 +111,15 @@ def test_cancel_menu_stops_before_workspace_access(terminal, monkeypatch):
 
 @pytest.mark.parametrize(
     "flags",
-    [["--all"], ["--json"], ["--codex"], ["--max-cost-per-arm", "5"], ["--open"], ["tasks"]],
+    [
+        ["--yes"],
+        ["--all"],
+        ["--json"],
+        ["--codex"],
+        ["--max-cost-per-arm", "5"],
+        ["--open"],
+        ["tasks"],
+    ],
 )
 def test_live_session_rejects_incompatible_options(terminal, flags):
     result = CliRunner().invoke(cli.app, [*DEMO, "--interactive", *flags])
@@ -113,3 +130,28 @@ def test_live_session_rejects_incompatible_options(terminal, flags):
 def test_interactive_requires_terminal():
     result = CliRunner().invoke(cli.app, [*DEMO, "--interactive"])
     assert result.exit_code == 2 and "terminal" in result.output
+
+
+@pytest.mark.parametrize("failure", ["copy", "readiness"])
+def test_failed_preparation_removes_sample_project(terminal, monkeypatch, sample_project, failure):
+    def fail_copy(*args):
+        raise OSError("copy failed")
+
+    if failure == "copy":
+        monkeypatch.setattr(interactive, "prepare_workdir", fail_copy)
+    else:
+        monkeypatch.setattr(interactive, "on_routing_readiness", lambda project: (False, "blocked"))
+    monkeypatch.setattr(cli, "_launch_tool", lambda *a, **kw: pytest.fail("unexpected launch"))
+    result = invoke_with_keys(["--interactive"], "")
+    assert result.exit_code == 1, result.output
+    assert not list(sample_project.glob("ug-tinyledger-*"))
+
+
+@pytest.mark.parametrize("feature", ["smart_routing_enabled", "savings_enabled"])
+def test_live_demo_requires_routing_and_savings_before_agent_setup(monkeypatch, tmp_path, feature):
+    monkeypatch.setattr(cli.smart_routing_v2, feature, lambda *a, **kw: False)
+    monkeypatch.setattr(cli, "_launch_tool", lambda *a, **kw: pytest.fail("unexpected setup"))
+    with pytest.raises(RuntimeError, match="Smart Routing"):
+        cli.launch_interactive_demo(
+            typer.Context(typer.main.get_command(cli.app)), tmp_path, "Fix pagination", WORKSPACE
+        )

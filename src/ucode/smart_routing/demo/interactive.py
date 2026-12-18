@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import typer
@@ -38,19 +40,23 @@ def start(ctx: typer.Context, state: dict, console: Console) -> None:
     console.print(
         "  Billable session · local tools run with your permissions · no demo cost cap", style="dim"
     )
-    with console.status("Preparing a fresh copy of TinyLedger…"):
-        with tempfile.TemporaryDirectory(prefix="ug-demo-source-") as temp:
-            source = DemoSource.open(Path(temp) / "repo")
-            manifest = load_manifest(source.root)
-            task = manifest.select("t3-fix-pagination")[0]
-            project = Path(tempfile.mkdtemp(prefix="ug-tinyledger-")) / "tinyledger"
-            prepare_workdir(source, manifest, task, project)
-            exclude_file = project / ".git/info/exclude"
-            exclude_file.parent.mkdir(exist_ok=True)
-            with exclude_file.open("a", encoding="utf-8") as exclude:
-                exclude.write("\n__pycache__/\n")
-    console.print(Text(f"\n  Sample project\n  {project}\n", style="dim"))
-    ready, reason = on_routing_readiness(project)
-    if not ready:
-        raise RuntimeError(reason)
+    with ExitStack() as cleanup:
+        with console.status("Preparing a fresh copy of TinyLedger…"):
+            with tempfile.TemporaryDirectory(prefix="ug-demo-source-") as temp:
+                source = DemoSource.open(Path(temp) / "repo")
+                manifest = load_manifest(source.root)
+                task = manifest.select("t3-fix-pagination")[0]
+                project = Path(tempfile.mkdtemp(prefix="ug-tinyledger-")) / "tinyledger"
+                cleanup.callback(shutil.rmtree, project.parent)
+                prepare_workdir(source, manifest, task, project)
+                exclude_file = project / ".git/info/exclude"
+                exclude_file.parent.mkdir(exist_ok=True)
+                with exclude_file.open("a", encoding="utf-8") as exclude:
+                    exclude.write("\n__pycache__/\n")
+        console.print(Text(f"\n  Sample project\n  {project}\n", style="dim"))
+        ready, reason = on_routing_readiness(project)
+        if not ready:
+            raise RuntimeError(reason)
+        # Keep the editable project once Claude can take over the terminal.
+        cleanup.pop_all()
     launch_interactive_demo(ctx, project, PROMPT, workspace)
