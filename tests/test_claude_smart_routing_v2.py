@@ -1051,7 +1051,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda prompt, model: blocked.append((prompt, model)),
@@ -1092,7 +1092,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda _prompt, _model: None,
@@ -3031,8 +3031,10 @@ class TestPtyFlow:
         with pytest.raises(v2.ClaudeRoutingSetupError, match="prompt-routing socket"):
             claude_pty.run_claude_pty(
                 ["claude"],
-                route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                    model="sonnet", display_model="sonnet", rationale=""
+                route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                    claude_pty.FirstPromptRoute(
+                        model="sonnet", display_model="sonnet", rationale=""
+                    )
                 ),
                 socket_path=tmp_path / "missing.sock",
             )
@@ -3091,10 +3093,12 @@ capture_path.write_text(json.dumps({
                 str(capture),
                 str(restored),
             ],
-            route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                model="system.ai.claude-sonnet-5",
-                display_model="system.ai.claude-sonnet-5",
-                rationale="",
+            route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                claude_pty.FirstPromptRoute(
+                    model="system.ai.claude-sonnet-5",
+                    display_model="system.ai.claude-sonnet-5",
+                    rationale="",
+                )
             ),
             socket_path=socket_path,
             restore_model_setting=lambda: restored.write_text("restored"),
@@ -4552,7 +4556,7 @@ def test_recorded_and_launch_root_family_aliases_use_serving_model(tmp_path, mon
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == "system.ai.claude-opus-5"
 
 
-def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch):
+def test_explicit_expensive_reviewer_keeps_the_named_model(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
@@ -4573,8 +4577,7 @@ def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["expensive"]
     )
-    assert "requested" in result["deny"].lower()
-    assert "picked" not in result["deny"].lower()
+    assert result is None
 
 
 def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monkeypatch):
