@@ -84,6 +84,13 @@ The savings tests cover complete accounting when an inspection step is stopped b
 `native_claude/mod_tests/turn-timing.test.ts` checks debug-only completion and incomplete records; savings tests cover stalled completion clocks.
 These use controlled native events and provider responses; they do not measure live model quality or latency.
 
+Pi's model-entry tests in `test_agent_pi.py` pin each documented Claude, GPT and Gemini
+model's thinking levels, the adaptive-thinking and Fable 5.2 thinking-binding flags, and the
+bare entries of models with no documented levels (gpt-oss included). `test_databricks.py`
+covers Claude version parsing and canonical model names. These render `models.json` only;
+they do not establish that the gateway accepts the levels, which was checked manually for a
+subset (GPT-6.3 Astra at `xhigh` and `max` on Pi 1.10.0).
+
 Pi launch CI uploads `pi-launch-diagnostics-<runner OS>` on failure or success. Its bounded
 process events include the case tag, run metadata, timestamps, byte counts and whether the
 immediate process was alive at timeout; they contain no output, prompt or credential text.
