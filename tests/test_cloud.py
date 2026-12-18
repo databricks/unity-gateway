@@ -1261,6 +1261,49 @@ def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
 
 
 @_POSIX_ONLY
+def test_bookmark_watcher_survives_hangup(tmp_path):
+    calls = tmp_path / "calls"
+    helper = tmp_path / "helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-1] + '\\n')\n"
+    )
+    helper.chmod(0o755)
+    exit_record = tmp_path / "exit"
+    watcher = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            cloud._BOOKMARK_WATCHER,
+            str(helper),
+            str(exit_record),
+            str(os.getpid()),
+        ],
+        env={**os.environ, "CALLS": str(calls)},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and watcher.poll() is None:
+            if calls.exists() and calls.read_text().splitlines() == ["start"]:
+                break
+            time.sleep(0.05)
+        assert calls.exists() and calls.read_text().splitlines() == ["start"]
+        watcher.send_signal(signal.SIGHUP)
+        exit_record.touch()
+        assert watcher.wait(timeout=5) == 0
+        assert calls.read_text().splitlines() == ["start", "exit"]
+    finally:
+        if watcher.poll() is None:
+            watcher.kill()
+            watcher.wait()
+
+
+@_POSIX_ONLY
 def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
     """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
     script = tmp_path / "client.py"

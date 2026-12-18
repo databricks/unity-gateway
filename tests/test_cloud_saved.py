@@ -72,6 +72,39 @@ def test_start_and_exit_bookmarks(monkeypatch, tmp_path, agent, resumed):
     client.workspace.upload.assert_not_called()
 
 
+def test_ambiguous_fresh_codex_rollouts_do_not_select_a_session(monkeypatch, tmp_path):
+    state = tmp_path / ".ug-cloud"
+    state.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    key, terminal = uuid.uuid4().hex, uuid.uuid4().hex
+    (state / f"{terminal}.started").touch()
+    rollouts = tmp_path / "codex" / "sessions" / "2026"
+    rollouts.mkdir(parents=True)
+    client = Mock()
+    client.current_user.me.return_value.user_name = "test@example.org"
+    monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
+    first = str(uuid.uuid4())
+    for n, session in enumerate((first, str(uuid.uuid4()))):
+        (rollouts / f"rollout-{n}.jsonl").write_text(
+            json.dumps(
+                {
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "type": "session_meta",
+                    "payload": {"id": session, "cwd": "/src/app"},
+                }
+            )
+        )
+        cloud_saved.save(key, terminal, "codex", "/src/app", "", "exit")
+        record = json.loads(client.workspace.upload.call_args.args[1])
+        assert record == {
+            "agent": "codex",
+            "directory": "/src/app",
+            "session": first if n == 0 else None,
+            "title": "",
+        }
+
+
 def test_missing_title_source_is_safe(monkeypatch, tmp_path):
     (tmp_path / ".ug-cloud").mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

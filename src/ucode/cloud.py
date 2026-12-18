@@ -1142,8 +1142,9 @@ raise SystemExit(code)
 
 # The watcher serializes start and exit uploads outside the terminal's critical path.
 _BOOKMARK_WATCHER = """
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
 
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
 command, exit_record, parent = sys.argv[1:-2], sys.argv[-2], int(sys.argv[-1])
 def save(phase):
     try:
@@ -1186,7 +1187,7 @@ def _bookmark_watcher(
             session or "",
         ]
     )
-    return f'{command} {_terminal_record(terminal, "exit")} "$$" </dev/null >/dev/null 2>&1 &'
+    return f'{{ trap "" HUP; exec {command} {_terminal_record(terminal, "exit")} "$$"; }} </dev/null >/dev/null 2>&1 &'
 
 
 def _terminal_client(
