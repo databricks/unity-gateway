@@ -93,13 +93,15 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
     posts its restart hint to the chat's timeline instead (a session event the app saves), and the
     developer quits and reopens the app once more. The running app is the pinned build. `ug status`
     reports the plugin installed and the models registered (for that app version on macOS, where
-    ug reads it). The picker's Model submenu lists both test models as "(Databricks)" rows. Each
-    chat answers with its random marker; every gateway request of the turn reaches the model's
-    route (Anthropic Messages, Responses) through a recording forwarder for the picked model and
-    gets a non-empty HTTP 200; the app's saved session events record the turn on that model with
-    an API call id and no error. `ug revert` removes the rows from the open app, and after a
-    reopen the picker lists no Databricks row. No file under the home holds the Databricks bearer,
-    except the developer's own ~/.databrickscfg profile, or the GitHub token.
+    ug reads it). The picker's Model submenu lists both test models as "(Databricks)" rows (on
+    Windows found through its model search, since UIA sees only the rows it rendered). Each chat
+    answers with its random marker; every gateway request of the turn reaches the model's route
+    (Anthropic Messages, Responses) through a recording forwarder for the picked model and gets a
+    non-empty HTTP 200; the app's saved session events record the turn on that model with an API
+    call id and no error. `ug revert` removes the rows from the open app, and after a reopen the
+    picker lists no Databricks row (on Windows, a search for each test model finds none). No file
+    under the home holds the Databricks bearer, except the developer's own ~/.databrickscfg
+    profile, or the GitHub token.
 
     Input is the OS accessibility API, the same clients ug's other desktop lanes use: on macOS AX
     mouse clicks at element frames and System Events keys (the app's WKWebView has no inspector or
@@ -192,12 +194,18 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
         desktop.launch()
         desktop.wait("entry", r"^Message$", 120)
         desktop.press("button", r"^New$")
-        # The submenu's rows have rendered once its closing "More models" row shows, or it says it
-        # has none; the menu bar's items match any pattern before then.
-        after = open_model_rows(desktop, r"^More models$|\(Databricks\)", empty=True)
-        desktop.key("Escape", "Escape")
-        session.record("copilot-app-rows-after-revert.json", after)
-        assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
+        for index, label in enumerate(labels.values()):
+            # The submenu's rows have rendered once its closing "More models" row shows, or it
+            # says it has none; the menu bar's items match any pattern before then.
+            after = open_model_rows(
+                desktop,
+                r"^More models$|\(Databricks\)",
+                empty=True,
+                search=label.removesuffix(APP_LABEL_SUFFIX),
+            )
+            desktop.key("Escape", "Escape")
+            session.record(f"copilot-app-rows-after-revert-{index}.json", after)
+            assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
         assert installed_version() == PINNED_VERSION
 
     desktop.quit()
