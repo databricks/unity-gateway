@@ -3488,8 +3488,14 @@ It checks that new interactive sessions request persistent homes by default, tha
 `--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
 ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
 Every create posts an explicit `persistence_enabled` (checked on the real request body, including
-headless launches), waits for a PENDING Sandbox to become Running, fails clearly and cleans up
-when it stops or never starts, and resume finds the Claude transcript under a custom
+headless launches). A service refusal of persistent storage for an ineligible workspace is
+matched on the service's own eligibility messages or its error code plus a persistence mention: the launch retries once as ephemeral with a
+visible warning, while other create errors (unknown field, transient eligibility check, timeouts)
+never fall back and an `--ephemeral` request is never retried. `--ephemeral` is refused with `--id`
+and `resume` on the command line and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited
+on until Running with no remote command beforehand; status-poll failures are tolerated twice, the
+third consecutive one surfaces, and a success resets the count. The stopped, timeout and poll-failure
+cleanup tests run headless (`-p hi`) only. Resume finds the Claude transcript under a custom
 `CLAUDE_CONFIG_DIR`.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting

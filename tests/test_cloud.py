@@ -6,6 +6,7 @@ argv handling. Assertions check what the user or the Sandbox would observe, not 
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -120,6 +121,10 @@ class FakeCloud:
         self.api_gets: list[str] = []
         # States a GET of the new Sandbox returns in turn, when its create reply is not Running.
         self.sandbox_states: list[str] = []
+        # "ERROR" in sandbox_states makes that GET fail; remote commands seen at each poll.
+        self.commands_at_poll: list[int] = []
+        # Exceptions the next create calls raise, in order, before any Sandbox exists.
+        self.create_failures: list[Exception] = []
         self.child_commands: list[str] = []
         self.probe_commands: list[str] = []
         self.configure_commands: list[str] = []
@@ -203,6 +208,8 @@ class FakeCloud:
         self.created_names.append(name)
         self.created_images.append(t.image_uri)
         self.created_persistence.append(persistent)
+        if self.create_failures:
+            raise self.create_failures.pop(0)
         self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
         return json.dumps(
             {
@@ -384,7 +391,11 @@ class FakeCloud:
             return _ok(G_CONFIG)
         if args[1:3] == ["api", "get"]:
             self.api_gets.append(args[3])
-            return _ok(json.dumps({"status": {"state": self.sandbox_states.pop(0)}}))
+            self.commands_at_poll.append(len(self.remote_commands))
+            state = self.sandbox_states.pop(0)
+            if state == "ERROR":
+                return _ok(returncode=1, stderr="Error: temporary failure")
+            return _ok(json.dumps({"status": {"state": state}}))
         sub = args[args.index("sandbox") + 1]
         if sub == "list":
             if self.on_list:
@@ -1637,19 +1648,6 @@ def test_resume_errors_hint_the_exact_scope(fake, monkeypatch):
     assert "ug cloud --profile test --id sbx-1 --directory '/custom project' claude" in str(
         no_transcript.value
     )
-
-
-def test_saved_transcript_search_honours_the_sandbox_config_dir(fake, monkeypatch):
-    """The projects root comes from the Sandbox login shell's CLAUDE_CONFIG_DIR, as the launch's."""
-    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
-    commands = []
-    monkeypatch.setattr(
-        cloud, "remote_checked", lambda t, e, command, **kw: commands.append(command) or "x\n"
-    )
-    cloud._require_saved_transcript(
-        fake.target(), endpoint, "sbx-1", "12345678-1234-1234-1234-123456789abc"
-    )
-    assert "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" in commands[0]
 
 
 @_POSIX_ONLY
@@ -5271,6 +5269,19 @@ def test_launch_always_sends_explicit_persistence(fake, monkeypatch, args, headl
     assert [b["spec"]["storage"] for b in bodies] == [{"persistence_enabled": persistent}]
 
 
+def _pending_create(fake, monkeypatch):
+    real_create = fake.create
+    pending = json.dumps(
+        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
+    )
+    monkeypatch.setattr(
+        cloud,
+        "create_sandbox",
+        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
+    )
+    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+
+
 @pytest.mark.parametrize(
     ("states", "polls"),
     [(["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"], 2), (["SANDBOX_STATE_RUNNING"], 1)],
@@ -5279,40 +5290,49 @@ def test_pending_create_waits_for_running_before_the_first_remote_command(
     fake, monkeypatch, states, polls
 ):
     interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+    _pending_create(fake, monkeypatch)
     fake.sandbox_states = list(states)
-    pending = json.dumps(
-        {
-            "name": "sandboxes/test-sbx",
-            "display_name": "n",
-            "status": {"state": "SANDBOX_STATE_PENDING"},
-        }
-    )
-    real_create = fake.create
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 0, result.output
     assert fake.api_gets == ["/api/2.0/sandboxes/test-sbx"] * polls
+    # Nothing reaches the Sandbox until it is Running, then the launch proceeds.
+    assert fake.commands_at_poll == [0] * polls
     assert fake.remote_commands and not fake.sandbox_states
+
+
+@pytest.mark.parametrize(
+    "states",
+    [
+        ["ERROR", "ERROR", "SANDBOX_STATE_RUNNING"],
+        # A success between failures resets the count, so 4 failures in all are still tolerated.
+        ["ERROR", "ERROR", "SANDBOX_STATE_PENDING", "ERROR", "ERROR", "SANDBOX_STATE_RUNNING"],
+    ],
+)
+def test_startup_poll_tolerates_blips_and_resets_after_a_success(fake, monkeypatch, states):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = list(states)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert len(fake.api_gets) == len(states) and not fake.sandbox_states
+    assert fake.remote_commands  # The launch went on to use the Sandbox.
+
+
+def test_third_consecutive_poll_failure_surfaces_and_deletes_the_sandbox(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = ["ERROR", "ERROR", "ERROR", "SANDBOX_STATE_RUNNING"]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "Could not check Sandbox test-sbx startup" in plain(result.output)
+    assert fake.deleted == ["test-sbx"] and not fake.remote_commands
+    assert fake.sandbox_states == ["SANDBOX_STATE_RUNNING"]  # Polling stopped at the third.
 
 
 def test_create_that_stops_during_startup_is_a_clear_error_and_cleans_up(fake, monkeypatch):
     interactive(monkeypatch, False)
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+    _pending_create(fake, monkeypatch)
     fake.sandbox_states = ["SANDBOX_STATE_PENDING", "SANDBOX_STATE_STOPPED"]
-    real_create = fake.create
-    pending = json.dumps(
-        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
-    )
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1
     assert "stopped during startup" in plain(result.output)
@@ -5321,29 +5341,28 @@ def test_create_that_stops_during_startup_is_a_clear_error_and_cleans_up(fake, m
 
 def test_slow_startup_times_out_with_the_last_state_and_cleans_up(fake, monkeypatch):
     interactive(monkeypatch, False)
-    clock = iter(range(0, 10_000, 100))
+    _pending_create(fake, monkeypatch)
+    # Unbounded, so no other caller of the shared stdlib clock can exhaust it.
+    clock = itertools.count(0, 100)
     monkeypatch.setattr(cloud.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
     fake.sandbox_states = ["SANDBOX_STATE_PENDING"] * 50
-    real_create = fake.create
-    pending = json.dumps(
-        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
-    )
-    monkeypatch.setattr(
-        cloud,
-        "create_sandbox",
-        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
-    )
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 1
     assert "did not reach Running" in plain(result.output) and "PENDING" in result.output
     assert fake.deleted == ["test-sbx"] and not fake.remote_commands
 
 
-def test_rejected_persistence_suggests_ephemeral_instead_of_downgrading(monkeypatch):
+def _failing_create(monkeypatch, message, *, code=None):
+    """A create that fails like the CLI: its --debug response lines, then the `Error:` line."""
+    response = (
+        f'< HTTP/2.0 400 Bad Request\n<   "error_code": "{code}",\n<   "message": "{message}"\n'
+        '>       "persistence_enabled": true\n'
+        if code
+        else ""
+    )
     code = (
-        "import sys; print('Error: Persistent volumes are not enabled for this workspace.', "
-        "file=sys.stderr); sys.exit(1)"
+        f"import sys; sys.stderr.write({response!r}); "
+        f"print({'Error: ' + message!r}, file=sys.stderr); sys.exit(1)"
     )
     started = []
 
@@ -5353,14 +5372,129 @@ def test_rejected_persistence_suggests_ephemeral_instead_of_downgrading(monkeypa
 
     monkeypatch.setattr(cloud, "popen", start)
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
-    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
-    with pytest.raises(RuntimeError, match="--ephemeral") as error:
+    return started
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Persistent volumes are not enabled for this workspace. Use a sandbox with"
+        " spec.storage.home_volume_persisted=false.",
+        "spec.storage.persistence_enabled=true is not supported for this sandbox",
+    ],
+)
+@pytest.mark.parametrize("image", [None, IMAGE])
+def test_service_eligibility_refusal_of_persistence_is_recognised(monkeypatch, message, image):
+    started = _failing_create(monkeypatch, message)
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=image
+    )
+    with pytest.raises(cloud.PersistentStorageUnavailable) as refused:
         cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
-    assert "Persistent volumes are not enabled" in str(error.value)
-    assert len(started) == 1  # No silent second attempt with temporary storage.
+    assert message in str(refused.value)
+    if image:
+        assert f"Could not create a Sandbox from image {image}" in str(refused.value)
+    assert len(started) == 1  # create_sandbox itself never retries.
+    # An ephemeral request is never a persistence refusal, whatever the text.
     with pytest.raises(RuntimeError) as other:
         cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
-    assert "--ephemeral" not in str(other.value).split("Persistent volumes")[0]
+    assert not isinstance(other.value, cloud.PersistentStorageUnavailable)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Unknown field 'persistence_enabled' in spec.storage",
+        "Cannot verify persistent volume eligibility. Retry later.",
+        "Schema 'main.agents' not found.",
+    ],
+)
+def test_other_create_errors_are_not_persistence_refusals(monkeypatch, message):
+    _failing_create(monkeypatch, message)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
+    assert message in str(error.value) and "--ephemeral" not in str(error.value)
+
+
+@pytest.mark.parametrize("code", ["PERMISSION_DENIED", "INVALID_PARAMETER_VALUE"])
+def test_reworded_refusal_is_recognised_by_error_code_and_persistence_mention(monkeypatch, code):
+    _failing_create(monkeypatch, "Home persistence is unavailable for this workspace.", code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(cloud.PersistentStorageUnavailable):
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        # The transient eligibility check mentions persistence but is not a refusal.
+        ("TEMPORARILY_UNAVAILABLE", "Cannot verify persistent volume eligibility. Retry later."),
+        # An unknown field is a client error that also says persistence_enabled.
+        ("INVALID_PARAMETER_VALUE", "Cannot find field: persistence_enabled in message Storage"),
+        # The right code without a persistence mention is some other refusal.
+        ("PERMISSION_DENIED", "You do not have access to this workspace."),
+    ],
+)
+def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypatch, code, message):
+    _failing_create(monkeypatch, message, code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["claude"], "ug cloud --profile test --ephemeral claude."),
+        (["codex"], "ug cloud --profile test --ephemeral codex."),
+        (
+            ["--directory", "/work space", "--image-uri", IMAGE, "codex"],
+            f"ug cloud --profile test --ephemeral --image-uri {IMAGE} "
+            "--directory '/work space' codex.",
+        ),
+    ],
+)
+def test_storage_notice_hint_selects_the_same_target(fake, monkeypatch, args, expected):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", *args)
+    assert result.exit_code == 0, result.output
+    assert expected in plain(result.stderr)
+
+
+def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.create_failures = [cloud.PersistentStorageUnavailable("not enabled")]
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [True, False]
+    assert fake.created_names[0] == fake.created_names[1]
+    message = plain(result.stderr)
+    assert "doesn't allow persistent Sandbox storage" in message
+    assert "lost when it stops" in message
+    assert "billed until you delete" not in message
+    assert not fake.deleted
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("workspace rejected the request"), cloud.CreateTimedOut("t")]
+)
+def test_other_create_failures_never_fall_back_to_ephemeral(fake, monkeypatch, failure):
+    interactive(monkeypatch)
+    fake.create_failures = [failure]
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert fake.created_persistence == [True]
+    assert "doesn't allow persistent Sandbox storage" not in plain(result.output)
+
+
+def test_ephemeral_request_refused_by_the_service_is_not_retried(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.create_failures = [RuntimeError("rejected")]
+    result = invoke("--profile", "test", "--ephemeral", "claude")
+    assert result.exit_code == 1 and fake.created_persistence == [False]
 
 
 def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch):
