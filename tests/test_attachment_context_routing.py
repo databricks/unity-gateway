@@ -37,7 +37,7 @@ CLAUDE_MODELS = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
 CODEX_MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
 COWORK_MODEL = "system.ai.claude-sonnet-4-6"
 COWORK_CONFIG = {
-    "revision": "subagent_orch_v3",
+    "attachment_revision": "subagent_orch_v3",
     "version": 1,
     "workspace": WS,
     "workspace_id": None,
@@ -349,6 +349,57 @@ def claude_first_prompt(monkeypatch):
     )
     assert decision is not None
     return captured[0]
+
+
+class TestPtyFirstPrompt:
+    def test_first_prompt_thread_keeps_the_consumed_selector(self, monkeypatch, tmp_path):
+        """The PTY's first-prompt thread still sees the revision after the selector is consumed.
+
+        The launch consumes the environment's selector and keeps it in a scoped
+        context; the serving thread runs in that context, so the capable
+        revision still sends the payload with no session record yet.
+        """
+        from ucode.smart_routing import claude_pty, config
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        monkeypatch.setattr(v2, "list_anthropic_models", lambda *a, **k: (CLAUDE_MODELS, None))
+
+        def route(prompt, session_id, deadline):
+            decision = v2._route_claude_prompt(
+                {"workspace": WS},
+                "token",
+                prompt,
+                CLAUDE_MODELS,
+                session_id=session_id,
+                deadline=deadline,
+            )
+            return claude_pty.FirstPromptRoute(
+                model=decision.model, display_model=decision.model, rationale=""
+            )
+
+        socket_path = tmp_path / "first.sock"
+        stop, ready = threading.Event(), threading.Event()
+        with config.version_scope():
+            monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
+            thread = claude_pty.serve_first_prompt_socket(
+                socket_path,
+                route,
+                lambda *_args: None,
+                stop,
+                log=lambda message: ready.set() if message.startswith("[READY]") else None,
+            )
+        try:
+            assert ready.wait(5)
+            response = claude_pty.request_first_prompt_route(
+                socket_path, {"session_id": "s1", "prompt": "review https://example.com/pr/1"}
+            )
+        finally:
+            stop.set()
+            thread.join(5)
+
+        assert response["action"] == "block"
+        assert smart_router_config(captured[0]).get("attachment_context") == PAYLOAD
 
 
 class TestPayloadDegradation:

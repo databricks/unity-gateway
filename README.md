@@ -1126,7 +1126,7 @@ and routing on; an exported off value, or an off value stored in the session con
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
 Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
 refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
-opt-out, and exporting a true value clears it. Older Cowork configurations without a
+opt-out, and exporting a true value clears it; `ug revert` keeps the saved opt-out. Older Cowork configurations without a
 revision send no attachment context; reconfigure to select the new behavior.
 
 For Auto with savings

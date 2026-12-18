@@ -130,8 +130,9 @@ def _sync_attachment_opt_out() -> bool:
 
     The marketplace tree is rewritten whenever routing is off and removed by a
     revert, so a flag recorded only in the plugin's config would be lost; this
-    file survives both. An exported off value sets it, a true value clears it,
-    and an unset flag keeps it.
+    file survives both, and `revert_cowork` leaves it in place on purpose: the
+    opt-out is a privacy preference, not generated plugin state. An exported off
+    value sets it, a true value clears it, and an unset flag keeps it.
     """
     path = _attachment_opt_out_path()
     opted_out = attachment_context_opt_out_kept(path.is_file())

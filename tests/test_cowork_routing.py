@@ -93,11 +93,11 @@ def test_spawn_attachment_payload_follows_the_configured_revision(
     (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
-    with_revision = {**configured, "revision": "subagent_orch_v3"}
+    with_revision = {**configured, "attachment_revision": "subagent_orch_v3"}
     without_revision = {**configured}
-    without_revision.pop("revision", None)
+    without_revision.pop("attachment_revision", None)
     if old_revision is not None:
-        without_revision["revision"] = old_revision
+        without_revision["attachment_revision"] = old_revision
 
     opener, requests = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
@@ -192,7 +192,7 @@ def test_legacy_flag_never_enables_a_cowork_config_without_a_known_revision(
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-    config = {**configured, "revision": revision}
+    config = {**configured, "attachment_revision": revision}
 
     opener, requests = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
@@ -217,7 +217,11 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
     (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
     # A revision that sends attachments, so only the opt-out keeps the hook silent.
-    opted_out = {**configured, "revision": "subagent_orch_v3", "attachment_opt_out": True}
+    opted_out = {
+        **configured,
+        "attachment_revision": "subagent_orch_v3",
+        "attachment_opt_out": True,
+    }
 
     opener, requests = transport()
     with patch.object(routing.urllib.request, "urlopen", opener):
@@ -270,7 +274,7 @@ def test_configure_resolves_the_selector_like_the_cli(monkeypatch, selector, exp
         saved,
         {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
     )
-    assert config["revision"] == expected
+    assert config["attachment_revision"] == expected
 
 
 def test_configuration_policy_version_matches_the_revision(monkeypatch):
@@ -299,19 +303,19 @@ def test_configuration_policy_version_matches_the_revision(monkeypatch):
 
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
     config = cowork_routing.configuration(saved, profile)
-    assert config["revision"] == "subagent_orch_v0"
+    assert config["attachment_revision"] == "subagent_orch_v0"
     assert config["policy_version"] == ""
 
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0_router_policies_v2")
     config = cowork_routing.configuration(saved, profile)
-    assert config["revision"] == "subagent_orch_v0_router_policies_v2"
+    assert config["attachment_revision"] == "subagent_orch_v0_router_policies_v2"
     assert config["policy_version"] == "router-policies-v1"
 
     # A leftover raw export never overrides `subagent_orch_v0`'s blank policy.
     monkeypatch.setenv("ROUTER_POLICIES_VERSION", "router-policies-v1")
     monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
     config = cowork_routing.configuration(saved, profile)
-    assert config["revision"] == "subagent_orch_v0"
+    assert config["attachment_revision"] == "subagent_orch_v0"
     assert config["policy_version"] == ""
 
     # No selector: the default revision is recorded, and the policy stays the
@@ -319,7 +323,7 @@ def test_configuration_policy_version_matches_the_revision(monkeypatch):
     monkeypatch.delenv("ROUTER_POLICIES_VERSION")
     monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
     config = cowork_routing.configuration(saved, profile)
-    assert config["revision"] == routing_config.DEFAULT_ENABLED_VERSION
+    assert config["attachment_revision"] == routing_config.DEFAULT_ENABLED_VERSION
     assert config["policy_version"] == ""
 
 
@@ -651,7 +655,8 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert body["route_options"] == [
         {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
     ]
-    assert 0 < options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
+    assert cowork_routing.ROUTE_TIMEOUT_SECONDS - 1 <= options["timeout"]
+    assert options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
     records = session_log.read_decisions("cowork", "session")
     assert len(records) == 1

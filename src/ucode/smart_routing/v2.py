@@ -1283,7 +1283,6 @@ def _route_claude_prompt(
         prompt,
         session_id,
         agent=AGENT_CLAUDE,
-        revision=selected_version(),
     )
     if deadline is not None:
         selection_timeout = min(selection_timeout, deadline - time.monotonic())

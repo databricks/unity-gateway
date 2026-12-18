@@ -91,7 +91,8 @@ def configuration(state: dict, profile: dict | None, *, saved_opt_out: bool = Fa
         "policy_version": routing.configured_policy_version(
             resolve_environment(agent=AGENT_CLAUDE)
         ),
-        "revision": revision,
+        # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
+        "attachment_revision": revision,
         # Desktop hooks inherit no shell env; reconfigure to change.
         "attachment_opt_out": attachment_context_opt_out_kept(saved_opt_out),
     }
@@ -445,7 +446,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
         policy_version = config.get("policy_version")
-        revision = config.get("revision")
+        revision = config.get("attachment_revision")
         # The child's task text drives the attachment payload; the child's
         # session id is not known at spawn time, so the payload's session id is
         # the parent the child inherits items from. The resolver's time comes

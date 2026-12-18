@@ -163,6 +163,9 @@ installation to avoid duplicates. Remove the managed deployment through its owne
 switching to the user plugin.
 
 UG records the account/org in `~/.ucode/claude-cowork.json`.
+The attachment-context opt-out lives in `~/.ucode/cowork-attachment-opt-out.json`, outside
+the generated marketplace, so `ug revert` and a routing-off configure keep it; exporting a true
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` value is the only way to clear it.
 UG owns the generated user marketplace: configure replaces its contents, including manual
 edits, and ordinary `ug revert` removes it and UG's user registration. Root files are left
 alone. The existing user-source writer retains staged replacement and rollback.
