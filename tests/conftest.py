@@ -186,6 +186,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_CODEX_MODEL_SERVICE_PARENT_SCHEMA",
         "UG_CODEX_REQUEST_TAGS",
         "UG_CODEX_SMART_ROUTER_RECIPE",
+        "UG_CODEX_USER_AGENT",
         "UG_ENABLE_METRICS_EXPORT",
         "UG_HEADERS",
         "UG_LAUNCH_WRITE_OS_SETTINGS",
