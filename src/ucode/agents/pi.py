@@ -222,7 +222,8 @@ def _gpt_thinking_level_map(name: str) -> ThinkingLevelMap | None:
     HTTP 400, and without an `off` entry Pi sends `none` whenever thinking is off. No GPT model
     accepts Pi's `minimal` except the original GPT-5 models.
     """
-    if _is_gpt_variant(name, "gpt-6-astra"):
+    # GPT-6.2 Sol also rejects `none`, unlike the 6 and 6.1 Sol models (Pi's OpenAI catalog).
+    if _is_gpt_variant(name, "gpt-6-astra", "gpt-6-2-astra", "gpt-6-3-astra", "gpt-6-2-sol"):
         return {"off": None, "minimal": None, "xhigh": "xhigh", "max": "max"}
     if _is_gpt_variant(name, *_GPT_SOL_TERRA_LUNA):
         return {"off": "none", "minimal": None, "xhigh": "xhigh", "max": "max"}
