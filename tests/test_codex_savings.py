@@ -1613,8 +1613,9 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
     # The query POST and the fallback GET share this budget, so a short bound can expire
     # on a slow runner before the GET is sent. The ordering checks below carry the
-    # assertion; this bound only has to outlast the request setup.
-    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 10)
+    # assertion; this bound only has to outlast the request setup, and stays short so
+    # each case costs about this many seconds of CI time.
+    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 2)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
