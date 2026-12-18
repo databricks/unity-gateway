@@ -99,6 +99,14 @@ def test_interrupted_update_does_not_duplicate_handlers(policy, monkeypatch):
     assert "/opt/ug/bin/python " not in policy.read_text()
 
 
+def test_published_drop_without_retained_hooks_remains_a_deletion(policy, monkeypatch):
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
+    policy.write_text('model_provider = "Databricks"\n')
+    with codex_admin.published_configure(enabled=False) as compose:
+        assert compose(None) is None
+        assert compose("") == ""
+
+
 @pytest.mark.parametrize("feature_table", ["features", "feature_requirements"])
 def test_published_rebuild_preserves_foreign_hooks(policy, monkeypatch, feature_table):
     monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
@@ -352,7 +360,7 @@ def test_macos_relative_private_etc_link_is_allowed_when_target_chain_is_protect
     private_etc = tmp_path / "private/etc"
     private_etc.mkdir(parents=True)
     etc = tmp_path / "etc"
-    etc.symlink_to("private/etc")
+    etc.symlink_to("private/etc", target_is_directory=True)
     monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
     monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
@@ -376,11 +384,11 @@ def test_macos_etc_link_rejects_non_apple_or_linked_target(tmp_path, monkeypatch
     etc = tmp_path / "etc"
     if bad_link == "different-target":
         (tmp_path / "elsewhere").mkdir()
-        etc.symlink_to("elsewhere")
+        etc.symlink_to("elsewhere", target_is_directory=True)
     else:
         (tmp_path / "real-etc").mkdir()
-        private_etc.symlink_to("../real-etc")
-        etc.symlink_to("private/etc")
+        private_etc.symlink_to("../real-etc", target_is_directory=True)
+        etc.symlink_to("private/etc", target_is_directory=True)
     monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
     monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
@@ -447,7 +455,7 @@ def test_windows_protected_leaf_cannot_hide_writable_ancestor(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("bad", ["linked", "large", "shared", "relative"])
-def test_session_files_are_private_bounded_regular_files(tmp_path, bad):
+def test_session_files_are_private_bounded_regular_files(tmp_path, monkeypatch, bad):
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     codex_admin.write_session(controls, {"workspace": "https://example.com"}, [], 123)
@@ -461,7 +469,14 @@ def test_session_files_are_private_bounded_regular_files(tmp_path, bad):
     elif bad == "large":
         path.write_bytes(b" " * (1024 * 1024 + 1))
     elif bad == "shared":
-        tmp_path.chmod(0o755)
+        import stat
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(codex_admin, "os", SimpleNamespace(getuid=lambda: 123))
+        monkeypatch.setattr(
+            Path, "lstat", lambda path: SimpleNamespace(st_uid=123, st_mode=stat.S_IFDIR | 0o755)
+        )
     else:
         controls = Path("relative/env.json")
     with pytest.raises(ValueError):

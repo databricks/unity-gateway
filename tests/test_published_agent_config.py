@@ -54,6 +54,9 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 def _machine(monkeypatch, tmp_path):
     """Fixed binaries and versions, and machine-wide paths under tmp_path."""
     monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        codex_admin, "policy_path", lambda: managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    )
     # `ug configure` sets these process-wide; restore them so later test files start clean.
     for module, name in (
         (config_io_mod, "_dry_run"),

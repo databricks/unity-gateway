@@ -362,7 +362,10 @@ def global_chain(monkeypatch, tmp_path):
     the privileged writer and agent installs recorded, never a real write."""
     from ucode.agents import claude, codex
     from ucode.agents.desktop import setup as desktop_setup
+    from ucode.smart_routing import codex_admin
 
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: mf_mod.CODEX_SYSTEM_REQUIREMENTS_PATH)
+    monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
     for module in (mf_mod, mc_mod, cli_mod, claude, codex):
         monkeypatch.setattr(module, "current_os", lambda: mf_mod.OS.LINUX)
     monkeypatch.setattr(db_mod, "ug_binary", lambda: "/usr/local/bin/ug")
