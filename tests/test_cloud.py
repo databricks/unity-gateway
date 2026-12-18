@@ -972,13 +972,18 @@ def _sandbox_shell(tmp_path, *, home=None, **tools):
             stub.chmod(0o755)
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
     command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
-    return subprocess.run(
+    # A short HOME: the live terminal needs a socket path that fits, and pytest's tmp_path
+    # alone would force the fallback whatever tool is missing.
+    home = home or Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
+    result = subprocess.run(
         ["/bin/bash", "-c", shlex.split(command)[2]],
-        env={"PATH": str(bin_dir), "HOME": str(home or tmp_path)},
+        env={"PATH": str(bin_dir), "HOME": str(home)},
         capture_output=True,
         text=True,
         timeout=10,
     )
+    result.home = home
+    return result
 
 
 @_POSIX_ONLY
@@ -986,20 +991,43 @@ def _sandbox_shell(tmp_path, *, home=None, **tools):
     "tools",
     [
         {"python3": None},
+        {"__home": "unwritable"},
+        {"__home": "long"},
         {"tmux": None},
         {"infocmp": 'test "$1" != screen-256color'},
         {"python3": "exit 1"},
     ],
-    ids=["no-python", "no-tmux", "no-terminfo", "python-too-old"],
+    ids=["no-python", "unwritable-state", "long-home", "no-tmux", "no-terminfo", "python-too-old"],
 )
 def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
     monkeypatch, tmp_path, tools
 ):
     monkeypatch.setenv("TERM", "xterm-256color")
-    result = _sandbox_shell(tmp_path, **tools)
+    tools = dict(tools)
+    home = None
+    if (kind := tools.pop("__home", None)) == "unwritable":
+        # The directory exists, so `mkdir -p` succeeds, but nothing can be created in it.
+        home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
+        (home / ".ug-cloud").mkdir(mode=0o500)
+    elif kind == "long":
+        home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp")) / ("h" * 40)
+        home.mkdir()
+    result = _sandbox_shell(tmp_path, home=home, **tools)
     assert result.returncode == 17, result.stderr
     assert "exec ug codex" in result.stdout
-    assert "Live resume unavailable" in result.stderr
+    assert cloud.LIVE_RESUME_UNAVAILABLE in result.stderr
+    # The fallback leaves a start record when it can, so a failed run is not "never started".
+    records = list((result.home / ".ug-cloud").glob("*.started"))
+    assert bool(records) is (kind != "unwritable")
+
+
+@_POSIX_ONLY
+def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path):
+    """The control for the fallback cases: with every tool present the terminal client runs."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    result = _sandbox_shell(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Live resume unavailable" not in result.stderr and result.stdout == ""
 
 
 @_POSIX_ONLY
@@ -1225,6 +1253,35 @@ def test_new_sandbox_is_deleted_only_when_the_agent_provably_never_started(
     assert result.exit_code == 1
     assert (fake.deleted == []) is kept
     assert ("Sandbox retained: test-sbx" in result.output) is kept
+
+
+@pytest.mark.parametrize("had_previous", [True, False])
+def test_deleting_the_new_sandbox_restores_the_shortcut_it_replaced(
+    fake, monkeypatch, had_previous
+):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    previous = {"sandbox": "older", "session": None, "terminal": "a" * 32}
+    if had_previous:
+        cloud.atomic_write_json(path, previous)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok("never\n")
+    assert invoke("--profile", "test", "codex").exit_code == 1
+    assert fake.deleted == ["test-sbx"]
+    assert (cloud.read_json_safe(path) == previous) if had_previous else not path.exists()
+
+
+def test_replacing_a_shortcut_to_a_live_agent_says_how_to_reach_it(fake, monkeypatch):
+    interactive(monkeypatch)
+    old = uuid.uuid4().hex
+    cloud.atomic_write_json(
+        cloud.session_path(fake.target(), "codex"), {"sandbox": "existing", "terminal": old}
+    )
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    output = result.output.replace("\n", " ")
+    assert "still running in Sandbox existing" in output and f"ug-cloud-{old}" in output
 
 
 def test_unsaved_shortcut_never_leaves_an_unreachable_live_terminal(fake, monkeypatch):

@@ -1,5 +1,5 @@
 - date: 2026-12-17
-- test: `tests/test_cloud.py::test_cloud_without_tmux_warns_and_runs_the_original_terminal`
+- test: `tests/test_cloud.py::test_cloud_without_live_terminal_warns_and_runs_the_original_terminal`
 - kind: caught regression
 - PR: #2486
 
