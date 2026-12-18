@@ -733,6 +733,11 @@
         "run": 240,
         "total": 300
       },
+      "E2E CUJs · CUJ 12 · MDM provisioning": {
+        "setup": 60,
+        "run": 900,
+        "total": 960
+      },
       "E2E CUJs · CUJ 2 · MPS and named MCP": {
         "setup": 50,
         "run": 455,

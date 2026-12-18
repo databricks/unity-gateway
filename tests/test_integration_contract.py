@@ -1374,10 +1374,17 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
         "MDM_E2E_CALLER_CLIENT_ID",
         "MDM_E2E_CALLER_CLIENT_SECRET",
     ):
-        gated = f"{secret}: ${{{{ matrix.test == 'test_cuj10_overrides.py' && secrets.{secret} || '' }}}}"
+        gated = (
+            f"{secret}: ${{{{ (matrix.test == 'test_cuj10_overrides.py' || "
+            f"matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.{secret} || '' }}}}"
+        )
         assert gated in job
         assert gated in _workflow("scheduled-flaky-tests.yml")
         assert secret not in _workflow("harness-latest.yml")
+    assert (
+        "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && "
+        "(inputs.ref || github.event.pull_request.head.sha || github.sha) || '' }}"
+    ) in job
 
 
 def test_latest_harness_is_scheduled_and_opt_in():
