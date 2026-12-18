@@ -1929,6 +1929,8 @@ def test_fresh_interactive_session_uses_created_sandbox_identity(fake, monkeypat
         return json.dumps({"name": row["name"]} if brief_create else row)
 
     monkeypatch.setattr(cloud, "create_sandbox", create)
+    # A brief create reply carries no state, so the launch polls until the Sandbox is running.
+    fake.sandbox_states = ["SANDBOX_STATE_RUNNING"]
     result = invoke("--profile", "test", "claude")
     assert result.exit_code == 0, result.output
     saved = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))
