@@ -65,8 +65,9 @@ OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
 and UG rubric are passed as the review background. Raw OCR artifacts are not
 uploaded; a final step reports coverage in the job summary and fails the job when
 the review is incomplete or does not match the requested head commit. A failed
-finding filter or missing filter evidence also fails completeness and prevents
-the recommendation steps. A valid zero-removal decision still passes.
+finding filter or missing OCR stderr log also fails completeness and prevents
+the recommendation steps. A valid zero-removal decision still passes, and a
+skipped review does not require a log from a filter that never ran.
 The step summary retains bounded, redacted filter diagnostics and aggregate
 review usage; the same JSON is written to
 `$RUNNER_TEMP/ug-review-filter-diagnostics.json`. The pinned CLI does not emit

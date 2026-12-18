@@ -2704,10 +2704,8 @@ conditions with synthetic events, including bare and SHA-bearing commands whose 
 then checked by the authorization step. `../test_integration_contract.py` executes that
 Bash step with synthetic GitHub CLI responses to check full-SHA approval and rejection,
 not live GitHub delivery or contributor classification.
-`../test_ug_review_bot.py` has [component coverage](../README.md) for filter
-completeness and gateway authentication,
-OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow
-contract as component tests. This integration suite does not establish
+`../test_ug_review_bot.py` has [component coverage](../README.md) for the review
+workflow, including its filter-completeness checks. This integration suite does not establish
 live review-model access or GitHub comment posting.
 
 For a manual run, use **Actions → Integration → Run workflow**, select the branch,

@@ -278,18 +278,19 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     assert not (AUTH_PATH.parent / "review.py").exists()
 
 
-def _run_completeness(monkeypatch, tmp_path, stderr, *, status="complete", head="a" * 40):
+def _run_completeness(
+    monkeypatch, tmp_path, stderr, *, status="complete", head="a" * 40, data_update=None
+):
     """Execute the workflow's Python step with private temporary input paths."""
     result = tmp_path / "result.json"
-    result.write_text(
-        json.dumps(
-            {
-                "status": status,
-                "manifest": {"input": {"resolved_head": head}},
-                "summary": {"files_reviewed": 2, "comments": 1, "total_tokens": 123},
-            }
-        )
-    )
+    data = {
+        "status": status,
+        "manifest": {"input": {"resolved_head": head}},
+        "summary": {"files_reviewed": 2, "comments": 1, "total_tokens": 123},
+    }
+    if data_update is not None:
+        data.update(data_update)
+    result.write_text(json.dumps(data))
     log = tmp_path / "stderr.log"
     if stderr is not None:
         log.write_text(stderr)
@@ -300,8 +301,9 @@ def _run_completeness(monkeypatch, tmp_path, stderr, *, status="complete", head=
     step = WORKFLOW_PATH.read_text().split("      - name: Report review completeness\n", 1)[1]
     step = step.split("\n      - name:", 1)[0]
     source = textwrap.dedent(step.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
-    source = source.replace("'/tmp/ocr-result.json'", repr(str(result)))
-    source = source.replace("'/tmp/ocr-stderr.log'", repr(str(log)))
+    for literal, path in (("'/tmp/ocr-result.json'", result), ("'/tmp/ocr-stderr.log'", log)):
+        assert literal in source
+        source = source.replace(literal, repr(str(path)))
     code = 0
     try:
         exec(compile(source, str(WORKFLOW_PATH), "exec"), {})
@@ -317,11 +319,34 @@ def _run_completeness(monkeypatch, tmp_path, stderr, *, status="complete", head=
     [
         "[ocr] Review filter: failed to parse LLM response: unexpected end of JSON input, raw: \n",
         '[ocr] Review filter failed for group "example.py": request failed\n',
+        "2026-12-18T08:00:00Z [ocr] Review filter: failed to parse LLM response\n",
+        "\x1b[0m[ocr] Review filter failed: request_failed\n",
     ],
 )
 def test_completeness_rejects_filter_failures(monkeypatch, tmp_path, stderr):
-    code, _, _ = _run_completeness(monkeypatch, tmp_path, stderr)
+    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, stderr)
     assert code != 0
+    assert diagnostics["filter_failed"] is True
+
+
+def test_completeness_preserves_skipped_reviews_without_a_filter_log(monkeypatch, tmp_path):
+    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, None, status="skipped")
+    assert code == 0
+    assert diagnostics["complete"] is True
+    assert diagnostics["filter_failed"] is False
+    assert diagnostics["stderr_available"] is False
+
+
+@pytest.mark.parametrize("manifest", [None, {"input": None}, [], {"input": []}])
+def test_completeness_retains_diagnostics_for_invalid_manifest(monkeypatch, tmp_path, manifest):
+    code, diagnostics, summary = _run_completeness(
+        monkeypatch, tmp_path, "", data_update={"manifest": manifest}
+    )
+    assert code != 0
+    assert diagnostics["complete"] is False
+    assert diagnostics["head_matches"] is False
+    assert diagnostics["review_usage"]["total_tokens"] == 123
+    assert summary
 
 
 @pytest.mark.parametrize(
