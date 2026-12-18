@@ -3751,3 +3751,20 @@ def test_explicit_first_owner_effort_does_not_erase_the_pinned_router_effort(mon
     second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
     assert "effort" not in first
     assert second.get("effort") == "high"
+
+
+def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {"agent_type": "worker"}}
+    explanation = {"summary": "Chosen by a refinement rule."}
+    orchestrator._session_file(payload, "pick").write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": explanation,
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == explanation

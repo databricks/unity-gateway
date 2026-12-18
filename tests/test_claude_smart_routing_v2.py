@@ -167,7 +167,8 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
         available_models=[selected, "system.ai.alternative"],
         audit_decision=True,
     )
-    assert result == {"model": selected, "rationale": "Selected by router."}
+    assert result["model"] == selected
+    assert result["rationale"] == "Selected by router."
     assert payload["tool_input"] == original
     assert len(calls) == 1
     assert calls[0]["task"] == {"prompt": "inspect parser"}
@@ -180,6 +181,8 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     if retained:
         expected = json.loads(explanation) if isinstance(explanation, str) else explanation
         assert record["explanation"] == session_record["explanation"] == expected
+        assert result["explanation_summary"] == expected["summary"]
+        assert result["decision_id"] == session_record["decision_id"]
         assert session_record["prompt"]["preview"] == "inspect parser"
     else:
         assert "explanation" not in record
@@ -676,10 +679,13 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
         audit_decision=True,
     )
 
-    assert result == {"model": execution_model, "rationale": "Selected by router."}
+    assert result["model"] == execution_model
+    assert result["rationale"] == "Selected by router."
     records = session_log.read_decisions("claude", "wrapped-session")
     assert len(records) == 1
     assert records[0]["explanation"] == explanation
+    assert result["explanation_summary"] == explanation["summary"]
+    assert result["decision_id"] == records[0]["decision_id"]
 
 
 @pytest.mark.parametrize(
@@ -790,7 +796,9 @@ def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monk
         audit_decision=True,
     )
 
-    assert result == {"model": selected_model, "rationale": "Selected from the custom catalog."}
+    assert result["model"] == selected_model
+    assert result["rationale"] == "Selected from the custom catalog."
+    assert result["explanation_summary"] == explanation["summary"]
     assert len(calls) == 1
     assert calls[0]["route_options"] == [
         {"model": model_id, "harness": "claude"} for model_id in offered_models
@@ -5753,3 +5761,54 @@ def test_prompt_launch_uses_its_own_revision_before_its_session_exists(monkeypat
             assert v2._prompt_route_launch("claude") is True
         finally:
             v2.restore_smart_routing_env(previous)
+def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
+    explanation = {
+        "selected_model": "model-b",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "model-b",
+                "name": "Model B",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {
+                            "route_option": {"model": "model-b"},
+                            "params": {"routing_explanation": explanation},
+                        }
+                    ]
+                }
+            ).encode()
+        ),
+    )
+    output = v2.route_claude_subagent(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "Inspect the parser"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=["model-b"],
+        audit_decision=True,
+    )
+    record = json.loads(decisions.read_text())
+    assert record["explanation"] == explanation
+    assert output["explanation_summary"] == explanation["summary"]
+    (logged,) = session_log.read_decisions("claude", "s1")
+    assert output["decision_id"] == logged["decision_id"]
+    assert output["decision_file"] == str(session_log.session_log_path("claude", "s1"))

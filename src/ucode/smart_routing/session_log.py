@@ -95,7 +95,7 @@ def append_decision(
     routing_ms: int,
     display_model: str | None = None,
     candidate_display_names: Mapping[str, str] | None = None,
-) -> None:
+) -> str | None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
         path = session_log_path(harness, payload.get("session_id"))
@@ -145,8 +145,9 @@ def append_decision(
             "raw_rationale": decision.raw_rationale,
         }
         _append(path, record)
+        return record["decision_id"]
     except (OSError, TypeError, ValueError):
-        pass
+        return None
 
 
 def _append(path: Path, record: dict[str, Any]) -> None:

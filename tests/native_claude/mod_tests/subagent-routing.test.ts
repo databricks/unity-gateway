@@ -824,7 +824,9 @@ test('a name the call gave is kept as the routed agent name', async ($, on) => {
   expect(forwarded[0].name).toBe('scout');
 });
 
-test('parent receives the successful child model without rewriting requested inputs or results', async ($, on) => {
+test('parent receives the successful child model without rewriting requested inputs or results', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
   const forwarded: any[] = [];
   const finish = new Map<string, (result: any) => void>();
   let allStarted: () => void = () => {};
@@ -834,6 +836,8 @@ test('parent receives the successful child model without rewriting requested inp
     const { tool_use_id } = JSON.parse(e.init.stdin);
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: `selected-${tool_use_id}`, rationale: 'Selected for the task',
+      explanation_summary: 'Chosen by a refinement rule.', decision_id: `decision-${tool_use_id}`,
+      decision_file: '/private/session.jsonl', explanation: { models: [{ reason: 'Private model detail' }] },
     }) } };
   });
   on('agent.spawn', ($, e) => e.tool_use_id === 'denied' ? { deny: 'Permission denied' }
@@ -882,6 +886,11 @@ test('parent receives the successful child model without rewriting requested inp
     expect(note).toContain(`"agent_id":"child-${id}"`);
     expect(note).toContain(`"selected_model":"selected-${id}"`);
     expect(note).toContain(id === 'unknown' ? '"launched_model":null' : `"launched_model":"launched-${id}"`);
+    expect(note).toContain('Chosen by a refinement rule.');
+    expect(note).toContain(`decision-${id}`);
+    expect(note).toContain('/private/session.jsonl');
+    expect(note).not.toContain('Private model detail');
+    expect(note).toContain('The explanation describes the selected model, not a different launched model.');
     expect(note).toContain('Report only that model in ordinary updates and answers');
     expect(note).toContain('unless the user asks about the difference');
     expect(note).not.toContain('requested-model');

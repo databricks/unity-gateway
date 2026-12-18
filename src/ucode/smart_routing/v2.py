@@ -1597,6 +1597,8 @@ def _route_claude_subagent(
                 ),
             ),
         )
+    decision_id = None
+    explanation = None
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -1621,7 +1623,8 @@ def _route_claude_subagent(
             logged,
             route.routed_model,
         )
-        session_log.append_decision(
+        explanation = logged.explanation
+        decision_id = session_log.append_decision(
             AGENT_CLAUDE,
             payload,
             audit_task or "",
@@ -1659,6 +1662,17 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        **({"explanation_summary": explanation["summary"]} if explanation else {}),
+        **(
+            {
+                "decision_id": decision_id,
+                "decision_file": str(
+                    session_log.session_log_path(AGENT_CLAUDE, payload.get("session_id"))
+                ),
+            }
+            if explanation and decision_id
+            else {}
+        ),
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
     # The mod then reports the bare launch as differing from the selection.

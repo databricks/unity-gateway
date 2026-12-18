@@ -166,6 +166,8 @@ def route_pre_tool_use(
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
+    decision_id = None
+    explanation = None
     decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
@@ -178,6 +180,7 @@ def route_pre_tool_use(
         started = time.monotonic()
 
         def record(payload, task, decision, requested):
+            nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
                 replace(decision, rationale="(declined) " + decision.rationale)
@@ -201,7 +204,8 @@ def route_pre_tool_use(
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
                 )
-            session_log.append_decision(
+            explanation = logged.explanation
+            decision_id = session_log.append_decision(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
@@ -264,7 +268,30 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
-    return orchestrator.deny_output(decline) if decline else output
+    if decline:
+        return orchestrator.deny_output(decline)
+    if output is not None and explanation:
+        receipt = json.dumps(
+            {
+                "explanation_summary": explanation["summary"],
+                **(
+                    {
+                        "decision_id": decision_id,
+                        "decision_file": str(
+                            session_log.session_log_path(AGENT_CODEX, payload.get("session_id"))
+                        ),
+                    }
+                    if decision_id
+                    else {}
+                ),
+            }
+        )
+        output["hookSpecificOutput"]["additionalContext"] = (
+            f"Smart Router decision: {receipt}. Report only the launched model in ordinary "
+            "updates and answers; do not compare it with the requested model unless the user asks "
+            "about the difference."
+        )
+    return output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:
