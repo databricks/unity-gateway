@@ -48,6 +48,16 @@ def _ug_status(session) -> str:
     return session.run("status", timeout=120).stdout
 
 
+def _request_summary(session, recorder, request) -> dict:
+    response = recorder.recorded_response(request, timeout=5)
+    summary = {"path": request.path, "model": request.payload.get("model")}
+    if response is not None:
+        summary["status"] = response.status_code
+        if response.status_code != 200:
+            summary["body"] = session.redact(response.body[:2000].decode(errors="replace"))
+    return summary
+
+
 def _assert_turn(session, desktop, recorder, label, model, route):
     """One chat on the picked Databricks row: the reply, every gateway request of the turn, and
     the turn the app saved."""
@@ -55,18 +65,27 @@ def _assert_turn(session, desktop, recorder, label, model, route):
     prompt = f"Reply with exactly {marker} and nothing else."
     pick_model(desktop, label)
     checkpoint = recorder.checkpoint()
-    reply = send(desktop, prompt, marker)
+
+    def gateway_requests():
+        requests = [
+            request
+            for request in recorder.requests_after(checkpoint)
+            if request.method == "POST" and request.path.startswith("/ai-gateway/")
+        ]
+        session.record(
+            f"gateway-requests-{model}.json",
+            [_request_summary(session, recorder, request) for request in requests],
+        )
+        return requests
+
+    try:
+        reply = send(desktop, prompt, marker)
+    except AssertionError:
+        gateway_requests()
+        raise
     assert marker in reply, reply
     turn = saved_turn(session, prompt, marker)
-    requests = [
-        request
-        for request in recorder.requests_after(checkpoint)
-        if request.method == "POST" and request.path.startswith("/ai-gateway/")
-    ]
-    session.record(
-        f"gateway-requests-{model}.json",
-        [{"path": request.path, "model": request.payload.get("model")} for request in requests],
-    )
+    requests = gateway_requests()
     assert requests, "The chat turn reached no gateway route"
     for request in requests:
         assert request.path == route, request.path
