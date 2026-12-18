@@ -2265,6 +2265,12 @@ Pi's token-command tests in `test_agent_pi.py` exercise Windows executable paths
 through POSIX parsing, including spaces, apostrophes, profile names, and PAT mode.
 They do not launch Pi or Git Bash on Windows.
 
+Pi's Gemini environment tests in `test_agent_pi.py` cover turning off an inherited
+`GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GENAI_USE_ENTERPRISE` switch: only with the Gemini
+provider `write_tool_config` renders, with a warning whenever a switch is rewritten, and with
+the Google Cloud project and unset or off switches left alone. They do not send a Gemini
+request through Pi.
+
 Shared native transcript parsing is checked by `test_integration_agent_helpers.py` and
 `test_integration_evidence.py`. These component checks protect existing journey evidence;
 they do not establish live agent coverage.

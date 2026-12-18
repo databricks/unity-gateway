@@ -55,6 +55,7 @@ from ucode.databricks import (
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import print_warning
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions
@@ -207,12 +208,7 @@ def write_tool_config(
     if token is None:
         token = get_databricks_token(state["workspace"], state_cli_profile(state))
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
-    managed_families = _managed_model_families(state)
-    claude_models, codex_models, gemini_models = managed_families or (
-        state.get("claude_models") or {},
-        state.get("codex_models") or [],
-        state.get("gemini_models") or [],
-    )
+    claude_models, codex_models, gemini_models = _effective_model_families(state)
     overlay, managed_keys = render_overlay(
         model,
         build_pi_api_key(state),
@@ -245,6 +241,21 @@ def _write_settings(model_selector: str) -> None:
     existing = read_json_safe(PI_SETTINGS_PATH)
     merged = deep_merge_dict(existing, {"defaultProvider": provider, "defaultModel": model_id})
     write_json_file(PI_SETTINGS_PATH, merged)
+
+
+def _effective_model_families(state: dict) -> tuple[dict[str, str], list[str], list[str]]:
+    """The per-family model inputs ``write_tool_config`` renders: the managed ``pi_models`` split,
+    or workspace-wide discovery when the managed config yields no family Pi serves."""
+    return _managed_model_families(state) or (
+        state.get("claude_models") or {},
+        state.get("codex_models") or [],
+        state.get("gemini_models") or [],
+    )
+
+
+def _has_gemini(state: dict) -> bool:
+    """Whether ``write_tool_config`` gives Pi a ``databricks-gemini`` provider."""
+    return bool(_effective_model_families(state)[2])
 
 
 def _managed_model_families(state: dict) -> tuple[dict[str, str], list[str], list[str]] | None:
@@ -305,17 +316,36 @@ def _configure_launch(state: dict) -> str:
     return token
 
 
-def build_runtime_env(token: str) -> dict[str, str]:
+# GOOGLE_GENAI_USE_ENTERPRISE outranks GOOGLE_GENAI_USE_VERTEXAI in the SDK; it reads either as on
+# only when the value is `true` in any case.
+_GOOGLE_VERTEX_SWITCHES = ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE")
+
+
+def build_runtime_env(token: str, *, has_gemini: bool = True) -> dict[str, str]:
     env = os.environ.copy()
     env["OAUTH_TOKEN"] = token
     env["PI_CODING_AGENT_DIR"] = str(PI_CONFIG_DIR)
+    if not has_gemini:
+        return env
+    # The gateway's Gemini route rejects the Vertex paths Pi's Google SDK uses when an inherited
+    # switch turns Vertex on. Pi has no per-provider setting, so a switch that is on is turned off
+    # here, which Pi's shell and child processes also inherit. Unset switches are left unset.
+    rewritten = [name for name in _GOOGLE_VERTEX_SWITCHES if env.get(name, "").lower() == "true"]
+    for name in rewritten:
+        env[name] = "false"
+    if rewritten:
+        switches = ", ".join(f"{name}=false" for name in rewritten)
+        print_warning(
+            f"Pi sets {switches} for its Gemini provider, so google-genai code in Pi's shell "
+            "targets the Gemini API instead of Vertex AI unless it passes vertexai=True."
+        )
     return env
 
 
 def launch(state: dict, tool_args: list[str], *, options: LaunchOptions) -> None:
     """Launch Pi; it re-resolves its apiKey command per request, so no refresher."""
     token = _configure_launch(state)
-    env = build_runtime_env(token)
+    env = build_runtime_env(token, has_gemini=_has_gemini(state))
 
     metrics.agent_handoff()
     proc = subprocess_cross_os.popen([SPEC["binary"], *tool_args], env=env)
