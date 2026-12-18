@@ -230,7 +230,7 @@ async function uploadFeedback(
 
 async function submitFeedback(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
-  isaacFeedbackDirectory: string, message: string,
+  isaacFeedbackDirectory: string, message: string, supersededMessage?: string,
 ): Promise<string | undefined> {
   if (state.submitted) return;
   const minimum = state.turnOff ? 16 : 1;
@@ -249,23 +249,23 @@ async function submitFeedback(
   try {
     if (feedbackId) {
       const target = await prepareFeedbackTarget($, state, isaacExecutable);
-      if (!target) return;
+      if (!target) return supersededMessage;
       promptId = target.promptId;
       env = await feedbackEnvironment($);
       if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
-      if (state.formRequest !== formRequest) return;
+      if (state.formRequest !== formRequest) return supersededMessage;
       args = ['--category', 'smart-routing', '--harness', 'claude',
         '--session-id', env.CLAUDE_CODE_SESSION_ID, '--feedback-id', feedbackId, '--with-evidence',
         // An unmatched selector keeps an empty session from picking up the user's next task.
         '--turn-id', promptId ?? 'no-prior-task'];
     }
   } catch {
-    if (state.formRequest !== formRequest) return;
+    if (state.formRequest !== formRequest) return supersededMessage;
     state.submitted = false;
     return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
   }
   await closeFeedbackForm($, state).catch(() => {});
-  if (state.formRequest !== formRequest) return;
+  if (state.formRequest !== formRequest) return supersededMessage;
   showSending($, feedbackId);
   if (feedbackId && promptId === null) {
     $.ui.log('No earlier task was found. This feedback can help diagnose setup or controls, but has no task or model request to analyze.');
@@ -285,7 +285,7 @@ async function submitFeedback(
 
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
   const id = state.paneId ?? FEEDBACK_PANE;
-  if (!state.submitted) state.cancelRoutingOff?.();
+  if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
   state.pendingTarget = undefined;
   state.formPlaced = false;
   state.paneId = undefined;
@@ -348,7 +348,7 @@ async function openAutoRoutingOff(
     state.reason = '';
     state.category = 'smart-routing';
     state.turnOff = true;
-    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel) !== 'failed') return;
+    if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, manualModel) === 'placed') return;
   } catch {
     // No reason was collected, so leave routing unchanged.
   }
@@ -445,7 +445,7 @@ export function registerIsaacFeedback(
       // Closing an unplaced form must keep its target available for retry.
       if (state.formPlaced) {
         state.pendingTarget = undefined;
-        if (!state.submitted) state.cancelRoutingOff?.();
+        if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
       }
       state.formPlaced = false;
       state.paneId = undefined;
@@ -529,7 +529,10 @@ export function registerIsaacFeedback(
     state.submitted = false;
     if (category && message.trim()) {
       state.formRequest = {};
-      const error = await submitFeedback($, state, isaacExecutable, isaacFeedbackDirectory, message);
+      const error = await submitFeedback(
+        $, state, isaacExecutable, isaacFeedbackDirectory, message,
+        'Feedback preparation was cancelled. Nothing was uploaded; retry /isaac-feedback.',
+      );
       return error ? { text: error } : {};
     }
     try {

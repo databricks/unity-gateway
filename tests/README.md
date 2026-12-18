@@ -2148,6 +2148,9 @@ cover these feedback behaviors:
   environment reads and placement cannot revive an abandoned report or overwrite
   its replacement. Auto abandonment releases pending submission state without
   releasing a newer submission, and closes late placement when no report replaced it.
+  Cancelled direct-text submissions report that nothing was uploaded and give a retry.
+  Superseded Auto preparation reports retry guidance; cancelling or externally closing
+  a manual replacement cannot cancel the pending Auto request.
 - Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
   its task, including chained failures. Reselecting Auto abandons unplaced and
   turn-off reports while preserving placed manual reports through `/auto`,

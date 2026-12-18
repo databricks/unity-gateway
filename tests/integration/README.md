@@ -1015,7 +1015,9 @@ The [component coverage](../README.md#routing-off-feedback) uses controlled
 boundaries for failed environment preparation, preview bounds, overlapping or
 delayed placement, rejected closure and late history after Auto reselection.
 It also checks that abandoned submissions cannot clear a newer submission's busy
-state. These timing checks and the gateway toggle journey do not establish native
+state, cancelled direct-text submissions report a retry, and manual form closure
+does not cancel a pending Auto request. Superseded Auto preparation must release
+its request and report retry guidance. These timing checks and the gateway toggle journey do not establish native
 form behavior or receiving-side task attribution.
 
 The existing unit tests keep their fixtures. Integration has an independent

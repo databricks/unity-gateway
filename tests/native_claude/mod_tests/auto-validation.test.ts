@@ -692,6 +692,17 @@ function autoFeedbackSession(settings: {
     end:() => emit('session.end', {reason:'clear'}),
     prompt:(uuid: string) => emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid, message:{type:'user', content:[]}}),
     manualFeedback:(args = '--category smart-routing') => emit('command.run', {command:'isaac-feedback', args}),
+    async closeManualFeedback(method: 'cancel' | 'escape') {
+      if (method === 'cancel') {
+        const form = await emit('ui.render', {component:'Pane', requestId:'smart-router-feedback', surface:'terminal'});
+        await formElement(form, 'cancel').onPress();
+      } else {
+        await emit('ui.close', {id:'smart-router-feedback', origin:{kind:'person'}}, async () => {
+          panes.delete('smart-router-feedback');
+          return {};
+        });
+      }
+    },
     async chooseRouting() {
       const form = await emit('ui.render', {component:'Pane', requestId:'smart-router-feedback', surface:'terminal'});
       await formElement(form, 'routing').onPress();
@@ -846,6 +857,40 @@ for (const failure of ['unplaced', 'thrown'] as const) {
   });
 }
 
+for (const replacement of ['open', 'cancel', 'escape'] as const) {
+  test(`manual replacement (${replacement}) reports superseded Auto preparation`, async () => {
+    const started = deferred();
+    const history = deferred<string>();
+    let inspections = 0;
+    const session = autoFeedbackSession({historyTarget:() => {
+      if (++inspections > 1) return Promise.resolve('replacement-task');
+      started.resolve();
+      return history.promise;
+    }});
+    await session.start();
+    const opening = session.leaveAuto();
+    try {
+      await waitForStart(started.promise, 'Auto feedback history lookup');
+      await session.manualFeedback();
+      expect(session.panes.has('smart-router-feedback')).toBe(true);
+      if (replacement !== 'open') await session.closeManualFeedback(replacement);
+    } finally {
+      history.resolve('original-task');
+      await opening;
+    }
+    expect(session.toasts.join('\n')).toContain('Retry selecting a model in /model');
+    expect(session.panes.has('auto-main')).toBe(false);
+    expect(session.panes.has('smart-router-feedback')).toBe(replacement === 'open');
+    expect(session.targets).toEqual([]);
+    expect(session.offAttempts()).toBe(0);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    if (replacement !== 'open') await session.manualFeedback();
+    await session.submit('smart-router-feedback');
+    expect(session.targets).toEqual(['replacement-task']);
+    expect(session.offAttempts()).toBe(0);
+  });
+}
+
 for (const origin of ['manual', 'Auto'] as const) {
   for (const [command, args] of [['auto', ''], ['model', ''], ['model', 'auto']] as const) {
     test(`/${command}${args ? ' ' + args : ''} retains a placed manual report with a ${origin} target`, async () => {
@@ -980,7 +1025,8 @@ for (const boundary of ['history', 'environment', 'environment-error'] as const)
       replacement = session.submit('smart-router-feedback');
       await waitForStart(replacementStarted.promise, 'replacement feedback preparation');
       preparation.resolve();
-      await sending;
+      const abandoned = await sending;
+      if (boundary === 'history') expect(abandoned?.text ?? '').toContain('Nothing was uploaded; retry /isaac-feedback');
       const duplicate = await session.manualFeedback('--category other Another report.');
       expect(duplicate.text).toContain('Feedback is being prepared');
       expect(session.targets).toEqual([]);
@@ -1024,9 +1070,10 @@ for (const replacement of [false, true]) {
       if (replacement) await session.manualFeedback();
     } finally {
       placement.resolve();
-      const result = await opening;
-      expect(result.text ?? '').toBe('');
+      await opening;
     }
+    const result = await opening;
+    expect(result.text ?? '').toBe('');
     expect(session.panes.has('smart-router-feedback')).toBe(replacement);
     expect(session.targets).toEqual([]);
     expect(session.toasts).toEqual([]);

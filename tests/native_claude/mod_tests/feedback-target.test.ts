@@ -62,7 +62,7 @@ async function prompt($: any, uuid: string, text = 'A task'): Promise<void> {
     await $.session.append({ door: 'prompt', origin: { kind: 'person' }, uuid,
       message: { type: 'user', content: [{ type: 'text', text }] } });
   } catch (error) {
-    // Older native component runners stop after delivering the append hook.
+    // The component runner delivers this hook before rejecting its missing append primitive.
     if (!String(error).includes('no implementation for session.append')) throw error;
   }
 }
