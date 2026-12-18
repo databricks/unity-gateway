@@ -1044,17 +1044,15 @@ def test_cloud_client_terminal_the_image_lacks_falls_back_to_a_known_one(
 
 
 @_POSIX_ONLY
-def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode():
+def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
     """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
-    program = (
-        "import os, sys\n"
-        "del os.waitstatus_to_exitcode\n"
-        "sys.argv = ['client', 'sh', '-c', 'exit 7']\n"
-        f"exec({cloud._TERMINAL_CLIENT!r})\n"
-    )
+    script = tmp_path / "client.py"
+    script.write_text("import os\ndel os.waitstatus_to_exitcode\n" + cloud._TERMINAL_CLIENT)
     # Keep stdin open: its EOF would end the client before it reads the child's status.
     with subprocess.Popen(
-        [sys.executable, "-I", "-c", program], stdin=subprocess.PIPE, stderr=subprocess.PIPE
+        [sys.executable, "-I", str(script), "sh", "-c", "exit 7"],
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     ) as client:
         code = client.wait(timeout=20)
         stderr = client.stderr.read()
