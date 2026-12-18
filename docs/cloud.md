@@ -39,9 +39,9 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
+| `ug cloud resume` | Choose an active Claude Code or Codex session across directories |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
-| `ug cloud resume` | Resume whichever agent you opened most recently here |
 | `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
 | `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
@@ -114,20 +114,43 @@ Redirect stdout to a local file or use `--id` to keep results in an existing San
 
 ## Resume
 
-Run `ug cloud resume` on the same machine with the same workspace, profile and remote directory.
-Add `claude` or `codex` to select the last conversation for that agent.
+Start a task with `ug cloud claude` or `ug cloud codex`. If you lose your connection or
+switch computers, sign in to the same Databricks workspace with your account and run
+`ug cloud resume`. You'll see both agents' active sessions, even on a computer that has
+never run the task. A computer that has never used ug needs a configured ug workspace
+(`ug configure`) or `--profile` or `--workspace` before `resume`. Type part of the title,
+including words past where the list clips it, and press Enter to reconnect. Press Ctrl-C
+to leave every connection as it is.
 
-With `tmux` and `python3` in the Sandbox, ug gives each interactive session its own remote
-terminal, except for forked Claude sessions (`--fork-session`). The terminal's socket and exit
+UG reads the title each agent displays in its live terminal, so changes made with `/rename`
+show up the next time you open the picker. If the agent hasn't set a title yet or terminal
+titles are disabled, the picker shows the Sandbox ID. Sessions with the same title are
+still separate. UG reconnects by terminal ID and doesn't save titles or read transcripts
+to build the list.
+
+UG checks only running Sandboxes over SSH, each for a short time. If one can't be reached, the
+list notes it. When nothing else is found, UG asks whether to reopen a conversation saved on
+this computer instead of stopping. Each new terminal records which agent you
+started and its launch directory. For older terminals that lack these
+details, UG needs a matching local record. Cached entries alone never appear in the list.
+To narrow the list, run `ug cloud --directory /path/to/project resume`.
+
+- **Detached** sessions appear first. The remote terminal is still running without a client.
+- **Attached** sessions have a client. Selecting one transfers that terminal to you.
+  Other sessions stay connected, even if they share the same directory or Sandbox.
+
+With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
+session (`--fork-session`) has its own remote terminal. The terminal's socket and exit
 record live in `~/.ug-cloud` in the Sandbox. A local terminal type the image has no terminfo for,
-such as `xterm-ghostty`, runs as `xterm-256color`.
-If your connection drops, the agent can keep working. Resume reconnects to that terminal,
-detaching any previous client. You can watch the task in progress or read the result if it
-finished while you were away. A running agent keeps its original options. To reconnect,
-omit additional agent arguments.
+such as `xterm-ghostty`, runs as `xterm-256color`. If your
+connection drops, you can reconnect to watch the agent work or read its result. A running
+agent keeps its original options. Omit additional agent arguments when reconnecting.
 
-If the agent has exited, ug reopens the saved conversation. Claude uses the session ID
-from the original launch and Codex uses `resume --last`. ug only treats the agent as exited
+When no sessions are live, UG reopens the latest local conversation for this directory.
+To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
+use the last conversation saved **on this computer** for that agent and remote directory.
+If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
+from the original launch and Codex uses `resume --last`. UG only treats the agent as exited
 when the terminal recorded its exit. If the terminal is gone without one, which can follow a
 killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
 conversation once you know the agent is stopped, or start a new one, so two agents never write
