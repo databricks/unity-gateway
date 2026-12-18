@@ -12,94 +12,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.smart_router_demo_helpers import FIXTURE, PRICES, FakeGateway, message, result_event
 from ucode.constants import SMART_ROUTING_CONFIG_KEYS, SMART_ROUTING_ENV_KEYS
 from ucode.smart_routing.demo import content
 from ucode.smart_routing.demo.accounting import StreamAccounting, activity, event_from_line
 from ucode.smart_routing.demo.content import DemoSource, copy_project, git, inside, load_manifest
-from ucode.smart_routing.demo.preflight import HarnessInventory, preflight
+from ucode.smart_routing.demo.preflight import preflight
 from ucode.smart_routing.demo.runner import child_environment, launch_argv
 from ucode.smart_routing.pricing import ModelPrice, model_key
-
-FIXTURE = Path(__file__).parent / "fixtures" / "smart_router_demo"
-PRICES = {
-    "main": ModelPrice(Decimal(5), Decimal(25), Decimal("0.5"), Decimal("6.25"), Decimal(10)),
-    "cheap": ModelPrice(Decimal(1), Decimal(5), Decimal("0.1"), Decimal("1.25"), Decimal(2)),
-}
-
-
-class FakeGateway:
-    """The gateway boundary only; production parsing, preflight and runner stay real."""
-
-    def __init__(self, **_kwargs):
-        self.main = "system.ai.main"
-        self.defaults = ["system.ai.main"]
-        self.routes = ["system.ai.main", "system.ai.cheap"]
-        self.listed = list(self.routes)
-        self.rates = dict(PRICES)
-        self.ready = True
-        self.validation = {
-            "is_supported": True,
-            "eligible_route_options": [{"model": value} for value in self.routes],
-            "available_route_options": [{"model": "system.ai.cheap", "harness": "claude_code"}],
-        }
-        self.validation_error = None
-        self.probe_errors = {}
-        self.probes = []
-        self.harnesses = []
-
-    def prepare_workspace(self, **kwargs):
-        self.workspace_info = {
-            "workspace": "https://workspace.invalid",
-            "profile": "workspace-profile",
-            "auth_type": "CLI OAuth",
-            "resolution": "state.json current_workspace",
-            "signed_in": True,
-        }
-        return self.workspace_info
-
-    def source(self, harness, model=None):
-        from ucode.smart_routing.demo.configuration import SourceConfiguration
-
-        return SourceConfiguration(
-            harness,
-            "system.ai",
-            True,
-            ["ug", "configure", "--agent", harness, "--model-location", "system.ai"],
-        )
-
-    def hosted(self, model):
-        return True, "Databricks-hosted fixture."
-
-    def routing_ready(self, harness):
-        return True, "Fixture permits routing hooks."
-
-    def tagging_supported(self, harness):
-        return True
-
-    def reconfigure(self, harness):
-        raise AssertionError("Compatible source must not reconfigure.")
-
-    def inventory(self, harness, model):
-        self.harnesses.append(harness)
-        return HarnessInventory(
-            "test 1.0.0",
-            self.ready,
-            "https://workspace.invalid",
-            model or self.main,
-            self.defaults if harness == "claude" else [],
-            self.routes,
-            self.listed,
-        )
-
-    def prices(self, models):
-        return self.rates
-
-    def probe(self, harness, model):
-        self.probes.append((harness, model))
-        return self.probe_errors.get(model)
-
-    def validate(self, harness, models):
-        return self.validation, self.validation_error
 
 
 @pytest.fixture
@@ -209,6 +129,11 @@ def test_paths_and_symlinks_do_not_expose_private_content(fixture_copy, tmp_path
         with pytest.raises(ValueError):
             inside(fixture_copy, relative)
     try:
+        local = fixture_copy / "project" / ".venv"
+        local.mkdir()
+        (local / "python").symlink_to(sys.executable)
+        copy_project(fixture_copy / "project", tmp_path / "clean")
+        assert not (tmp_path / "clean" / ".venv").exists()
         (fixture_copy / "project" / "leak").symlink_to(
             fixture_copy / "verifiers", target_is_directory=True
         )
@@ -346,7 +271,7 @@ def test_claude_launch_arms_only_differ_in_routing_flag(manifest):
     task = manifest.tasks[0]
     off = launch_argv(harness, "off", task, "custom.main")
     on = launch_argv(harness, "on", task, "custom.main")
-    assert off[:4] == [sys.executable, "-m", "ucode.entrypoint", harness]
+    assert "--dangerously-skip-permissions" not in off
     assert "--disable-smart-routing" in off
     assert on == [
         "--enable-smart-routing" if arg == "--disable-smart-routing" else arg for arg in off
@@ -355,36 +280,6 @@ def test_claude_launch_arms_only_differ_in_routing_flag(manifest):
     assert off[off.index("--max-turns") + 1] == str(task.max_turns)
     assert off[off.index("--output-format") + 1] == "stream-json"
     assert "--model" not in launch_argv(harness, "on", task)
-
-
-def message(identifier, model="system.ai.main", parent=None, **usage):
-    return {
-        "type": "assistant",
-        "parent_tool_use_id": parent,
-        "message": {"id": identifier, "model": model, "usage": usage, "content": []},
-    }
-
-
-def result_event(*events, **extra):
-    """A terminal fixture built from declared request data, not the accounting subject."""
-    latest = {event["message"]["id"]: event["message"] for event in events}
-    totals = {}
-    for message_data in latest.values():
-        row = totals.setdefault(
-            message_data["model"],
-            dict.fromkeys(
-                ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"),
-                0,
-            ),
-        )
-        for target, source in (
-            ("inputTokens", "input_tokens"),
-            ("outputTokens", "output_tokens"),
-            ("cacheReadInputTokens", "cache_read_input_tokens"),
-            ("cacheCreationInputTokens", "cache_creation_input_tokens"),
-        ):
-            row[target] += message_data["usage"].get(source, 0)
-    return {"type": "result", "subtype": "success", "modelUsage": totals, **extra}
 
 
 def test_stream_accounting_dedup_subagents_and_gateway_cache_rates():

@@ -8,8 +8,15 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway, message, result_event
-from tests.test_smart_router_demo_runner import _session, build_runner
+from tests.smart_router_demo_helpers import (
+    FIXTURE,
+    PRICES,
+    FakeGateway,
+    _session,
+    build_runner,
+    message,
+    result_event,
+)
 from ucode.agents import claude
 from ucode.smart_routing.demo import cli as demo_cli
 from ucode.smart_routing.demo.accounting import StreamAccounting

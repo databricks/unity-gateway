@@ -40,7 +40,7 @@ from ucode.smart_routing.demo.content import (
     inside,
     project_check,
 )
-from ucode.smart_routing.demo.delegation import agent_command, combine_usage
+from ucode.smart_routing.demo.delegation import CLAUDE_PERMISSION_ARGS, agent_command, combine_usage
 from ucode.smart_routing.demo.preflight import PreflightResult, WorkspaceGateway
 from ucode.smart_routing.demo.presentation import Dashboard, make_report, render_report
 from ucode.smart_routing.demo.routing_evidence import RoutingEvidence
@@ -126,7 +126,7 @@ def launch_argv(harness: str, arm: str, task: DemoTask, model: str | None = None
             "--output-format",
             "stream-json",
             "--include-partial-messages",
-            "--dangerously-skip-permissions",
+            *CLAUDE_PERMISSION_ARGS,
             "--max-turns",
             str(task.max_turns),
         ]
@@ -945,6 +945,7 @@ Use python from PATH. Work only in this project. No network, subagents or commit
                 self.harness,
                 self.model or "",
                 {t.id: t.title for t in self.tasks},
+                project=self.manifest.name,
                 launch=self.open_browser,
             )
         with (

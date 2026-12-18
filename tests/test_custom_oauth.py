@@ -176,7 +176,7 @@ class TestCustomClientToken:
 
     def test_cached_only_mode_never_starts_consent(self):
         callbacks = []
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="(?i)sign in"):
             get_custom_client_token(
                 WS,
                 client_id="custom-client",

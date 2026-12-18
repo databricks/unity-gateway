@@ -2275,11 +2275,16 @@ def _requirements_locks_provider() -> bool:
 
 def launch_request_tags_supported() -> bool:
     """Whether a launch can supply request tags without overriding managed policy."""
-    headers = _managed_provider_headers(read_toml_safe(CODEX_CONFIG_PATH)) or {}
+
+    def has_request_tags(doc: dict) -> bool:
+        headers = _managed_provider_headers(doc) or {}
+        return any(key.casefold() == AI_GATEWAY_REQUEST_TAGS_HEADER.casefold() for key in headers)
+
     return not (
         published_agent_config_used()
         or _requirements_locks_provider()
-        or any(key.casefold() == AI_GATEWAY_REQUEST_TAGS_HEADER.casefold() for key in headers)
+        or has_request_tags(read_toml_safe(CODEX_CONFIG_PATH))
+        or _managed_toml_matches(codex_managed_config_path(), has_request_tags)
     )
 
 

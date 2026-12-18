@@ -11,19 +11,10 @@ Storage recovery and command availability have native component coverage. Live
 request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
-Smart Router demo/doctor coverage is component-only in
-`../test_smart_router_demo*.py`, with synthetic gateway responses and fake-agent
-subprocesses, plus workspace-selector checks in `../test_workspace_selection.py`.
-Native shared config writers are isolated to temporary paths. Review regressions
-also cover native predicate gating, terminal whole-tree usage, positive ON proof,
-cached and interactive-auth flows with fake providers, context resolution, probe
-counts and verifier process groups. Diagnostics tests check results and suggested fixes.
-These checks do not perform real browser, keychain or device sign-in.
-The controlled worker and review tests cover cross-family picks and pricing
-with synthetic events. Live acceptance requires matched tasks and checks,
-the router's real picks and correlated usage for worker and review. The
-component tests cannot establish workspace eligibility or actual spend. The sample content under `demo/smart-router/` is excluded from package
-artifacts. CI runs its offline validator through the component suite from the checkout.
+Smart Router demo and doctor have [component coverage](../README.md) only.
+Live acceptance still requires real sign-in, recipe eligibility and model access,
+paired task outcomes, router selections and correlated worker and reviewer usage.
+Offline checks cannot establish actual spend or quality on customer workloads.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

@@ -198,6 +198,10 @@ def ensure_custom_oauth_cli_token(
     return get_databricks_token(workspace, profile)
 
 
+class _SignInRequired(RuntimeError):
+    """A cached-only request found no usable SDK credentials."""
+
+
 def get_custom_client_token(
     workspace: str,
     client_id: str,
@@ -261,8 +265,8 @@ def get_custom_client_token(
                         credentials = None
                 if credentials is None:
                     if not allow_login:
-                        raise RuntimeError(
-                            "Cached custom OAuth credentials are unavailable; sign in with ug claude."
+                        raise _SignInRequired(
+                            "Cached custom OAuth credentials are unavailable. Sign in with your configured ug agent and retry."
                         )
                     if on_login is not None:
                         on_login()
@@ -292,6 +296,8 @@ def get_custom_client_token(
                 cache.save(credentials)
                 metrics.bind(workspace, token)
                 return token
+        except _SignInRequired:
+            raise
         except Exception as exc:
             raise RuntimeError(
                 "Custom-client OAuth failed. Check the workspace, client ID, and registered "

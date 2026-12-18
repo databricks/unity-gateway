@@ -12,7 +12,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway
+from tests.smart_router_demo_helpers import FIXTURE, PRICES, FakeGateway
 from ucode.smart_routing.demo import cli, delegation
 from ucode.smart_routing.demo.accounting import StreamAccounting, transcript_lines
 from ucode.smart_routing.demo.content import DemoSource, load_manifest

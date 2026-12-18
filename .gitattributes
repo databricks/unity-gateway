@@ -4,3 +4,4 @@ src/ucode/vscode/extension/package.json linguist-generated=true
 # Git applies the bundled patches to identical base files on every platform.
 demo/smart-router/**/*.patch text eol=lf
 demo/smart-router/project/** text eol=lf
+tests/fixtures/smart_router_demo/** text eol=lf

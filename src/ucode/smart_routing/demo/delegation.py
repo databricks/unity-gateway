@@ -4,6 +4,18 @@ from __future__ import annotations
 
 from ucode.smart_routing.demo.content import DemoTask, executable
 
+CLAUDE_PERMISSION_ARGS = (
+    "--permission-mode",
+    "acceptEdits",
+    "--tools",
+    "Read,Edit,Write,Glob,Grep,Bash",
+    "--allowedTools",
+    "Bash(python:*)",
+    "Bash(python3:*)",
+    "Bash(git diff:*)",
+    "Bash(git status:*)",
+)
+
 
 def agent_command(harness: str, model: str, task: DemoTask, *, review: bool) -> list[str]:
     # Use the installed UG profile as-is. Native startup cannot race a configure
@@ -29,15 +41,7 @@ def agent_command(harness: str, model: str, task: DemoTask, *, review: bool) -> 
             "--verbose",
             "--max-turns",
             str(10 if review else task.max_turns),
-            "--permission-mode",
-            "acceptEdits",
-            "--tools",
-            "Read,Edit,Write,Glob,Grep,Bash",
-            "--allowedTools",
-            "Bash(python:*)",
-            "Bash(python3:*)",
-            "Bash(git diff:*)",
-            "Bash(git status:*)",
+            *CLAUDE_PERMISSION_ARGS,
         ]
     if harness == "codex":
         return [

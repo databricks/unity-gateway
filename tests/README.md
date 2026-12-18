@@ -13,37 +13,11 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
-The Smart Router demo's `test_smart_router_demo_live_pool.py` checks the selected
-agent, model, tasks and budget before consent, browser defaults and overrides, cancellation without paid calls, batched
-recipe eligibility, cross-family selection beyond the picker, billable probe
-scope, final pool rejection, doctor alternatives, transient throttling, worker
-and reviewer cost attribution, cache write tariffs, transcript filtering and
-per-task model labels in terminal, Markdown and escaped HTML output.
-
-`test_smart_router_demo*.py` covers automatic development/release-tagged content
-selection, partial/sparse local-git fetches without solution blobs, manifest and
-launch contracts, source classification and separately consented reconfiguration,
-raw supported/unsupported recipe diagnostics, authoritative whole-tree terminal
-usage with stream/cache cross-checks, positive routing evidence and invalid-run
-handling, legacy Codex manifest gating, credential reuse/PAT restoration,
-actual-workdir settings, validation-first probe planning, startup serialization
-with overlapping execution, cancellation/limits, verifier process groups,
-reports, and lazy Typer registration. A fresh process checks that root help and
-both agent hook commands leave the demo package unloaded. Workspace/auth-first tests cover named CLI profiles, SDK/custom-CLI OAuth,
-PATs and environment bearers without real sign-in. Diagnostics tests check outcomes and recovery instructions. Gateway and agent boundaries are synthetic;
-subprocess lifecycle and native JSON/TOML config writers are real but isolated.
-Claude persistent settings are byte-identical across routing arms, and neither
-harness persists demo tags. `test_workspace_selection.py::TestHelperArgv` checks
-selected-workspace headers on both harness probes. These checks do not establish
-live model availability, routing quality, native headless compatibility, gateway
-recipe-list completeness, or complete Codex subagent accounting. In a source checkout,
-`test_smart_router_demo_session_integrity.py` runs the offline validator for every
-unsolved and solved task and checks the bundled manifest with both parsers.
-The read-only task accepts pytest caches and still rejects changes to source files.
-`test_smart_router_demo_guardrails.py` also checks hook lockdown before spend,
-SessionStart canary provenance (not plugin presence), child stats/tool completion,
-UNKNOWN callability, both-arm completion versus quality outcomes, usage-only
-accounting updates, dashboard coalescing and large-probe consent.
+Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
+workspace selection, recipe validation, paid-probe consent, paired agent execution,
+verification, usage accounting and reports. Gateway responses and agents are
+synthetic. CI also runs all unsolved and solved sample tasks through the offline
+validator. See [integration coverage](integration/README.md) for live gaps.
 
 Managed Claude relay overlap has real subprocess/loopback component coverage in
 `tests/test_managed_claude_relay.py` (relative to repository root). Two launcher

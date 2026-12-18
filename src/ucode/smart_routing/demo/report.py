@@ -207,7 +207,10 @@ def report_html(report: dict, *, live: bool = False) -> str:
             head, _, tail = headline.partition(" ")
             headline = f'<strong class="{color}">{head}</strong> {tail}'
         subtitle = escape(result_line(report))
-    body = f'<section class="top"><div class="hero"><em>{agent} &nbsp; / &nbsp; Tinyledger</em><h1>{headline}</h1><p>{subtitle}</p>'
+    content = report.get("content", {})
+    project = escape(content.get("name") or "Demo")
+    controlled = content.get("controlled_delegation", False)
+    body = f'<section class="top"><div class="hero"><em>{agent} &nbsp; / &nbsp; {project}</em><h1>{headline}</h1><p>{subtitle}</p>'
     if delta is not None:
         body += f'<p class="sub">{dollars(abs(delta))} difference in estimated inference cost</p>'
     body += '</div><div class="compare">'
@@ -218,15 +221,24 @@ def report_html(report: dict, *, live: bool = False) -> str:
         body += f'<div class="{style}"><div class="rail">{name}<b>{partial}{dollars(cost)}</b></div><div class="track"><div class="fill" style="width:{100 * cost / maxcost:.2f}%"></div></div><small>{a["tokens"]:,} tokens · {a["elapsed_seconds"]:.0f}s</small></div>'
     body += '</div></section><section class="stats">'
     counts = sum(b.get("worker") != a.get("worker") and bool(b.get("worker")) for a, b in pairs)
-    for k, v, note in [
-        ("Main model", main, "Off worker + both reviews"),
-        ("Different worker", f"{counts} of {total} tasks", "Selected by the router"),
-        (
-            "Other model families",
-            f"{outside_main(pairs)} of {total} tasks",
-            "Outside the main model family",
-        ),
-    ]:
+    stats = (
+        [
+            ("Main model", main, "Off worker + both reviews"),
+            ("Different worker", f"{counts} of {total} tasks", "Selected by the router"),
+            (
+                "Other model families",
+                f"{outside_main(pairs)} of {total} tasks",
+                "Outside the main model family",
+            ),
+        ]
+        if controlled
+        else [
+            ("Tasks", str(total), "Paired comparisons"),
+            ("Routing off", f"{off['tests_passed']}/{off['tests_total']}", "Checks passed"),
+            ("Routing on", f"{on['tests_passed']}/{on['tests_total']}", "Checks passed"),
+        ]
+    )
+    for k, v, note in stats:
         body += f'<div class="stat"><small>{k}</small><b>{v}</b><small>{note}</small></div>'
     body += (
         '</section><h2>Task comparison</h2><div class="row labels"><span>Ticket</span><span>Router pick</span><span>Off</span><span>On</span><span>'
@@ -278,7 +290,10 @@ def report_html(report: dict, *, live: bool = False) -> str:
             + "<br>".join(escape(reason) for reason in report["invalid_reasons"])
             + "</div>"
         )
-    body += "<footer>Select a ticket for details. Both sides use the same main model for review. The router chooses a worker for each ticket on the right. Estimates use observed tokens at Gateway rates and exclude access probes. One run measures these tasks only."
+    body += "<footer>Select a ticket for details. "
+    if controlled:
+        body += "Both sides use the same main model for review. The router chooses a worker for each ticket on the right. "
+    body += "Estimates use observed tokens at Gateway rates and exclude access probes. One run measures these tasks only."
     if agent == "Codex":
         body += " Codex usage is attributed to the requested model. A turn in progress can exceed the observed cost limit."
     body += "</footer>"
@@ -293,7 +308,9 @@ def report_html(report: dict, *, live: bool = False) -> str:
     )
 
 
-def live_html(rows: Mapping[tuple[str, str], dict], harness: str, main: str, elapsed: float) -> str:
+def live_html(
+    rows: Mapping[tuple[str, str], dict], harness: str, main: str, elapsed: float, project: str
+) -> str:
     sessions = []
     arms = {}
     for arm in ("off", "on"):
@@ -318,7 +335,15 @@ def live_html(rows: Mapping[tuple[str, str], dict], harness: str, main: str, ela
                 "routing": {"rationale": v.get("reason", "")},
             }
         )
-    return report_html({"sessions": sessions, "arms": arms, "harness": harness}, live=True)
+    return report_html(
+        {
+            "sessions": sessions,
+            "arms": arms,
+            "harness": harness,
+            "content": {"name": project, "controlled_delegation": True},
+        },
+        live=True,
+    )
 
 
 def write_view(path: Path, content: str) -> None:

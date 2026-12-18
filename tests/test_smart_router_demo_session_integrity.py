@@ -15,8 +15,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_smart_router_demo import FIXTURE, PRICES, FakeGateway, message, result_event
-from tests.test_smart_router_demo_runner import build_runner
+from tests.smart_router_demo_helpers import (
+    FIXTURE,
+    PRICES,
+    FakeGateway,
+    build_runner,
+    message,
+    result_event,
+)
 from ucode import cli, databricks
 from ucode.agents import claude
 from ucode.smart_routing.demo.accounting import StreamAccounting
@@ -37,6 +43,10 @@ def demo_content():
     return content
 
 
+@pytest.mark.skipif(
+    not os.environ.get("GITHUB_ACTIONS"),
+    reason="CI validates every task pair. Run python -I demo/smart-router/scripts/validate.py locally.",
+)
 def test_shipped_tasks_and_reference_solutions(demo_content):
     result = subprocess.run(
         [sys.executable, "-I", str(demo_content / "scripts" / "validate.py")],
@@ -323,6 +333,19 @@ def test_probe_plan_follows_validation_and_excludes_unoffered_or_ineligible_mode
 
 
 def _not_running(pid: int) -> bool:
+    if os.name == "nt":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+        except OSError as error:
+            if error.winerror == 87:  # ERROR_INVALID_PARAMETER for a vanished process
+                return True
+            raise
+        try:
+            return _winapi.WaitForSingleObject(handle, 5000) == 0
+        finally:
+            _winapi.CloseHandle(handle)
     # SIGKILL delivery to a grandchild is asynchronous even after its parent is reaped.
     deadline = time.monotonic() + 5
     wait = threading.Event()
@@ -372,15 +395,31 @@ def test_verifier_timeout_kills_candidate_grandchildren(tmp_path):
     assert pid_file.is_file() and _not_running(int(pid_file.read_text()))
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group termination assertion")
+def test_candidate_background_child_stops_after_normal_exit(tmp_path, demo_content):
+    helpers = runpy.run_path(str(demo_content / "verifiers" / "_support.py"))
+    pid_file = tmp_path / "child.pid"
+    code = _sleeping_tree(pid_file).removesuffix("time.sleep(60)\n")
+    rc, output = helpers["_run_candidate"](code, tmp_path, 10)
+    assert rc == 0, output
+    assert _not_running(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("body", ["raise SystemExit(0)", "import os; os._exit(0)"])
+def test_early_success_exit_does_not_pass_verification(tmp_path, demo_content, body):
+    helpers = runpy.run_path(str(demo_content / "verifiers" / "_support.py"))
+    project = tmp_path / "candidate"
+    project.mkdir()
+    (project / "test_example.py").write_text(body)
+    passed, _ = helpers["run_suite"](project, project, "test*.py", project, 10)
+    assert not passed
+
+
 def test_standalone_candidate_timeout_kills_its_group(tmp_path, demo_content):
     support = demo_content / "verifiers" / "_support.py"
     helpers = runpy.run_path(str(support))
     pid_file = tmp_path / "child.pid"
     with pytest.raises(subprocess.TimeoutExpired):
-        helpers["_run_candidate"](
-            [sys.executable, "-I", "-c", _sleeping_tree(pid_file)], tmp_path, dict(os.environ), 1
-        )
+        helpers["_run_candidate"](_sleeping_tree(pid_file), tmp_path, 1)
     assert pid_file.is_file() and _not_running(int(pid_file.read_text()))
 
 
@@ -430,7 +469,7 @@ def test_outer_timeout_forwards_termination_to_nested_candidate_group(tmp_path, 
     pid_file = tmp_path / "child.pid"
     program = _sleeping_tree(pid_file)
     script.write_text(
-        f"import os,runpy,sys\nfrom pathlib import Path\nhelpers=runpy.run_path({str(support)!r})\nhelpers['_run_candidate']([sys.executable,'-I','-c',{program!r}],Path.cwd(),dict(os.environ),60)\n"
+        f"import os,runpy,sys\nfrom pathlib import Path\nhelpers=runpy.run_path({str(support)!r})\nhelpers['_run_candidate']({program!r},Path.cwd(),60)\n"
     )
     work = tmp_path / "workdir"
     work.mkdir()

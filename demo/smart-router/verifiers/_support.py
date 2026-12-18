@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -87,23 +88,42 @@ def _reject_symlinks(root):
                 raise ValueError(f"candidate contains a symlink: {path.relative_to(root)}")
 
 
-def _kill_group(process):
-    if os.name == "nt":
-        if process.poll() is not None:
-            return
-        taskkill = shutil.which("taskkill.exe")
-        if taskkill:
-            subprocess.run(
-                [taskkill, "/T", "/F", "/PID", str(process.pid)], capture_output=True, timeout=10
-            )
-        if process.poll() is None:
-            process.kill()
-    else:
+@contextmanager
+def _candidate_group(process):
+    if os.name != "nt":
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    process.wait(timeout=10)
+            yield
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        return
+
+    # Assign the interpreter before giving it any code on stdin. The job keeps
+    # tracking descendants even after their parent exits and its PID is reused.
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p
+    kernel.CreateJobObjectW.argtypes = [handle, ctypes.c_wchar_p]
+    kernel.CreateJobObjectW.restype = handle
+    kernel.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel.TerminateJobObject.argtypes = [handle, ctypes.c_uint]
+    kernel.CloseHandle.argtypes = [handle]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            if not kernel.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(job)
 
 
 @contextmanager
@@ -122,28 +142,30 @@ def _forward_termination():
         signal.signal(signal.SIGTERM, previous)
 
 
-def _run_candidate(argv, cwd, environ, timeout):
-    with _forward_termination():
-        process = subprocess.Popen(
-            argv,
+def _run_candidate(code, cwd, timeout):
+    # Inherited output pipes would keep communicate() blocked on a background
+    # child even when the test runner has already finished.
+    with _forward_termination(), tempfile.TemporaryFile() as output:
+        with subprocess.Popen(
+            [sys.executable, "-I", "-B", "-"],
             cwd=cwd,
-            env=environ,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            env=candidate_environment(),
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=subprocess.STDOUT,
             start_new_session=os.name != "nt",
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            if os.name == "nt"
-            else 0,
-        )
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-            return process.returncode, stdout + stderr
-        finally:
-            _kill_group(process)
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        ) as process:
+            try:
+                with _candidate_group(process):
+                    process.communicate(input=code.encode("utf-8"), timeout=timeout)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
+        size = output.seek(0, os.SEEK_END)
+        output.seek(max(0, size - 32768))
+        return process.returncode, output.read().decode("utf-8", errors="replace")
 
 
 def candidate_environment():
@@ -152,6 +174,33 @@ def candidate_environment():
         for key, value in os.environ.items()
         if not key.startswith("TINYLEDGER_") and key != "TL_RETRIES"
     }
+
+
+def run_suite(candidate, start, pattern, top, timeout, *, expect_failure=False):
+    # Bind the runner before discovery imports project code. A successful
+    # interpreter exit alone does not establish that unittest ran any tests.
+    code = f"""
+import sys, unittest
+run = unittest.TextTestRunner(verbosity=2).run
+sys.path.insert(0, {str(candidate)!r})
+suite = unittest.TestLoader().discover({str(start)!r}, pattern={pattern!r}, top_level_dir={str(top)!r})
+count = suite.countTestCases()
+result = run(suite)
+if not count or result.testsRun != count or result.errors or result.skipped:
+    sys.exit(2)
+print("UG_TEST_RESULT", result.testsRun, len(result.failures), flush=True)
+sys.exit(0 if result.wasSuccessful() else 1)
+"""
+    rc, output = _run_candidate(code, candidate, timeout)
+    lines = output.strip().splitlines()
+    summary = re.fullmatch(r"UG_TEST_RESULT ([1-9][0-9]*) ([0-9]+)", lines[-1]) if lines else None
+    if summary is None or not re.search(rf"^Ran {summary[1]} tests? in ", output, re.MULTILINE):
+        return False, "Missing unittest completion summary. " + output[-7800:]
+    if expect_failure:
+        ok = rc == 1 and summary[2] != "0"
+    else:
+        ok = rc == 0 and summary[2] == "0"
+    return ok, "\n".join(lines[:-1])[-8000:]
 
 
 def run_test_checks(workdir, hidden_directory, *, timeout=60):
@@ -167,20 +216,9 @@ def run_test_checks(workdir, hidden_directory, *, timeout=60):
             ("hidden_suite", hidden, "test_hidden.py", hidden),
         ]
         for name, start, pattern, top in suites:
-            code = (
-                "import sys, unittest; "
-                f"sys.path.insert(0, {str(candidate)!r}); "
-                f"suite = unittest.TestLoader().discover({str(start)!r}, "
-                f"pattern={pattern!r}, top_level_dir={str(top)!r}); "
-                "count = suite.countTestCases(); "
-                "result = unittest.TextTestRunner(verbosity=2).run(suite); "
-                "sys.exit(0 if count > 0 and result.wasSuccessful() else 1)"
-            )
             try:
-                returncode, output = _run_candidate(
-                    [sys.executable, "-I", "-B", "-c", code], candidate, candidate_environment(), timeout
-                )
-                results.append(check(name, returncode == 0, output.strip()[-8000:]))
+                ok, output = run_suite(candidate, start, pattern, top, timeout)
+                results.append(check(name, ok, output))
             except subprocess.TimeoutExpired:
                 results.append(check(name, False, f"test suite exceeded {timeout} seconds"))
     return results

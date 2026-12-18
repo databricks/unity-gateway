@@ -298,6 +298,7 @@ class Dashboard(AbstractContextManager):
     ) -> None:
         self.view: Path | None = None
         self.last_view = float("-inf")
+        self.project = ""
         self.agent = ""
         self.model = ""
         self.start = clock()
@@ -318,9 +319,17 @@ class Dashboard(AbstractContextManager):
         )
 
     def present(
-        self, path: Path, harness: str, main: str, titles: dict[str, str], *, launch: bool
+        self,
+        path: Path,
+        harness: str,
+        main: str,
+        titles: dict[str, str],
+        *,
+        project: str,
+        launch: bool,
     ) -> None:
         self.view, self.agent, self.model = path, harness, main
+        self.project = project
         for (_, task), row in self.rows.items():
             row["title"] = titles[task]
         self._save_view()
@@ -333,7 +342,10 @@ class Dashboard(AbstractContextManager):
         self.last_view = self.clock()
         try:
             write_view(
-                self.view, live_html(self.rows, self.agent, self.model, self.clock() - self.start)
+                self.view,
+                live_html(
+                    self.rows, self.agent, self.model, self.clock() - self.start, self.project
+                ),
             )
         except (OSError, RuntimeError):
             self.view = None

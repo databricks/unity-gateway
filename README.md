@@ -1269,7 +1269,7 @@ On both sides the same main model reviews the result and can correct it.
 This measures a controlled workflow. It does not measure how often an agent
 would decide to delegate in an ordinary interactive session.
 
-The defaults are Opus 5.5 for Claude Code and GPT-6.2 Astra for Codex.
+The [demo manifest](demo/smart-router/manifest.toml) sets the default main model for each agent.
 Override both sides with `--model system.ai.MODEL` from the recipe.
 The run uses three concurrent tickets per side by default (`--concurrency`).
 Agents and verifiers execute local code with your permissions. The sample

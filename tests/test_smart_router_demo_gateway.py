@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.smart_router_demo_helpers import FIXTURE, FakeGateway
 from ucode import databricks, workspace
 from ucode.agents import claude, codex
 from ucode.os_compatibility import subprocess_cross_os
@@ -171,7 +172,6 @@ def test_relayed_harness_is_blocked_not_misrepresented(configured_gateway):
 def test_recipe_doctor_preserves_payload_and_reports_missing_lists(name, harness):
     import json
 
-    from tests.test_smart_router_demo import FIXTURE, FakeGateway
     from ucode.smart_routing.demo.preflight import preflight
 
     payload = json.loads((FIXTURE / f"recipe-{name}.json").read_text())
@@ -398,7 +398,6 @@ def test_read_only_doctor_blocks_custom_source_before_authentication(tmp_path, m
 def test_public_recipe_inspection_keeps_success_payload(monkeypatch):
     import json
 
-    from tests.test_smart_router_demo import FIXTURE
     from ucode.smart_routing import route_validation
 
     payload = json.loads((FIXTURE / "recipe-supported.json").read_text())
@@ -424,7 +423,6 @@ def test_uc_namespace_prices_reuse_verified_savings_billing_mapping(
 ):
     import json
 
-    from tests.test_smart_router_demo import FIXTURE
     from ucode.smart_routing.pricing import model_key
 
     rates = json.loads((FIXTURE / "workspace-endpoint-rates.json").read_text())
@@ -492,7 +490,6 @@ def test_probe_strips_context_suffix_and_codex_uses_minimum_output_limit(
 def test_synthetic_recipe_payload_partitions_union_without_claiming_missing_models(harness):
     import json
 
-    from tests.test_smart_router_demo import FIXTURE
     from ucode.smart_routing.demo.preflight import recipe_table
 
     payload = json.loads((FIXTURE / f"workspace-validate-{harness}.json").read_text())["payload"]
@@ -516,7 +513,6 @@ def test_synthetic_recipe_payload_partitions_union_without_claiming_missing_mode
 def test_demo_validates_only_offered_models():
     from dataclasses import replace
 
-    from tests.test_smart_router_demo import FIXTURE, FakeGateway
     from ucode.smart_routing.demo.content import load_manifest
     from ucode.smart_routing.demo.preflight import preflight
 
@@ -549,8 +545,6 @@ def test_demo_validates_only_offered_models():
 def test_synthetic_workspace_fixtures_preserve_protocol_edges_without_identifiers():
     import json
 
-    from tests.test_smart_router_demo import FIXTURE
-
     calls = json.loads((FIXTURE / "workspace-test-calls.json").read_text())
     rates = json.loads((FIXTURE / "workspace-endpoint-rates.json").read_text())
     assert any(row["model"].endswith("[1m]") and "404" in (row["reason"] or "") for row in calls)
@@ -573,3 +567,18 @@ def test_synthetic_workspace_fixtures_preserve_protocol_edges_without_identifier
 
     for path in FIXTURE.glob("workspace-*.json"):
         check(json.loads(path.read_text()))
+
+
+@pytest.mark.parametrize("tag_source", ["user", "managed", None])
+def test_codex_request_tags_respect_both_config_layers(tmp_path, monkeypatch, tag_source):
+    from ucode.constants import AI_GATEWAY_REQUEST_TAGS_HEADER
+
+    user, managed = tmp_path / "ucode.config.toml", tmp_path / "managed_config.toml"
+    monkeypatch.setattr(codex, "CODEX_CONFIG_PATH", user)
+    monkeypatch.setattr(codex, "codex_managed_config_path", lambda: managed)
+    monkeypatch.setattr(codex, "published_agent_config_used", lambda: False)
+    monkeypatch.setattr(codex, "_requirements_locks_provider", lambda: False)
+    for name, path in [("user", user), ("managed", managed)]:
+        key = AI_GATEWAY_REQUEST_TAGS_HEADER.lower() if name == tag_source else "Other"
+        path.write_text(f'[model_providers.Databricks.http_headers]\n"{key}" = "existing"\n')
+    assert codex.launch_request_tags_supported() is (tag_source is None)

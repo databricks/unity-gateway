@@ -6,13 +6,18 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from tests.test_smart_router_demo import FIXTURE, FakeGateway
+from tests.smart_router_demo_helpers import (
+    FIXTURE,
+    FakeGateway,
+    _session,
+    build_runner,
+    fake_launcher,
+)
 from ucode.smart_routing.demo import cli as demo_cli
 from ucode.smart_routing.demo import content
 from ucode.smart_routing.demo.content import DemoSource, git, load_manifest
@@ -25,38 +30,6 @@ from ucode.smart_routing.demo.runner import DemoRunner, verify
 def fixture_development_content(monkeypatch, tmp_path):
     monkeypatch.setattr(demo_cli, "demo_root", lambda: tmp_path / "demo")
     monkeypatch.setattr(content, "development_source", lambda: FIXTURE)
-
-
-def fake_launcher(processes, flags=(), *, barrier=None):
-    def launch(argv, **kwargs):
-        assert argv[:3] == [sys.executable, "-m", "ucode.entrypoint"]
-        command = [sys.executable, "-I", str(FIXTURE / "fake_agent.py"), *flags]
-        if barrier:
-            command += ["--barrier", str(barrier)]
-        proc = subprocess.Popen(command, **kwargs)
-        processes.append(proc)
-        return proc
-
-    return launch
-
-
-def build_runner(tmp_path, *, flags=(), cap=5, timeout=None, source=None, barrier=None):
-    manifest = load_manifest(FIXTURE)
-    task = manifest.tasks[0]
-    if timeout:
-        task = replace(task, timeout_seconds=timeout)
-    checks = preflight(manifest, FakeGateway(), harnesses=("claude",))
-    processes = []
-    runner = DemoRunner(
-        tmp_path / "run",
-        source or DemoSource(FIXTURE, None, False),
-        manifest,
-        [task],
-        checks,
-        launcher=fake_launcher(processes, flags, barrier=barrier),
-        max_cost_per_arm=cap,
-    )
-    return runner, processes
 
 
 def test_runner_real_subprocesses_parallel_and_deferred_verification(tmp_path):
@@ -113,8 +86,7 @@ def test_runner_limits_stop_sessions_and_write_honest_report(
     assert all(not row["passed"] for row in report["sessions"])
     assert all(proc.poll() is not None for proc in processes)
     assert (runner.directory / "report.json").is_file()
-    if expected != "cost_cap":
-        assert report["delta_usd"] is None
+    assert report["delta_usd"] is None and report["delta_pct"] is None
     if expected == "unpriced_usage":
         assert report["arms"]["on"]["unpriced"]
 
@@ -163,33 +135,6 @@ def test_verifier_contract_refuses_disagreement(tmp_path):
     )
     assert result["passed"] is False
     assert "disagree" in result["checks"][0]["detail"]
-
-
-def _session(arm, cost, *, partial=False):
-    return {
-        "arm": arm,
-        "task": "fix",
-        "status": "completed",
-        "passed": True,
-        "routing": {
-            "enabled_proven": arm == "on",
-            "state": "enabled_no_decisions" if arm == "on" else "off",
-            "decision_count": 0,
-        },
-        "started_at": 10,
-        "finished_at": 12,
-        "elapsed_seconds": 2,
-        "verification": {"passed": True, "checks": [{"name": "test", "ok": True, "detail": "ok"}]},
-        "accounting": {
-            "cost_usd": None if partial else cost,
-            "known_cost_usd": cost,
-            "tokens": 10,
-            "models": {"main": {"known_cost_usd": cost, "tokens": {"input": 10}}},
-            "partial": partial,
-            "warnings": ["partial capture"] if partial else [],
-            "unpriced": [],
-        },
-    }
 
 
 def test_report_honestly_shows_cost_increase_and_model_shares():
@@ -300,7 +245,7 @@ def test_actual_sigint_reaps_agents_and_writes_partial_report(tmp_path):
     code = """
 import os, signal, subprocess, sys, threading
 from pathlib import Path
-from tests.test_smart_router_demo_runner import build_runner, fake_launcher
+from tests.smart_router_demo_helpers import build_runner, fake_launcher
 root = Path(sys.argv[1])
 runner, processes = build_runner(root, flags=("--silent",))
 launch = runner.launcher
@@ -563,3 +508,16 @@ def test_group_permission_error_requires_exited_leader(monkeypatch, returncode):
             stop_process_tree(proc)
     else:
         stop_process_tree(proc)
+
+
+def test_html_describes_the_saved_project_and_delegation_mode():
+    from ucode.smart_routing.demo.report import report_html
+
+    report = make_report(
+        "run", "claude", [_session("off", 1), _session("on", 1.25)], {}, {"name": "Trial <A>"}
+    )
+    page = report_html(report)
+    assert "Trial &lt;A&gt;" in page
+    assert "review" not in page.lower() and "Tinyledger" not in page
+    report["content"]["controlled_delegation"] = True
+    assert "review" in report_html(report).lower()

@@ -102,8 +102,10 @@ stdout line:
 
 Verifiers read but never modify either supplied directory. Behavioral tests run
 in a temporary candidate copy in isolated Python subprocesses with bytecode
-writing disabled. The visible and hidden suites each have a 60-second timeout and their own process group. Timeout or interruption
-kills that group, including candidate-created subprocesses.
+writing disabled. Each suite must complete a nonempty unittest run and report
+the results. A zero exit code alone is insufficient. Each suite has a 60-second
+timeout. The verifier stops remaining subprocesses in the suite’s POSIX process
+group or Windows job when the suite finishes or times out.
 Ambient `TINYLEDGER_*` and `TL_RETRIES` variables are removed for deterministic
 test execution. No test needs a real clock, random seed, network, or service.
 

@@ -334,15 +334,21 @@ class DemoSource:
 
 
 def copy_project(source: Path, target: Path) -> None:
-    # Links could expose solutions/verifiers (or files outside the content repository).
-    for item in source.rglob("*"):
-        if item.is_symlink():
-            raise ValueError(
-                f"Symlinks are not supported in demo projects: {item.relative_to(source)}"
-            )
-        if not item.is_file() and not item.is_dir():
-            raise ValueError(f"Unsupported demo project entry: {item.relative_to(source)}")
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"))
+    def check_entries(directory: str, names: list[str]) -> set[str]:
+        ignored = {".git", "__pycache__", ".venv", ".pytest_cache"}.intersection(names)
+        for name in names:
+            if name in ignored:
+                continue
+            item = Path(directory) / name
+            if item.is_symlink():
+                raise ValueError(
+                    f"Symlinks are not supported in demo projects: {item.relative_to(source)}"
+                )
+            if not item.is_file() and not item.is_dir():
+                raise ValueError(f"Unsupported demo project entry: {item.relative_to(source)}")
+        return ignored
+
+    shutil.copytree(source, target, ignore=check_entries)
 
 
 def project_check(manifest: Manifest, root: Path) -> None:
