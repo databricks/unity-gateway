@@ -679,10 +679,8 @@ test("a client that goes away during a mint starts no gateway request", async ()
 });
 
 test("an unreachable gateway is a 502", async () => {
-  const closed = new Upstream();
-  await closed.listen();
-  const base = closed.base;
-  await closed.close();
+  // Port 1 is privileged, so no concurrently running test server can take it and answer.
+  const base = "http://127.0.0.1:1";
   await start({ gatewayBase: base });
 
   const response = await call("/responses", { method: "POST", body: "{}" });
