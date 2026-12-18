@@ -294,7 +294,7 @@ def _windows_keys(*keys: str, text: str = "") -> None:
         _anonymous_ = ("u",)
         _fields_ = [("type", wintypes.DWORD), ("u", Union)]
 
-    codes = {"Escape": 0x1B, "Return": 0x0D, "Control": 0x11, "Shift": 0x10, "E": 0x45}
+    codes = {"Escape": 0x1B, "Return": 0x0D, "Control": 0x11, "Shift": 0x10, "A": 0x41, "E": 0x45}
     events = []
     for key in keys:
         *held, last = (codes[part] for part in key.split("+"))
@@ -998,11 +998,22 @@ def open_model_rows(
     raise AssertionError  # unreachable
 
 
+def search_term(model: str) -> str:
+    """The word of ``model`` the Model submenu's search gets: its last word with a letter. A space
+    typed while focus has slipped from the search box onto the list picks the focused row."""
+    return [word for word in model.split() if re.search(r"[A-Za-z]", word)][-1]
+
+
 def _search_models(desktop: AppDesktop, text: str) -> None:
     """Type ``text`` into the Model submenu's search and wait until its rows stop changing."""
-    desktop.press("entry", r"^Search models$")
-    desktop.type_text(text)
-    if not _wait_until(lambda: desktop.find("entry", f"^{re.escape(text)}$"), 5):
+    for attempt in range(2):
+        desktop.press("entry", r"^Search models$")
+        if attempt:
+            desktop.key("Control+A")
+        desktop.type_text(text)
+        if _wait_until(lambda: desktop.find("entry", f"^{re.escape(text)}$"), 5):
+            break
+    else:
         desktop.fail(f"The model search never showed {text!r}")
     seen: list[list[str]] = []
 
@@ -1044,7 +1055,7 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
     # A new chat starts on the last model used, and picking that row again returns it to Default.
     if _chip_shows(desktop, model):
         return
-    rows = open_model_rows(desktop, f"^{re.escape(label)}(, .+)?$", search=model)
+    rows = open_model_rows(desktop, f"^{re.escape(label)}(, .+)?$", search=search_term(model))
     desktop.session.record(f"copilot-app-rows-{len(desktop.actions)}.json", rows)
     if not any(row_label(row) == label for row in rows):
         desktop.fail(f"The picker has no row {label!r}")
@@ -1053,8 +1064,16 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
         desktop.fail(f"The composer never showed {model!r} as its model")
     # AXPress picks the row but leaves the menu open, and typing then goes to its model search.
     desktop.key("Escape", "Escape")
-    if not _wait_until(lambda: not desktop.find("menu item", r"^Model, "), 5):
-        desktop.fail("The model picker stayed open after the pick")
+
+    def closed():
+        return _wait_until(lambda: not desktop.find("menu item", r"^Model, "), 5)
+
+    if not closed():
+        # On Windows the first Escape can go to the model search's text instead of the submenu.
+        if desktop.platform == "win32":
+            desktop.key("Escape")
+        if not closed():
+            desktop.fail("The model picker stayed open after the pick")
     if not _chip_shows(desktop, model):
         desktop.fail(f"Closing the picker changed the model from {model!r}")
 
