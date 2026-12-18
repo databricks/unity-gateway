@@ -9,6 +9,7 @@ import typer
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from rich.text import Text
 from typer.testing import CliRunner
 
 from ucode import cli, managed_files, state
@@ -105,7 +106,8 @@ def test_cancel_menu_stops_before_workspace_access(terminal, monkeypatch):
 )
 def test_live_session_rejects_incompatible_options(terminal, flags):
     result = CliRunner().invoke(cli.app, [*DEMO, "--interactive", *flags])
-    assert result.exit_code == 2 and "--interactive" in result.output
+    assert result.exit_code == 2
+    assert "--interactive" in Text.from_ansi(result.output).plain
 
 
 def test_interactive_requires_terminal():
