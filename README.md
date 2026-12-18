@@ -1103,8 +1103,8 @@ The orchestrator uses the selected revision's Per-prompt route. A prompt-time
 verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
 to that turn only; on a revision with the per-prompt route it still honors an explicit
 request for a subagent, a named agent, or a named model, while a session routed only by
-the first-prompt hold — a first-prompt-routing preset or a no-selector V2 session without
-the legacy `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in — keeps
+the first-prompt hold — a first-prompt-routing preset without the per-prompt route, or a
+no-selector V2 session without the legacy `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in — keeps
 the no-spawning instruction. A route that produces no verdict — a failed or refused router
 call, or a missing root model or rate — returns to the standing orchestration workflow; a
 verdict that cannot be published — the pick or delegate marker cannot be written, or the
