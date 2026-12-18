@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import chdir, contextmanager, nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib import metadata
@@ -5110,6 +5110,57 @@ def _picker_catalog(
     return picker_catalog
 
 
+def launch_interactive_demo(
+    ctx: typer.Context,
+    project: Path,
+    prompt: str,
+    workspace: str,
+    *,
+    on_demo_started: Callable[[], None],
+) -> None:
+    """Launch a fresh routed Claude prompt through the normal configured agent path."""
+    launch = typer.Context(ctx.command)
+    launch.args = [prompt]
+    launch.meta[_PROMPT_SUFFIX_KEY] = (prompt,)
+    previous = smart_routing_v2.disable_smart_routing()
+    previous[UG_HEADERS_ENV_VAR] = os.environ.get(UG_HEADERS_ENV_VAR)
+    try:
+        # The parent command also serves diagnostics, so clear inherited agent attribution
+        # only here, when handing the terminal to a real coding agent.
+        headers = without_header(os.environ.get(UG_HEADERS_ENV_VAR, ""), CODING_AGENT_HEADER)
+        if headers:
+            os.environ[UG_HEADERS_ENV_VAR] = headers
+        else:
+            os.environ.pop(UG_HEADERS_ENV_VAR, None)
+        with chdir(project), _smart_routing_v2_flag(True, agent=AGENT_CLAUDE):
+            if not _routes_launch(
+                AGENT_CLAUDE,
+                launch.args,
+                smart_routing_enabled=smart_routing_v2.smart_routing_enabled(
+                    None, default=False, agent=AGENT_CLAUDE
+                ),
+                explicit_prompt=_has_explicit_prompt(launch),
+                model=None,
+                provider=None,
+            ):
+                raise RuntimeError(
+                    "The live demo requires Smart Routing. Check ug smart-router doctor."
+                )
+            if not smart_routing_v2.savings_enabled():
+                raise RuntimeError(
+                    "The live demo requires a Smart Routing preset with savings enabled."
+                )
+            _launch_tool(
+                AGENT_CLAUDE,
+                launch,
+                routing_already_chosen=True,
+                workspace_url=workspace,
+                on_demo_started=on_demo_started,
+            )
+    finally:
+        smart_routing_v2.restore_smart_routing_env(previous)
+
+
 @smart_routing_config.version_scope()
 def _launch_tool(
     tool_name: str,
@@ -5126,6 +5177,7 @@ def _launch_tool(
     routing_already_chosen: bool = False,
     routing_unsupported: bool = False,
     recommendation_fetched: bool = False,
+    on_demo_started: Callable[[], None] | None = None,
 ) -> None:
     previous = {}
     try:
@@ -5846,7 +5898,11 @@ def _launch_tool(
             launch_model=managed_model if tool == "copilot" else session_model,
         )
         if tool == AGENT_CLAUDE:
-            launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
+            launch_options = replace(
+                launch_options,
+                claude_gateway_catalog=launch_catalog,
+                on_demo_started=on_demo_started,
+            )
         elif config_catalog:
             launch_options = replace(launch_options, codex_config_catalog=config_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")

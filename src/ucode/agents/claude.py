@@ -4089,6 +4089,8 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
+    if options.on_demo_started and not options.launch_smart_routing:
+        raise RuntimeError("The live demo requires Smart Routing. Check ug smart-router doctor.")
     # Read and removed here, so the agent this launch starts never inherits the request.
     headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)
@@ -4216,8 +4218,11 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 model_name=_maybe_add_1m_suffix,
                 relayed=relayed,
                 discovery_catalog=discovery_catalog,
+                on_demo_started=options.on_demo_started,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
+            if options.on_demo_started:
+                raise RuntimeError(f"Cannot start the live Smart Routing demo: {exc}") from exc
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
             print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True

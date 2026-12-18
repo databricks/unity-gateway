@@ -333,6 +333,37 @@ class TestUsageSavings:
             :2
         ] == (Decimal("0.184"), Decimal("0.23"))
 
+    @pytest.mark.parametrize(
+        "billing_model", [None, "system.ai.claude-opus-5-5", "system.ai.databricks-gpt-6-luna"]
+    )
+    def test_claude_service_prices_unsplit_writes_from_verified_gpt_destination(
+        self, tmp_path, price_cache, billing_model
+    ):
+        service = "team.models.worker"
+        pricing.write_price_cache(
+            price_cache,
+            {
+                service: ModelPrice(
+                    input=Decimal("1"),
+                    output=Decimal("4"),
+                    cache_write_5m=Decimal("1.25"),
+                    billing_model=billing_model,
+                )
+            },
+        )
+        counts = {"cache_creation_input_tokens": 20_000}
+        path = write_usage(tmp_path, [entry("helper", OPUS_ID, service + "[1m]", counts)])
+        estimate = savings.usage_savings(
+            path, price_cache=price_cache, baseline_session_start=False
+        )
+        if billing_model == "system.ai.databricks-gpt-6-luna":
+            assert estimate and estimate[:2] == (Decimal("0.100"), Decimal("0.125"))
+        else:
+            assert estimate is None
+        counts["cache_creation"] = {"ephemeral_1h_input_tokens": 20_000}
+        path = write_usage(tmp_path, [entry("helper", OPUS_ID, service, counts)])
+        assert priced(path, price_cache) is None
+
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
     ):

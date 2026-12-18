@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -26,6 +27,7 @@ class LaunchOptions:
     claude_gateway_catalog: AnthropicModelCatalog | None = field(
         default=None, repr=False, compare=False
     )
+    on_demo_started: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 def explicit_model_arg_value(tool_args: list[str]) -> str | None:

@@ -936,6 +936,7 @@ export function register(on: On, options: PluginOptions): void {
     resumePending = e.reason === 'resume';
     endedSessionId = str(e.sessionId) ?? sessionUsage?.sessionId ?? null;
     sessionEpoch += 1;
+    demoPending = false;
     sessionUsage = null;
     setEstimate($, null);
     if (usagePaneOpen) void closeUsagePane($);
@@ -2482,7 +2483,7 @@ function renderUsageHeader(ui: SavingsUi, current: Estimate | null, context?: st
   ];
 }
 
-function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number, now?: number) {
+function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number, now?: number, demo = false) {
   const { Box, Text } = ui;
   const requests = usage.requests ?? [];
   const headers = ['When', 'Model', 'Baseline', 'Would cost', 'Actual', 'Saved'];
@@ -2492,6 +2493,7 @@ function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number
   ]);
   const widths = headers.map((header, i) => Math.max(header.length, ...rows.map(row => row[i].length)));
   const modelWidth = Math.floor((columns - widths[0] - widths[3] - widths[4] - widths[5] - 10) / 2);
+  const stacked = modelWidth < 12 || (demo && modelWidth < Math.max(widths[1], widths[2]));
   widths[1] = widths[2] = modelWidth;
   const requestRow = (cells: string[], index: number) => {
     const heading = index < 0;
@@ -2499,7 +2501,7 @@ function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number
     let color: 'green' | 'yellow' | undefined;
     if (saving > 0) color = 'green';
     else if (saving < 0) color = 'yellow';
-    if (modelWidth < 12 && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
+    if (stacked && !heading) return Box({ flexDirection: 'column', marginBottom: 1, children: [
       Text({ children: [`${cells[0]}  ${cells[1]}`] }),
       Text({ dimColor: true, children: [`Baseline: ${cells[2]}`] }),
       Text({ children: [`Would cost: ${cells[3]}  Actual: ${cells[4]}`] }),
@@ -2515,7 +2517,7 @@ function renderUsageRequests(ui: SavingsUi, usage: UsageSummary, columns: number
   return Box({ flexDirection: 'column', children: [
     Text({ bold: true, children: ['Requests (completed responses; newest last)'] }),
     ...(rows.length ? [
-      ...(modelWidth >= 12 ? [requestRow(headers, -1)] : []),
+      ...(!stacked ? [requestRow(headers, -1)] : []),
       ...rows.map((row, i) => requestRow(row, i)),
     ] : [Text({ dimColor: true, children: ['Per-request history is unavailable for this snapshot.'] })]),
     ...(usage.request_history_complete !== true ? [Text({ dimColor: true, children: [
@@ -2539,7 +2541,116 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
   ] });
 }
 
+let demoPending = false;
+let demoOpening = false;
+
+// Claude may decline an unsolicited pane on narrow terminals. Show the
+// same priced snapshot in the transcript and leave the full command available.
+function demoUsageSummary(current: Estimate | null): string[] {
+  const details = 'Run /smart-router usage for the full breakdown.';
+  const usage = current?.usage;
+  if (!usage || !current) return [`Usage estimates are unavailable. ${details}`];
+  return [
+    `Estimated ${current.saved ? 'savings' : 'extra cost'} ${current.amount} (${current.percent})`
+      + `  ·  ${usageCost(usage.actual)} routed vs ${usageCost(usage.baseline)} baseline`,
+    ...usage.models.map(row => `${usageCost(row.cost)}  ${row.model}`),
+    details,
+  ];
+}
+
+function demoCurrent(state: SessionUsage): boolean {
+  return demoPending && state === sessionUsage && state.turnCompleted
+    && savingsSessionActive && savingsActive && !usagePaneOpen;
+}
+
+async function openUsage($: EngineInterface, demo?: SessionUsage) {
+  let attemptedPane = false;
+  try {
+    if (await ready($)) {
+      const session = sessionUsage;
+      await expireEstimate($);
+      const usage = currentSavingsEstimate()?.usage;
+      // The report is useful before a priced response exists too. Its renderer
+      // keeps unavailable totals hidden and retains access to native usage.
+      if (session === sessionUsage && savingsSessionActive && savingsActive) {
+        // A person may have submitted a follow-up while ready() read the controls.
+        if (demo && !demoCurrent(demo)) return {};
+        attemptedPane = true;
+        const pane = await $.ui.open({
+          id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
+          // Reserve room for the first response when opened empty; native scrolling
+          // retains long histories and wrapped rows within the bounded viewport.
+          rows: Math.min(USAGE_PANE_MAX_ROWS,
+            USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * (usage?.models.length ?? 1)
+              + 5 * (usage?.requests?.length ?? 1) + 4),
+        });
+        // Even an unplaced or superseded pane can reject its close. Keep tracking
+        // it so a later OFF or session change can close it without exposing stale usage.
+        usagePaneOpen = true;
+        $.ui.invalidate('ui.render');
+        if (pane.isPlaced && session === sessionUsage && savingsSessionActive && savingsActive) {
+          return {};
+        }
+      }
+    }
+  } catch {
+    // An unavailable pane must not reach the routing controls.
+  }
+  // An unavailable session must not close a pane opened manually during ready().
+  if (demo && !attemptedPane && !demoCurrent(demo)) return {};
+  if (usagePaneOpen) await closeUsagePane($);
+  const reason = attemptedPane
+    ? 'The Smart Routing usage panel could not be opened.'
+    : 'A Smart Routing usage estimate is not available yet.';
+  return { text: `${reason} Use /usage for Claude usage and limits.` };
+}
+
+// A single task can have several main turns as background agents report back.
+// Wait for a settled main answer. A later turn gets its own chance to open
+// the pane if this one ended while a helper was still working.
+function scheduleDemoUsage($: EngineInterface, state: SessionUsage): void {
+  $.clock.after(1500, async () => {
+    if (demoOpening || !demoCurrent(state)) return;
+    try {
+      if (state.pendingSteps || (await $.agent.list()).some(agent => agent.status === 'running')) return;
+      if (state.dirty) await flush($);
+    } catch {
+      if (demoOpening || !demoCurrent(state)) return;
+      demoPending = false;
+      $.ui.log('Open /smart-router usage to review this session.');
+      return;
+    }
+    // Several completion timers can settle together. Claim one attempt, but
+    // keep it cancellable through the final async read, including inline usage.
+    if (demoOpening || !demoCurrent(state)) return;
+    demoOpening = true;
+    try {
+      const result = await openUsage($, state);
+      if (!result.text || !demoCurrent(state)) return;
+      await expireEstimate($);
+      if (!demoCurrent(state)) return;
+      // Native log entries are single-line and replace newlines with U+FFFD.
+      for (const line of demoUsageSummary(currentSavingsEstimate())) $.ui.log(line);
+    } finally {
+      demoPending = false;
+      demoOpening = false;
+    }
+  });
+}
+
 function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | undefined, rootPublication: RootPublicationState): void {
+  // Only the live demo owns the first turn. Never interrupt a follow-up, a
+  // different session, or someone who has already opened the pane manually.
+  const demo = options.interactiveDemo === '1';
+  demoPending = demo;
+  if (demoPending) {
+    on('session.append', { door: 'prompt' }, ($, e, next) => {
+      if (!e.agentId && e.origin?.kind === 'person' && !e.message.isMeta && sessionUsage?.firstMainModel) {
+        demoPending = false;
+      }
+      return next(e);
+    });
+  }
   // Handle usage before the routing controls, including when savings is disabled.
   // Claude's native /usage command remains unchanged.
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
@@ -2547,41 +2658,8 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
     if (options.ENABLE_SMART_ROUTING_SAVINGS !== '1') {
       return { text: 'Smart Routing usage estimates are not enabled for this session. Use /usage for Claude usage and limits.' };
     }
-    let attemptedPane = false;
-    try {
-      if (await ready($)) {
-        const session = sessionUsage;
-        await expireEstimate($);
-        const usage = currentSavingsEstimate()?.usage;
-        // The report is useful before a priced response exists too. Its renderer
-        // keeps unavailable totals hidden and retains access to native usage.
-        if (session === sessionUsage && savingsSessionActive && savingsActive) {
-          attemptedPane = true;
-          const pane = await $.ui.open({
-            id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
-            // Reserve room for the first response when opened empty; native scrolling
-            // retains long histories and wrapped rows within the bounded viewport.
-            rows: Math.min(USAGE_PANE_MAX_ROWS,
-              USAGE_PANE_FIXED_ROWS + USAGE_PANE_MODEL_ROWS * (usage?.models.length ?? 1)
-                + 5 * (usage?.requests?.length ?? 1) + 4),
-          });
-          // Even an unplaced or superseded pane can reject its close. Keep tracking
-          // it so a later OFF or session change can close it without exposing stale usage.
-          usagePaneOpen = true;
-          $.ui.invalidate('ui.render');
-          if (pane.isPlaced && session === sessionUsage && savingsSessionActive && savingsActive) {
-            return {};
-          }
-        }
-      }
-    } catch {
-      // An unavailable pane must not reach the routing controls.
-    }
-    if (usagePaneOpen) await closeUsagePane($);
-    const reason = attemptedPane
-      ? 'The Smart Routing usage panel could not be opened.'
-      : 'A Smart Routing usage estimate is not available yet.';
-    return { text: `${reason} Use /usage for Claude usage and limits.` };
+    demoPending = false;
+    return openUsage($);
   });
 
   // Native confirmations retain switches away and back between model requests.
@@ -2676,6 +2754,10 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
       && !sessionUsage.incompleteUsage && sessionUsage.entries.size === 0 && sessionUsage.pendingSteps === 0;
     return Box({ flexDirection: 'column', gap: 1, children: [
       ...renderUsageHeader(ui, current, context, elapsed, empty),
+      ...(demo && usage ? [
+        Text({ dimColor: true, children: ['Baseline uses the same tokens at the original model rates. Esc to keep coding.'] }),
+        renderUsageModels(ui, usage),
+      ] : []),
       Box({ flexDirection: 'column', children: [
         Text({ dimColor: true, children: [
           "Press U for Claude's cost, API/wall durations, code changes and limits.",
@@ -2688,7 +2770,8 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
           },
         }),
       ] }),
-      ...(usage ? [renderUsageRequests(ui, usage, columns, now), renderUsageModels(ui, usage)] : []),
+      ...(usage ? [renderUsageRequests(ui, usage, columns, now, demo)] : []),
+      ...(!demo && usage ? [renderUsageModels(ui, usage)] : []),
     ] });
   });
 
@@ -2697,7 +2780,13 @@ function registerSavings(on: On, options: PluginOptions, auto: AutoPicker | unde
   on('turn.complete', { isAborted: [false, true] }, async ($, e, next) => {
     const result = await next(e);
     await ready($);
-    if (sessionUsage && !e.agentId) sessionUsage.turnCompleted = true;
+    if (sessionUsage && !e.agentId) {
+      sessionUsage.turnCompleted = true;
+      if (demoPending && sessionUsage.firstPromptSeen) {
+        if (e.isAborted || !savingsActive) demoPending = false;
+        else scheduleDemoUsage($, sessionUsage);
+      }
+    }
     if (sessionUsage?.dirty || endedUsage.size) void flush($);
     return result;
   });

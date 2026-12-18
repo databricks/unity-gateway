@@ -437,7 +437,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         "SMART_ROUTER_CONFIG_VERSION": config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
         "SMART_ROUTER_NAME": 'custom "quoted" λ',
     }
-    savings_options = _savings_options(tmp_path / "a")
+    savings_options = {**_savings_options(tmp_path / "a"), "interactiveDemo": "1"}
     with (
         Session(native_binary, tmp_path / "a", env, options=savings_options) as a,
         Session(native_binary, tmp_path / "b", {}) as b,
@@ -460,6 +460,7 @@ def test_native_options_are_launch_local(native_binary, tmp_path):
         assert b_options["debugChatEnabled"] == ""
         assert b_options == {
             **_claude_mod_launch_options({}),
+            "interactiveDemo": "",
             **CLAUDE_SAVINGS_OPTION_DEFAULTS,
             "autoPicker": "",
             "validateCommand": [],
