@@ -265,7 +265,7 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
-verify subscription credential precedence, user-scope exclusion, MCP forwarding,
+verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
@@ -821,7 +821,9 @@ journeys use vendor model IDs.
 
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
-settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
+settings conflicts remain rejected. Default user scope and explicit source selection are covered;
+subscription-status argv uses credential and provider blanks. Native scope loading is not
+established by these component checks.
 Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
 and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
 `UG_SKIP_OS_SETTINGS` launches remain dynamic. `test_gateway_proxy_integration.py` checks the managed
@@ -1084,13 +1086,15 @@ case holds a reader pending while turn completion/status cleanup and foreground/
 proceed, and checks that parallel spawns queue one rerun; resumed/denied spawns and closed panes do
 not trigger reads.
 
-`test_claude_credential_blanks.py` covers the `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` blanks: always in
-the user file (relayed included), written to the managed file by `ug configure` only, a plain launch
-making no privileged write after another writer drops them, skip mode, revert, and admin passthrough
-not overriding them. `native_claude/test_credentials.py` runs the CI-pinned Claude (2.1.290) against a
-fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
+`test_claude_credential_blanks.py` covers credential and Claude provider-switch blanks across
+bare, global, and user configure modes. It checks that a plain launch makes no privileged write
+after another writer drops them, skip mode, revert, and admin passthrough not overriding them.
+`native_claude/test_credentials.py` runs Claude against a fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
-skips on a machine with Claude managed settings, which would replace the fixture's.
+skips on a machine with Claude managed settings, which would replace the fixture's. The same native suite
+checks relayed user hooks, skills, MCP, and isolated credentials with a local relay and simulated
+upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.290 and
+2.1.325; this does not establish live gateway or browser OAuth behavior.
 
 `native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
 Claude session. A scripted model has a subagent start a 20 s background build and poll its output file. With

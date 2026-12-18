@@ -4,11 +4,19 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_claude_header_mod import _managed_env
+from ucode import managed_files
 from ucode.agents import claude
 
 WS = "https://example.cloud.databricks.com"
 BLANKS = {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}
-PROVIDER_BLANKS = {"CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}
+PROVIDER_BLANKS = {
+    "CLAUDE_CODE_USE_BEDROCK": "",
+    "CLAUDE_CODE_USE_VERTEX": "",
+    "CLAUDE_CODE_USE_FOUNDRY": "",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS": "",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD": "",
+    "CLAUDE_CODE_USE_MANTLE": "",
+}
 ALL_BLANKS = {**BLANKS, **PROVIDER_BLANKS}
 MODEL = "databricks-claude-sonnet-4"
 
@@ -153,7 +161,12 @@ def test_admin_passthrough_cannot_override_the_blanks(env):
     state = {
         **STATE,
         claude.SETTINGS_PASSTHROUGH_STATE_KEY: {
-            "env": {"ANTHROPIC_API_KEY": "admin", "ANTHROPIC_AUTH_TOKEN": "admin", "OTHER": "ok"}
+            "env": {
+                "ANTHROPIC_API_KEY": "admin",
+                "ANTHROPIC_AUTH_TOKEN": "admin",
+                "CLAUDE_CODE_USE_FOUNDRY": "1",
+                "OTHER": "ok",
+            }
         },
     }
     claude.write_tool_config(state, MODEL)
@@ -181,13 +194,45 @@ def test_configure_keeps_a_value_someone_else_set_and_warns(env, capsys):
 
 def test_configure_keeps_a_provider_switch_someone_else_set_and_warns(env, capsys):
     env.managed.write_text(
-        json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_VERTEX": ""}}),
+        json.dumps(
+            {
+                "env": {
+                    "CLAUDE_CODE_USE_BEDROCK": "1",
+                    "CLAUDE_CODE_USE_VERTEX": "",
+                    "CLAUDE_CODE_USE_FOUNDRY": "1",
+                }
+            }
+        ),
         encoding="utf-8",
     )
     claude.write_tool_config(dict(STATE), MODEL)
     assert _env(env.managed)["CLAUDE_CODE_USE_BEDROCK"] == "1"
     assert _env(env.managed)["CLAUDE_CODE_USE_VERTEX"] == ""
+    assert _env(env.managed)["CLAUDE_CODE_USE_FOUNDRY"] == "1"
     out = capsys.readouterr().out
     assert "env.CLAUDE_CODE_USE_BEDROCK" in out and "400" in out
     assert "env.CLAUDE_CODE_USE_VERTEX" not in out
+    assert "env.CLAUDE_CODE_USE_FOUNDRY" in out
     assert _blanks(env.user) == ALL_BLANKS  # ug's own file is still blanked
+
+
+@pytest.mark.parametrize("mode", ["bare", "global", "user"])
+def test_configure_modes_blank_providers_without_touching_native_settings(env, tmp_path, mode):
+    native = tmp_path / "settings.json"
+    original = '{"env":{"CUSTOM":"untouched"}}'
+    native.write_text(original)
+    env.mp.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", native)
+    env.mp.setattr(managed_files, "_config_scope", "user" if mode == "user" else "global")
+    env.mp.setattr(managed_files, "_machine_wide_only", mode == "global")
+    if mode == "user":
+        env.mp.setattr(managed_files, "managed_files_supported", lambda: False)
+    claude.write_tool_config(dict(STATE), MODEL)
+    assert native.read_text() == original
+    if mode == "global":
+        assert not env.user.exists()
+    else:
+        assert _blanks(env.user) == ALL_BLANKS
+    if mode == "user":
+        assert not env.managed.exists()
+    else:
+        assert _blanks(env.managed) == ALL_BLANKS

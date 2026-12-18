@@ -240,7 +240,10 @@ def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog 
         # settings, based on the modelPicker scope documented at https://code.claude.com/docs/en/settings-reference#modelpicker.
         paths = [_managed_settings_path(), CLAUDE_SETTINGS_PATH]
         if include_user:
-            paths.append(CLAUDE_USER_SETTINGS_PATH)
+            config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+            paths.append(
+                Path(config_dir) / "settings.json" if config_dir else CLAUDE_USER_SETTINGS_PATH
+            )
     except (ImportError, OSError):
         return None
     policy: dict = {}
@@ -1766,7 +1769,11 @@ def launch_claude(
     discovery_catalog: AnthropicModelCatalog | None = None,
 ) -> NoReturn:
     """Launch Claude in the first-prompt routing PTY wrapper."""
-    from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
+    from ucode.agents.args import (
+        explicit_model_arg_value,
+        has_explicit_model_arg,
+        setting_sources_include_user,
+    )
     from ucode.agents.claude import (
         GATEWAY_MODEL_DISCOVERY_ENV_VAR,
         relayed_launch_args,
@@ -1785,7 +1792,7 @@ def launch_claude(
     token = launch_token(state, workspace)
     os.environ[OAUTH_TOKEN_ENV_VAR] = token
     # if modelPicker is defined, then skip model discovery.
-    picker_catalog = model_picker_catalog(include_user=not relayed)
+    picker_catalog = model_picker_catalog(include_user=setting_sources_include_user(tool_args))
     if picker_catalog is None:
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"

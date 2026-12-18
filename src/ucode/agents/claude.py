@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 from rich.markup import escape
 
 from ucode import managed_resolve, metrics
+from ucode.agents.args import setting_sources_include_user
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -370,7 +371,14 @@ CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY
 CLAUDE_BLANKED_CREDENTIAL_PATHS = [["env", key] for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS]
 # Provider switches Claude Code also honors from the shell or user settings; a stale one left over
 # from using the provider directly routes around the gateway. ug blanks them like the credentials.
-CLAUDE_BLANKED_PROVIDER_ENV_KEYS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+CLAUDE_BLANKED_PROVIDER_ENV_KEYS = (
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_MANTLE",
+)
 CLAUDE_BLANKED_ENV_KEYS = CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS + CLAUDE_BLANKED_PROVIDER_ENV_KEYS
 CLAUDE_BLANKED_ENV_PATHS = [["env", key] for key in CLAUDE_BLANKED_ENV_KEYS]
 CLAUDE_MANAGED_PICKER_KEYS = ("modelPicker",)
@@ -422,9 +430,6 @@ CLAUDE_RELAY_CREDENTIAL_HEADER_NAMES = frozenset(
         "set-cookie",
     }
 )
-# Relayed drops the user scope to deliberately omit stale credentials. Only applied to relayed
-# launches — normal launches keep loading user settings (hooks/permissions) as before.
-_RELAYED_SETTING_SOURCES = "project,local"
 
 
 def _apply_managed_header_lines(
@@ -763,7 +768,7 @@ def _managed_relayed_conflicts(
             conflicts.append("env.ANTHROPIC_BASE_URL")
         if env.get("ANTHROPIC_CUSTOM_HEADERS"):
             conflicts.append("env.ANTHROPIC_CUSTOM_HEADERS")
-        for key in CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
+        for key in CLAUDE_BLANKED_ENV_KEYS:
             if env.get(key):
                 conflicts.append(f"env.{key}")
     if fixed_relay and conflicts:
@@ -3617,34 +3622,17 @@ def _resolve_launch_binary(binary: str) -> str:
     )
 
 
-def _relayed_mcp_config_args(tool_args: list[str]) -> list[str]:
-    """``--mcp-config`` args that re-supply Claude's user-scope MCP servers to a relayed launch.
-
-    ``--setting-sources project,local`` excludes the user scope, which is where ``ug mcp add``
-    registers every managed server (``~/.claude.json`` top-level ``mcpServers``), so without this a
-    relayed session starts none of them while ``claude mcp list`` still reports them Connected.
-    Only ``mcpServers`` is passed back, never user settings, so the apiKeyHelper exclusion holds.
-    Skipped when the caller passes ``--strict-mcp-config``, which asks for only its own servers.
-    The flag is variadic, so callers must place it before another option (``--settings``)."""
-    if "--strict-mcp-config" in tool_args:
-        return []
-    servers = read_json_safe(claude_code_config_path()).get("mcpServers")
-    if not isinstance(servers, dict) or not servers:
-        return []
-    return ["--mcp-config", json.dumps({"mcpServers": servers}, separators=(",", ":"))]
-
-
 def _relayed_credential_override() -> dict:
-    return {
-        "apiKeyHelper": "",
-        "env": dict.fromkeys(CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS, ""),
-    }
+    env = dict.fromkeys(CLAUDE_BLANKED_ENV_KEYS, "")
+    if not os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR):
+        env[CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR] = ""
+    return {"apiKeyHelper": "", "env": env}
 
 
 def relayed_launch_args(tool_args: list[str], *, settings: dict) -> list[str]:
-    """Protect subscription auth in launch settings and restore excluded user MCP servers."""
+    """Protect subscription auth without changing the caller's settings sources."""
     settings.update(_merge_claude_settings(settings, _relayed_credential_override()))
-    return ["--setting-sources", _RELAYED_SETTING_SOURCES, *_relayed_mcp_config_args(tool_args)]
+    return []
 
 
 def _build_claude_argv(
@@ -3670,12 +3658,9 @@ def _build_claude_argv(
     resolve raises (see :func:`_load_caller_settings`) rather than being passed
     through as a second, colliding flag.
 
-    ``relayed`` adds ``--setting-sources`` to exclude the user scope (see
-    :data:`_RELAYED_SETTING_SOURCES`) and independently applies launch-scoped empty
-    ``apiKeyHelper`` and Anthropic API credentials, so project, local, or caller settings
-    cannot shadow the native subscription OAuth. That also drops the user-scope MCP
-    servers, so they are handed back separately via ``--mcp-config`` (see
-    :func:`_relayed_mcp_config_args`).
+    ``relayed`` applies launch-scoped credential and provider overrides so settings from
+    any scope cannot shadow subscription OAuth. Claude loads settings and MCP servers
+    from its default scopes unless the caller chooses other sources.
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
     if (
@@ -3751,8 +3736,6 @@ def _has_subscription_login() -> bool:
         result = subprocess_cross_os.run(
             [
                 SPEC["binary"],
-                "--setting-sources",
-                _RELAYED_SETTING_SOURCES,
                 *settings_args,
                 "auth",
                 "status",
@@ -4118,7 +4101,10 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
     if (
         workspace
         and options.launch_smart_routing
-        and smart_routing_v2.model_picker_catalog(include_user=not relayed) is None
+        and smart_routing_v2.model_picker_catalog(
+            include_user=setting_sources_include_user(tool_args)
+        )
+        is None
     ):
         os.environ[GATEWAY_MODEL_DISCOVERY_ENV_VAR] = "1"
         os.environ["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] = "1"

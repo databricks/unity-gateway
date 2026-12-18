@@ -126,6 +126,7 @@ def test_windows_relayed_settings_and_proxy_are_cleaned_up(
 ):
     saved_path, original = large_settings
     saved_bytes = saved_path.read_bytes()
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     server = SimpleNamespace(
         server_address=("127.0.0.1", 12345),
         serve_forever=lambda: None,
@@ -152,12 +153,12 @@ def test_windows_relayed_settings_and_proxy_are_cleaned_up(
             "apiKeyHelper": "",
             "env": {
                 **original["env"],
-                "ANTHROPIC_AUTH_TOKEN": "",
-                "ANTHROPIC_API_KEY": "",
+                **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
+                "CLAUDE_CODE_OAUTH_TOKEN": "",
             },
             **caller,
         }
-        assert argv[1:3] == ["--setting-sources", "project,local"]
+        assert "--setting-sources" not in argv
         if spawn_failure:
             raise OSError("could not start Claude")
 

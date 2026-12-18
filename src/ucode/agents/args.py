@@ -56,3 +56,25 @@ def has_explicit_model_arg(tool_args: list[str]) -> bool:
         if arg in {"--model", "-m"} or arg.startswith("--model="):
             return True
     return False
+
+
+def setting_sources_include_user(tool_args: list[str]) -> bool:
+    """Whether Claude's last settings-sources option includes its user scope."""
+    from ucode.smart_routing.claude_routing import CLAUDE_VALUE_OPTIONS
+
+    sources: str | None = None
+    index = 0
+    while index < len(tool_args):
+        arg = tool_args[index]
+        if arg == "--":
+            break
+        if arg == "--setting-sources":
+            if index + 1 < len(tool_args) and not tool_args[index + 1].startswith("-"):
+                sources = tool_args[index + 1]
+                index += 1
+        elif arg.startswith("--setting-sources="):
+            sources = arg.partition("=")[2]
+        elif arg in CLAUDE_VALUE_OPTIONS and index + 1 < len(tool_args):
+            index += 1
+        index += 1
+    return sources is None or "user" in {source.strip() for source in sources.split(",")}

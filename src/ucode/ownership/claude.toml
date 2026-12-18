@@ -69,6 +69,26 @@ class = "reserved"
 note = "Unity Gateway writes it blank, so developers can't bypass the gateway."
 
 [[managed_settings]]
+path = "env.CLAUDE_CODE_USE_FOUNDRY"
+class = "reserved"
+note = "Unity Gateway writes it blank, so developers can't bypass the gateway."
+
+[[managed_settings]]
+path = "env.CLAUDE_CODE_USE_ANTHROPIC_AWS"
+class = "reserved"
+note = "Unity Gateway writes it blank, so developers can't bypass the gateway."
+
+[[managed_settings]]
+path = "env.CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"
+class = "reserved"
+note = "Unity Gateway writes it blank, so developers can't bypass the gateway."
+
+[[managed_settings]]
+path = "env.CLAUDE_CODE_USE_MANTLE"
+class = "reserved"
+note = "Unity Gateway writes it blank, so developers can't bypass the gateway."
+
+[[managed_settings]]
 path = "awsAuthRefresh"
 class = "reserved"
 in_managed_file = false
