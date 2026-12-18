@@ -2612,6 +2612,44 @@ class TestSubcommandRouting:
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
     @pytest.mark.parametrize(
+        ("cutoff_in_s", "routed"),
+        # A cutoff that startup already passed: the pick is never requested. One still ahead:
+        # the hook routes as before.
+        [(-1.0, False), (12.0, True)],
+    )
+    def test_mod_hook_never_requests_a_pick_past_the_native_cutoff(
+        self, monkeypatch, cutoff_in_s, routed
+    ):
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        with (
+            patch(
+                "ucode.smart_routing.prompt_route._refresh_token_child",
+                return_value="fresh-token",
+            ),
+            patch(
+                "ucode.cli.smart_routing_v2.route_claude_subagent",
+                return_value={"model": "sonnet", "rationale": ""},
+            ) as mock_route,
+        ):
+            result = runner.invoke(
+                app,
+                ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+                input=json.dumps(
+                    {
+                        "tool_name": "Agent",
+                        "tool_input": {"prompt": "fix it"},
+                        "_routing_timeout_ms": 10000,
+                        # The native caller's absolute cutoff; a hook that started late
+                        # must not request a pick the native side will discard.
+                        "_routing_cutoff_epoch_ms": (time.time() + cutoff_in_s) * 1000,
+                    }
+                ),
+                env={"ENABLE_SMART_ROUTING_V2": "1", "OAUTH_TOKEN": "opaque-token"},
+            )
+        assert result.exit_code == 0, result.output
+        assert bool(mock_route.called) is routed
+
+    @pytest.mark.parametrize(
         ("timeout_ms", "refreshes"),
         # Four seconds of budget is less than the full kill reserve, so no refresh starts;
         # twelve seconds leaves the reserve intact and the refresh gets the rest of ten.

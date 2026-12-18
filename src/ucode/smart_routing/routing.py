@@ -899,6 +899,8 @@ def _bounded_selection[**P](
 ) -> Callable[P, SelectionResult]:
     """Gate a selection by its bounded call; an unbounded selection keeps its own timing."""
 
+    signature = inspect.signature(select)
+
     @wraps(select)
     def selection(*args: P.args, **kwargs: P.kwargs) -> SelectionResult:
         owner = miss_owner.get()
@@ -906,7 +908,7 @@ def _bounded_selection[**P](
             return unbounded(*args, **kwargs)
         if not owner.begin_selection():
             return BUDGET_SPENT
-        arguments = inspect.signature(select).bind(*args, **kwargs)
+        arguments = signature.bind(*args, **kwargs)
         arguments.apply_defaults()
         workspace, token = arguments.arguments.get("workspace"), arguments.arguments.get("token")
         if workspace and token:
@@ -1139,7 +1141,13 @@ def resolve_spawn_route(
                 report_spawn_timeout(started, owner)
             else:
                 decision, reason = bounded
-                report_selection(started, reason, clock=time.monotonic, owner=owner)
+                # A reason from a decision that never selected is not a routing failure.
+                report_selection(
+                    started,
+                    reason if owner.selection_started else None,
+                    clock=time.monotonic,
+                    owner=owner,
+                )
     if decision is None:
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"

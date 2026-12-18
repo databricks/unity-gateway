@@ -173,7 +173,7 @@ def run_with_deadline[T](
         # A failure that fell back is published before the hook sees it; a call that never
         # selected and has no message (an auth failure, say) is not a routing decision.
         if message is not None or owner.selection_started:
-            report_selection(started, errors[0], clock=clock, owner=owner)
+            report_selection(started, owner.reason or errors[0], clock=clock, owner=owner)
         raise errors[0]
     if message is not None:
         report_selection(started, owner.reason, clock=clock, owner=owner)

@@ -695,8 +695,14 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       : Math.min(SETTINGS_WAIT_CAP_MS, await routeBudgetLeft($, budgetStart) - ROUTE_WINDOW_MS)
     const legacyHookRegistered = settingsWaitMs <= 0 || await legacyHookMayBeRegistered($, tool, settingsWaitMs)
     const timeoutMs = Math.max(await routeBudgetLeft($, budgetStart), ROUTER_MARK_RESERVE_MS)
+    // The spawn's cutoff as wall-clock time: the hook measures it from its own arrival, after
+    // interpreter startup, so both sides discard a pick at the same moment.
+    const sentAt = await now($)
+    const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
+      ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
+      : undefined
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -705,9 +711,11 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     // deadline cannot be checked, and the pick is kept as before.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
-    route = !late && result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
+    route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !/^Smart Router could not route subagent:/m.test(result.stderr)) $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    if (late && !lateRefusal && parsed !== undefined && !/^Smart Router could not route subagent:/m.test(result.stderr)) $.ui.log('Smart Router could not route this subagent; using its original settings.')
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })

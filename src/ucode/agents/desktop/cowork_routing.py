@@ -334,6 +334,15 @@ def _validated(
     if verdict.get("routing_inputs_key") != inputs.stem:
         retry = payload.get("hook_event_name") == "SessionStart"
         verdict = _validate_models(config, token, retry_on_timeout=retry, timeout=timeout)
+        # A check the spawn's budget cut short says nothing about the models: it caches and
+        # disables nothing, so the next spawn can check again.
+        truncated = timeout is not None and timeout < route_validation.VALIDATION_TIMEOUT_SECONDS
+        if (
+            truncated
+            and verdict.get("validation_failure_reason")
+            == route_validation.TIMED_OUT_FAILURE_REASON
+        ):
+            return False
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)

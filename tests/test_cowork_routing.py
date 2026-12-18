@@ -1091,6 +1091,8 @@ def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stalla
     assert "timed out" in output["systemMessage"]
     assert "model" not in output
     assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
+    assert not cowork_routing._validation_path(config, spawn()).exists()
 
 
 def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monkeypatch, tmp_path):

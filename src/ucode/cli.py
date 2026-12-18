@@ -4311,6 +4311,11 @@ def claude_router_hook_cmd(
 
             # Leave startup and output time before the mod kills this hook.
             budget = min(budget, prompt_route.mod_spawn_budget_s(remaining_ms))
+        # The native caller sends its absolute cutoff, so a pick that would land after it is
+        # never requested, however long interpreter startup took.
+        cutoff_ms = payload.get("_routing_cutoff_epoch_ms")
+        if isinstance(cutoff_ms, (int, float)) and not isinstance(cutoff_ms, bool):
+            budget = min(budget, max(0.0, cutoff_ms / 1000 - time.time()))
         deadline = time.monotonic() + budget
         token = smart_routing_routing.run_within(
             deadline, lambda: _router_hook_token(host, profile, use_pat, deadline)

@@ -511,7 +511,7 @@ class TestPayloadDegradation:
         monkeypatch.setattr(
             prompt_route,
             "_routing_deadline",
-            lambda started: time.monotonic() + prompt_route.MIN_ROUTE_REQUEST_S + 0.05,
+            lambda started: time.monotonic() + attachment_context.ROUTE_REQUEST_RESERVE_S + 0.05,
         )
         captured = capture_select(monkeypatch, "claude")
 

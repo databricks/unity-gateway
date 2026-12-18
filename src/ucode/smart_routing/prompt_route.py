@@ -23,6 +23,7 @@ from ucode import custom_oauth, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing.attachment_context import ROUTE_REQUEST_RESERVE_S
 from ucode.smart_routing.deadline import run_with_deadline
 from ucode.state import load_full_state
 from ucode.workspace import pin, workspace_id_args
@@ -45,7 +46,6 @@ ROUTE_SELECTION_TIMEOUT_S = 20.0
 # (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
 CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
 # The least time the routing request keeps when the attachment resolver runs first.
-MIN_ROUTE_REQUEST_S = 5.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
@@ -278,7 +278,7 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
         prompt,
         payload.get("session_id"),
         agent=agent,
-        budget=remaining - MIN_ROUTE_REQUEST_S,
+        budget=remaining - ROUTE_REQUEST_RESERVE_S,
     )
     remaining = deadline - time.monotonic()
     if remaining <= 0:

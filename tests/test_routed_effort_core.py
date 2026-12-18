@@ -46,7 +46,7 @@ def test_budget_spent_before_selection_records_fallback_metric(metrics_recorder)
         {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
         is_spawn_agent=lambda name: name == "Agent",
         # The attachment lookup used the whole budget, so selection never started.
-        decision_fn=lambda _task: (None, routing.SPAWN_ROUTE_TIMED_OUT_REASON),
+        decision_fn=lambda _task: routing.BUDGET_SPENT,
         model_id_mapper=lambda model: model,
         deadline=time.monotonic() + 5,
     )
