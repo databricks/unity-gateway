@@ -258,9 +258,13 @@ def test_header_mod_validation_and_merge(native_binary, tmp_path):
             assert "CLAUDE_CODE_GATEWAY_HINT_HEADERS" not in writes
 
 
-def _require_managed_mod_http_hooks():
+def _require_managed_mod_http_hooks(*, requires_http=True):
+    if os.environ.get("MANAGED_POLICY") == "false":
+        pytest.skip("This lane does not provision managed policy")
     if sys.platform != "linux" or shutil.which("bwrap") is None:
         pytest.skip("Managed-mod proof needs Linux bubblewrap to isolate OS-managed settings")
+    if not requires_http:
+        return
     supported = tuple(int(part) for part in os.environ["UCODE_TEST_CLAUDE_VERSION"].split(".")) >= (
         2,
         1,
@@ -414,8 +418,6 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
     from ucode.agents.claude import CLAUDE_ROUTER_MOD_NAME
 
     plugin = install_header_mod(tmp_path) / CLAUDE_ROUTER_MOD_NAME
-    gate = Path(claude.__file__).with_name("claude_recipe_mod") / "request_gate.ts"
-    shutil.copyfile(gate, plugin / "hooks" / gate.name)
     shutil.copytree(Path(__file__).with_name("recipe_mod_tests"), plugin / "tests")
     for command in ("validate", "test"):
         result = subprocess.run(
@@ -429,6 +431,8 @@ def test_recipe_mod_validation_and_merge(native_binary, tmp_path):
             writes = next(line for line in result.stdout.splitlines() if "env writes:" in line)
             assert "CLAUDE_CODE_EXTRA_BODY" in writes
             assert "ANTHROPIC_BASE_URL" not in writes
+            reads = next(line for line in result.stdout.splitlines() if "env reads:" in line)
+            assert "ANTHROPIC_DEFAULT_SONNET_MODEL" in reads
 
 
 def test_native_options_are_launch_local(native_binary, tmp_path):
@@ -858,6 +862,148 @@ def test_savings_tracking_obeys_cli_session_controls(native_binary, tmp_path):
         shutil.rmtree(controls.parent)
 
 
+@pytest.mark.parametrize("route", ["overlap", "legacy", "uc", "fable", "alias-uc", "alias-v2"])
+def test_recipe_native_wire(native_binary, tmp_path, monkeypatch, route):
+    _require_managed_mod_http_hooks(requires_http=False)
+    old = tuple(map(int, os.environ["UCODE_TEST_CLAUDE_VERSION"].split("."))) < (2, 1, 321)
+    concurrent, alias_race = route == "overlap", route.startswith("alias-")
+    if old and alias_race:
+        pytest.skip("Pre-capture clients intentionally remain ungated")
+    root, plugin = tmp_path, tmp_path / "plugin"
+    ready, notice, done = root / "ready", root / "notice", root / "done"
+    sonnet, peer = "system.ai.claude-sonnet-4-8", "databricks-claude-haiku-4-8"
+    managed = _enable_header_mod({}, root / "managed-mod")
+    managed["env"] = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    env = {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"}
+    model = "databricks-claude-opus-4-8" if route == "legacy" else "system.ai.claude-opus-4-8"
+    if alias_race:
+        model = sonnet
+    extra_body, plugin_root, policy_fixture = '{"caller_field":"keep"}', None, None
+    if route in ("uc", "fable") or alias_race or (concurrent and old):
+        _write_routed_claude_plugin(plugin, [])
+        (plugin / "hooks/hooks.json").write_text('{"modules":["./fixture.ts"]}')
+        plugin_root = plugin
+        ready_path = json.dumps(str(ready))
+        wait = ""
+        if alias_race:
+            wait = f"if(e.agentId && e.model==='{peer}') "
+            wait += f"while (!await $.fs.exists({ready_path})) await $.clock.sleep(25); "
+        if concurrent:
+            wait = "if(e.agentId && e.model==='system.ai.claude-haiku-4-8') {"
+            wait += f"while (!await $.fs.exists({ready_path})) await $.clock.sleep(25); "
+            wait += "await $.env.set('ENABLE_SMART_ROUTING_SUBAGENT_ONLY','1'); }"
+        condition = f"e.agentId && e.model!=='{peer}'" if alias_race else "e.agentId"
+        alias = "opus" if alias_race else "fable" if route == "fable" else "sonnet"
+        rewritten = f"{condition} ? {{...e,model:'{alias}'}} : e" if not concurrent else "e"
+        (plugin / "hooks/fixture.ts").write_text(
+            "export function register(on) { on('turn.step',async function* ($,e,next) { "
+            f"{wait}return yield* next({rewritten}); }}); }}"
+        )
+    if alias_race:
+        prefix = "system.ai." if route == "alias-uc" else "databricks-"
+        target = f"{prefix}claude-opus-4-8"
+        env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = target
+        policy_fixture = (
+            "import {register as recipe} from './register.ts'; export function register(on) { recipe(on); "
+            "on('turn.step',{model:'opus'},async function* ($,e,next) { if(e.agentId) { "
+            f"await $.fs.write({json.dumps(str(ready))},'1'); "
+            f"await Promise.race([(async()=>{{while (!await $.fs.exists({json.dumps(str(done))})) await $.clock.sleep(25);}})(), $.clock.sleep(750)]); "
+            "} return yield* next(e); }); }"
+        )
+    if route in ("uc", "fable"):
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = sonnet
+        env["ANTHROPIC_DEFAULT_FABLE_MODEL"] = "system.ai.claude-fable-5-2"
+    if concurrent:
+        if old:
+            env = {"UG_CLAUDE_DEFAULT_MODEL": "system.ai.root"}
+            extra_body = '{"smart_router_recipe_name":"caller"}'
+        else:
+            policy_fixture = (
+                "import {register as recipe} from './register.ts'; export function register(on) { let held=false; "
+                "on('turn.step',{model:'system.ai.claude-sonnet-4-8'},async function* ($,e,next) { if(e.agentId) "
+                f"while (!await $.fs.exists({json.dumps(str(ready))})) await $.clock.sleep(25); "
+                "return yield* next(e); }); "
+                "on('http.fetch',{url:/\\/v1\\/messages/},async ($,e,next) => {const h=e.init?.headers; "
+                "const id=typeof h?.get==='function'?h.get('x-claude-code-agent-id'):"
+                "(Array.isArray(h)?h:Object.entries(h??{})).find(([k])=>k.toLowerCase()==='x-claude-code-agent-id')?.[1]; "
+                f"if(id && !held) {{ held=true; await $.fs.write({json.dumps(str(ready))},'1'); await $.clock.sleep(1500); }} "
+                "return next(e); }); "
+                "on('ui.log',async ($,e,next) => {if(e.text.includes('unclassified')) "
+                f"await $.fs.write({json.dumps(str(notice))},e.text); return next(e); }}); recipe(on); }}"
+            )
+        env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = sonnet
+    if concurrent or alias_race:
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = "system.ai.claude-haiku-4-8" if old else peer
+    if policy_fixture:
+
+        def install_with_fixture(path):
+            install_header_mod(path)
+            hooks = path / claude.CLAUDE_ROUTER_MOD_NAME / "hooks"
+            (hooks / "fixture.ts").write_text(policy_fixture)
+            (hooks / "hooks.json").write_text('{"modules":["./fixture.ts"]}')
+            return path
+
+        monkeypatch.setattr("session.install_header_mod", install_with_fixture)
+    usage = {"input_tokens": 10, "output_tokens": 5}
+
+    def call(name):
+        inputs = {"description": name, "prompt": "done", "subagent_type": "general-purpose"}
+        inputs.update(model=name, run_in_background=False)
+        return {"type": "tool_use", "id": f"toolu_{name}", "name": "Agent", "input": inputs}
+
+    def reply(request):
+        if len(requests) == 1 and (concurrent or route in ("uc", "fable") or alias_race):
+            models = ("sonnet",)
+            if concurrent:
+                models = ("sonnet", "haiku") if old else ("haiku", "sonnet")
+            if alias_race:
+                models = ("opus", "haiku")
+            return {"usage": usage, "content": [call(model) for model in models]}
+        if alias_race and request["model"] == peer:
+            done.write_text("1")
+        if concurrent and old and request["model"] == sonnet:
+            ready.write_text("1")
+            time.sleep(0.25)
+        return {"usage": usage, "content": [{"type": "text", "text": "done"}]}
+
+    with messages_api(reply) as (api, requests):
+        kwargs = {"api": api, "model": model, "managed_settings": managed}
+        kwargs.update(plugin_root=plugin_root, extra_body=extra_body)
+        with Session(native_binary, root, env, **kwargs) as session:
+            prompt = "Delegate both tasks." if concurrent or alias_race else "Reply done."
+            result = session.send(prompt, timeout=60)
+    assert result["result"] == "done" and requests
+    if concurrent or alias_race:
+        assert result["subagent_stats"]["completed"] == 2
+        expected = {peer: None, (target if alias_race else sonnet): "task_v3"}
+        if route == "alias-v2":
+            expected[target] = None
+        if old:
+            expected = {sonnet: "caller", "system.ai.claude-haiku-4-8": "stable"}
+        children = [request for request in requests if request["model"] in expected]
+        assert {request["model"] for request in children} == set(expected)
+        assert all(r.get("smart_router_recipe_name") == expected[r["model"]] for r in children)
+        if alias_race:
+            assert ready.exists() and done.exists()
+        elif not old:
+            assert "unclassified" in notice.read_text()
+    else:
+        recipe = None if route == "legacy" and not old else "task_v3"
+        if route in ("uc", "fable"):
+            assert result["subagent_stats"]["completed"] == 1
+        child = "sonnet" if old else sonnet
+        if route == "fable":
+            child = "fable" if old else "system.ai.claude-fable-5-2"
+        assert {request["model"] for request in requests} == (
+            {model, child} if route in ("uc", "fable") else {model}
+        )
+        for request in requests:
+            assert request["caller_field"] == "keep"
+            assert request.get("smart_router_recipe_name") == recipe
+            if recipe is None:
+                assert "smart_router_recipe_name" not in request
+
+
 def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     """The managed policy-tier mod carries the recipe; the session mod never touches the body.
 
@@ -872,7 +1018,12 @@ def test_managed_recipe_mod_owns_the_extra_body_write(native_binary, tmp_path):
     }
     controls = session_env.start_session(env)
     try:
-        with Session(native_binary, tmp_path / "routed", env) as session:
+        with Session(
+            native_binary,
+            tmp_path / "routed",
+            env,
+            model="system.ai.claude-opus-4-8",
+        ) as session:
             assert session.observe()["body"] == {
                 "caller_field": "keep",
                 "smart_router_recipe_name": "task_v3",
@@ -903,7 +1054,11 @@ DEFAULT_MODEL_REPLY = {
     [
         # The configured default from ug's marker rides the body beside the recipe.
         (
-            {"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1", "SMART_ROUTER_NAME": "task_v3"},
+            {
+                "ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1",
+                "SMART_ROUTER_NAME": "task_v3",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "system.ai.claude-haiku-4-5",
+            },
             {claude.CLAUDE_DEFAULT_MODEL_ENV_VAR: "claude-sonnet-4-6"},
             "claude-sonnet-4-6",
             "task_v3",
@@ -933,6 +1088,7 @@ def test_default_model_reaches_the_gateway_request_body(
             tmp_path / "wire",
             session_env,
             api=api,
+            model="system.ai.claude-sonnet-4-6" if recipe else "claude-sonnet-4-6",
             extra_process_env=extra_env,
         ) as session,
     ):
@@ -952,7 +1108,8 @@ def test_default_model_reaches_the_gateway_request_body(
         # The switch changed the wire's model, but not the default-model field.
         first_models = {request["model"] for request in requests[:first_turn]}
         switched_models = {request["model"] for request in requests[first_turn:]}
-        assert switched_models and switched_models.isdisjoint(first_models)
+        assert first_models == {"system.ai.claude-sonnet-4-6"}
+        assert switched_models == {"system.ai.claude-haiku-4-5"}
 
 
 @pytest.mark.parametrize("flag", [None, "", "0"])

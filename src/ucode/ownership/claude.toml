@@ -249,4 +249,9 @@ note = "Unity Gateway's recipe mod, which writes the smart-router recipe from th
 [[managed_settings]]
 path = "prependPlugins"
 class = "shared_list"
-note = "Unity Gateway prepends its recipe mod, which runs ahead of every mod a user installs; the built-in guard stays in the list."
+note = "Unity Gateway keeps the built-in guard; configure prepends its header mod."
+
+[[managed_settings]]
+path = "appendPlugins"
+class = "shared_list"
+note = "Unity Gateway appends its recipe mod so it sees model changes made by user mods."

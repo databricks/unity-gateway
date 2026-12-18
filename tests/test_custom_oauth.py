@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -22,7 +23,7 @@ from ucode.custom_oauth import (
     build_custom_auth_token_argv,
     get_custom_client_token,
 )
-from ucode.smart_routing import v2
+from ucode.smart_routing import prompt_route, v2
 from ucode.smart_routing.session_env import SessionFileWrites
 
 WS = "https://example.databricks.com"
@@ -531,3 +532,43 @@ def test_launch_token_uses_persisted_custom_cli_profile(monkeypatch, allow_login
         assert token == "cached"
         cached.assert_called_once_with(WS, "workspace-named")
         refresh.assert_not_called()
+
+
+def test_refresh_child_uses_saved_custom_oauth_client(monkeypatch, capsys):
+    """The bounded refresh child retains the launch's custom-client contract."""
+    custom = {
+        "client_id": "custom-client",
+        "redirect_url": "http://localhost:8020",
+        "scopes": ["offline_access", "all-apis"],
+        "profile": "custom-profile",
+    }
+    monkeypatch.setattr(
+        prompt_route, "load_full_state", lambda: {"workspaces": {WS: {"custom_oauth": custom}}}
+    )
+    default_token = Mock(side_effect=AssertionError("The refresh must use the custom client"))
+    custom_token = Mock(return_value="custom-token")
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", default_token)
+    monkeypatch.setattr(custom_oauth, "get_custom_client_token", custom_token)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prompt_route",
+            "--refresh-token",
+            "--host",
+            WS,
+            "--profile",
+            "fallback",
+            "--force-refresh",
+        ],
+    )
+    prompt_route.main()
+    assert json.loads(capsys.readouterr().out) == {"token": "custom-token"}
+    default_token.assert_not_called()
+    assert custom_token.call_count == 1
+    assert custom_token.call_args.args == (WS, "custom-client", "http://localhost:8020")
+    options = custom_token.call_args.kwargs
+    assert options["allow_login"]
+    assert options["scopes"] == ["offline_access", "all-apis"]
+    assert options["profile"] == "custom-profile" and options["use_saved_cli_profile"]
+    assert options["force_refresh"]

@@ -1,4 +1,5 @@
 export const GATE_WAIT_MS = 1000;
+export const GATE_PROTECTED_WAIT_MS = 9000;
 export const PROTECTED_CONFLICT = Symbol('PROTECTED_CONFLICT');
 
 export type GateLease = {
@@ -33,7 +34,9 @@ export class RequestGate {
   }
 
   private canShareBody(body: string, unchanged: boolean, waiter: Waiter): boolean {
-    return this.waiters[0] === waiter && this.building.has(body) &&
+    // A pending notice has one claimant until its body is prepared.
+    const noticePending = this.state.kind === 'degraded' && this.state.notice && this.preparing > 0;
+    return !noticePending && this.waiters[0] === waiter && this.building.has(body) &&
       (this.building.size === 1 || (unchanged && !this.preparing));
   }
 
@@ -47,6 +50,9 @@ export class RequestGate {
     const waiter: Waiter = {wake: () => {}};
     this.waiters.push(waiter);
     const blocked = () => this.isBlocked(body, unchanged, waiter);
+    const internalDeadline = !deadline && wait && blocked() ? new AbortController() : undefined;
+    const hardTimer = internalDeadline ? after(GATE_PROTECTED_WAIT_MS, () => internalDeadline.abort()) : undefined;
+    deadline ??= internalDeadline?.signal;
     let timedOut = false;
     const timer = wait && blocked() ? after(GATE_WAIT_MS, () => {
       timedOut = true;
@@ -117,7 +123,7 @@ export class RequestGate {
       };
       return {ready, release, degraded, notice};
     } finally {
-      timer?.cancel();
+      timer?.cancel(); hardTimer?.cancel();
       this.waiters.splice(this.waiters.indexOf(waiter), 1);
       this.wake();
     }
@@ -149,13 +155,20 @@ export class PendingCaptures<T> {
     holder.release = () => {
       if (released) return;
       released = true;
-      release();
-      const entries = this.pending.get(agent)?.filter(item => item !== holder) ?? [];
-      if (entries.length) this.pending.set(agent, entries);
-      else this.pending.delete(agent);
+      try {
+        release();
+      } finally {
+        const entries = this.pending.get(agent)?.filter(item => item !== holder) ?? [];
+        if (entries.length) this.pending.set(agent, entries);
+        else this.pending.delete(agent);
+      }
     };
     this.pending.set(agent, [...(this.pending.get(agent) ?? []), holder]);
     return holder.release;
+  }
+
+  has(agent: string): boolean {
+    return this.pending.has(agent);
   }
 
   releaseMatching(agent: string, matches: (value: T) => boolean): void {
@@ -163,8 +176,14 @@ export class PendingCaptures<T> {
     if (found?.length === 1) found[0]!.release();
   }
 
-  clear(): void {
+  // Return true when a holder release failed, after attempting every release.
+  clear(): boolean {
+    let releaseFailed = false;
+    for (const entries of [...this.pending.values()]) for (const holder of entries) {
+      try { holder.release(); } catch { releaseFailed = true; }
+    }
     this.pending.clear();
+    return releaseFailed;
   }
 }
 

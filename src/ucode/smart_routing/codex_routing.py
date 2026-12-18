@@ -163,8 +163,11 @@ def route_pre_tool_use(
     audit_decision: bool = False,
     provider: str | None = None,
     show_notice: bool = True,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    if deadline is None:
+        deadline = time.monotonic() + min(timeout, routing.SPAWN_ROUTE_BUDGET_S)
     record = None
     decision_id = None
     explanation = None
@@ -179,7 +182,7 @@ def route_pre_tool_use(
     if audit_decision:
         started = time.monotonic()
 
-        def record(payload, task, decision, requested):
+        def record(payload, task, decision, requested, deadline_s):
             nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
@@ -206,7 +209,13 @@ def route_pre_tool_use(
                 )
             explanation = logged.explanation
             decision_id = session_log.append_decision(
-                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
+                AGENT_CODEX,
+                payload,
+                task,
+                logged,
+                requested,
+                routing_ms=routing_ms,
+                deadline=deadline_s,
             )
 
     orchestrator.note_spawn(payload, agent=AGENT_CODEX)
@@ -235,14 +244,21 @@ def route_pre_tool_use(
             # child's Codex session is not born yet, so the routing hook's
             # session id is the parent the child inherits items from.
             attachments, request_timeout = routing_payload_within(
-                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
+                max(0.0, deadline - time.monotonic()),
+                task,
+                None,
+                payload.get("session_id"),
+                agent=AGENT_CODEX,
             )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return routing.BUDGET_SPENT
             decision, reason = request_routing_decision(
                 workspace,
                 token,
                 task,
                 available_models,
-                timeout=request_timeout,
+                timeout=min(request_timeout, remaining),
                 attribution_headers=attribution,
                 policy_version=policy_version,
                 latest_user_instruction=user_instruction,
@@ -267,8 +283,11 @@ def route_pre_tool_use(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
+        deadline=deadline,
     )
-    if decline:
+    # The selector can still finish on its worker after a timeout. Only an accepted decision
+    # can decline the original spawn.
+    if output is not None and decline:
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)
