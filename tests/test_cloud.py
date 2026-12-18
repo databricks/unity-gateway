@@ -1336,9 +1336,9 @@ def test_temporary_home_for_interactive_launch(fake, monkeypatch, environment, a
 @pytest.mark.parametrize("args", [("--id", "existing", "codex"), ("resume", "codex")])
 def test_ephemeral_cannot_change_existing_storage(fake, monkeypatch, args):
     interactive(monkeypatch)
+    monkeypatch.setenv("COLUMNS", "120")
     result = invoke("--profile", "test", "--ephemeral", *args)
     assert result.exit_code == 2
-    # A narrow Rich error panel can put its vertical borders between words.
     message = plain(result.output.replace("│", " "))
     assert "--ephemeral" in message and "original storage settings" in message
     assert not fake.created_names and not fake.deleted and fake.session_argv is None
@@ -3919,6 +3919,31 @@ def test_slow_startup_times_out_with_the_last_state_and_cleans_up(fake, monkeypa
     assert fake.deleted == ["test-sbx"] and not fake.remote_commands
 
 
+@pytest.mark.parametrize(("budget", "expected_timeouts"), [(1, []), (10, [8])])
+def test_startup_wait_caps_sleep_and_poll_at_deadline(monkeypatch, budget, expected_timeouts):
+    clock = [0.0]
+    timeouts = []
+    monkeypatch.setattr(cloud, "STARTUP_TIMEOUT_SECONDS", budget)
+    monkeypatch.setattr(cloud.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        cloud.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+
+    def poll(args, **kwargs):
+        timeout = kwargs["timeout"]
+        timeouts.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(cloud, "run", poll)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError, match="did not reach Running"):
+        cloud.wait_until_running(t, "test-sbx", {"status": {"state": "SANDBOX_STATE_PENDING"}})
+    assert timeouts == expected_timeouts
+    assert clock[0] == budget
+
+
 def _failing_create(monkeypatch, message, *, code=None):
     """A create that fails like the CLI: its --debug response lines, then the `Error:` line."""
     response = (
@@ -3927,7 +3952,7 @@ def _failing_create(monkeypatch, message, *, code=None):
         if code
         else ""
     )
-    code = (
+    script = (
         f"import sys; sys.stderr.write({response!r}); "
         f"print({'Error: ' + message!r}, file=sys.stderr); sys.exit(1)"
     )
@@ -3935,7 +3960,7 @@ def _failing_create(monkeypatch, message, *, code=None):
 
     def start(args, **kwargs):
         started.append(args)
-        return subprocess.Popen([sys.executable, "-c", code], **kwargs)
+        return subprocess.Popen([sys.executable, "-c", script], **kwargs)
 
     monkeypatch.setattr(cloud, "popen", start)
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
@@ -4022,13 +4047,19 @@ def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypat
             f"ug cloud --profile test --ephemeral --image-uri {IMAGE} "
             "--directory '/work space' codex.",
         ),
+        (
+            ["--ug-version", "image", "codex"],
+            "ug cloud --profile test --ephemeral --ug-version image codex.",
+        ),
     ],
 )
 def test_storage_notice_hint_selects_the_same_target(fake, monkeypatch, args, expected):
     interactive(monkeypatch)
+    monkeypatch.setenv(cloud_version.ENV_VAR, "auto")
     result = invoke("--profile", "test", *args)
     assert result.exit_code == 0, result.output
     assert expected in plain(result.stderr)
+    assert "ug cloud --profile test delete test-sbx" in plain(result.stderr)
 
 
 def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fake, monkeypatch):
@@ -4043,6 +4074,32 @@ def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fa
     assert "lost when it stops" in message
     assert "billed until you delete" not in message
     assert not fake.deleted
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code"), [(cloud.CreateTimedOut("timed out"), 1), (KeyboardInterrupt(), 130)]
+)
+def test_failed_ephemeral_retry_reconciles_and_deletes_created_sandbox(
+    fake, monkeypatch, failure, exit_code
+):
+    interactive(monkeypatch)
+    real_create = fake.create
+    fake.create_failures = [cloud.PersistentStorageUnavailable("not enabled")]
+
+    def create(t, name, *, persistent):
+        if persistent:
+            return real_create(t, name, persistent=persistent)
+        fake.created_names.append(name)
+        fake.created_persistence.append(persistent)
+        fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
+        raise failure
+
+    monkeypatch.setattr(cloud, "create_sandbox", create)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == exit_code
+    assert fake.created_persistence == [True, False]
+    assert fake.created_names[0] == fake.created_names[1]
+    assert fake.deleted == ["late-one"]
 
 
 @pytest.mark.parametrize(

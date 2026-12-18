@@ -3465,11 +3465,13 @@ Every create posts an explicit `persistence_enabled` (checked on the real reques
 headless launches). A service refusal of persistent storage for an ineligible workspace is
 matched on the service's own eligibility messages or its error code plus a persistence mention: the launch retries once as ephemeral with a
 visible warning, while other create errors (unknown field, transient eligibility check, timeouts)
-never fall back and an `--ephemeral` request is never retried. `--ephemeral` is refused with `--id`
-and `resume` on the command line and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited
-on until Running with no remote command beforehand; status-poll failures are tolerated twice, the
-third consecutive one surfaces, and a success resets the count. The stopped, timeout and poll-failure
-cleanup tests run headless (`-p hi`) only. Resume finds the Claude transcript under a custom
+never fall back and an `--ephemeral` request is never retried. A timed-out or interrupted ephemeral
+retry reconciles and deletes a created Sandbox. The storage notice retains the selected ug version
+and gives the deletion command. `--ephemeral` is refused with `--id` and `resume` on the command line
+and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited on until Running with no remote
+command beforehand; the sleep and each status poll are bounded by the startup deadline. Status-poll
+failures are tolerated twice, the third consecutive one surfaces, and a success resets the count.
+The stopped, timeout and poll-failure cleanup tests run headless (`-p hi`) only. Resume finds the Claude transcript under a custom
 `CLAUDE_CONFIG_DIR`.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting

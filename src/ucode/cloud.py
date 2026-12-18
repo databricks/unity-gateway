@@ -419,13 +419,8 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     ]
 
 
-# The Sandbox service's refusals of persistent storage for an ineligible workspace or Sandbox
-# kind, from ESM: FeatureChecker.checkPersistentVolumeAccess (PERMISSION_DENIED, lines ~113-118)
-# and RequestValidationHelper.validateHomeVolumePersisted (INVALID_PARAMETER_VALUE, ~478-495). The
-# exact messages are matched first; an error code plus a persistence mention covers rewording.
-# The transient "Cannot verify persistent volume eligibility. Retry later." is
-# TEMPORARILY_UNAVAILABLE, so it never matches. A field error also uses INVALID_PARAMETER_VALUE,
-# so messages that talk about a field are not refusals.
+# Only eligibility refusals justify falling back to ephemeral storage; transient errors and
+# invalid fields must surface rather than silently changing the requested storage.
 _PERSISTENCE_INELIGIBLE_MESSAGES = (
     "Persistent volumes are not enabled for this workspace",
     "spec.storage.persistence_enabled=true is not supported for this sandbox",
@@ -538,12 +533,16 @@ def wait_until_running(t: Target, sid: str, created: Any) -> None:
                 f"Sandbox {sid} stopped during startup (state {state}). "
                 "Try again; if it persists, check databricks sandbox status."
             )
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise RuntimeError(
                 f"Sandbox {sid} did not reach Running within {STARTUP_TIMEOUT_SECONDS} seconds "
                 f"(last state: {state or 'unknown'})."
             )
-        time.sleep(STARTUP_POLL_SECONDS)
+        time.sleep(min(STARTUP_POLL_SECONDS, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            continue
         try:
             result = run(
                 [
@@ -556,7 +555,7 @@ def wait_until_running(t: Target, sid: str, created: Any) -> None:
                 env=t.env(),
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=min(30, remaining),
                 stdin=subprocess.DEVNULL,
             )
             if result.returncode:
@@ -2003,11 +2002,17 @@ def _run(
             elif persistent:
                 typer.echo(
                     "Home storage persists across stops. Once Sandbox charges apply, it is billed "
-                    "until you delete the Sandbox. For temporary storage, run "
+                    f"until you delete this Sandbox with {ug_cloud_command(t, 'delete', sid)}. "
+                    "For temporary storage, run "
                     + ug_cloud_command(
                         t,
                         "--ephemeral",
                         *(["--image-uri", t.image_uri] if t.image_uri else []),
+                        *(
+                            ["--ug-version", str(t.ug_version)]
+                            if t.ug_version.kind != "auto"
+                            else []
+                        ),
                         *_directory_scope(t),
                         agent,
                     )
