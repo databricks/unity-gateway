@@ -1,4 +1,4 @@
-"""Drive the GitHub Copilot desktop app on macOS and Windows: the pinned build, a restored GitHub
+"""Drive the GitHub Copilot desktop app on macOS and Windows: the latest release, a restored GitHub
 sign-in, and the OS accessibility API (AX on macOS, UI Automation on Windows)."""
 
 from __future__ import annotations
@@ -23,12 +23,13 @@ from .harness import process_group_options
 from .macos_app import AX_CLIENT_SOURCE, OSASCRIPT
 from .windows_app import UIA_CLIENT, WindowsUIAProcess
 
-PINNED_VERSION = "1.7.0"
-RELEASE = f"https://github.com/github/app/releases/download/v{PINNED_VERSION}"
+LATEST_RELEASE_API = "https://api.github.com/repos/github/app/releases/latest"
+RELEASE_DOWNLOAD = "https://github.com/github/app/releases/download"
 MACOS_ASSET = "GitHub-Copilot-darwin-arm64.zip"
-MACOS_SHA256 = "b2a7fd3e9cc394f05132bd7026214cd09e3a8e58b3d0f2f609630f94f0d5fd8f"
 WINDOWS_ASSET = "GitHub-Copilot-windows-x64-setup.exe"
-WINDOWS_SHA256 = "324026566410fab605110ac72d7f8314f5be0f775b07dd977dc92100541c88a6"
+RELEASE_VERSION_ENV = "UG_INTEGRATION_COPILOT_APP_VERSION"
+RELEASE_SHA256_ENV = "UG_INTEGRATION_COPILOT_APP_SHA256"
+UPDATE_TIMEOUT_S = 300
 MACOS_BUNDLE = Path("/Applications/GitHub Copilot.app")
 KEYRING_SERVICE = "github-copilot-app"
 LOGIN_FIELDS = ("token", "account_id", "login", "host", "client_id", "scope")
@@ -102,19 +103,66 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _download(cache: Path, asset: str, sha256: str) -> tuple[Path, bool]:
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def _asset() -> str:
+    if sys.platform == "darwin":
+        return MACOS_ASSET
+    if sys.platform == "win32":
+        return WINDOWS_ASSET
+    raise AssertionError("The GitHub Copilot app journey runs on macOS and Windows")
+
+
+def latest_release() -> dict[str, str]:
+    """The latest app release's version and this OS's asset with its SHA-256: the one CI resolved
+    for the job, or else GitHub's latest release, which must publish the asset's digest."""
+    asset = _asset()
+    version = os.environ.get(RELEASE_VERSION_ENV, "").strip()
+    sha256 = os.environ.get(RELEASE_SHA256_ENV, "").strip()
+    if not (version or sha256):
+        request = urllib.request.Request(
+            LATEST_RELEASE_API, headers={"Accept": "application/vnd.github+json"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                release = json.loads(response.read())
+        except OSError as error:
+            raise AssertionError(
+                f"Resolving the latest app release failed ({error}); set {RELEASE_VERSION_ENV} "
+                f"and {RELEASE_SHA256_ENV}"
+            ) from error
+        version = str(release.get("tag_name") or "").removeprefix("v")
+        digest = next(
+            (
+                str(item.get("digest") or "")
+                for item in release.get("assets") or []
+                if item.get("name") == asset
+            ),
+            "",
+        )
+        sha256 = digest.removeprefix("sha256:") if digest.startswith("sha256:") else ""
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"No release version: {version!r}"
+    assert re.fullmatch(r"[0-9a-f]{64}", sha256), f"No SHA-256 for {asset} in v{version}"
+    return {"version": version, "asset": asset, "sha256": sha256}
+
+
+def _download(cache: Path, release: dict[str, str]) -> tuple[Path, bool]:
     cache.mkdir(parents=True, exist_ok=True)
+    asset, sha256 = release["asset"], release["sha256"]
     path = cache / f"{sha256}-{asset}"
     downloaded = False
     if not path.is_file():
         partial = cache / f"{sha256}.part"
-        with urllib.request.urlopen(f"{RELEASE}/{asset}", timeout=60) as response:
+        url = f"{RELEASE_DOWNLOAD}/v{release['version']}/{asset}"
+        with urllib.request.urlopen(url, timeout=60) as response:
             with partial.open("wb") as out:
                 shutil.copyfileobj(response, out, 1 << 20)
         partial.replace(path)
         downloaded = True
     digest = _sha256(path)
-    assert digest == sha256, f"{path} has sha256 {digest}, not the pinned {sha256}"
+    assert digest == sha256, f"{path} has sha256 {digest}, not the release's {sha256}"
     return path, downloaded
 
 
@@ -160,41 +208,35 @@ def _windows_file_version(path: Path) -> str | None:
     return f"{most >> 16}.{most & 0xFFFF}.{least >> 16}"
 
 
-def install_pinned_app(cache: Path) -> dict:
-    """Install the pinned app build, downloaded once into ``cache`` under its digest."""
+def install_latest_app(cache: Path) -> dict:
+    """Install the latest app release, downloaded once into ``cache`` under its digest."""
+    release = latest_release()
     before = installed_version()
-    if sys.platform == "darwin":
-        archive, downloaded = _download(cache, MACOS_ASSET, MACOS_SHA256)
-        if before != PINNED_VERSION:
+    package, downloaded = _download(cache, release)
+    if before != release["version"]:
+        if sys.platform == "darwin":
             shutil.rmtree(MACOS_BUNDLE, ignore_errors=True)
             subprocess.run(
-                ["/usr/bin/ditto", "-x", "-k", str(archive), "/Applications"],
+                ["/usr/bin/ditto", "-x", "-k", str(package), "/Applications"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=True,
                 timeout=900,
             )
-        digest = MACOS_SHA256
-    elif sys.platform == "win32":
-        installer, downloaded = _download(cache, WINDOWS_ASSET, WINDOWS_SHA256)
-        if before != PINNED_VERSION:
+        else:
             # The per-user NSIS installer, the build the app's own updater serves on Windows.
             result = subprocess.run(
-                [str(installer), "/S"],
+                [str(package), "/S"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=900,
             )
             assert result.returncode == 0, f"The app installer exited {result.returncode}"
-        digest = WINDOWS_SHA256
-    else:
-        raise AssertionError("The GitHub Copilot app journey runs on macOS and Windows")
     version = installed_version()
-    assert version == PINNED_VERSION, f"The installed app is {version}, not {PINNED_VERSION}"
+    assert version == release["version"], f"The installed app is {version}, not {release}"
     return {
-        "version": version,
-        "sha256": digest,
+        **release,
         "downloaded": downloaded,
         "before": before,
         "executable": str(app_executable()),
@@ -365,8 +407,10 @@ class AppDesktop:
     """The installed app, launched in the session environment, and the accessibility client that
     drives it. Screenshots stop once a sign-in is restored, so none shows the account."""
 
-    def __init__(self, session):
+    def __init__(self, session, version: str):
         self.session = session
+        self.versions = [version]
+        self.running = False
         self.home = session.home
         self.platform = sys.platform
         self.roles = ROLES.get(self.platform, {})
@@ -408,6 +452,7 @@ class AppDesktop:
                 self.screenshot("failure")
         finally:
             self.session.record("copilot-app-actions.json", self.actions)
+            self.session.record("copilot-app-versions.json", self.versions)
             self._stop()
 
     def redact(self, text: str) -> str:
@@ -526,10 +571,22 @@ class AppDesktop:
 
     # The app
 
-    def launch(self) -> int:
+    def current_version(self) -> str:
+        """The installed app's version, which its own updater may have moved past the installed
+        release; every version seen is recorded."""
         version = installed_version()
-        assert version == PINNED_VERSION, f"The installed app is {version}, not {PINNED_VERSION}"
-        self.actions.append("launch the app")
+        assert version and version_key(version) >= version_key(self.versions[0]), (
+            f"The installed app is {version}, older than the release {self.versions[0]}"
+        )
+        if version != self.versions[-1]:
+            self.actions.append(f"the app updated itself ({self.versions[-1]} -> {version})")
+            self.versions.append(version)
+        return version
+
+    def launch(self) -> int:
+        version = self.current_version()
+        self.actions.append(f"launch the app ({version})")
+        self.running = True
         # The app never gets the suite's Databricks credential; ug's plugin uses the profile.
         env = {
             name: value
@@ -584,12 +641,44 @@ class AppDesktop:
         for pid in (self.owner_pid(), *(proc.pid for proc in reversed(self.launched))):
             if pid and self.alive(pid):
                 return pid
-        pids = self.app_pids()
+        pids = self.app_pids() or (self._after_update() if self.running else [])
         assert pids, "The app is not running"
         return pids[0]
 
+    def _after_update(self) -> list[int]:
+        """The app's pids after it quit to install an update its updater found: once the install
+        has settled, the app relaunched by its updater, or else launched again. Nothing when the
+        app quit for another reason."""
+
+        def changed():
+            version = installed_version()
+            return version is None or version != self.versions[-1]
+
+        if not _wait_until(lambda: self.app_pids() or changed(), 30):
+            return []
+        if pids := self.app_pids():
+            self.current_version()
+            return pids
+        seen: list[str | None] = []
+
+        def installed():
+            seen.append(installed_version())
+            return self.app_pids() or (
+                len(seen) >= 5 and seen[-1] is not None and len(set(seen[-5:])) == 1
+            )
+
+        settled = _wait_until(installed, UPDATE_TIMEOUT_S)
+        if isinstance(settled, list):
+            self.current_version()
+            return settled
+        if not settled:
+            raise AssertionError(f"The app's update did not settle within {UPDATE_TIMEOUT_S}s")
+        self.launch()
+        return _wait_until(self.app_pids, 30) or []
+
     def quit(self) -> None:
         """Quit every app process and wait until none is left."""
+        self.running = False
         pids = self.app_pids()
         if not pids:
             return
