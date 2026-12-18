@@ -147,6 +147,12 @@ class TestCujMdmProvisioning(BaseCujTest):
             return text.replace(admin_secret, "<redacted>") if admin_secret else text
 
         try:
+            # Developer accounts exist before MDM runs, as on a real fleet.
+            subprocess.run(
+                [sudo, "-n", "useradd", "--create-home", "--shell", "/bin/bash", DEV_USER],
+                check=True,
+                timeout=120,
+            )
             # The script's interface takes the SP secret as an argument; it is redacted from the record.
             try:
                 provision = subprocess.run(
@@ -196,11 +202,6 @@ class TestCujMdmProvisioning(BaseCujTest):
             )
             assert provision.returncode == 0, redact(provision.stderr[-4000:])
 
-            subprocess.run(
-                [sudo, "-n", "useradd", "--create-home", "--shell", "/bin/bash", DEV_USER],
-                check=True,
-                timeout=60,
-            )
             subprocess.run(
                 [sudo, "-n", "-u", DEV_USER, "mkdir", "-p", str(PROMPT_DIRECTORY)],
                 check=True,
