@@ -5,6 +5,7 @@ Standalone uninstall scripts for both local developer installations and MDM-prov
 | Platform | Uninstall script | Execution context |
 | --- | --- | --- |
 | macOS | [macos-uninstall.sh](macos-uninstall.sh) | `root` (`sudo` or Jamf Pro) |
+| Linux | [linux-uninstall.sh](linux-uninstall.sh) | `root` (`sudo` or an MDM/configuration-management runner) |
 | Windows | [windows-uninstall.ps1](windows-uninstall.ps1) | 64-bit Administrator or `SYSTEM` (Intune) |
 
 - For local developer installations with user-owned machine backups, run `ug revert` interactively
@@ -22,6 +23,11 @@ sudo ./scripts/uninstall/macos-uninstall.sh --dry-run --all-users
 sudo ./scripts/uninstall/macos-uninstall.sh --all-users
 ```
 
+```bash
+sudo ./scripts/uninstall/linux-uninstall.sh --dry-run --all-users
+sudo ./scripts/uninstall/linux-uninstall.sh --all-users
+```
+
 ```powershell
 .\scripts\uninstall\windows-uninstall.ps1 -DryRun -AllUsers
 .\scripts\uninstall\windows-uninstall.ps1 -AllUsers
@@ -31,7 +37,12 @@ sudo ./scripts/uninstall/macos-uninstall.sh --all-users
 
 By default the scripts run `ug revert`, sweep ug-owned files and the Codex telemetry service, remove
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts machine-wide files as
-`root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Windows reverts and cleans
+`root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Linux does the same, running
+per-user revert and file cleanup under each user's own privileges through
+`runuser -u <user> -- env -i` (homes resolved from `getent passwd` with UID >= 500; symlinked homes
+or linked parent paths are refused), stripping the managed alias blocks from `/etc/bash.bashrc`,
+`/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and removing the per-user systemd units
+(`~/.config/systemd/user/ug-*.service`) the background service installed. Windows reverts and cleans
 the machine plus the invoking elevated user's own profile; when running as `SYSTEM` (for example via
 Intune), it delegates per-user revert and cleanup to a one-shot Limited-token scheduled task running
 as each target user (`Interactive` for logged-on users, `S4U` for logged-off users). If a
@@ -45,35 +56,41 @@ back to ownership-aware direct cleanup:
   than deleted.
 - Owned Claude Desktop MDM policy (macOS plist matching ug's helper; Windows
   `HKLM\SOFTWARE\Policies\Claude` values recorded in `ownership.json`) is removed before deleting
-  the helper files.
-- Recovery state (`.ucode`, `/var/root/.ucode`, `agents-state.json`) and the `ug` runtime are
+  the helper files. Linux has no Claude Desktop MDM policy.
+- Recovery state (`.ucode`, `/var/root/.ucode` on macOS, `/root/.ucode` on Linux,
+  `agents-state.json`) and the `ug` runtime are
   **retained** when revert did not succeed or Desktop policy could not be removed so `ug revert`
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
-  `-PurgeAgentSettings` is explicitly passed (on macOS, user-owned
+  `-PurgeAgentSettings` is explicitly passed (on macOS and Linux, user-owned
   `~/.ucode/managed-backups/manifest.json` from bare `ug configure` is still preserved if revert did
   not succeed, even under purge).
 
 ## Options
 
-| macOS option | Windows parameter | Effect |
+| macOS/Linux option | Windows parameter | Effect |
 | --- | --- | --- |
 | `--dry-run` | `-DryRun` | Preview without executing changes. |
 | `--user NAME` (repeatable) | `-User NAME[,NAME...]` | Select user profiles. |
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
 | `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed user-authored agent settings (Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension) and any **fully UG-owned** machine-managed Claude/Codex policy files (mixed policies with non-UG admin keys are preserved and reported as failures so the runtime stays intact). |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
-| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Windows, requires a ug deployment marker inside `-Prefix`). |
-| `--help`, `-h` | — | Show macOS usage. |
+| `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Linux, those npm packages plus the shared Node.js under `/usr/local/unity-gateway` and its `node`/`npm`/`npx` symlinks — but only when no unrelated global npm packages remain under `/usr/local/lib/node_modules`, and never the standalone Databricks CLI; on Windows, requires a ug deployment marker inside `-Prefix`). |
+| `--help`, `-h` | — | Show macOS/Linux usage. |
 | — | `-Prefix PATH` | Override the Windows installation prefix (default `%ProgramW6432%\UnityGateway`). |
 
 Without user selection, macOS uses `SUDO_USER` or the console user (falling back to all local users
-when running as `root` with no console user, e.g. at `loginwindow`); Windows uses the elevated user,
-or all real local profiles when running as `SYSTEM`. `--user` and `--all-users` (or their Windows
-counterparts) are mutually exclusive. Jamf passes its three standard arguments before any macOS
-script options; unlike provisioning, the uninstall script needs no credentials or workspace
-parameters.
+when running as `root` with no console user, e.g. at `loginwindow`); Linux uses `SUDO_USER` or all
+real local users (via `getent passwd`, UID >= 500, excluding `nobody`/`nfsnobody`/65534) when it runs
+unattended as `root`; Windows uses the elevated user, or all real local profiles when running as
+`SYSTEM`. `--user` and `--all-users` (or their Windows counterparts) are mutually exclusive. Jamf
+passes its three standard arguments before any macOS script options, and the Linux script tolerates
+the same leading positional arguments for configuration-management runners; unlike provisioning, the
+uninstall scripts need no credentials or workspace parameters.
 
 `--purge-agent-settings` / `-PurgeAgentSettings` does not remove other agent applications or foreign
-Claude Desktop MDM policies owned by another deployment. `--remove-mdm-tools` on macOS leaves
-standalone binaries whose provenance cannot be established; Windows leaves shared Git and execution
-policy unchanged.
+Claude Desktop MDM policies owned by another deployment. `--remove-mdm-tools` on macOS and Linux
+leaves standalone binaries whose provenance cannot be established (on Linux this includes a `node`
+symlink that does not point into `/usr/local/unity-gateway/node`); Windows leaves shared Git and
+execution policy unchanged. When MDM companion tools remain after a default Linux run, the script
+records `/usr/local/unity-gateway/uninstalled-mdm-tools.json` as a witness so a follow-up
+`--remove-mdm-tools` run can finish the job.
