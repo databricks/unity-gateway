@@ -35,6 +35,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
+        "isaac-cli-errors.ts",
         "isaac-feedback.ts",
         "smart-router-debug.ts",
         "routing-logs.ts",
