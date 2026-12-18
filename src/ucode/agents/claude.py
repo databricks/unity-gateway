@@ -3028,6 +3028,7 @@ def _reconcile_managed_settings(
             "with a regular file or contact your administrator."
         )
     relay_mods_only = relayed and state.get("claude_relay_fixed_port") != CLAUDE_RELAY_FIXED_PORT
+    unwritten_scope = "relay-compatible" if relay_mods_only else "local-compatible"
     if relayed:
         fixed_relay = not relay_mods_only
         conflicts = _managed_relayed_conflicts(
@@ -3041,7 +3042,7 @@ def _reconcile_managed_settings(
                 "created them, run `ug revert` first."
             )
         if relay_mods_only and not _explicit_configure:
-            mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
+            mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
             return False
 
     current_text = read_managed_file(path)
@@ -3151,6 +3152,9 @@ def _reconcile_managed_settings(
         if mod_has_changes and header_mod_root is not None:
             record_preserve_sessions_skip("claude", str(header_mod_root))
         return False
+    if relay_mods_only and desired_settings == managed_before:
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
+        return False
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_settings)
         # A headless configure enables only the mod it installed, repairing the file in place.
@@ -3169,8 +3173,7 @@ def _reconcile_managed_settings(
                 )
             except ManagedFileWriteUnavailable as exc:
                 print_warning(str(exc))
-        scope = "relay-compatible" if relay_mods_only else "local-compatible"
-        mark_managed_file_verified(state, "claude", path, scope=scope)
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
         return False
     try:
         outcome = reconcile_managed_file(
@@ -3189,11 +3192,10 @@ def _reconcile_managed_settings(
             f"Claude Code OS-managed settings could not be updated at {path}; continuing with "
             f"local settings at {CLAUDE_SETTINGS_PATH}."
         )
-        scope = "relay-compatible" if relay_mods_only else "local-compatible"
-        mark_managed_file_verified(state, "claude", path, scope=scope)
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
         return False
     if relay_mods_only:
-        mark_managed_file_verified(state, "claude", path, scope="relay-compatible")
+        mark_managed_file_verified(state, "claude", path, scope=unwritten_scope)
         return outcome in ("created", "written") and not is_dry_run()
     mark_managed_file_verified(state, "claude", path)
     record_ug_picker("claude", {key: desired_settings[key] for key in picker_keys})
