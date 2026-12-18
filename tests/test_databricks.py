@@ -843,7 +843,7 @@ class TestDiscoverModelServices:
         result = db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
 
         assert result == (None, reason)
-        assert calls["n"] == 4
+        assert calls["n"] == db_mod._MODEL_SERVICES_PAGE_RETRIES
 
     def test_page_requests_a_forbidden_listing_once(self, monkeypatch):
         # A 403 is a refusal of the token's grants or scopes, which a retry can't change.
