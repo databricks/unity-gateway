@@ -1,7 +1,7 @@
 - date: 2026-12-18
 - test: `tests/test_configure_preserve_sessions.py`, `tests/test_managed_config_overrides.py`, `tests/test_published_agent_config.py`, `tests/test_codex_admin_hooks.py`
 - kind: change detector
-- PR: https://github.com/databricks/unity-gateway/pull/2495
+- PR: #2495
 
 Linux-mode component fixtures did not redirect the new policy reader or isolate
 its administrator checks. CI therefore inspected unprivileged temporary paths on
