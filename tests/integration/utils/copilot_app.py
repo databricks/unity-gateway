@@ -934,7 +934,7 @@ def wait_for_restart_hint(desktop: AppDesktop, timeout: float = 240) -> None:
 
     shown = _wait_until(hint, 30) if result == "unsupported" else None
     _record_restart(desktop, restart=result, hint=shown, pid=desktop.owner_pid())
-    if result != "unsupported":
+    if result != "unsupported" or not shown:
         desktop.fail(f"ug's plugin did not post its restart hint within {timeout}s: {result!r}")
     desktop.actions.append("ug's plugin posted its restart hint")
 

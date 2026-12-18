@@ -3148,9 +3148,9 @@ The journey presses "Continue as" and then Skip on "Connect your work", runs
 `ug configure --agents copilot` with a saved token profile in the home's own `~/.databrickscfg`
 (ug's app restart does not forward `DATABRICKS_CONFIG_FILE`), quits and reopens the app, and on
 macOS waits for ug's plugin to restart it once (its `app-restart.log` and the app's pid). On
-Windows nothing the app starts can reopen it, so the plugin logs that it posted its restart hint
-instead (the extension's log says the restart is unsupported), and the journey quits and reopens
-the app once more. It asserts the
+Windows nothing the app starts can reopen it, so the plugin posts its restart hint instead (the
+extension's log says the restart is unsupported, and the app's session events hold the hint), and
+the journey quits and reopens the app once more. `ug status` shows the app's version only on macOS. It asserts the
 running app is the pinned build, `ug status` reports the models registered, and the picker's Model
 submenu lists the Databricks rows. It then chats on the Claude test model and the GPT test model:
 each reply carries a random marker, every gateway request of the turn reaches the model's route
