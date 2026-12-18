@@ -395,13 +395,18 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
-def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
+@pytest.mark.parametrize(
+    "target,expected_default",
+    [("gpt-4o", "none"), ("unknown-deployment", "medium"), ("eu/unknown-deployment", "medium")],
+)
+def test_destination_identity_overrides_misleading_gpt_service_name(
+    bundled, target, expected_default
+):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == ("none" if target == "gpt-4o" else "medium")
+    assert model["default_reasoning_level"] == expected_default
     assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
@@ -586,11 +591,14 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o"])
-def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
+@pytest.mark.parametrize(
+    "targets",
+    [["gpt-6-astra", "gpt-4o"], ["gpt-6-astra", "eu/gpt-4o"], ["gpt-4o", "eu/unknown-deployment"]],
+)
+def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, targets):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
-            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": ["gpt-6-astra", target]}
+            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": targets}
         )
 
 
@@ -807,7 +815,7 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert first["context_window"] == first["max_context_window"] == 1_048_576
     assert first["default_reasoning_level"] == "medium"
     assert [level["effort"] for level in first["supported_reasoning_levels"]] == [
         "low",
