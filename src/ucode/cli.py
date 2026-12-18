@@ -3955,6 +3955,11 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
         return None
 
 
+# The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
+# skill text pins the same number, and test_codex_owner_contract asserts they match.
+CODEX_MAX_WAIT_MS = 600000
+
+
 @app.command("codex-router-hook", hidden=True)
 def codex_router_hook_cmd(
     event: str,
@@ -3972,6 +3977,31 @@ def codex_router_hook_cmd(
     import sys
 
     try:
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    if event == "wait-agent":
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict):
+            timeout_ms = tool_input.get("timeout_ms")
+            if isinstance(timeout_ms, int) and timeout_ms > CODEX_MAX_WAIT_MS:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "allow",
+                                "updatedInput": {**tool_input, "timeout_ms": CODEX_MAX_WAIT_MS},
+                            }
+                        }
+                    )
+                )
+        return
+    # The wait clamp runs before this lookup on purpose: a missing or corrupt
+    # controls file fails it, and such a session still must not wait an hour.
+    try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
     except (OSError, UnicodeError, ValueError):
         return
@@ -3985,12 +4015,6 @@ def codex_router_hook_cmd(
         route_pre_tool_use,
     )
 
-    try:
-        payload = json.loads(sys.stdin.buffer.read() or b"{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
