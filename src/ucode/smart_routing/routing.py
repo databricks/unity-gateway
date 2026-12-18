@@ -27,7 +27,7 @@ from typing import Any
 
 from ucode import metrics
 from ucode.constants import (
-    CODEX_HOSTED_MODEL_EFFORTS,
+    CODEX_HOSTED_MODELS,
     GPT_FALLBACK_EFFORTS,
     MODEL_PROVIDER_SERVICE_HEADER,
     PRE_REASONING_GPT_PREFIXES,
@@ -110,8 +110,9 @@ def _model_effort_levels(model: str, *, read_catalog: bool, claude_route: bool) 
         levels = codex_catalog_efforts(model)
         if levels is not None:
             return levels
-    levels = match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
-    if levels is not None:
+    hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODELS)
+    if hosted is not None:
+        levels = hosted.efforts
         # Claude Code's routed spawns are only proven on `low`, `medium` and `high`.
         return (
             tuple(level for level in levels if level in GPT_FALLBACK_EFFORTS)

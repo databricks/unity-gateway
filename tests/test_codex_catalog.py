@@ -10,7 +10,7 @@ import pytest
 
 from ucode import databricks as db_mod
 from ucode.agents import codex_catalog as catalog
-from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
+from ucode.constants import CODEX_HOSTED_MODELS
 
 
 @pytest.fixture
@@ -896,8 +896,8 @@ def test_hosted_profiles_clear_baseline_comp_hash_while_native_gpt_keeps_its_own
     assert models["main.team.custom"]["comp_hash"] == "2911"
 
 
-def test_hosted_profiles_and_efforts_share_exact_keys():
-    assert set(catalog._HOSTED_CAPABILITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
+def test_hosted_profile_defaults_are_supported_efforts():
+    assert all(p.default_effort in p.efforts for p in CODEX_HOSTED_MODELS.values())
 
 
 @pytest.mark.parametrize(

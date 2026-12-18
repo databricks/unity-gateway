@@ -10,11 +10,10 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
-from typing import NamedTuple
 
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
-    CODEX_HOSTED_MODEL_EFFORTS,
+    CODEX_HOSTED_MODELS,
     GPT_FALLBACK_EFFORTS,
     PRE_REASONING_GPT_PREFIXES,
     match_codex_hosted_model,
@@ -35,44 +34,6 @@ _SERVICE_LOOKUP_SECONDS = 5
 _DEFAULT_CONTEXT_WINDOW = 32768
 
 
-class _HostedProfile(NamedTuple):
-    modalities: tuple[str, ...]
-    efforts: tuple[str, ...]
-    default_effort: str
-    context_window: int
-
-
-def _hosted_profile(
-    key: str,
-    modalities: tuple[str, ...],
-    default_effort: str | None = None,
-    context_window: int = 1048576,
-) -> _HostedProfile:
-    efforts = CODEX_HOSTED_MODEL_EFFORTS[key]
-    default_effort = default_effort or efforts[-1]
-    if default_effort not in efforts:
-        raise ValueError(f"{key} default effort {default_effort!r} is not one of {efforts}")
-    return _HostedProfile(modalities, efforts, default_effort, context_window)
-
-
-_TEXT = ("text",)
-_TEXT_AND_IMAGE = ("text", "image")
-# Known hosted-model capabilities, following universe#2591694. These are not
-# universal non-GPT defaults: an arbitrary UC service need not support images,
-# a million-token context, or the same reasoning efforts. The reasoning efforts
-# come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
-_HOSTED_CAPABILITIES = {
-    "glm-5-2": _hosted_profile("glm-5-2", _TEXT),
-    "glm-5-3": _hosted_profile("glm-5-3", _TEXT),
-    "glm-5-3-flash": _hosted_profile("glm-5-3-flash", _TEXT_AND_IMAGE),
-    "kimi-k3": _hosted_profile("kimi-k3", _TEXT_AND_IMAGE),
-    "deepseek-v4-1-flash": _hosted_profile("deepseek-v4-1-flash", _TEXT_AND_IMAGE),
-    "gemini-3-5-flash": _hosted_profile("gemini-3-5-flash", _TEXT, "low", 200_000),
-    "gemini-4-argon": _hosted_profile("gemini-4-argon", _TEXT_AND_IMAGE, "medium"),
-    "gemini-4-carbon": _hosted_profile("gemini-4-carbon", _TEXT_AND_IMAGE, "medium"),
-    "gemini-4-hydrogen": _hosted_profile("gemini-4-hydrogen", _TEXT_AND_IMAGE, "medium"),
-    "gemini-4-neon": _hosted_profile("gemini-4-neon", _TEXT_AND_IMAGE, "medium"),
-}
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
@@ -141,7 +102,7 @@ def _fallback_metadata(
             default_reasoning_level="medium",
             supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
         )
-    hosted = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
+    hosted = match_codex_hosted_model(model_id, CODEX_HOSTED_MODELS)
     if hosted:
         # A comp_hash borrowed from the GPT baseline makes Codex auto-compact on model switches.
         model.update(
