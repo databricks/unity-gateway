@@ -1151,7 +1151,7 @@ def test_revision_capabilities_preserve_prompt_and_effort_legacy_rules(
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: flag,
         ENABLE_SMART_ROUTING_ENV_VAR: routing,
     }
-    assert config.prompt_route_selected(revision, env) is prompt
+    assert config.prompt_route_selected(AGENT_CODEX, revision, env) is prompt
     assert config.routed_effort_accepted(revision, env) is effort
 
 
