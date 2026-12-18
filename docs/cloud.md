@@ -11,7 +11,7 @@ Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a San
 provides the agent on its PATH, `uv` for the ug install the default falls back to when the
 image's own ug is too old (see [ug version in the Sandbox](#ug-version-in-the-sandbox)), and the
 Sandbox's service-mounted Databricks credential. Windows and shared-host workspace selection are
-not supported yet.
+not supported yet. For [live resume](#resume), include `tmux`, Python 3 and `stty` in the image.
 
 ## Command boundary
 
@@ -38,9 +38,9 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
+| `ug cloud resume` | Choose an active Claude Code or Codex session across directories |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
-| `ug cloud resume` | Resume whichever agent you opened most recently here |
 | `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
 | `ug cloud --id ID claude` | Start a new Claude conversation in an existing Sandbox |
 | `ug cloud claude -p "task"` | Run headlessly; delete the newly created Sandbox when finished |
@@ -65,12 +65,9 @@ Startup shows brief progress and the Sandbox ID; routine remote ug setup message
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.
 
-The interactive session runs as a child of ug: when it ends — normally, on a disconnect, or on a
-Ctrl-C the session handled — ug prints, once and locally on stderr, how to resume, open a shell
-in, or delete the Sandbox (above the agent's own exit hints, which refer to remote-only paths).
-If the connection was lost, it says so and that the Sandbox keeps running. The session's exit
-code is the launch's exit code, and the terminal state is restored afterwards so the next prompt
-is usable.
+The local ug process waits for its SSH client. When the connection ends, ug restores the
+terminal and prints commands to resume, open a shell or delete the Sandbox. If you exit the
+agent normally, ug returns its exit code. Losing SSH can leave the remote agent running.
 
 A Sandbox this run creates is deleted if anything fails before the agent takes over, including
 Ctrl-C and SIGTERM or SIGHUP. Each Sandbox is created with a unique name, so a create that times
@@ -84,18 +81,66 @@ transcript export is not included.
 
 ## Resume
 
-`ug cloud resume [claude|codex]` reopens the last conversation in the same
-workspace, profile and directory without a picker. Claude uses the exact session ID that this
-launcher created; Codex uses `resume --last`. A missing Sandbox or conversation is an error, never
-a silent new launch. Resume is interactive only and cannot be combined with `--id` or
-native resume arguments.
+Start a task with `ug cloud claude` or `ug cloud codex`. If you lose your connection or
+switch computers, sign in to the same Databricks workspace with your account and run
+`ug cloud resume`. You'll see both agents' active sessions, even on a computer that has
+never run the task. Type part of the title and press Enter to reconnect. Press Ctrl-C
+to leave every connection as it is.
+
+UG reads the title each agent displays in its live terminal, so changes made with `/rename`
+show up the next time you open the picker. If the agent hasn't set a title yet or terminal
+titles are disabled, the picker shows the Sandbox ID. Sessions with the same title are
+still separate. UG reconnects by terminal ID and doesn't save titles or read transcripts
+to build the list.
+
+UG checks only running Sandboxes over SSH. Each new terminal records which agent you
+started and its launch directory. For older terminals that lack these
+details, UG needs a matching local record. Cached entries alone never appear in the list.
+To narrow the list, run `ug cloud --directory /path/to/project resume`.
+
+- **Detached** sessions appear first. The remote terminal is still running without a client.
+- **Attached** sessions have a client. Selecting one transfers that terminal to you.
+  Other sessions stay connected, even if they share the same directory or Sandbox.
+
+With `tmux` in the Sandbox, each interactive session has its own remote terminal. If your
+connection drops, you can reconnect to watch the agent work or read its result. A running
+agent keeps its original options. Omit additional agent arguments when reconnecting.
+
+To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
+use the last conversation saved **on this computer** for that agent and remote directory.
+If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
+from the original launch and Codex uses `resume --last`. Sessions created by older launchers
+also use this path. Images without `tmux` show a warning and use the original `script` terminal
+where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
+work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
+
+Live resume works only while the Sandbox and terminal are running. Check the inactivity
+timeout in `ug cloud list` and save important results outside ephemeral storage. A stopped
+Sandbox without a persistent home cannot be restarted.
 
 A forked Claude conversation (`--fork-session`) has its own ID that ug cannot read back. The saved
 shortcut keeps the earlier conversation rather than pointing at the wrong one, and the printed
 resume command uses `--continue` in that Sandbox.
 
-If onboarding ends before Claude writes a conversation, resume stops and suggests a new
+If Claude exits before writing a conversation, resume stops and suggests a new
 conversation in the same Sandbox.
+
+### Working while disconnected
+
+Where Sandbox workload activity is enabled, the remote ug reports active Claude Code
+and Codex turns every 15 seconds, even after you close your laptop. When the agent
+finishes or asks for permission, it stops reporting. With no other activity, the
+Sandbox can stop after its configured idle timeout. Other open connections can
+still count as activity.
+
+This requires a compatible ug inside the Sandbox. Use `ug cloud --ug-version local`
+if your image has an older ug. Codex may ask you to review the activity hooks the
+first time. If you skip them or your policy disables hooks, a disconnected task
+can still time out.
+
+After 15 minutes without another turn or tool event, ug stops reporting until the
+next event. A single long, silent tool call can therefore still time out. Explicit
+stops, runtime limits and cleanup of one-off tasks are unchanged.
 
 ## ug version in the Sandbox
 
@@ -289,8 +334,8 @@ terminal.
 Set `UG_CLOUD_TIMING=1` to print one stderr line with how long each launch phase took (also when the
 launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · total 39.4s`.
 
-Not in this preview: live resize, detached or background runs, disconnect survival, shared-host
-workspace routing, automatic project sync, and Windows.
+This preview doesn't support live resize, starting a detached job, shared-host workspace
+routing, automatic project sync or Windows.
 
 ## Live integration tests
 

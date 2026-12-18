@@ -22,7 +22,7 @@ from xml.sax.saxutils import unescape
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-from ucode import agents, background_service, config_io, databricks, metrics
+from ucode import agents, background_service, cloud_activity, config_io, databricks, metrics
 from ucode.codex_config import (
     CODEX_MODEL_PROVIDER_NAME,
     ModelVisibility,
@@ -3205,6 +3205,7 @@ def launch(
     # The default model set in Codex's settings — the same resolution the routed launch
     # reports; a caller's `-m`, `-c model=` or `-p` never feeds it.
     report_default_model(profile_doc, settings_default_model(state))
+    cloud_activity.add_codex_hooks(profile_doc)
     _run_codex(
         state,
         [binary, *codex_config_args(profile_doc)],
