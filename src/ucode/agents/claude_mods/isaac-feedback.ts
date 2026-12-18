@@ -489,7 +489,7 @@ export function registerIsaacFeedback(
       if (typeof content !== 'string') {
         let separator = '';
         for (const block of content ?? []) {
-          if (block.type !== 'text') continue;
+          if (block.type !== 'text' || typeof block.text !== 'string') continue;
           text += separator;
           if (text.length >= PROMPT_PREVIEW_INPUT_LIMIT) break;
           text += block.text.slice(0, PROMPT_PREVIEW_INPUT_LIMIT - text.length);

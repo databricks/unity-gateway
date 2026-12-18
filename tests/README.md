@@ -2194,8 +2194,9 @@ cover these feedback behaviors:
 - Form content: earlier-task notices update after later prompts. Preview collection
   stops after a 2,000-code-unit input prefix and displays at most 120 Unicode code
   points without splitting astral characters. Text blocks retain separators and
-  control characters are normalized. Other feedback sends its category and text
-  and ends the pending report.
+  control characters are normalized. Malformed text blocks are ignored while the
+  prompt is forwarded and valid text remains in the preview. Other feedback sends
+  its category and text and ends the pending report.
 
 The native component runner executes the production mod with controlled UI
 placement and Isaac-process boundaries. Host closure, rejected promises and Auto

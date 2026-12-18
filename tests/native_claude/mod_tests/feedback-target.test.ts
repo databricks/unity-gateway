@@ -527,6 +527,29 @@ test('a failed target lookup can retry and select restored history', { options }
 });
 
 
+test('feedback skips malformed text blocks and forwards the prompt', async () => {
+  const handlers = registeredHandlers();
+  registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);
+  const engine: any = {
+    env: { get: async (key: string) => key === 'ISAAC_SMART_ROUTER_FEEDBACK' ? '1' : undefined },
+    ui: { open: async () => ({ isPlaced: true }), invalidate: () => {}, resolve: formComponents },
+  };
+  const input = { door: 'prompt', uuid: ORIGINAL, message: { content: [
+    { type: 'text', text: 'Summarize' },
+    { type: 'text' },
+    { type: 'text', text: 'the parser error' },
+  ] } };
+  const forwarded = await handlers.emit(engine, 'session.append', input, async event => event);
+  expect(forwarded).toEqual(input);
+  await handlers.emit(engine, 'command.run', { command: 'isaac-feedback', args: '--category smart-routing' });
+  await handlers.emit(engine, 'session.append', {
+    door: 'prompt', uuid: LATER, message: { content: 'A later task' },
+  });
+  const rendered = JSON.stringify(await handlers.emit(engine, 'ui.render', PANE));
+  expect(rendered).toContain('Summarize the parser error');
+  expect(rendered).not.toContain('A later task');
+});
+
 test('feedback preview collection stops after its multi-block prefix', async () => {
   const handlers = registeredHandlers();
   registerIsaacFeedback(handlers.on, createIsaacFeedbackState(), options.isaacExecutable, options.isaacFeedbackDirectory);

@@ -1035,8 +1035,9 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    skill without loading the router plugin.
 
 See the [component coverage](../README.md#routing-off-feedback) for
-controlled feedback lifecycle and race checks. Those checks and the gateway
-toggle journey do not establish native form behavior or receiving-side task attribution.
+controlled feedback lifecycle, malformed-block forwarding and race checks. Those
+checks and the gateway toggle journey do not establish native form behavior or
+receiving-side task attribution.
 
 The existing unit tests keep their fixtures. Integration has an independent
 pytest configuration and uses `--confcutdir` so those fixtures cannot leak in.
