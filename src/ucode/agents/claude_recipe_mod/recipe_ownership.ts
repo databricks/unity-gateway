@@ -26,7 +26,7 @@ export class RecipeOwnership {
     else delete body[RECIPE_FIELD];
   }
 
-  async write(body: string, ownsRecipe: boolean, write: () => Promise<void>, current?: string, prior: Record<string, unknown> = {}): Promise<void> {
+  async write(body: string, ownsRecipe: boolean, write: () => Promise<void>, current: string | undefined, prior: Record<string, unknown>): Promise<void> {
     const revision = ++this.revision;
     const original = this.find(current)?.original ?? {present: RECIPE_FIELD in prior, value: prior[RECIPE_FIELD]};
     this.pending.set(revision, ownsRecipe ? {body, original} : undefined);

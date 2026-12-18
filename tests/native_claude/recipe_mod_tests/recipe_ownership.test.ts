@@ -4,7 +4,7 @@ import {latch} from './fixtures.ts';
 
 test('reserves ownership before an asynchronous write completes', async () => {
   const ownership = new RecipeOwnership(), hold = latch();
-  const pending = ownership.write('ug-body', true, () => hold.wait);
+  const pending = ownership.write('ug-body', true, () => hold.wait, undefined, {});
   expect(ownership.owns('ug-body')).toBe(true);
   expect(ownership.owns('caller-body')).toBe(false);
   hold.open(); await pending;
@@ -12,10 +12,10 @@ test('reserves ownership before an asynchronous write completes', async () => {
 
 test('failed writes restore ownership without overwriting a newer write', async () => {
   const ownership = new RecipeOwnership();
-  await ownership.write('old', true, async () => {});
+  await ownership.write('old', true, async () => {}, undefined, {});
   let reject!: (error: Error) => void;
-  const failed = ownership.write('pending', true, () => new Promise((_resolve, fail) => {reject = fail;})).catch(error => error);
-  await ownership.write('new', true, async () => {});
+  const failed = ownership.write('pending', true, () => new Promise((_resolve, fail) => {reject = fail;}), undefined, {}).catch(error => error);
+  await ownership.write('new', true, async () => {}, undefined, {});
   reject(new Error('denied')); expect((await failed).message).toBe('denied'); expect(ownership.owns('pending')).toBe(false);
   expect(ownership.owns('new')).toBe(true);
 });
@@ -23,8 +23,8 @@ test('failed writes restore ownership without overwriting a newer write', async 
 
 test('a pending update preserves the previous owned body until it completes', async () => {
   const ownership = new RecipeOwnership(), hold = latch();
-  await ownership.write('old', true, async () => {});
-  const pending = ownership.write('new', true, () => hold.wait);
+  await ownership.write('old', true, async () => {}, undefined, {});
+  const pending = ownership.write('new', true, () => hold.wait, undefined, {});
   expect(ownership.owns('old')).toBe(true); expect(ownership.owns('new')).toBe(true);
   hold.open(); await pending;
   expect(ownership.owns('old')).toBe(false); expect(ownership.owns('new')).toBe(true);
@@ -52,11 +52,21 @@ test('restoring an unowned body leaves it unchanged', () => {
 
 
 test('a non-owning write does not claim the caller body', async () => {
-  const ownership = new RecipeOwnership(); await ownership.write('caller', false, async () => {});
+  const ownership = new RecipeOwnership(); await ownership.write('caller', false, async () => {}, undefined, {});
   expect(ownership.owns('caller')).toBe(false);
 });
 
 test('clear discards an owned body', async () => {
-  const ownership = new RecipeOwnership(); await ownership.write('owned', true, async () => {});
+  const ownership = new RecipeOwnership(); await ownership.write('owned', true, async () => {}, undefined, {});
   expect(ownership.owns('owned')).toBe(true); ownership.clear(); expect(ownership.owns('owned')).toBe(false);
+});
+
+
+test('requires caller provenance for a write', () => {
+  const ownership = new RecipeOwnership();
+  if (false) {
+    // @ts-expect-error The original body must be supplied by every caller.
+    void ownership.write('ug', true, async () => {}, undefined);
+  }
+  expect(ownership.owns('ug')).toBe(false);
 });

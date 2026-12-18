@@ -176,13 +176,14 @@ export class PendingCaptures<T> {
     if (found?.length === 1) found[0]!.release();
   }
 
+  // Return true when a holder release failed, after attempting every release.
   clear(): boolean {
-    let failed = false;
+    let releaseFailed = false;
     for (const entries of [...this.pending.values()]) for (const holder of entries) {
-      try { holder.release(); } catch { failed = true; }
+      try { holder.release(); } catch { releaseFailed = true; }
     }
     this.pending.clear();
-    return failed;
+    return releaseFailed;
   }
 }
 

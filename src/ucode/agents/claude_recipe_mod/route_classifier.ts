@@ -52,7 +52,9 @@ export function classifyRoute({flags, model, selected, settings, provider, alias
       const family = selected.replace(/\[1m\]$/, '');
       if (isFamilyAlias(selected)) {
         targetModel = aliasTarget || selected;
-        legacy = unreadable ? undefined : aliasTarget ? isLegacyRoute(aliasTarget) : true;
+        if (unreadable) legacy = undefined;
+        else if (aliasTarget) legacy = isLegacyRoute(aliasTarget);
+        else legacy = true;
       } else if (!unreadable) {
         const overrides = settings.modelOverrides as Record<string, unknown> | undefined;
         const override = overrides?.[selected] ?? overrides?.[family];
