@@ -143,7 +143,8 @@ class TestCujMdmProvisioning(BaseCujTest):
         def redact(text: str | bytes | None) -> str:
             if isinstance(text, bytes):
                 text = text.decode("utf-8", errors="replace")
-            return session.redact(text or "")
+            text = session.redact(text or "")
+            return text.replace(admin_secret, "<redacted>") if admin_secret else text
 
         try:
             # The script's interface takes the SP secret as an argument; it is redacted from the record.
