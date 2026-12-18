@@ -132,12 +132,21 @@ A stop ends the agent process. **Review the last response and ask the agent to c
 UG never resubmits a prompt for you. If the conversation is missing, UG stops instead of
 opening a different task in the same directory.
 
-If a running Sandbox can't be reached over SSH, the list says so. When nothing else is found,
-UG asks whether to reopen a conversation saved on this computer instead of stopping.
+If a running Sandbox can't be reached over SSH, or your saved sessions can't be read, the list
+says so. When nothing else is found, UG asks whether to reopen a conversation saved on this
+computer instead of stopping. A shortcut to a stopped Sandbox restarts it, as the picker does.
+Reading saved sessions lists every Sandbox together and gives up after 20 seconds.
 
 Running sessions appear first. UG reads their live terminal titles over SSH. If two titles
 match, use the short terminal ID to tell them apart. The picker uses that ID to reconnect
-and the agent's own conversation ID to reopen saved history. A live session appears only once.
+and the agent's own conversation ID to reopen saved history. A conversation appears only once,
+even if saved under several terminals, and a running terminal hides its own saved copy.
+Reopening a saved conversation names one terminal for that Sandbox, agent and conversation, so
+a second computer reconnects to the first one's terminal instead of starting another agent.
+If two computers restart the same stopped Sandbox together, the later one waits for it to
+start. Quota and permission errors are shown and leave the Sandbox stopped. A saved
+conversation reopens in its original project directory. If that directory is gone, UG stops
+and names it instead of creating an empty one.
 
 With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
 session (`--fork-session`) has its own remote terminal. The terminal's socket and exit
@@ -151,8 +160,12 @@ agent keeps its original options. Omit additional agent arguments when reconnect
 For interactive launches with `tmux`, `python3` and a persistent home, UG uses prompt and stop hooks
 to save the agent name, conversation ID, project directory and available session title.
 Codex may ask you to review the hooks. If you skip them, live reconnect still works, but
-a new conversation won't appear as saved after the terminal exits. The picker shows the
-Sandbox ID when a title isn't available. A saved title can lag behind a rename.
+a new conversation won't appear as saved after the terminal exits. UG doesn't add the hooks
+again when it reopens a saved Codex conversation, so its saved title stops updating; the
+existing record stays. The picker shows the Sandbox ID when a title isn't available. A saved
+title can lag behind a rename and keeps its last value when the agent has no title yet.
+The hook writes with the Sandbox's own workspace and mounted credential, never with whatever
+Databricks variables or profiles happen to be set in that shell.
 
 The record lives in your Databricks workspace home under
 `.ug-cloud-<sandbox-hash>/<terminal-id>.json` and requires workspace file access.
@@ -168,7 +181,8 @@ When no running or saved sessions are listed, UG reopens the latest local conver
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
-from the original launch and Codex uses `resume --last`. UG only treats the agent as exited
+from the original launch and Codex uses `resume --last`, or the exact conversation ID when it
+came from a saved session. UG only treats the agent as exited
 when the terminal recorded its exit. If the terminal is gone without one, which can follow a
 killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
 conversation once you know the agent is stopped, or start a new one, so two agents never write

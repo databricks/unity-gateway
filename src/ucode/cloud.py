@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -98,6 +99,7 @@ STARTUP_TIMEOUT_SECONDS = 300
 STARTUP_POLL_SECONDS = 2
 STARTUP_POLL_FAILURES = 3
 SANDBOX_RUNNING = "SANDBOX_STATE_RUNNING"
+SANDBOX_STOPPED_STATE = "SANDBOX_STATE_STOPPED"
 SANDBOX_STOPPED_STATES = frozenset({"SANDBOX_STATE_STOPPED", "SANDBOX_STATE_STOPPING"})
 DEFAULT_DIRECTORY = "/home/sandbox-agent/project"
 HOST_KEY_GUIDANCE = (
@@ -471,6 +473,26 @@ def _sandbox_state(row: Any) -> str | None:
     status = row.get("status") if isinstance(row, dict) else None
     state = status.get("state") if isinstance(status, dict) else None
     return state if isinstance(state, str) else None
+
+
+def _start_stopped_sandbox(t: Target, sid: str) -> None:
+    """Start a stopped Sandbox. A start another computer won is waited on; real errors stay.
+
+    Two computers can restart the same Sandbox together, so the loser's request may be refused
+    because the Sandbox is already starting. Quota and permission errors leave it stopped.
+    """
+    typer.echo(f"Restarting Sandbox {sid}...", err=True)
+    try:
+        checked(t, t.cli("start", sid), timeout=630)
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        try:
+            row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
+            raise exc from None
+        state = _sandbox_state(row)
+        if state in {None, SANDBOX_STOPPED_STATE, *SANDBOX_STOPPED_STATES}:
+            raise
+        wait_until_running(t, sid, row)
 
 
 def wait_until_running(t: Target, sid: str, created: Any) -> None:
@@ -1097,7 +1119,7 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
     started = _terminal_record(terminal, "started")
     record = _terminal_record(terminal, "exit")
     script = (
-        f": > {started}; {launch}; rc=$?; "
+        f"rm -f {record}; : > {started}; {launch}; rc=$?; "
         f'echo "$rc" > {record}.tmp && mv -f {record}.tmp {record}; '
         f'tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
     )
@@ -1175,6 +1197,7 @@ def remote_command(
     attach: bool = False,
     agent: str | None = None,
     session: str | None = None,
+    require_directory: bool = False,
 ) -> str:
     """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
@@ -1182,7 +1205,18 @@ def remote_command(
     launch argv carries _UCODE_DISPATCH_ACTIVE=1 as the image's own recursion guard.
     """
     directory = shlex.quote(t.directory)
-    steps = [f"mkdir -p -- {directory}", f"cd -- {directory}"]
+    if require_directory:
+        # Reopening a conversation must not quietly start it in a freshly created, empty project.
+        missing = shlex.quote(
+            f"Project directory {t.directory} is missing in the Sandbox. Restore it, or start a "
+            "new conversation."
+        )
+        steps = [
+            f"{{ [ -d {directory} ] || {{ echo {missing} >&2; exit 1; }}; }}",
+            f"cd -- {directory}",
+        ]
+    else:
+        steps = [f"mkdir -p -- {directory}", f"cd -- {directory}"]
     if prelude:
         steps.append(prelude)
     launch = shlex.join(launch_argv)
@@ -1389,7 +1423,7 @@ def choose_previous(
             f"Check for a running agent with {ug_cloud_command(t, 'shell', sid)} before "
             "removing the shortcut or starting another agent."
         )
-    if saved.get("saved") and (not session or not terminal):
+    if saved.get("saved") and not session:
         raise RuntimeError("Invalid saved session. Refusing to open another conversation.")
     return sid, [*resume_args, *args], session, terminal
 
@@ -2118,7 +2152,9 @@ def _run(
     sid: str | None = t.sandbox
     session: str | None = None
     terminal: str | None = None
+    restarted = False  # This launch started a stopped Sandbox, so none of its processes survive.
     extra_args = bool(args)
+    saved_local: dict = {}
     resumed = False
     created_name: str | None = None
     owned: str | None = None  # Created by this run: deleted unless handed to the agent.
@@ -2153,6 +2189,9 @@ def _run(
         if not headless:
             sid, args, session, terminal = choose_previous(t, agent, args, region)
             resumed = t.resume and sid is not None and not t.sandbox
+            saved_local = (
+                read_json_safe(session_path(t, agent)) if resumed and not t.selected else {}
+            )
             if agent == "claude" and not resumed and not native_session_requested(agent, region):
                 # A new conversation gets a fixed ID so resume can point back at it. A resumed
                 # one keeps the saved ID: claude rejects --session-id with --resume/--continue.
@@ -2199,27 +2238,30 @@ def _run(
                 _status_spinner("Waiting for Sandbox to start...", show_progress),
             ):
                 wait_until_running(t, sid, data)
-        if not headless and not t.bookmark_key:
-            if t.selected and t.selected.get("saved"):
+        picked = bool(t.selected and t.selected.get("saved"))
+        if not headless and (not owned or (not t.bookmark_key and not t.ephemeral)):
+            # A reused Sandbox keeps its own storage policy. Metadata lookup is optional, except
+            # when a saved conversation must still belong to the same Sandbox generation.
+            row: dict = {}
+            try:
                 row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
-                if not t.selected.get("key") or cloud_saved.namespace(row) != t.selected["key"]:
-                    raise RuntimeError(
-                        "The saved Sandbox changed or no longer exists. Refresh ug cloud resume."
-                    )
+            except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
+                if picked:
+                    raise
+            expected_key = (t.selected or {}).get("key") or saved_local.get("key")
+            if expected_key and cloud_saved.namespace(row) != expected_key:
+                raise RuntimeError(
+                    "The saved Sandbox changed or no longer exists. Refresh ug cloud resume."
+                )
+            if not t.bookmark_key:
+                t.bookmark_key = cloud_saved.namespace(row)
                 # The terminal already has an exact bookmark. Don't make Codex ask
                 # for hook approval again just to read an existing conversation.
-                if agent != "codex":
-                    t.bookmark_key = t.selected["key"]
-                if row.get("status", {}).get("state") == "SANDBOX_STATE_STOPPED":
-                    typer.echo(f"Restarting Sandbox {sid}...", err=True)
-                    checked(t, t.cli("start", sid), timeout=630)
-            elif t.sandbox or (owned and not t.ephemeral):
-                # A reused Sandbox keeps its own storage policy. Metadata lookup is optional.
-                with contextlib.suppress(
-                    RuntimeError, OSError, subprocess.TimeoutExpired, ValueError
-                ):
-                    row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
-                    t.bookmark_key = cloud_saved.namespace(row)
+                if picked and agent == "codex":
+                    t.bookmark_key = None
+            if _sandbox_state(row) == SANDBOX_STOPPED_STATE and cloud_saved.namespace(row):
+                _start_stopped_sandbox(t, sid)
+                restarted = True
         with timer.phase("ssh-endpoint"):
             endpoint = ssh_endpoint(t, sid)
 
@@ -2341,11 +2383,29 @@ def _run(
         with timer.phase("policy-verify"):
             _verify_sandbox_policy(local_receipt, status, managed=managed)
         attach = False
-        if terminal is not None:
-            state = _terminal_state(t, endpoint, terminal, managed=managed)
-            if state in {"unconfirmed", "never"}:
+        forked = _forks_session(agent, region)
+        # One terminal per Sandbox generation, agent and native conversation, so two computers
+        # reopening the same conversation contend for one tmux session instead of two.
+        claim = None
+        if not headless and not forked and session:
+            claim = cloud_saved.claim_terminal(
+                (t.selected or {}).get("key") or t.bookmark_key, agent, session
+            )
+        saved_pointer = picked or (resumed and bool(saved_local.get("saved")))
+        exact_key = (t.selected or {}).get("key") or saved_local.get("key")
+        for candidate in dict.fromkeys(c for c in (claim, terminal) if c):
+            state = _terminal_state(t, endpoint, candidate, managed=managed)
+            if state == "live":
+                terminal, attach = candidate, True
+                break
+            # A restart kills every process, so a vanished terminal with no exit record is
+            # known to have ended. A saved conversation was never started under a claim ID.
+            if (
+                state == "unconfirmed"
+                and not restarted
+                or (state == "never" and candidate == terminal and not saved_pointer)
+            ):
                 raise RuntimeError(_unconfirmed_terminal(t, agent, sid, session, state))
-            attach = state == "live"
         if t.selected is not None and not t.selected.get("saved") and not attach:
             raise RuntimeError(
                 "The selected session has ended. Run ug cloud resume to refresh the list."
@@ -2373,12 +2433,11 @@ def _run(
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
-        forked = _forks_session(agent, region)
         if not headless and not forked and not attach:
             if status.live_terminal:
-                # A fresh ID per tmux server: the exit record of an earlier launch must not
-                # make this one look ended.
-                terminal = uuid.uuid4().hex
+                # A fresh ID per tmux server unless a conversation claim names it: the pane
+                # clears the exit record of an earlier launch with that ID.
+                terminal = claim or uuid.uuid4().hex
             else:
                 terminal = None
                 ui.print_warning_err(
@@ -2401,6 +2460,12 @@ def _run(
                         "session": session,
                         "terminal": terminal,
                         "opened_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+                        # The ID came from a saved bookmark, so reopening is exact, never --last.
+                        **(
+                            {"saved": True, "key": exact_key}
+                            if saved_pointer and session and exact_key
+                            else {}
+                        ),
                     },
                 )
             except (RuntimeError, OSError) as exc:
@@ -2438,6 +2503,7 @@ def _run(
                 terminal=terminal,
                 agent=agent,
                 session=session,
+                require_directory=resumed,
             )
         else:
             remote = remote_command(
@@ -2448,6 +2514,7 @@ def _run(
                 terminal=terminal,
                 agent=agent,
                 session=session,
+                require_directory=resumed,
             )
         if headless:
             handed_off = True
@@ -2771,6 +2838,10 @@ def _read_bookmark(
     )
 
 
+# One budget for every Sandbox's bookmark folder, so a slow workspace cannot hold the picker.
+_BOOKMARK_DEADLINE_SECONDS = 20.0
+
+
 def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _TerminalState]], bool]:
     """List user-scoped records without SSH, including when no compute is running."""
     eligible = []
@@ -2788,22 +2859,38 @@ def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _Term
         return [], True
     records = []
     failed = False
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    deadline = time.monotonic() + _BOOKMARK_DEADLINE_SECONDS
+    # Not a context manager: leaving it must not wait for CLI calls past the deadline.
+    pool = ThreadPoolExecutor(max_workers=4)
+    try:
+        folders = {
+            pool.submit(_bookmark_files, t, cloud_saved.folder(user, key)): (sid, key, stopped)
+            for sid, key, stopped in eligible
+        }
+        done, late = concurrent.futures.wait(folders, timeout=max(0.0, deadline - time.monotonic()))
+        failed = bool(late)
         exports = []
-        for sid, key, stopped in eligible:
+        for future in done:
+            sid, key, stopped = folders[future]
             try:
-                entries = _bookmark_files(t, cloud_saved.folder(user, key))
+                entries = future.result()
             except _BOOKMARK_ERRORS:
                 failed = True
                 continue
             for terminal, entry in entries:
                 exports.append(pool.submit(_read_bookmark, t, sid, key, stopped, terminal, entry))
-        for export in exports:
+        done, late = concurrent.futures.wait(exports, timeout=max(0.0, deadline - time.monotonic()))
+        failed = failed or bool(late)
+        for export in done:
             try:
                 if record := export.result():
                     records.append(record)
+            except (ValueError, TypeError, KeyError):
+                continue  # A readable record that is not a valid bookmark is skipped, not an outage.
             except _BOOKMARK_ERRORS:
                 failed = True
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return records, failed
 
 
@@ -2852,16 +2939,15 @@ def _most_recent_agent(t: Target, rows: list[dict]) -> str:
     )
 
 
-def _offer_local_shortcut(t: Target, rows: list[dict], failed: list[str]) -> str | None:
+def _offer_local_shortcut(t: Target, rows: list[dict], problem: str) -> str | None:
     """Incomplete discovery with nothing found: let the user choose a local shortcut or stop.
 
     Opening a shortcut is safe without knowing the unreachable Sandboxes' sessions, because the
     launch itself checks that Sandbox's terminal before it starts anything.
     """
     shortcuts = _local_shortcuts(t, rows)
-    unreachable = ", ".join(failed)
     if not shortcuts:
-        raise RuntimeError(f"Could not check sessions in {unreachable}. Check SSH and retry.")
+        raise RuntimeError(f"{problem}. Check SSH and workspace access, then retry.")
     options = [
         (
             agent,
@@ -2871,7 +2957,7 @@ def _offer_local_shortcut(t: Target, rows: list[dict], failed: list[str]) -> str
         for agent, sid in shortcuts
     ]
     return ui.prompt_for_selection(
-        f"Could not check sessions in {unreachable}; a running session there is not listed",
+        f"{problem}; a running or saved session may not be listed",
         options,
     )
 
@@ -2905,17 +2991,36 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
                 if not filter_directory or saved["directory"] == t.directory:
                     choices[f"{sid}:{saved['terminal']}"] = (saved, state)
         records, unavailable = bookmarks.result()
-        for saved, state in records:
+        generation = {sandbox_id(row): cloud_saved.namespace(row) for row in rows}
+        # A conversation is one task whatever terminal ID holds it: a live terminal hides the
+        # saved records of its own conversation, and the newest saved record hides older ones.
+        seen = {
+            (generation.get(saved["sandbox"]), saved["agent"], saved["session"])
+            for saved, _ in choices.values()
+            if saved.get("session")
+        }
+        for saved, state in sorted(records, key=lambda item: item[1].created, reverse=True):
             sid = saved["sandbox"]
             if sid in failed or (filter_directory and saved["directory"] != t.directory):
                 continue
-            choices.setdefault(f"{sid}:{saved['terminal']}", (saved, state))
+            identity = (saved["key"], saved["agent"], saved["session"])
+            if identity in seen or f"{sid}:{saved['terminal']}" in choices:
+                continue
+            seen.add(identity)
+            choices[f"{sid}:{saved['terminal']}"] = (saved, state)
         if unavailable:
             _say("Some saved sessions could not be read. Check access to your workspace home.")
-    if failed:
+    if failed or unavailable:
         if not choices:
-            return _offer_local_shortcut(t, rows, failed)
-        _say(f"Could not check sessions in {', '.join(failed)}. Check SSH and retry.")
+            return _offer_local_shortcut(
+                t,
+                rows,
+                f"Could not check sessions in {', '.join(failed)}"
+                if failed
+                else "Could not read your saved sessions",
+            )
+        if failed:
+            _say(f"Could not check sessions in {', '.join(failed)}. Check SSH and retry.")
     if not choices:
         return _most_recent_agent(t, rows)
     recent = sorted(

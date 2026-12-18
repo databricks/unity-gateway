@@ -3474,6 +3474,10 @@ terminal stays attached. Search matches a full title that display clips, an unre
 Sandbox offers the local shortcut instead of blocking it, and bare resume orders shortcuts by
 their real launch times, falling back to file time. Bare resume falls back to the latest local shortcut only on an empty
 list, never on cancellation or a failed lookup.
+The saved-session tests also cover one listing per conversation across terminals, one terminal
+per Sandbox generation and conversation, restart races (a lost start waits, a refused one keeps its
+error), exact Codex IDs kept by the printed shortcut, a missing project directory, a bookmark
+client bound to the mounted credential under conflicting ambient settings, and a bounded listing.
 Saved session coverage includes cancellation without starting compute, restarting a selected
 Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,
 title redaction, workspace access errors, concurrent exports, cleanup after confirmed deletion,

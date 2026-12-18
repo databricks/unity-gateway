@@ -35,6 +35,17 @@ def namespace(row: dict) -> str | None:
     return hashlib.sha256(f"{name}\0{created}".encode()).hexdigest()[:32]
 
 
+def claim_terminal(key: str | None, agent: str, session: str) -> str | None:
+    """The terminal ID owned by one conversation of one Sandbox generation.
+
+    Reopening it from any computer names the same tmux server, so a second reopen finds the
+    first one's session instead of starting another writer. None without a generation.
+    """
+    if not key or not ID.fullmatch(key):
+        return None
+    return hashlib.sha256(f"{key}\0{agent}\0{session}".encode()).hexdigest()[:32]
+
+
 def folder(user: str, key: str) -> str:
     if (
         not isinstance(user, str)
@@ -105,7 +116,50 @@ def _title(agent: str, session: str) -> str:
     return ""
 
 
+def _workspace_client():
+    """A client bound to the workspace this Sandbox was validated for, with its mounted token.
+
+    The launcher already checked that the Sandbox's saved workspace, DEFAULT profile and token
+    belong together. The SDK's own lookup would also read ambient DATABRICKS_* variables and
+    profiles, which could send the bookmark, and the token, to another workspace.
+    """
+    import configparser
+
+    from databricks.sdk import WorkspaceClient
+
+    from ucode.cloud_probe import _same_host
+    from ucode.state import load_state
+
+    state = load_state()
+    workspace = state.get("workspace")
+    config_file = Path.home() / ".databrickscfg"
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(config_file)
+    host = config.defaults().get("host", "").strip()
+    token = config.defaults().get("token", "").strip()
+    if not (
+        isinstance(workspace, str)
+        and state.get("use_pat") is True
+        and state.get("profile") == "DEFAULT"
+        and token
+        and _same_host(host, workspace)
+    ):
+        raise RuntimeError("The Sandbox credential does not match its workspace.")
+    # Every source the SDK would otherwise take from the environment is set explicitly.
+    return WorkspaceClient(
+        host=host,
+        token=token,
+        auth_type="pat",
+        profile="DEFAULT",
+        config_file=str(config_file),
+    )
+
+
 def _save(payload: dict) -> None:
+    # A hook may run without the launching shell's environment; the terminal's socket lives
+    # in the private directory the launcher chose.
+    tmux_env = {**os.environ}
+    tmux_env.setdefault("TMUX_TMPDIR", str(Path.home() / ".ug-cloud"))
     marker = os.environ[RECORD_ENV]
     if not marker.startswith("hook:"):
         return
@@ -121,14 +175,16 @@ def _save(payload: dict) -> None:
             "-p",
             "-t",
             "=agent:",
-            "#{@ug_cloud}:#{@ug_saved_digest}",
+            "#{@ug_cloud}:#{@ug_saved_digest}:#{@ug_saved_title}",
         ],
         check=True,
         capture_output=True,
         text=True,
         timeout=2,
+        env=tmux_env,
     )
-    metadata, _, previous = pane.stdout.rstrip("\n").partition(":")
+    metadata, _, rest = pane.stdout.rstrip("\n").partition(":")
+    previous, _, last_title = rest.partition(":")
     agent, directory, expected = json.loads(bytes.fromhex(metadata))
     if expected and session != expected:
         return
@@ -144,16 +200,16 @@ def _save(payload: dict) -> None:
                     break
     except OSError:
         title = ""
-    record["title"] = agent_title(record, title) if isinstance(title, str) else ""
+    # No title entry yet is not a rename to nothing: keep the last one this terminal saved.
+    record["title"] = (agent_title(record, title) if isinstance(title, str) else "") or last_title
     data = json.dumps(record).encode()
     digest = hashlib.sha256(data).hexdigest()
     if previous == digest:
         return
 
-    from databricks.sdk import WorkspaceClient
     from databricks.sdk.service.workspace import ImportFormat
 
-    client = WorkspaceClient()
+    client = _workspace_client()
     root = folder(client.current_user.me().user_name or "", key)
     client.workspace.mkdirs(root)
     client.workspace.upload(
@@ -162,12 +218,14 @@ def _save(payload: dict) -> None:
         format=ImportFormat.RAW,
         overwrite=True,
     )
-    run(
-        [*tmux, "set-option", "-t", "=agent:", "@ug_saved_digest", digest],
-        check=True,
-        capture_output=True,
-        timeout=2,
-    )
+    for option, value in (("@ug_saved_title", record["title"]), ("@ug_saved_digest", digest)):
+        run(
+            [*tmux, "set-option", "-t", "=agent:", option, value],
+            check=True,
+            capture_output=True,
+            timeout=2,
+            env=tmux_env,
+        )
 
 
 def main() -> None:

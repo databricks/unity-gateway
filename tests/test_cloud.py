@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from importlib import metadata
@@ -1976,8 +1977,6 @@ def test_bookmark_hooks_are_scoped_to_a_persistent_cloud_terminal(monkeypatch):
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_bookmark_only_saves_exact_session_metadata(monkeypatch, tmp_path, agent):
-    import databricks.sdk
-
     key, terminal, session = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
     monkeypatch.setenv(cloud_saved.RECORD_ENV, f"hook:{key}/{terminal}")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -1987,7 +1986,7 @@ def test_bookmark_only_saves_exact_session_metadata(monkeypatch, tmp_path, agent
     monkeypatch.setattr(cloud_saved, "run", pane)
     client = Mock()
     client.current_user.me.return_value.user_name = "test@example.org"
-    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", lambda: client)
+    monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
     payload = {
         "session_id": session,
         "prompt": "private prompt",
@@ -2089,7 +2088,8 @@ def test_saved_picker_restarts_only_the_selected_conversation(fake, monkeypatch,
     assert fake.find_names == [pattern]
     command = fake.session_argv[-1]
     expected = f"--resume {session}" if agent == "claude" else f"resume {session}"
-    assert expected in command and first in command and other not in command
+    claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), agent, session)
+    assert expected in command and claim in command and other not in command
     assert "cd -- /src/retry" in command and "/src/timezones" not in command
     assert "--last" not in command and "--continue" not in command
     if agent == "codex":
@@ -2175,6 +2175,274 @@ def test_delete_cleans_only_the_deleted_sandbox_generation(fake, monkeypatch, mo
             assert "workspace home" in result.output and "private" not in result.output
             return
     assert removed == [f"{root}/{terminal}.json", root]
+
+
+def _saved_codex(fake, *, stopped=True, title="Retry policy"):
+    interactive_row = _persistent(stopped=stopped)
+    fake.rows = [interactive_row]
+    terminal, session = _bookmark(fake, interactive_row, "codex", title)
+    claim = cloud_saved.claim_terminal(cloud_saved.namespace(interactive_row), "codex", session)
+    return interactive_row, terminal, session, claim
+
+
+def test_one_conversation_is_listed_once_whatever_terminal_holds_it(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    first, session = _bookmark(fake, row, "codex", "Retry policy")
+    # The same conversation reopened elsewhere saved under another terminal ID, and a running
+    # terminal holds it as well.
+    duplicate, _ = _bookmark(fake, row, "codex", "Retry policy (copy)")
+    for record in fake.bookmarks.values():
+        record["session"] = session
+    live = _open_session(fake, "codex")
+    fake.rows = [row | {"status": {"state": "SANDBOX_STATE_RUNNING"}}]
+    fake.terminal_states = {live: "agent:0:Retry policy"}
+    fake.terminal_metadata[live] = (
+        json.dumps(["codex", cloud.DEFAULT_DIRECTORY, session]).encode().hex()
+    )
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert list(displayed) == [live]
+
+
+def test_saved_conversation_without_a_live_copy_is_listed_once(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    first, session = _bookmark(fake, row, "codex", "Retry policy")
+    second, _ = _bookmark(fake, row, "codex", "Retry policy")
+    for record in fake.bookmarks.values():
+        record["session"] = session
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert len(displayed) == 1
+
+
+def test_two_computers_reopening_one_conversation_name_the_same_terminal(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    commands = []
+    for _ in range(2):  # Each computer picks the same listed conversation.
+        fake.session_argv = None
+        _picker(monkeypatch, bookmark)
+        result = invoke("--profile", "test", "resume")
+        assert result.exit_code == 0, result.output
+        commands.append(fake.session_argv[-1])
+    # Neither names the bookmark's own terminal, and both name the conversation's claim.
+    assert all(claim in command and bookmark not in command for command in commands)
+
+
+def test_reopening_a_conversation_another_computer_is_running_attaches_to_it(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake, stopped=False)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    asked = []
+    original = fake.run
+
+    def run(args, **kwargs):
+        command = args[-1]
+        if "has-session" in command:
+            asked.append(command)
+            return _ok("live\n" if claim in command else "ended\n")
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(fake, "run", run)
+    monkeypatch.setattr(cloud, "run", run)
+    _picker(monkeypatch, bookmark)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    launched = fake.session_argv[-1]
+    assert "attach-session" in launched and "new-session" not in launched
+
+
+def test_a_restarted_sandbox_does_not_block_its_own_saved_conversation(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    fake.terminal_status = _ok("unconfirmed\n")  # The old terminal died with the stop.
+    _picker(monkeypatch, bookmark)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.started == ["existing"] and "new-session" in fake.session_argv[-1]
+
+
+def _start_failing(fake, monkeypatch, *, message, then):
+    cli = fake._cli
+
+    def start(args):
+        if args[1:3] == ["sandbox", "start"]:
+            fake.started.append(args[3])
+            fake.rows[0]["status"]["state"] = then
+            return _ok(returncode=1, stderr=message)
+        return cli(args)
+
+    monkeypatch.setattr(fake, "_cli", start)
+
+
+def test_losing_a_concurrent_restart_waits_for_the_sandbox(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    _start_failing(
+        fake, monkeypatch, message="sandbox is already starting", then="SANDBOX_STATE_PENDING"
+    )
+    fake.sandbox_states = ["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"]
+    monkeypatch.setattr(cloud.time, "sleep", lambda _: None)
+    _picker(monkeypatch, bookmark)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert not fake.sandbox_states and fake.session_argv is not None
+
+
+def test_a_restart_refused_for_quota_keeps_its_error_and_starts_nothing(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake)
+    _start_failing(
+        fake,
+        monkeypatch,
+        message="RESOURCE_EXHAUSTED: Sandbox quota exceeded",
+        then="SANDBOX_STATE_STOPPED",
+    )
+    _picker(monkeypatch, bookmark)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "quota exceeded" in result.output
+    assert fake.session_argv is None and fake.remote_commands == []
+
+
+def test_shortcut_to_a_stopped_sandbox_restarts_it_like_the_picker(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    session = str(uuid.uuid4())
+    cloud.atomic_write_json(
+        cloud.session_path(fake.target(), "claude"), {"sandbox": "existing", "session": session}
+    )
+    fake.transcripts[f"{session}.jsonl"] = "/saved/conversation.jsonl"
+    result = invoke("--profile", "test", "resume", "claude")
+    assert result.exit_code == 0, result.output
+    assert fake.started == ["existing"]
+
+
+def test_exact_codex_resume_keeps_its_native_id_for_the_printed_shortcut(fake, monkeypatch):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake, stopped=False)
+    fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
+    _picker(monkeypatch, bookmark)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))
+    assert saved["session"] == session and saved["saved"] is True and "opened_at" in saved
+    fake.session_argv = None
+    assert invoke("--profile", "test", "resume", "codex").exit_code == 0
+    assert f"resume {session}" in fake.session_argv[-1] and "--last" not in fake.session_argv[-1]
+
+
+def test_a_vanished_project_directory_fails_instead_of_being_recreated(tmp_path):
+    t = cloud.Target(WORKSPACE, None, None, str(tmp_path / "gone"))
+    command = cloud.remote_command(t, ["true"], tty=False, require_directory=True)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 1 and str(tmp_path / "gone") in result.stderr
+    assert not (tmp_path / "gone").exists()
+
+
+def test_unreadable_saved_sessions_with_nothing_listed_ask_before_a_local_shortcut(
+    fake, monkeypatch
+):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    cloud.atomic_write_json(cloud.session_path(fake.target(), "codex"), {"sandbox": "existing"})
+    monkeypatch.setattr(cloud, "_workspace_user", Mock(side_effect=RuntimeError("denied")))
+    shown = {}
+
+    def pick(prompt, options, **kwargs):
+        shown.update(prompt=prompt, options=options)
+        return None
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0 and shown["options"][0][0] == "codex"
+    assert "saved sessions" in shown["prompt"] and fake.session_argv is None
+
+
+def test_bookmark_listing_is_one_parallel_pass_under_one_deadline(fake, monkeypatch):
+    rows = [_persistent(stopped=False) | {"name": f"sandboxes/box{i}"} for i in range(6)]
+    fake.rows = rows
+    monkeypatch.setattr(cloud, "_BOOKMARK_DEADLINE_SECONDS", 0.3)
+    monkeypatch.setattr(cloud, "_workspace_user", lambda t: "test@example.org")
+    release = threading.Event()
+    started = []
+
+    def slow(t, root):
+        started.append(root)
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr(cloud, "_bookmark_files", slow)
+    began = time.monotonic()
+    records, failed = cloud._saved_sessions(fake.target(), rows)
+    elapsed = time.monotonic() - began
+    release.set()
+    assert records == [] and failed and elapsed < 2
+    assert len(started) >= 4  # Listed together, not one after another.
+
+
+def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment(
+    monkeypatch, tmp_path
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".databrickscfg").write_text(
+        "[DEFAULT]\nhost = https://test.cloud.databricks.com\ntoken = mounted-token\n"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("DATABRICKS_HOST", "https://other.cloud.databricks.com")
+    monkeypatch.setenv("DATABRICKS_TOKEN", "ambient-token")
+    monkeypatch.setenv("DATABRICKS_CONFIG_PROFILE", "other")
+    monkeypatch.setenv("DATABRICKS_CONFIG_FILE", str(tmp_path / "elsewhere.cfg"))
+    monkeypatch.setenv("DATABRICKS_CLIENT_ID", "ambient-client")
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {
+            "workspace": "https://test.cloud.databricks.com/",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    # The SDK would look the host up over the network to learn its cloud.
+    monkeypatch.setattr("databricks.sdk.config.Config._resolve_host_metadata", lambda self: None)
+    config = cloud_saved._workspace_client().config
+    assert config.host == "https://test.cloud.databricks.com"
+    assert config.token == "mounted-token"
+    # A credential for a different workspace than the Sandbox was validated for is refused.
+    monkeypatch.setattr(
+        "ucode.state.load_state",
+        lambda: {
+            "workspace": "https://x.cloud.databricks.com",
+            "profile": "DEFAULT",
+            "use_pat": True,
+        },
+    )
+    with pytest.raises(RuntimeError):
+        cloud_saved._workspace_client()
+
+
+def test_a_title_missing_from_the_index_keeps_the_last_saved_one(monkeypatch, tmp_path):
+    key, terminal, session = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
+    monkeypatch.setenv(cloud_saved.RECORD_ENV, f"hook:{key}/{terminal}")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    metadata = json.dumps(["codex", "/src/app", None]).encode().hex()
+    pane = Mock(return_value=_ok(f"{metadata}:olddigest:Retry policy\n"))
+    monkeypatch.setattr(cloud_saved, "run", pane)
+    client = Mock()
+    client.current_user.me.return_value.user_name = "test@example.org"
+    monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
+    cloud_saved._save({"session_id": session, "hook_event_name": "UserPromptSubmit"})
+    _, data = client.workspace.upload.call_args.args
+    assert json.loads(data)["title"] == "Retry policy"
 
 
 def test_saved_picker_cancel_does_not_connect_or_start_compute(fake, monkeypatch):
