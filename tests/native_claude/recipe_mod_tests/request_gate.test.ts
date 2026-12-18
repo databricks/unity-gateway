@@ -1,14 +1,19 @@
 import {expect, test} from 'claude-code/testing';
-import {GATE_WAIT_MS, PROTECTED_CONFLICT, RequestGate} from '../hooks/request_gate.ts';
+import {boundedRouteRead, GATE_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, ROUTE_READ_DEADLINE_MS, RouteSettingsCache} from '../hooks/request_gate.ts';
 
 function timers() {
-  const pending = new Map<number, () => void>();
+  const pending = new Set<{ms: number; fire: () => void}>();
   return {
     after: (ms: number, fire: () => void) => {
-      pending.set(ms, fire);
-      return {cancel: () => pending.delete(ms)};
+      const timer = {ms, fire};
+      pending.add(timer);
+      return {cancel: () => pending.delete(timer)};
     },
-    fire: (ms: number) => pending.get(ms)!(),
+    fire: (ms: number) => {
+      const timer = [...pending].find(item => item.ms === ms)!;
+      pending.delete(timer);
+      timer.fire();
+    },
   };
 }
 
@@ -82,4 +87,98 @@ test('releasing without applying preserves the degraded notice', async () => {
   const second = (await gate.enter('other', clock))!;
   expect(second.notice).toBe(true);
   second.ready(); second.release(); holder.release();
+});
+
+
+test('a conflicting waiter enters before later same-body arrivals', async () => {
+  const gate = new RequestGate(), clock = timers();
+  const holder = (await gate.enter('uc', clock))!;
+  holder.ready();
+  const first = gate.enter('legacy', clock);
+  let compatibleEntered = false;
+  const later = gate.enter('uc', clock).then(lease => {compatibleEntered = true; return lease!;});
+  await Promise.resolve();
+  expect(compatibleEntered).toBe(false);
+  holder.release();
+  const conflict = (await first)!;
+  expect(compatibleEntered).toBe(false);
+  conflict.release();
+  const compatible = await later;
+  expect(compatibleEntered).toBe(true);
+  compatible.release();
+});
+
+test('cancelling one queued timer preserves the other waiter timer', async () => {
+  const gate = new RequestGate(), clock = timers(), abort = new AbortController();
+  const holder = (await gate.enter('uc', clock))!;
+  holder.ready();
+  const first = gate.enter('legacy', {...clock, signal: abort.signal}).catch(error => error);
+  const second = gate.enter('other', clock);
+  abort.abort();
+  expect((await first).message).toBe('Request aborted');
+  clock.fire(GATE_WAIT_MS);
+  const admitted = (await second)!;
+  expect(admitted.degraded).toBe(true);
+  admitted.release(); holder.release();
+});
+
+test('an aborted waiter is removed and the next waiter proceeds', async () => {
+  const gate = new RequestGate(), clock = timers(), abort = new AbortController();
+  const holder = (await gate.enter('uc', clock))!;
+  holder.ready();
+  const first = gate.enter('legacy', {...clock, signal: abort.signal}).catch(error => error);
+  const second = gate.enter('legacy', clock);
+  abort.abort();
+  expect((await first).message).toBe('Request aborted');
+  holder.release();
+  const admitted = (await second)!;
+  expect(admitted.degraded).toBe(false);
+  admitted.release();
+});
+
+test('an unchanged body shares after conflicting preparation finishes', async () => {
+  const gate = new RequestGate(), clock = timers();
+  const first = (await gate.enter('uc', clock))!;
+  first.ready();
+  const waiting = gate.enter('legacy', clock);
+  clock.fire(GATE_WAIT_MS);
+  const second = (await waiting)!;
+  second.ready();
+  const unchanged = (await gate.enter('uc', {...clock, unchanged: true}))!;
+  expect(unchanged.degraded).toBe(true);
+  unchanged.release(); second.release(); first.release();
+});
+
+
+test('route reads are bounded and cancel their own timer', async () => {
+  const clock = timers();
+  expect(await boundedRouteRead(clock.after, async () => 'ok')).toBe('ok');
+  expect(await boundedRouteRead(clock.after, async () => {throw new Error('denied');})).toBeUndefined();
+  const stalled = boundedRouteRead(clock.after, () => new Promise<string>(() => {}));
+  clock.fire(ROUTE_READ_DEADLINE_MS);
+  expect(await stalled).toBeUndefined();
+});
+
+test('only a uniquely matching capture releases a holder', () => {
+  const captures = new PendingCaptures<string>(); let released = 0;
+  const first = captures.hold('child', 'model', () => {released++;});
+  const second = captures.hold('child', 'model', () => {released++;});
+  captures.releaseMatching('child', model => model === 'model');
+  expect(released).toBe(0);
+  first();
+  captures.releaseMatching('child', model => model === 'model');
+  expect(released).toBe(2);
+  second(); captures.clear();
+});
+
+
+test('settings snapshots are shared per turn and failed reads are retried', async () => {
+  const cache = new RouteSettingsCache(); let reads = 0;
+  const read = async () => {reads++; return reads === 1 ? undefined : {revision: reads};};
+  expect(await cache.read('first', read)).toBeUndefined();
+  expect(await cache.read('first', read)).toEqual({revision: 2});
+  expect(await cache.read('first', read)).toEqual({revision: 2});
+  expect(await cache.read('second', read)).toEqual({revision: 3});
+  cache.clear();
+  expect(await cache.read('first', read)).toEqual({revision: 4});
 });
