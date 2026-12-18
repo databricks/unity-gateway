@@ -92,6 +92,84 @@ def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch
     assert len(writes) == count  # unchanged files are never rewritten through sudo
 
 
+def test_nonfixed_relay_configure_installs_only_managed_mods(tmp_path, monkeypatch):
+    original = {"env": {"ADMIN_SETTING": "keep"}, "enabledPlugins": {"other@admin": True}}
+    path, root, writes = _managed_env(tmp_path, monkeypatch, original)
+    state = {"workspace": WS, "codex_models": []}
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+
+    claude.write_tool_config(state, "system.ai.model", relayed=True)
+
+    for mod_path, text in claude.managed_mod_files(root).items():
+        assert mod_path.read_text() == text
+    settings = json.loads(path.read_text())
+    assert settings["env"] == original["env"]
+    assert "apiKeyHelper" not in settings
+    assert "modelPicker" not in settings
+    assert settings["enabledPlugins"] == {
+        "other@admin": True,
+        "ug-headers@ucode-managed": True,
+        "ug-smart-router-recipe@ucode-managed": True,
+    }
+    assert settings["extraKnownMarketplaces"]["ucode-managed"]["source"]["path"] == str(root)
+    assert settings["prependPlugins"] == [
+        "ug-headers@ucode-managed",
+        "ug-smart-router-recipe@ucode-managed",
+        "sec-default@builtin",
+    ]
+    assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
+    count = len(writes)
+    claude.write_tool_config(state, "system.ai.model", relayed=True)
+    assert len(writes) == count
+
+
+def test_nonfixed_relay_failed_install_does_not_enable_mods(tmp_path, monkeypatch):
+    original = {"enabledPlugins": {"other@admin": True}}
+    path, root, _ = _managed_env(tmp_path, monkeypatch, original)
+    monkeypatch.setattr(claude, "_install_header_mod", lambda *a, **kw: False)
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
+
+    assert json.loads(path.read_text()) == original
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("skip", ["launch", "user", "skip-os", "dry-run", "preserve-sessions"])
+def test_nonfixed_relay_does_not_write_when_skipped(tmp_path, monkeypatch, skip):
+    path, root, writes = _managed_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+    if skip == "launch":
+        monkeypatch.setattr(claude, "_explicit_configure", False)
+    elif skip == "user":
+        monkeypatch.setattr(managed_files, "_config_scope", "user")
+    elif skip == "skip-os":
+        monkeypatch.setenv("UG_SKIP_OS_SETTINGS", "1")
+    elif skip == "dry-run":
+        monkeypatch.setattr(claude, "is_dry_run", lambda: True)
+        monkeypatch.setattr(managed_files, "is_dry_run", lambda: True)
+    else:
+        monkeypatch.setattr(claude, "preserve_sessions", lambda: True)
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
+
+    assert not path.exists()
+    assert not root.exists()
+    assert not writes
+
+
+def test_nonfixed_relay_auth_conflict_precedes_mod_install(tmp_path, monkeypatch):
+    path, root, writes = _managed_env(tmp_path, monkeypatch, {"apiKeyHelper": "foreign-helper"})
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+    with pytest.raises(RuntimeError, match="enterprise managed settings"):
+        claude.write_tool_config(
+            {"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True
+        )
+    assert json.loads(path.read_text()) == {"apiKeyHelper": "foreign-helper"}
+    assert not root.exists()
+    assert not writes
+
+
 def test_launch_never_installs_or_enables_the_mod(tmp_path, monkeypatch):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "_explicit_configure", False)
