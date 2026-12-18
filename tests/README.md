@@ -2731,7 +2731,8 @@ It reuses the review service principal through the Databricks gateway's Anthropi
 Adding either `ug-review` or `code-review`, or marking a draft ready for review, also
 requests review on in-repository PRs. Fork reviews accept a member comment, or the author's
 comment when GitHub classifies them as a `CONTRIBUTOR`; the fork's PR-triggered run has no secrets.
-Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` covers
+Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` tests
+the completeness script directly and checks its trusted workflow wiring. It covers
 gateway authentication, rejection of failed finding filters, acceptance of valid
 zero-removal decisions, distinct skipped status without a filter log, rejection
 of an unverified CLI filter contract, bounded diagnostic retention with failure

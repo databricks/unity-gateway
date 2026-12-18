@@ -6,7 +6,6 @@ import base64
 import importlib.util
 import json
 import re
-import textwrap
 import urllib.error
 from io import BytesIO
 from pathlib import Path
@@ -27,6 +26,13 @@ RECOMMENDATION_SPEC = importlib.util.spec_from_file_location(
 assert RECOMMENDATION_SPEC is not None and RECOMMENDATION_SPEC.loader is not None
 recommendation = importlib.util.module_from_spec(RECOMMENDATION_SPEC)
 RECOMMENDATION_SPEC.loader.exec_module(recommendation)
+COMPLETENESS_PATH = ROOT / ".github" / "scripts" / "ug-review" / "completeness.py"
+COMPLETENESS_SPEC = importlib.util.spec_from_file_location(
+    "ug_review_completeness", COMPLETENESS_PATH
+)
+assert COMPLETENESS_SPEC is not None and COMPLETENESS_SPEC.loader is not None
+completeness = importlib.util.module_from_spec(COMPLETENESS_SPEC)
+COMPLETENESS_SPEC.loader.exec_module(completeness)
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ug-review.yml"
 
 
@@ -274,8 +280,13 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     assert "working-directory: .ug-review-trusted" in workflow
     assert "run: python3 .ug-review-trusted/.github/scripts/ug-review/auth.py" in workflow
     assert "background: ${{ steps.policy.outputs.background }}" in workflow
-    assert "OCR review is incomplete" in workflow
-    assert "OCR result does not match the requested commit." in workflow
+    copy = 'cp .github/scripts/ug-review/completeness.py "$RUNNER_TEMP/ug-completeness.py"'
+    run = 'run: python3 "$RUNNER_TEMP/ug-completeness.py"'
+    assert copy in workflow
+    assert run in workflow
+    assert workflow.index("working-directory: .ug-review-trusted") < workflow.index(copy)
+    assert workflow.index(copy) < workflow.index("uses: alibaba/open-code-review@")
+    assert workflow.index("uses: alibaba/open-code-review@") < workflow.index(run)
     assert not (AUTH_PATH.parent / "review.py").exists()
 
 
@@ -289,7 +300,7 @@ def _run_completeness(
     data_update=None,
     ocr_version="1.12.0",
 ):
-    """Execute the workflow's Python step with private temporary input paths."""
+    """Run the completeness script with private temporary input paths."""
     result = tmp_path / "result.json"
     data = {
         "status": status,
@@ -307,15 +318,11 @@ def _run_completeness(
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("UG_REVIEW_OCR_VERSION", ocr_version)
-    step = WORKFLOW_PATH.read_text().split("      - name: Report review completeness\n", 1)[1]
-    step = step.split("\n      - name:", 1)[0]
-    source = textwrap.dedent(step.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
-    for literal, path in (("'/tmp/ocr-result.json'", result), ("'/tmp/ocr-stderr.log'", log)):
-        assert literal in source
-        source = source.replace(literal, repr(str(path)))
+    monkeypatch.setattr(completeness, "RESULT_PATH", result)
+    monkeypatch.setattr(completeness, "STDERR_PATH", log)
     code = 0
     try:
-        exec(compile(source, str(WORKFLOW_PATH), "exec"), {})
+        completeness.main()
     except SystemExit as error:
         code = error.code if isinstance(error.code, int) else 1
     diagnostic_path = tmp_path / "ug-review-filter-diagnostics.json"

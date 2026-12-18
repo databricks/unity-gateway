@@ -68,7 +68,7 @@ the filter's failure markers and update the contract checks and fixtures.
 `.github/open-code-review/rules.json` adds workflow and Python test files, which
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
 and UG rubric are passed as the review background. Raw OCR artifacts are not
-uploaded; a final step reports coverage in the job summary and fails the job when
+uploaded; `completeness.py` reports coverage in the job summary and fails the job when
 the review is incomplete or does not match the requested head commit. A failed
 finding filter or missing OCR stderr log also fails completeness and prevents
 the recommendation steps. A valid zero-removal decision still passes, and a
@@ -87,18 +87,19 @@ this retention limit does not reject a valid review.
 
 ## Trust boundary
 
-The job fetches `auth.py`, `AGENTS.md`, and the rubric from the default branch
-before the action re-checks out the workspace. Comment events run the
-default-branch workflow, and the action checks out the default branch. Label and
+The job fetches `auth.py`, `completeness.py`, `recommendation.py`, `AGENTS.md`, and
+the rubric from the default branch. It copies the completeness and recommendation
+scripts to `$RUNNER_TEMP` before the action re-checks out the workspace. Comment
+events run the default-branch workflow, and the action checks out the default branch. Label and
 ready-for-review events use the PR's workflow definition, and the action checks out
 the PR merge ref; they are restricted to in-repository branches. OCR reads the
 diff through Git and never installs dependencies or executes PR code.
 
 ## Verification
 
-`uv run pytest tests/test_ug_review_bot.py` covers the token exchange and workflow
-contract. These component checks do not establish gateway inference, CLI
-installation through the proxy, or live comment posting.
+`uv run pytest tests/test_ug_review_bot.py` covers the token exchange, workflow
+contract, and completeness script directly. These component checks do not establish
+gateway inference, CLI installation through the proxy, or live comment posting.
 
 After this workflow and its auth helper are merged to the default branch, test
 against an open PR by adding either review label or posting `/ug-review`. Watch
