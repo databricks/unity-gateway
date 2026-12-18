@@ -299,6 +299,14 @@ claude() { touch "$VERSION_CALLED"; printf 'claude 1.2.3\n'; }
 
 
 def test_checkouts_fetch_blobs_in_the_checkout_request_not_lazily():
-    # Avoid blobless filters so checkout does not require lazy blob fetches.
+    # Avoid blobless filters so checkout does not require lazy blob fetches. A sparse checkout
+    # forces blob:none unless `filter:` is set, so each live-steps sparse checkout must name a
+    # size limit that keeps every blob of the repository in the initial fetch.
     for path in sorted((CI.parents[2] / ".github/workflows").glob("*.yml")):
-        assert not re.search(r"filter:\s*['\"]?blob:none", path.read_text()), path.name
+        text = path.read_text()
+        assert not re.search(r"filter:\s*['\"]?blob:none", text), path.name
+        sparse = text.count("sparse-checkout: .github/actions")
+        sized = len(
+            re.findall(r"filter: blob:limit=\S+\n\s+sparse-checkout: \.github/actions\n", text)
+        )
+        assert sized == sparse, path.name
