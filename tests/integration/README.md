@@ -12,6 +12,8 @@ request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
 Smart Router demo and doctor have [component coverage](../README.md) only.
+The component Git tests use local repositories. To check a real Git install, run
+`ug smart-router demo tasks --json` outside the checkout after installing from GitHub.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
 Offline checks cannot establish actual spend or quality on customer workloads.

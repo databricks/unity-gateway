@@ -15,7 +15,9 @@ usage include debug only when its preview and Isaac executable are available.
 
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
-verification, usage accounting and reports. Gateway responses and agents are
+verification, usage accounting and reports. A local Git repository tests release
+tags and PEP 610 installs from a branch that moves after installation, including
+deferred verifier fetching and exclusion of solutions. Gateway responses and agents are
 synthetic. CI also runs all unsolved and solved sample tasks through the offline
 validator. See [integration coverage](integration/README.md) for live gaps.
 

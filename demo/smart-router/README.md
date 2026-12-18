@@ -5,8 +5,9 @@ Offline coding tasks for a small, invented billing project, **tinyledger**. The
 off and on, then compares measured cost and task outcomes. This content directory
 does not call a model, require credentials, or perform network requests. It lives
 in the public Unity Gateway repository and is excluded from wheel and source
-distributions. Development installs use it in place; published CLI releases fetch
-only the task inputs from the matching `v<version>` tag.
+distributions. Development checkouts use it in place. Published CLI releases fetch
+task inputs from the matching `v<version>` tag. Official Git installs fetch
+them from the installed commit recorded in `direct_url.json`.
 
 Requires Python 3.10+ and Git (`git apply` prepares the task fixtures). There are
 no third-party dependencies or installation steps. The entire clean project test

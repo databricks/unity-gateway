@@ -26,11 +26,17 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from ucode import tls
+from ucode.install_source import (
+    DIST_NAME,
+    FULL_COMMIT,
+    GIT_URL,
+    OFFICIAL_REMOTE,
+    direct_url,
+    official_git_commit,
+)
 from ucode.os_compatibility.subprocess_cross_os import run
 
 ENV_VAR = "UG_CLOUD_UG_VERSION"
-GIT_URL = "https://github.com/databricks/unity-gateway"
-DIST_NAME = "unity-gateway"
 INSTALL_TIMEOUT_SECONDS = 300
 AUTO_SPEC = "auto"
 LOCAL_SPEC = "local"
@@ -51,15 +57,10 @@ MANAGED_UG_SUFFIX = "/.local/bin/ug"
 _REF_RE = re.compile(r"[A-Za-z0-9._/+-]+")
 _RELEASE_RE = re.compile(r"v?(\d+\.\d+\.\d+)")
 _FINAL_RELEASE_RE = re.compile(r"\d+\.\d+\.\d+")
-_FULL_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _HEX_RE = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
 _LOCAL_COMMIT_RE = re.compile(r"\+(?:\d+\.)?g([0-9a-f]+)$")
 _WHEEL_RE = re.compile(r"unity_gateway-(?P<version>[^-]+)-[^-]+-[^-]+-[^-]+\.whl")
-_OFFICIAL_REMOTE_RE = re.compile(
-    r"(?i)(?:https?://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
-    r"databricks/unity-gateway(?:\.git)?/?"
-)
 _NETWORK_FAILURE_RE = re.compile(
     r"(?i)could not resolve|failed to (?:fetch|connect|download)|connection (?:refused|reset|timed out)"
     r"|network is unreachable|timed out|unable to access|tls|ssl|certificate|github\.com"
@@ -127,7 +128,7 @@ class InstallPlan:
     def cacheable(self) -> bool:
         """Whether a matching marker proves the Sandbox's ug is this exact build."""
         if self.source == "git":
-            return bool(self.rev and _FULL_COMMIT_RE.fullmatch(self.rev))
+            return bool(self.rev and FULL_COMMIT.fullmatch(self.rev))
         return True
 
 
@@ -192,7 +193,7 @@ class _Checkout:
 
 def _inspect_checkout(path: Path) -> _Checkout | None:
     head = (_git(path, "rev-parse", "HEAD") or "").strip()
-    if not _FULL_COMMIT_RE.fullmatch(head):
+    if not FULL_COMMIT.fullmatch(head):
         return None
     # Everything a wheel packages: the sources, the force-included skills, and the metadata.
     changes = _git(
@@ -210,7 +211,7 @@ def _inspect_checkout(path: Path) -> _Checkout | None:
     for line in urls.splitlines():
         key, _, url = line.partition(" ")
         remote = key.removeprefix("remote.").removesuffix(".url")
-        if remote and _OFFICIAL_REMOTE_RE.fullmatch(url.strip()):
+        if remote and OFFICIAL_REMOTE.fullmatch(url.strip()):
             contained = _git(path, "branch", "-r", "--contains", head, "--list", f"{remote}/*")
             pushed = pushed or bool((contained or "").strip())
     return _Checkout(head, clean=changes is not None and not changes.strip(), pushed=pushed)
@@ -274,14 +275,6 @@ def _distribution() -> metadata.Distribution | None:
     return None
 
 
-def _direct_url(dist: metadata.Distribution) -> dict | None:
-    try:
-        data = json.loads(dist.read_text("direct_url.json") or "null")
-    except (ValueError, OSError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def _source_checkout() -> Path | None:
     """The checkout this process imports ug from, for a run with no installed metadata."""
     import ucode
@@ -341,14 +334,13 @@ def _release_plan(version: str) -> InstallPlan:
 
 def _plan_from_local(stack: contextlib.ExitStack) -> InstallPlan:
     dist = _distribution()
-    direct = _direct_url(dist) if dist else None
+    direct = direct_url(dist) if dist else None
     version = dist.version if dist else None
     if direct:
         url = str(direct.get("url") or "")
         vcs = direct.get("vcs_info")
         if isinstance(vcs, dict) and vcs.get("vcs") == "git":
-            commit = str(vcs.get("commit_id") or "")
-            if _OFFICIAL_REMOTE_RE.fullmatch(url) and _FULL_COMMIT_RE.fullmatch(commit):
+            if commit := official_git_commit(direct):
                 return _git_plan(commit)
             raise _unresolvable(
                 "it was installed from a git source other than the official repository"

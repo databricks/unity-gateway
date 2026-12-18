@@ -1310,8 +1310,11 @@ Runs live under `~/.ucode/smart-router/demo/<run-id>/`. Keep raw transcripts,
 working copies and JSON diagnostics private. The standalone `report.html`
 includes task names, model selections, router rationales and measurements.
 Development checkouts use the local contents of `demo/smart-router/`.
-Installed releases fetch the matching release tag and defer fetching verifiers
-until agents stop. Agents never receive the reference solutions.
+Package releases fetch tasks from the matching release tag. Installs from the
+official Git repository (including `uv tool install git+https://github.com/databricks/unity-gateway.git@main`)
+fetch tasks from the exact commit recorded at installation, even if the branch
+has moved. Both defer fetching verifiers until agents stop. Agents never receive
+the reference solutions.
 
 **Interpreting cost** · Both sides use the same Gateway rate snapshot and
 observed token counts, including review. Claude reports per-model usage.
