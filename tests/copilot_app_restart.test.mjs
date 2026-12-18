@@ -76,7 +76,6 @@ test("planRestart takes the app's pid from its run file", async () => {
     pid: 4242,
     app: "com.github.githubapp",
   });
-  assert.deepEqual(await planRestart({ home, platform: "win32", alive }), { platform: "win32", pid: 4242, app: null });
 });
 
 test("planRestart reads the app's pid from app-owner.pid, as the app writes it", async () => {
@@ -90,7 +89,7 @@ test("planRestart reads the app's pid from app-owner.pid, as the app writes it",
   assert.equal(await planRestart(options), null);
 });
 
-test("planRestart gives up without a display, the app's pid or a known launcher", async () => {
+test("planRestart gives up on Windows, and without a display, the app's pid or a known launcher", async () => {
   const alive = () => true;
   const exists = () => true;
   const home = homeWithPid("1234\n4242\n");
@@ -100,6 +99,6 @@ test("planRestart gives up without a display, the app's pid or a known launcher"
   assert.equal(await planRestart({ home: homeWithPid("1234\n"), platform: "darwin", alive }), null);
   assert.equal(await planRestart({ home: emptyHome(), platform: "darwin", alive }), null);
   assert.equal(await planRestart({ home: homeWithPid(`1234\n${process.pid}\n`), platform: "darwin", alive }), null);
-  assert.equal(await planRestart({ home, platform: "win32", alive: () => false }), null);
+  assert.equal(await planRestart({ home, platform: "win32", alive }), null);
   assert.equal(await planRestart({ home, platform: "freebsd", alive }), null);
 });

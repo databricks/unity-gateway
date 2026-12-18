@@ -3139,16 +3139,18 @@ keyring store reads it and a minimal `accounts` row; onboarding is not seeded:
   in its partition list so the app reads it without a prompt.
 - Windows: a generic credential `<account_id>.github-copilot-app` (user name `<account_id>`, the
   token as UTF-16), removed at teardown. The Windows app resolves its home from the user profile
-  rather than `USERPROFILE`, so the fixture sets `COPILOT_HOME`, which ug and ug's restart also
-  honor.
+  rather than `USERPROFILE`, so the fixture sets `COPILOT_HOME`, which ug also honors.
 
 To capture a login, sign the app in once with a device code in a fresh home, then read the token
 and the `accounts` row; a UI sign-out does not revoke the token at GitHub.
 
 The journey presses "Continue as" and then Skip on "Connect your work", runs
 `ug configure --agents copilot` with a saved token profile in the home's own `~/.databrickscfg`
-(ug's app restart does not forward `DATABRICKS_CONFIG_FILE`), quits and reopens the app, and waits
-for ug's plugin to restart it once (its `app-restart.log` and the app's pid). It asserts the
+(ug's app restart does not forward `DATABRICKS_CONFIG_FILE`), quits and reopens the app, and on
+macOS waits for ug's plugin to restart it once (its `app-restart.log` and the app's pid). On
+Windows nothing the app starts can reopen it, so the plugin logs that it posted its restart hint
+instead (the extension's log says the restart is unsupported), and the journey quits and reopens
+the app once more. It asserts the
 running app is the pinned build, `ug status` reports the models registered, and the picker's Model
 submenu lists the Databricks rows. It then chats on the Claude test model and the GPT test model:
 each reply carries a random marker, every gateway request of the turn reaches the model's route
