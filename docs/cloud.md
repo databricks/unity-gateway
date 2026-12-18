@@ -11,7 +11,8 @@ Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a San
 provides the agent on its PATH, `uv` for the ug install the default falls back to when the
 image's own ug is too old (see [ug version in the Sandbox](#ug-version-in-the-sandbox)), and the
 Sandbox's service-mounted Databricks credential. Windows and shared-host workspace selection are
-not supported yet. For [live resume](#resume), include `tmux`, Python 3 and `stty` in the image.
+not supported yet. For [live resume](#resume), include `tmux`, Python 3.6 or newer, `stty` and terminfo for
+`screen-256color` in the image.
 
 ## Command boundary
 
@@ -103,7 +104,9 @@ To narrow the list, run `ug cloud --directory /path/to/project resume`.
   Other sessions stay connected, even if they share the same directory or Sandbox.
 
 With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
-session (`--fork-session`) has its own remote terminal. If your
+session (`--fork-session`) has its own remote terminal. The terminal's socket and exit
+record live in `~/.ug-cloud` in the Sandbox. A local terminal type the image has no terminfo for,
+such as `xterm-ghostty`, runs as `xterm-256color`. If your
 connection drops, you can reconnect to watch the agent work or read its result. A running
 agent keeps its original options. Omit additional agent arguments when reconnecting.
 
@@ -111,9 +114,14 @@ When no sessions are live, UG reopens the latest local conversation for this dir
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
-from the original launch and Codex uses `resume --last`. Sessions created by older launchers
-also use this path. Images missing either tool show a warning and use the original `script` terminal
-where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
+from the original launch and Codex uses `resume --last`. UG only treats the agent as exited
+when the terminal recorded its exit. If the terminal is gone without one, which can follow a
+killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
+conversation once you know the agent is stopped, or start a new one, so two agents never write
+to the same conversation. Sessions created by older launchers also use this path. Images
+missing a requirement, or runs where the shortcut cannot be saved, show a warning and use the
+original `script` terminal where a disconnect can interrupt the task. A new Sandbox is deleted
+if its terminal fails before the agent starts. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 
 Live resume works only while the Sandbox and terminal are running. Check the inactivity
