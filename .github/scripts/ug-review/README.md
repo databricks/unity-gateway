@@ -80,7 +80,8 @@ review usage; the same JSON is written to
 per-response stop reasons or usage, so these remain unavailable unless a later
 CLI supplies them. Raw responses, reasoning, tool arguments and errors are not
 copied into this diagnostic report.
-Every diagnostic response is checked for failure. The report retains at most
+Every diagnostic response is checked for failure, including lines with a leading
+timestamp or ANSI reset. The report retains at most
 128 responses and records the total count and whether metadata was truncated;
 this retention limit does not reject a valid review.
 

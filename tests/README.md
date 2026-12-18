@@ -2736,7 +2736,7 @@ gateway authentication, rejection of failed finding filters, acceptance of valid
 zero-removal decisions, distinct skipped status without a filter log, rejection
 of an unverified CLI filter contract, bounded diagnostic retention with failure
 checks beyond the retention limit, and current-head completeness (including malformed manifests and
-timestamped or ANSI-prefixed failure markers),
+timestamped or ANSI-prefixed failure markers and diagnostics),
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow contract,
 not live inference or GitHub posting. It also covers the advisory recommendation
 derived after a complete review: the `RECOMMENDATION: APPROVE|REJECT` marker parse,

@@ -384,6 +384,31 @@ def test_completeness_accepts_valid_zero_removals(monkeypatch, tmp_path, stderr)
     assert diagnostics["filter_failed"] is False
 
 
+@pytest.mark.parametrize("prefix", ["2026-12-18T08:00:00Z ", "\x1b[0m"])
+@pytest.mark.parametrize("failed", [False, True], ids=["valid_zero_removals", "failed"])
+def test_completeness_recognizes_prefixed_diagnostics(monkeypatch, tmp_path, prefix, failed):
+    response = {
+        "status": "failed" if failed else "complete",
+        "reason": "request_failed" if failed else "valid_filter_result",
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 11, "output_tokens": 16, "total_tokens": 27},
+        "removed": 0,
+    }
+    code, diagnostics, _ = _run_completeness(
+        monkeypatch,
+        tmp_path,
+        prefix + "[ocr] Review filter diagnostic: " + json.dumps(response) + "\n",
+    )
+    assert code == int(failed)
+    assert diagnostics["filter_failed"] is failed
+    assert diagnostics["filter_response_count"] == 1
+    saved = diagnostics["filter_responses"][0]
+    assert saved["status"] == response["status"]
+    assert saved["stop_reason"] == "end_turn"
+    assert saved["usage"]["total_tokens"] == 27
+    assert saved["removed"] == 0
+
+
 @pytest.mark.parametrize(
     ("stderr", "status", "head"),
     [

@@ -259,12 +259,13 @@ jobs:
               return value if isinstance(value, str) and value in allowed else fallback
           for line in log_text.splitlines():
               prefix = '[ocr] Review filter diagnostic: '
-              if not line.startswith(prefix):
+              _, marker, payload = line.partition(prefix)
+              if not marker:
                   continue
               diagnostic_count += 1
               diagnostic_overflow = diagnostic_count > 128
               try:
-                  item = json.loads(line[len(prefix):])
+                  item = json.loads(payload)
                   if not isinstance(item, dict) or item.get('status') not in ('complete', 'failed'):
                       raise ValueError
               except (ValueError, TypeError):
