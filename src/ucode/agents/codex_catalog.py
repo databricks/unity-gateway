@@ -10,6 +10,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
+from typing import NamedTuple
 
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
@@ -31,42 +32,53 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_DEFAULT_CONTEXT_WINDOW = 200_000
+_DEFAULT_CONTEXT_WINDOW = 32768
 
 
-def _reasoning_levels(efforts) -> list[dict]:
-    return [
-        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
-    ]
+class _HostedProfile(NamedTuple):
+    modalities: tuple[str, ...]
+    efforts: tuple[str, ...]
+    default_effort: str
+    context_window: int
 
 
+def _hosted_profile(
+    key: str,
+    modalities: tuple[str, ...],
+    default_effort: str | None = None,
+    context_window: int = 1048576,
+) -> _HostedProfile:
+    efforts = CODEX_HOSTED_MODEL_EFFORTS[key]
+    default_effort = default_effort or efforts[-1]
+    if default_effort not in efforts:
+        raise ValueError(f"{key} default effort {default_effort!r} is not one of {efforts}")
+    return _HostedProfile(modalities, efforts, default_effort, context_window)
+
+
+_TEXT = ("text",)
+_TEXT_AND_IMAGE = ("text", "image")
 # Known hosted-model capabilities, following universe#2591694. These are not
 # universal non-GPT defaults: an arbitrary UC service need not support images,
 # a million-token context, or the same reasoning efforts. The reasoning efforts
 # come from CODEX_HOSTED_MODEL_EFFORTS, which routing also resolves against.
-_HOSTED_MODALITIES = {
-    "glm-5-2": ["text"],
-    "glm-5-3": ["text"],
-    "glm-5-3-flash": ["text", "image"],
-    "kimi-k3": ["text", "image"],
-    "deepseek-v4-1-flash": ["text", "image"],
-}
 _HOSTED_CAPABILITIES = {
-    key: (modalities, list(CODEX_HOSTED_MODEL_EFFORTS[key]))
-    for key, modalities in _HOSTED_MODALITIES.items()
-}
-_GEMINI_CAPABILITIES = {
-    "gemini-4-argon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
-    "gemini-4-carbon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
-    "gemini-4-hydrogen": (["text", "image"], ["none"], "none"),
-    "gemini-4-neon": (["text", "image"], ["low", "medium", "high", "xhigh"], "medium"),
+    "glm-5-2": _hosted_profile("glm-5-2", _TEXT),
+    "glm-5-3": _hosted_profile("glm-5-3", _TEXT),
+    "glm-5-3-flash": _hosted_profile("glm-5-3-flash", _TEXT_AND_IMAGE),
+    "kimi-k3": _hosted_profile("kimi-k3", _TEXT_AND_IMAGE),
+    "deepseek-v4-1-flash": _hosted_profile("deepseek-v4-1-flash", _TEXT_AND_IMAGE),
+    "gemini-3-5-flash": _hosted_profile("gemini-3-5-flash", _TEXT, "low", 200_000),
+    "gemini-4-argon": _hosted_profile("gemini-4-argon", _TEXT_AND_IMAGE, "medium"),
+    "gemini-4-carbon": _hosted_profile("gemini-4-carbon", _TEXT_AND_IMAGE, "medium"),
+    "gemini-4-hydrogen": _hosted_profile("gemini-4-hydrogen", _TEXT_AND_IMAGE, "medium"),
+    "gemini-4-neon": _hosted_profile("gemini-4-neon", _TEXT_AND_IMAGE, "medium"),
 }
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
     "max_context_window": _DEFAULT_CONTEXT_WINDOW,
-    "default_reasoning_level": "medium",
-    "supported_reasoning_levels": _reasoning_levels(GPT_FALLBACK_EFFORTS),
+    "default_reasoning_level": "none",
+    "supported_reasoning_levels": [{"effort": "none", "description": "Default model behavior"}],
     "default_reasoning_summary": "none",
     "supports_image_detail_original": False,
     "supports_search_tool": False,
@@ -81,7 +93,6 @@ _HOSTED_DEFAULTS = {
     "additional_speed_tiers": [],
     "service_tiers": [],
     "availability_nux": None,
-    "comp_hash": None,
     "upgrade": None,
 }
 
@@ -99,6 +110,12 @@ def _model_key(slug: str) -> str:
         .removeprefix("databricks-")
         .replace(".", "-")
     )
+
+
+def _reasoning_levels(efforts) -> list[dict]:
+    return [
+        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
+    ]
 
 
 def _fallback_metadata(
@@ -119,31 +136,21 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and key.startswith(PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
-            default_reasoning_level="none",
-            supported_reasoning_levels=[
-                {"effort": "none", "description": "Default model behavior"}
-            ],
+            default_reasoning_level="medium",
+            supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
         )
-    capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
-    hosted_capabilities = _GEMINI_CAPABILITIES.get(key)
-    if capabilities:
-        modalities, efforts = capabilities
-        hosted_capabilities = (modalities, efforts, efforts[-1])
-    if hosted_capabilities:
-        modalities, efforts, default = hosted_capabilities
+    hosted = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
+    if hosted:
+        # A comp_hash borrowed from the GPT baseline makes Codex auto-compact on model switches.
         model.update(
-            input_modalities=list(modalities),
-            context_window=1048576,
-            max_context_window=1048576,
-            default_reasoning_level=default,
-            supported_reasoning_levels=_reasoning_levels(efforts),
-        )
-    elif key == "gemini-3-5-flash":
-        model.update(
-            default_reasoning_level="low",
-            supported_reasoning_levels=_reasoning_levels(("low", "high")),
+            input_modalities=list(hosted.modalities),
+            context_window=hosted.context_window,
+            max_context_window=hosted.context_window,
+            default_reasoning_level=hosted.default_effort,
+            supported_reasoning_levels=_reasoning_levels(hosted.efforts),
+            comp_hash=None,
         )
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)

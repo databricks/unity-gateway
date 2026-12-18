@@ -88,6 +88,11 @@ CODEX_HOSTED_MODEL_EFFORTS = {
     "glm-5-3-flash": ("low", "high", "max"),
     "kimi-k3": ("low", "high", "max"),
     "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+    "gemini-3-5-flash": ("low", "high"),
+    "gemini-4-argon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
 }
 
 # Fallback reasoning efforts for gateway GPT models no catalog lists natively;

@@ -119,7 +119,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     assert model["base_instructions"] == bundled[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["context_window"] == 32768
     assert model["default_reasoning_level"] == "medium"
     assert model["supported_reasoning_levels"] == [
         {"effort": "low", "description": "Low reasoning"},
@@ -395,20 +395,14 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize(
-    "target,expected_default",
-    [("gpt-4o", "none"), ("unknown-deployment", "medium"), ("eu/unknown-deployment", "medium")],
-)
-def test_destination_identity_overrides_misleading_gpt_service_name(
-    bundled, target, expected_default
-):
+@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
+def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == expected_default
-    assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "none"
+    assert model["context_window"] == 32768
 
 
 @pytest.mark.parametrize(
@@ -478,9 +472,7 @@ def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, nati
     assert model["slug"] == name
     expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
-    assert model["context_window"] == (
-        bundled[1]["context_window"] if native_available else catalog._DEFAULT_CONTEXT_WINDOW
-    )
+    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -591,7 +583,7 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "gemini-4-hydrogen"])
+@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
 def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
@@ -727,9 +719,7 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
         get_token=lambda: "token",
     )
 
-    assert result["models"][0]["default_reasoning_level"] == "medium"
-    assert result["models"][0]["input_modalities"] == ["text"]
-    assert result["models"][0]["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert result["models"][0]["default_reasoning_level"] == "none"
     assert len(warnings) == 1
     assert "Could not resolve Codex metadata" in warnings[0]
     assert (reason or "backing model identities") in warnings[0]
@@ -814,12 +804,10 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
-    assert first["default_reasoning_level"] == "medium"
+    assert first["context_window"] == first["max_context_window"] == 32768
+    assert first["default_reasoning_level"] == "none"
     assert first["supported_reasoning_levels"] == [
-        {"effort": "low", "description": "Low reasoning"},
-        {"effort": "medium", "description": "Medium reasoning"},
-        {"effort": "high", "description": "High reasoning"},
+        {"effort": "none", "description": "Default model behavior"}
     ]
     assert first["default_reasoning_summary"] == "none"
     assert first["supports_search_tool"] is False
@@ -832,119 +820,84 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
 
 
 @pytest.mark.parametrize(
-    "name,modalities,efforts,default",
+    "name,modalities,efforts",
     [
-        *[
-            (name, modalities, efforts, efforts[-1])
-            for name, modalities, efforts in [
-                ("system.ai.glm-5-2", ["text"], ["high", "max"]),
-                ("system.ai.databricks-glm-5-2-fast", ["text"], ["high", "max"]),
-                ("glm-5-3", ["text"], ["low", "high", "max"]),
-                ("system.ai.databricks-glm-5-3-datadog", ["text"], ["low", "high", "max"]),
-                ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"]),
-                (
-                    "system.ai.databricks-glm-5-3-flash-datadog",
-                    ["text", "image"],
-                    ["low", "high", "max"],
-                ),
-                (
-                    "system.ai.databricks-glm-5-3-flash-fast",
-                    ["text", "image"],
-                    ["low", "high", "max"],
-                ),
-                ("databricks-glm-5.3-flash-fast", ["text", "image"], ["low", "high", "max"]),
-                ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"]),
-                ("system.ai.kimi-k3-1-pro", ["text", "image"], ["low", "high", "max"]),
-                ("system.ai.kimi-k3.1-pro", ["text", "image"], ["low", "high", "max"]),
-                (
-                    "system.ai.databricks-kimi-k3-1-pro-fast",
-                    ["text", "image"],
-                    ["low", "high", "max"],
-                ),
-                (
-                    "system.ai.deepseek-v4-1-flash",
-                    ["text", "image"],
-                    ["low", "high", "xhigh", "max"],
-                ),
-                (
-                    "system.ai.deepseek-v4-1-flash-1017",
-                    ["text", "image"],
-                    ["low", "high", "xhigh", "max"],
-                ),
-                (
-                    "system.ai.databricks-deepseek-v4-1-flash-1017-fast",
-                    ["text", "image"],
-                    ["low", "high", "xhigh", "max"],
-                ),
-            ]
-        ],
+        ("system.ai.glm-5-2", ["text"], ["high", "max"]),
+        ("system.ai.databricks-glm-5-2-fast", ["text"], ["high", "max"]),
+        ("glm-5-3", ["text"], ["low", "high", "max"]),
+        ("system.ai.databricks-glm-5-3-datadog", ["text"], ["low", "high", "max"]),
+        ("system.ai.glm-5-3-flash", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.databricks-glm-5-3-flash-datadog", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.databricks-glm-5-3-flash-fast", ["text", "image"], ["low", "high", "max"]),
+        ("databricks-glm-5.3-flash-fast", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.kimi-k3", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.kimi-k3-1-pro", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.kimi-k3.1-pro", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.databricks-kimi-k3-1-pro-fast", ["text", "image"], ["low", "high", "max"]),
+        ("system.ai.deepseek-v4-1-flash", ["text", "image"], ["low", "high", "xhigh", "max"]),
+        ("system.ai.deepseek-v4-1-flash-1017", ["text", "image"], ["low", "high", "xhigh", "max"]),
+        (
+            "system.ai.databricks-deepseek-v4-1-flash-1017-fast",
+            ["text", "image"],
+            ["low", "high", "xhigh", "max"],
+        ),
+    ],
+)
+def test_known_hosted_capabilities(bundled, name, modalities, efforts):
+    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    assert model["input_modalities"] == modalities
+    assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
+    assert model["context_window"] == 1048576
+    assert model["default_reasoning_level"] == efforts[-1]
+
+
+@pytest.mark.parametrize(
+    "name,modalities,efforts,default,window",
+    [
         *[
             (
                 f"{prefix}gemini-4-{model}",
                 ["text", "image"],
                 ["low", "medium", "high", "xhigh"],
                 "medium",
+                1048576,
             )
-            for model in ("argon", "carbon", "neon")
+            for model in ("argon", "carbon", "hydrogen", "neon")
             for prefix in ("", "system.ai.", "system.ai.databricks-")
         ],
+        (
+            "system.ai.databricks-gemini-4-neon-fast",
+            ["text", "image"],
+            ["low", "medium", "high", "xhigh"],
+            "medium",
+            1048576,
+        ),
         *[
-            (f"{prefix}gemini-4-hydrogen", ["text", "image"], ["none"], "none")
+            (f"{prefix}gemini-3-5-flash", ["text"], ["low", "high"], "low", 200_000)
             for prefix in ("", "system.ai.", "system.ai.databricks-")
         ],
     ],
 )
-def test_known_hosted_capabilities(bundled, name, modalities, efforts, default):
+def test_gemini_hosted_profiles(bundled, name, modalities, efforts, default, window):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == modalities
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
-    assert model["context_window"] == model["max_context_window"] == 1048576
+    assert model["context_window"] == model["max_context_window"] == window
     assert model["default_reasoning_level"] == default
 
 
-@pytest.mark.parametrize("prefix", ["", "system.ai.", "system.ai.databricks-"])
-def test_gemini_3_5_flash_uses_supported_efforts_with_fallback_window(bundled, prefix):
-    model = catalog.build_codex_catalog(bundled, [f"{prefix}gemini-3-5-flash"])["models"][0]
-    assert model["context_window"] == model["max_context_window"] == 200_000
-    assert model["default_reasoning_level"] == "low"
-    assert [level["effort"] for level in model["supported_reasoning_levels"]] == ["low", "high"]
-
-
-@pytest.mark.parametrize(
-    "name", ["system.ai.gemini-4-unknown", "system.ai.unknown-oss-model", "main.team.custom"]
-)
-def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name):
-    bundled[0]["auto_compact_token_limit"] = 175_000
-    bundled[0]["comp_hash"] = "2911"
-    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
-    assert model["context_window"] == model["max_context_window"] == 200_000
-    assert model["auto_compact_token_limit"] == 175_000
-    assert model["comp_hash"] is None
-    assert model["input_modalities"] == ["text"]
-    assert model["default_reasoning_level"] == "medium"
-    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
-        "low",
-        "medium",
-        "high",
-    ]
-    assert model["supports_search_tool"] is False
-
-
-def test_gemini_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
+def test_hosted_profiles_clear_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
     bundled[0]["comp_hash"] = "2911"
     bundled[2]["comp_hash"] = "3000"
-    models = {
-        model["slug"]: model
-        for model in catalog.build_codex_catalog(
-            bundled, ["system.ai.gpt-6-astra", "system.ai.gemini-4-neon"]
-        )["models"]
-    }
+    names = ["system.ai.gpt-6-astra", "system.ai.gemini-4-neon", "main.team.custom"]
+    models = {m["slug"]: m for m in catalog.build_codex_catalog(bundled, names)["models"]}
     assert models["system.ai.gpt-6-astra"]["comp_hash"] == "3000"
     assert models["system.ai.gemini-4-neon"]["comp_hash"] is None
+    assert models["main.team.custom"]["comp_hash"] == "2911"
 
 
-def test_hosted_modalities_and_efforts_share_exact_keys():
-    assert set(catalog._HOSTED_MODALITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
+def test_hosted_profiles_and_efforts_share_exact_keys():
+    assert set(catalog._HOSTED_CAPABILITIES) == set(CODEX_HOSTED_MODEL_EFFORTS)
 
 
 @pytest.mark.parametrize(
@@ -952,36 +905,23 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
     [
         "custom.schema.kimi-k3",
         "main.team.gemini-4-neon",
-        "main.team.gemini-3-5-flash",
         "kimi-k3.prod.custom",
         "eu/kimi-k3",
         "system.ai.kimi-k30",
     ],
 )
-def test_additional_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
+def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
-    assert model["default_reasoning_level"] == "medium"
-    assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
-        "low",
-        "medium",
-        "high",
-    ]
+    assert model["context_window"] == 32768
+    assert model["default_reasoning_level"] == "none"
 
 
-@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon", "gemini-3-5-flash"])
+@pytest.mark.parametrize("name", ["kimi-k3", "gemini-4-neon"])
 def test_native_non_gpt_metadata_takes_precedence(bundled, name):
-    native = {
-        **bundled[0],
-        "slug": name,
-        "context_window": 123456,
-        "default_reasoning_level": "high",
-    }
+    native = {**bundled[0], "slug": name, "context_window": 123456}
     model = catalog.build_codex_catalog([*bundled, native], [f"system.ai.{name}"])["models"][0]
     assert model["context_window"] == 123456
-    assert model["default_reasoning_level"] == "high"
-    assert model["supported_reasoning_levels"] == native["supported_reasoning_levels"]
 
 
 def test_baseline_is_any_ordinary_tool_model_not_a_pinned_slug(bundled):

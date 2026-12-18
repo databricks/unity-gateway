@@ -1,9 +1,0 @@
-- date: 2026-12-10
-- test: `tests/integration/test_ug_configure_managed_models.py::test_ug_configure_managed_codex_catalog_fallback`
-- kind: change detector
-- PR: #2272
-
-Review found that the live managed-model journey still expected the former
-32,768-token fallback after the default changed to 200,000. The assertion now
-matches the intended fallback; the real configure and model-picker checks remain.
-This mismatch was found by inspection, not a completed live failure run.

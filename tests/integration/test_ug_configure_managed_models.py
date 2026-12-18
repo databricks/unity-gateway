@@ -189,7 +189,7 @@ def test_managed_fixture_claude_model_picker_reflects_the_config(live_session, w
 def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, routing):
     """Scenario: configure Codex from an injected model list containing an unknown GPT model.
 
-    Expected: ug creates 200K fallback metadata for the unknown model, warns how to get
+    Expected: ug creates conservative fallback metadata for the unknown model, warns how to get
     richer metadata, and the real Codex TUI lists that model in its /model picker both with and
     without smart routing.
     """
@@ -210,7 +210,7 @@ def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, ro
     )
     assert fallback.get("tool_mode") is None, fallback
     assert fallback.get("input_modalities") == ["text"], fallback
-    assert fallback.get("context_window") == 200_000, fallback
+    assert fallback.get("context_window") == 32768, fallback
     assert fallback.get("default_reasoning_level") == "medium", fallback
     assert fallback.get("supported_reasoning_levels") == [
         {"effort": "low", "description": "Low reasoning"},

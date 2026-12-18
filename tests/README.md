@@ -450,19 +450,13 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
-Fallback metadata without a known model profile uses a 200,000-token window, `low`/`medium`/`high`
-reasoning efforts with `medium` as the default (pre-reasoning GPT-3/4 models retain `none`-only),
-clears the baseline's `comp_hash` so switching between GPT and fallback/hosted models does not
-trigger `CompHashChanged` auto-compaction, and keeps conservative tool defaults while retaining any
-explicit baseline compaction limit. Native metadata
-and known hosted-model profiles retain their model-specific windows and reasoning levels. Explicit Gemini 4
-Argon, Carbon, Hydrogen, and Neon profiles use 1,048,576 tokens and text and image inputs.
-Argon, Carbon, and Neon support low, medium, high, and xhigh reasoning with medium as the
-default; Hydrogen uses only the provider-default `none` effort. Component checks
-cover these profiles and native metadata precedence; provider acceptance is not established
-by those checks. The 200K window and `medium` reasoning fallback are assumptions: unknown services
-with smaller real windows or backends that reject `reasoning.effort` can fail; those provider-error
-cases are not live-tested.
+Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon, Carbon, Hydrogen, and Neon
+(1,048,576 tokens, text and image inputs, `low`/`medium`/`high`/`xhigh` reasoning with `medium` as
+the default, including suffixed variants) and Gemini 3.5 Flash (200,000 tokens, `low`/`high` with
+`low` as the default). Hosted profiles clear the GPT baseline's `comp_hash` so switching between a
+native GPT model and a hosted model does not trigger Codex `CompHashChanged` auto-compaction; native
+metadata keeps its own hash and takes precedence. Provider acceptance is not established by these
+component checks.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;

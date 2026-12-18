@@ -261,9 +261,9 @@ No live unsupported or classifier journey is claimed.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component
-checks cover green ON/gray OFF badges, nullable snapshots, Python's `-P` provider
-launch flag, and terminal config isolation. Native checks must verify badge colors
-and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
+checks cover green ON/gray OFF badges, nullable snapshots, selected Git branches,
+Python's `-P` provider launch flag, and terminal config isolation. Native checks must
+verify badge colors and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
 [footer validation steps](../../docs/codex-smart-router-statusline.md). A native
 footer or resource read alone does not establish gateway inference or routed-child
 coverage. The TUI harness recognizes both the older prompt layout and Codex 0.174.0's
@@ -3300,11 +3300,6 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
-
-The managed Codex fallback journey checks the generated 200K catalog entry and native model
-picker. This suite has no dedicated live fallback compaction-boundary journey; provider overflow
-for services with smaller windows remains unverified. See [component coverage](../README.md)
-for the fallback and known-model profiles.
 
 Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
 startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
