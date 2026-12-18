@@ -1,7 +1,7 @@
 - date: 2026-12-18
 - test: `tests/test_ug_review_bot.py::test_completeness_rejects_filter_failures`
 - kind: provider response / adapter defect
-- PR: follow-on to #2398
+- PR: #2548
 
 The OCR parser treated invalid filter output as an empty removal list. Its
 reported complete result passed the workflow, which only warned about the
