@@ -6,6 +6,7 @@ import base64
 import importlib.util
 import json
 import re
+import textwrap
 import urllib.error
 from io import BytesIO
 from pathlib import Path
@@ -275,6 +276,137 @@ def test_workflow_passes_trusted_rubric_as_background_and_checks_completeness():
     assert "OCR review is incomplete" in workflow
     assert "OCR result does not match the requested commit." in workflow
     assert not (AUTH_PATH.parent / "review.py").exists()
+
+
+def _run_completeness(monkeypatch, tmp_path, stderr, *, status="complete", head="a" * 40):
+    """Execute the workflow's Python step with private temporary input paths."""
+    result = tmp_path / "result.json"
+    result.write_text(
+        json.dumps(
+            {
+                "status": status,
+                "manifest": {"input": {"resolved_head": head}},
+                "summary": {"files_reviewed": 2, "comments": 1, "total_tokens": 123},
+            }
+        )
+    )
+    log = tmp_path / "stderr.log"
+    if stderr is not None:
+        log.write_text(stderr)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("REVIEW_HEAD", "a" * 40)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    step = WORKFLOW_PATH.read_text().split("      - name: Report review completeness\n", 1)[1]
+    step = step.split("\n      - name:", 1)[0]
+    source = textwrap.dedent(step.split("python3 <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    source = source.replace("'/tmp/ocr-result.json'", repr(str(result)))
+    source = source.replace("'/tmp/ocr-stderr.log'", repr(str(log)))
+    code = 0
+    try:
+        exec(compile(source, str(WORKFLOW_PATH), "exec"), {})
+    except SystemExit as error:
+        code = error.code if isinstance(error.code, int) else 1
+    diagnostic_path = tmp_path / "ug-review-filter-diagnostics.json"
+    diagnostics = json.loads(diagnostic_path.read_text()) if diagnostic_path.exists() else None
+    return code, diagnostics, summary.read_text() if summary.exists() else ""
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "[ocr] Review filter: failed to parse LLM response: unexpected end of JSON input, raw: \n",
+        '[ocr] Review filter failed for group "example.py": request failed\n',
+    ],
+)
+def test_completeness_rejects_filter_failures(monkeypatch, tmp_path, stderr):
+    code, _, _ = _run_completeness(monkeypatch, tmp_path, stderr)
+    assert code != 0
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "[ocr] Review filter removed 0 comment(s) for group example.py\n",
+        '[ocr] Review filter diagnostic: {"status":"complete","reason":"valid_filter_result",'
+        '"stop_reason":"end_turn","removed":0}\n',
+    ],
+)
+def test_completeness_accepts_valid_zero_removals(monkeypatch, tmp_path, stderr):
+    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, stderr)
+    assert code == 0
+    assert diagnostics["complete"] is True
+    assert diagnostics["filter_failed"] is False
+
+
+@pytest.mark.parametrize(
+    ("stderr", "status", "head"),
+    [
+        (None, "complete", "a" * 40),
+        ("[ocr] Review filter diagnostic: {\n", "complete", "a" * 40),
+        ("[ocr] Review filter diagnostic: []\n", "complete", "a" * 40),
+        (
+            '[ocr] Review filter diagnostic: {"status":"complete","reason":[]}\n',
+            "complete",
+            "a" * 40,
+        ),
+        ("", "partial", "a" * 40),
+        ("", "complete", "b" * 40),
+    ],
+)
+def test_completeness_requires_usable_current_head_evidence(
+    monkeypatch, tmp_path, stderr, status, head
+):
+    code, diagnostics, _ = _run_completeness(
+        monkeypatch, tmp_path, stderr, status=status, head=head
+    )
+    assert code != 0
+    assert diagnostics["complete"] is False
+
+
+def test_completeness_retains_only_redacted_diagnostics(monkeypatch, tmp_path):
+    private = "DO_NOT_RETAIN_PROVIDER_TEXT"
+    response = {
+        "status": "failed",
+        "reason": "nonterminal_stop_reason",
+        "stop_reason": "max_tokens",
+        "usage": {"input_tokens": 11, "output_tokens": 16, "total_tokens": 27, "raw": private},
+        "tools": [private],
+        "text_bytes": 0,
+        "thinking_bytes": 12,
+        "error": private,
+        "content": private,
+    }
+    code, diagnostics, summary = _run_completeness(
+        monkeypatch, tmp_path, "[ocr] Review filter diagnostic: " + json.dumps(response) + "\n"
+    )
+    assert code != 0
+    assert private not in summary
+    assert private not in json.dumps(diagnostics)
+    saved = diagnostics["filter_responses"][0]
+    assert saved["stop_reason"] == "max_tokens"
+    assert saved["usage"]["output_tokens"] == 16
+    assert saved["usage"]["total_tokens"] == 27
+    assert saved["tools"] == ["other"]
+    assert diagnostics["review_usage"]["total_tokens"] == 123
+
+
+def test_completeness_bounds_diagnostics_without_accepting_partial_evidence(monkeypatch, tmp_path):
+    line = (
+        '[ocr] Review filter diagnostic: {"status":"complete","reason":"valid_filter_result",'
+        '"stop_reason":"end_turn"}\n'
+    )
+    code, diagnostics, _ = _run_completeness(monkeypatch, tmp_path, line * 129)
+    assert code != 0
+    assert diagnostics["diagnostic_overflow"] is True
+    assert len(diagnostics["filter_responses"]) == 128
+
+
+def test_recommendation_steps_require_successful_completeness():
+    workflow = WORKFLOW_PATH.read_text()
+    for name in ("Derive the review recommendation", "Publish the review recommendation"):
+        step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
+        assert "steps.completeness.outcome == 'success'" in step
 
 
 @pytest.mark.parametrize(

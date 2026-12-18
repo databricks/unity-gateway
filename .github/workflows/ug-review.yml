@@ -217,12 +217,13 @@ jobs:
             await github.rest.issues.deleteComment(args);
 
       - name: Report review completeness
+        id: completeness
         if: ${{ !cancelled() && steps.ocr.outcome != '' && steps.ocr.outcome != 'skipped' }}
         env:
           REVIEW_HEAD: ${{ steps.pr.outputs.head }}
         run: |
           python3 <<'PY'
-          import json, os, pathlib
+          import json, os, pathlib, re
 
           result = pathlib.Path('/tmp/ocr-result.json')
           if not result.is_file() or not result.read_text().strip():
@@ -230,21 +231,90 @@ jobs:
           data = json.loads(result.read_text())
           summary = data.get('summary') or {}
           log = pathlib.Path('/tmp/ocr-stderr.log')
-          log_text = log.read_text() if log.exists() else ''
-          filter_failed = any(message in log_text for message in
-                              ('Review filter: failed', 'Review filter failed'))
+          log_text = log.read_text() if log.is_file() else ''
+          # Old CLI versions only expose failure markers. Never infer a valid
+          # zero-removal decision from one of those failures.
+          legacy_failures = len(re.findall(
+              r'^\[ocr\] Review filter(?:: failed| failed)', log_text, re.M))
+          diagnostics = []
+          malformed_diagnostic = False
+          diagnostic_overflow = False
+          reasons = {'valid_filter_result', 'request_failed', 'missing_or_ambiguous_choice',
+                     'nonterminal_stop_reason', 'ambiguous_filter_tools', 'invalid_tool_arguments',
+                     'invalid_comment_ids', 'unsupported_filter_tool', 'invalid_filter_json',
+                     'invalid_comment_id', 'invalid_response'}
+          stop_reasons = {'stop', 'end_turn', 'stop_sequence', 'tool_calls', 'tool_use',
+                          'length', 'max_tokens', 'pause_turn', 'refusal', 'content_filter',
+                          'missing', 'other'}
+          usage_keys = ('input_tokens', 'output_tokens', 'total_tokens',
+                        'cache_read_tokens', 'cache_write_tokens')
+          def count(value):
+              return value if type(value) is int and value >= 0 else None
+          def category(value, allowed, fallback):
+              return value if isinstance(value, str) and value in allowed else fallback
+          for line in log_text.splitlines():
+              prefix = '[ocr] Review filter diagnostic: '
+              if not line.startswith(prefix):
+                  continue
+              if len(diagnostics) >= 128:
+                  diagnostic_overflow = True
+                  continue
+              try:
+                  item = json.loads(line[len(prefix):])
+                  if not isinstance(item, dict) or item.get('status') not in ('complete', 'failed'):
+                      raise ValueError
+              except (ValueError, TypeError):
+                  malformed_diagnostic = True
+                  continue
+              usage = item.get('usage')
+              tools = item.get('tools')
+              # Keep only bounded categories and numeric metadata. Never copy
+              # raw output, reasoning, tool arguments, request bodies or errors.
+              diagnostics.append({
+                  'status': item['status'],
+                  'reason': category(item.get('reason'), reasons, 'invalid_response'),
+                  'stop_reason': category(item.get('stop_reason'), stop_reasons, 'other'),
+                  'usage': {k: count(usage.get(k)) for k in usage_keys} if isinstance(usage, dict) else None,
+                  'tools': [t if t in ('approve_all_comments', 'report_incorrect_comments') else 'other'
+                            for t in tools[:64]] if isinstance(tools, list) else [],
+                  **{k: count(item.get(k)) for k in ('choices', 'text_bytes', 'thinking_bytes',
+                                                   'candidates', 'removed', 'max_completion_tokens')},
+              })
+          filter_failed = (legacy_failures > 0 or malformed_diagnostic or diagnostic_overflow or
+                           any(item['status'] == 'failed' or item['reason'] != 'valid_filter_result'
+                               for item in diagnostics))
+          head = data.get('manifest', {}).get('input', {}).get('resolved_head')
+          head_matches = bool(head and head == os.environ['REVIEW_HEAD'])
+          complete = (log.is_file() and not filter_failed and
+                      (data.get('status') == 'skipped' or
+                       (data.get('status') == 'complete' and head_matches)))
+          diagnostic_report = {
+              'complete': complete, 'head_matches': head_matches,
+              'filter_failed': filter_failed, 'stderr_available': log.is_file(),
+              'legacy_failure_markers': legacy_failures,
+              'malformed_diagnostic': malformed_diagnostic,
+              'diagnostic_overflow': diagnostic_overflow,
+              'filter_responses': diagnostics,
+              'filter_response_metadata_available': bool(diagnostics),
+              'review_usage': {k: count(summary.get(k)) for k in usage_keys},
+          }
+          safe_json = json.dumps(diagnostic_report, indent=2)
+          (pathlib.Path(os.environ['RUNNER_TEMP']) / 'ug-review-filter-diagnostics.json').write_text(safe_json + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
               output.write('## Open Code Review\n\n')
-              output.write(f"Status: {data.get('status', 'unknown')}\n\n")
-              output.write(f"Files reviewed: {summary.get('files_reviewed', 0)}; "
-                           f"findings: {summary.get('comments', 0)}; "
-                           f"tokens: {summary.get('total_tokens', 0):,}; "
-                           f"elapsed: {summary.get('elapsed', 'unknown')}.\n\n")
+              output.write(f"Status: {'complete' if complete else 'incomplete'}\n\n")
+              output.write(f"Files reviewed: {count(summary.get('files_reviewed'))}; "
+                           f"findings: {count(summary.get('comments'))}; "
+                           f"tokens: {count(summary.get('total_tokens'))}.\n\n")
               if filter_failed:
                   output.write('**Finding-filter failure:** OCR retained findings without completing '
-                               'its fact-checking pass. Validate them manually.\n')
+                               'its fact-checking pass. No recommendation is issued.\n')
+              output.write('\nRedacted filter diagnostics (missing response metadata is not inferred '
+                           'from aggregate usage):\n```json\n' + safe_json + '\n```\n')
           if filter_failed:
-              print('::warning::OCR finding filter failed; reported findings need manual validation.')
+              raise SystemExit('::error::OCR finding filter failed; the review is incomplete.')
+          if not log.is_file():
+              raise SystemExit('::error::OCR filter evidence is missing; the review is incomplete.')
           if data.get('status') not in ('complete', 'skipped'):
               raise SystemExit('::error::OCR review is incomplete; inspect the workflow logs.')
           if data.get('status') == 'complete':
@@ -261,7 +331,7 @@ jobs:
       # alone. The job only reaches this step after the completeness check
       # passed, so an incomplete review never produces a verdict.
       - name: Derive the review recommendation
-        if: ${{ steps.pr.outputs.head != '' && steps.ocr.outcome == 'success' }}
+        if: ${{ steps.pr.outputs.head != '' && steps.ocr.outcome == 'success' && steps.completeness.outcome == 'success' }}
         id: recommendation
         env:
           GATEWAY_TOKEN: ${{ steps.gateway-auth.outputs.token }}
@@ -270,7 +340,7 @@ jobs:
         run: python3 "$RUNNER_TEMP/ug-recommendation.py"
 
       - name: Publish the review recommendation
-        if: ${{ steps.pr.outputs.head != '' && steps.ocr.outcome == 'success' }}
+        if: ${{ steps.pr.outputs.head != '' && steps.ocr.outcome == 'success' && steps.completeness.outcome == 'success' }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}

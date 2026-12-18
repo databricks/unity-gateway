@@ -2732,7 +2732,8 @@ Adding either `ug-review` or `code-review`, or marking a draft ready for review,
 requests review on in-repository PRs. Fork reviews accept a member comment, or the author's
 comment when GitHub classifies them as a `CONTRIBUTOR`; the fork's PR-triggered run has no secrets.
 Label removal and ordinary pushes do not rerun reviews. `test_ug_review_bot.py` covers
-gateway authentication,
+gateway authentication, rejection of failed finding filters, acceptance of valid
+zero-removal decisions, bounded diagnostic redaction, and current-head completeness,
 OIDC-authenticated npm-proxy configuration and credential cleanup, and the workflow contract,
 not live inference or GitHub posting. It also covers the advisory recommendation
 derived after a complete review: the `RECOMMENDATION: APPROVE|REJECT` marker parse,

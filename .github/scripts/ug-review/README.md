@@ -64,7 +64,15 @@ TLS verification stays enabled.
 OCR excludes by default, to the reviewed set. The trusted repository `AGENTS.md`
 and UG rubric are passed as the review background. Raw OCR artifacts are not
 uploaded; a final step reports coverage in the job summary and fails the job when
-the review is incomplete or does not match the requested head commit.
+the review is incomplete or does not match the requested head commit. A failed
+finding filter or missing filter evidence also fails completeness and prevents
+the recommendation steps. A valid zero-removal decision still passes.
+The step summary retains bounded, redacted filter diagnostics and aggregate
+review usage; the same JSON is written to
+`$RUNNER_TEMP/ug-review-filter-diagnostics.json`. The pinned CLI does not emit
+per-response stop reasons or usage, so these remain unavailable unless a later
+CLI supplies them. Raw responses, reasoning, tool arguments and errors are not
+copied into this diagnostic report.
 
 ## Trust boundary
 
