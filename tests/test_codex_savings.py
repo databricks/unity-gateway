@@ -19,6 +19,7 @@ from ucode.constants import (
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
 )
 from ucode.smart_routing import codex_savings, pricing, savings, v2
+from ucode.smart_routing import config as routing_config
 from ucode.smart_routing.config import (
     SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1,
 )
@@ -2089,26 +2090,35 @@ def test_orchestrated_app_server_refreshes_only_missing_prices(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "selector,interactive,expected,refresh",
+    "selector,interactive,expected,refresh,rate_wait",
     [
-        (None, True, False, False),
-        ("subagent_orch_v0", True, False, True),
-        ("subagent_orch_v0", False, False, True),
-        ("subagent_auto_savings_v0_claude_only", True, False, False),
-        ("subagent_auto_savings_v0", True, True, True),
-        ("subagent_auto_savings_v0", False, False, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True),
-        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True),
+        (None, True, False, False, False),
+        ("subagent_orch_v0", True, False, True, False),
+        ("subagent_orch_v0", False, False, True, False),
+        ("subagent_auto_savings_v0_claude_only", True, False, False, False),
+        ("subagent_auto_savings_v0", True, True, True, False),
+        ("subagent_auto_savings_v0", False, False, True, False),
+        ("subagent_orch_savings_v0_blind_subagent_model", True, True, True, False),
+        ("subagent_orch_savings_v0_blind_subagent_model", False, False, True, False),
+        # The per-prompt route's revisions price their first turn, so only they wait.
+        ("subagent_orch_v3", True, False, True, True),
+        ("subagent_orch_savings_v2_blind_subagent_model", True, True, True, True),
     ],
 )
 def test_launch_refreshes_prices_for_savings_or_orchestration(
-    tmp_path, monkeypatch, selector, interactive, expected, refresh
+    tmp_path, monkeypatch, selector, interactive, expected, refresh, rate_wait
 ):
     monkeypatch.delenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, raising=False)
     monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
     if selector:
         monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selector)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
+    with routing_config.version_scope():
+        previous = routing_config.apply_config(agent=routing_config.AGENT_CODEX)
+        try:
+            assert v2._launch_prompt_route(v2.AGENT_CODEX, [], None).rate_wait is rate_wait
+        finally:
+            v2.restore_smart_routing_env(previous)
     requests = []
 
     def endpoint_rates(workspace, token, models, **_kwargs):
@@ -2148,7 +2158,7 @@ def test_launch_refreshes_prices_for_savings_or_orchestration(
                 "catalog.schema.custom",
             ],
             interactive=interactive,
-            prompt_route_launch=v2._launch_prompt_route(v2.AGENT_CODEX, [], None).rate_wait,
+            prompt_route_launch=rate_wait,
             file_writes=writes,
         ),
     ):

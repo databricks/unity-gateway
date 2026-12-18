@@ -792,10 +792,12 @@ def _launch_prompt_route(
     so a pinned root model — ug's ``--model`` or a forwarded model flag — or a
     headless run (Claude ``--print``, Codex ``exec``, which has no turn to hand
     a delegated answer back through) drops it. A first-prompt preset's launch
-    hold is unchanged: a pinned or headless launch still routes its first
-    prompt with its existing behavior, so its hook keeps its route options;
-    only a per-prompt-route revision, or the legacy flag on an unpinned launch,
-    turns the rate wait on, and a hold alone never did.
+    hold is unchanged: its hook keeps its route options on a pinned or headless
+    launch and routes every prompt as hold presets always have, so the pin
+    cannot drop that routing without changing every hold preset. The rate wait
+    follows what the hook will route with: only a per-prompt-route revision
+    (`first_prompt_and_subagent_orch_v1` among the holds), or the legacy flag
+    on a launch with no selector, turns it on, and a hold alone never did.
     """
     from ucode.agents.args import has_explicit_model_arg
     from ucode.cloud import codex_command

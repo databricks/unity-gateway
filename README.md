@@ -1132,9 +1132,10 @@ v1 by default. Launch the shipped opt-in with
 or `ug claude`.
 
 A pinned or headless launch drops the per-prompt route and its prompt-price wait for
-revisions that carry it (for example the opt-in above and `subagent_orch_v3`), except
-`first_prompt_and_subagent_orch_v1`, which keeps both. The hook still supplies the standing
-workflow.
+revisions without a first-prompt hold (for example the opt-in above and `subagent_orch_v3`).
+A hold revision (`first_prompt_and_subagent_orch_v0` or `_v1`) keeps routing every prompt on
+pinned and headless launches as before, and `_v1`, whose revision also carries the per-prompt
+route, waits for prices. The hook still supplies the standing workflow.
 
 - Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` override, or a Codex
   `-p`/`--profile`.
@@ -1143,8 +1144,9 @@ workflow.
   root or the machine's own config, so its client threads keep the per-prompt route.
 - First-prompt hold: a preset's hold keeps its hook route options on pinned and headless
   launches, but only a per-prompt-route revision or the transitional
-  `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in turns the price wait on. The opt-in applies to
-  pinned launches too: they wait for prices and route each prompt.
+  `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in turns the price wait on. The opt-in counts only
+  for a launch with no revision selector; a selected preset, held or not, decides on its own
+  revision, and a pinned or headless launch without a hold never gets route options from it.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.

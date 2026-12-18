@@ -3190,12 +3190,24 @@ def test_routing_request_sends_each_model_id_once_as_given(monkeypatch):
     [([], True), (["resume"], False), (["--model", "gpt-pinned"], False)],
     ids=["fresh", "resume", "pinned-model"],
 )
-@pytest.mark.parametrize("version", [None, "subagent_auto_v0", "subagent_auto_savings_v0"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        None,
+        "subagent_auto_v0",
+        "subagent_auto_savings_v0",
+        "subagent_orch_savings_v2_blind_subagent_model",
+    ],
+)
 def test_codex_session_routing_under_default_and_auto_versions(
     tmp_path, monkeypatch, tool_args, picker, version
 ):
     """Only a fresh launch with an explicit Auto version gets the Auto picker;
-    the default, resumed and model-pinned launches keep subagent routing on."""
+    the default, resumed and model-pinned launches keep subagent routing on.
+
+    A per-prompt-route revision registers its prompt hook with route options and
+    waits for prices, except on a pinned launch, which keeps both off.
+    """
     from ucode.smart_routing import codex_interposer, config, session_env
 
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
@@ -3227,9 +3239,29 @@ def test_codex_session_routing_under_default_and_auto_versions(
 
     monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
     monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
+    hook_launches = []
+    original_hooks = v2._v2_hooks
+
+    def recording_hooks(state, models, *, prompt_route_launch):
+        hooks = original_hooks(state, models, prompt_route_launch=prompt_route_launch)
+        hook_launches.append(
+            (prompt_route_launch, "--host" in hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
+        )
+        return hooks
+
+    monkeypatch.setattr(v2, "_v2_hooks", recording_hooks)
+    savings_waits = []
+    original_savings = v2._codex_savings_launch
+
+    def recording_savings(*args, **kwargs):
+        savings_waits.append(kwargs["prompt_route_launch"])
+        return original_savings(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "_codex_savings_launch", recording_savings)
+    auto = version in ("subagent_auto_v0", "subagent_auto_savings_v0")
     with config.version_scope():
         config.apply_enabled_version(agent="codex")
-        assert config.auto_mode_enabled() is (version is not None)
+        assert config.auto_mode_enabled() is auto
         try:
             v2.launch_codex(
                 {"workspace": WS},
@@ -3242,7 +3274,13 @@ def test_codex_session_routing_under_default_and_auto_versions(
         except SystemExit:
             pass
     [launch] = interposers
-    assert launch.get("auto_picker", False) is (picker and version is not None)
+    assert launch.get("auto_picker", False) is (picker and auto)
+    routed = version == "subagent_orch_savings_v2_blind_subagent_model" and tool_args != [
+        "--model",
+        "gpt-pinned",
+    ]
+    assert hook_launches == [(routed, routed)]
+    assert savings_waits == [routed]
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
@@ -3504,77 +3542,3 @@ def test_codex_profile_scan_skips_option_values(monkeypatch):
 
     monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
     assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "-pteam"], None).route_options is True
-
-
-def test_pinned_codex_launch_passes_its_real_args_to_the_launch_gates(tmp_path, monkeypatch):
-    """launch_codex feeds its own tool_args into the launch gates.
-
-    A pinned TUI launch (`--model`) registers its prompt hook without route
-    options and its savings launch without the rate wait, so a caller's model
-    pin keeps the per-prompt route off end to end — where a predicate fed the
-    empty list instead would turn both back on.
-    """
-    from ucode.smart_routing import codex_interposer, config, session_env
-
-    monkeypatch.setenv(
-        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
-    )
-    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda _agent: tmp_path / "s.env")
-    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
-    monkeypatch.setattr(v2, "launch_token", lambda *a, **k: "token")
-    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **k: str(tmp_path / "c.json"))
-    monkeypatch.setattr(session_env, "set_session_environment", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        codex_interposer, "start_interposer_thread", lambda *_a, **_k: (1234, lambda: None)
-    )
-
-    class Child:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def terminate(self):
-            pass
-
-        def wait(self, timeout=None):
-            return 0
-
-    monkeypatch.setattr(v2.subprocess_cross_os, "popen", Child)
-    monkeypatch.setattr(v2, "_wait_for_app_server", lambda port, timeout: True)
-    recorded = {}
-    original_hooks = v2._v2_hooks
-
-    def recording_hooks(state, models, *, prompt_route_launch):
-        hooks = original_hooks(state, models, prompt_route_launch=prompt_route_launch)
-        recorded["route_options"] = prompt_route_launch
-        recorded["hook_command"] = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
-        return hooks
-
-    monkeypatch.setattr(v2, "_v2_hooks", recording_hooks)
-    savings_waits = []
-    original_savings = v2._codex_savings_launch
-
-    def recording_savings(*args, **kwargs):
-        savings_waits.append(kwargs["prompt_route_launch"])
-        return original_savings(*args, **kwargs)
-
-    monkeypatch.setattr(v2, "_codex_savings_launch", recording_savings)
-    with config.version_scope():
-        config.apply_enabled_version(agent="codex")
-        try:
-            v2.launch_codex(
-                {"workspace": WS},
-                ["--model", "gpt-pinned"],
-                binary="codex",
-                start_model="gpt-start",
-                render_overlay=lambda *_a, **_k: {"model_provider": "Databricks"},
-                available_models=["gpt-start"],
-            )
-        except SystemExit as exc:
-            assert exc.code in (0, None)
-    assert "route_options" in recorded, "launch exited before registering hooks"
-    # The hook is registered with no routing options, so it can make no
-    # routes:select, and the savings launch waits for none of the rates.
-    assert recorded["route_options"] is False
-    assert "--host" not in recorded["hook_command"]
-    assert savings_waits == [False]
