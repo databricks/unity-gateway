@@ -10,46 +10,48 @@ import pytest
 from ucode.smart_routing import attachment_context, routing, v2
 
 
-@pytest.mark.parametrize("selector", ["generic", "claude"])
+@pytest.mark.parametrize("mode", ["generic", "off", "on", "floor"])
 @pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.parametrize("clamped", [False, True])
-def test_route_deadline_and_single_attempt(monkeypatch, selector, failed, clamped):
+def test_route_deadline_and_single_attempt(monkeypatch, mode, failed):
+    workspace, token, prompt = "https://router.invalid", "synthetic-token", "inspect parser"
+
     def request(request, *, timeout):
-        if selector == "claude":
-            assert timeout == 1.0 if clamped else 0 < timeout < v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
-        else:
+        if mode == "generic":
             assert timeout == routing.REQUEST_TIMEOUT_S
+        elif mode == "floor":
+            assert timeout == 1.0
+        elif mode == "off":
+            assert timeout == v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+        else:
+            assert 0 < timeout < v2.CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+        body = json.loads(request.data)
+        if mode != "generic":
+            config = body["route_selector"].get("config", {}).get("smart_router", {})
+            assert config.get("attachment_context") == (None if mode == "off" else {"items": []})
         if failed:
             raise TimeoutError("controlled router timeout")
-        offered = json.loads(request.data)["route_options"][0]
+        offered = body["route_options"][0]
         return io.BytesIO(json.dumps({"route_selection": [{"route_option": offered}]}).encode())
 
     transport = Mock(side_effect=request)
     monkeypatch.setattr(routing.urllib.request, "urlopen", transport)
-    if selector == "claude":
-        if clamped:
+    if mode != "generic":
+        if mode == "floor":
             monkeypatch.setattr(v2, "CLAUDE_ROUTE_SELECTION_TIMEOUT_S", 1.01)
 
         def resolve(*_args, **_kwargs):
             time.sleep(0.05)
             return {"items": []}
 
-        resolver = Mock(side_effect=resolve)
-        monkeypatch.setattr(attachment_context, "enabled", lambda _agent: True)
+        monkeypatch.setattr(attachment_context, "enabled", lambda _agent: mode != "off")
         monkeypatch.setattr(attachment_context, "_is_file", lambda _path: True)
-        monkeypatch.setattr(attachment_context, "routing_payload", resolver)
-        args = (
-            {"workspace": "https://router.invalid"},
-            "synthetic-token",
-            "inspect parser",
-            ["claude-sonnet-4-6"],
-        )
+        monkeypatch.setattr(attachment_context, "routing_payload", resolve)
+        args = ({"workspace": workspace}, token, prompt, ["claude-sonnet-4-6"])
         if failed:
             with pytest.raises(RuntimeError, match="router request failed"):
                 v2._route_claude_prompt(*args, session_id="session")
         else:
             assert v2._route_claude_prompt(*args, session_id="session").model
-        resolver.assert_called_once_with("inspect parser", "session", None, agent="claude")
     else:
         decision, reason = routing.select_route(
             "https://router.invalid",

@@ -26,8 +26,7 @@ for (const agentId of [undefined, 'helper-a']) {
 for (const mode of ['closed', 'thrown'] as const) {
   test(`a ${mode} step logs incomplete without reading the clock again`, async ($, on) => {
     const logs: Array<{ text: string; to: unknown }> = [];
-    let clockReads = 0;
-    on('clock.now', () => { clockReads++; return { value: 10_000 }; });
+    let clockReads = 0; on('clock.now', () => { clockReads++; return { value: 10_000 }; });
     on('ui.log', ($, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined }; });
     on('turn.step', async function* () {
       yield { kind: 'text' as const, index: 0, text: 'private response' };

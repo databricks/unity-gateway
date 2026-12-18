@@ -1,14 +1,6 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { VALIDATION_FAILED_WARNING } from '../hooks/constants.ts';
-import { compareRequestTimes, markPendingRequestTime } from '../hooks/register.ts';
-
-for (const hasClock of [false, true]) test(`request-time ordering with ${hasClock ? 'two pending clocks' : 'no first clock'}`, () => {
-  const state = {} as any, first = { entry: {} } as any, second = { entry: {} } as any;
-  markPendingRequestTime(state, first, hasClock ? Promise.resolve(undefined) : undefined);
-  markPendingRequestTime(state, second, Promise.resolve(undefined));
-  expect(compareRequestTimes(first, second)).toBe(hasClock ? 0 : -1);
-});
 
 const options = {
   ENABLE_SMART_ROUTING_V2: '0',
@@ -305,7 +297,7 @@ const publicationOptions = {
   savings_publication_ttl_ms: 2500,
 };
 
-for (const scenario of ['full history', 'retired session'] as const) {
+for (const scenario of ['full history', 'retired session', 'clock never settles'] as const) {
   test(`a pending completion clock preserves ${scenario}`, { options }, async ($, on) => {
     let afterResponse = false;
     let release!: () => void;
@@ -313,7 +305,7 @@ for (const scenario of ['full history', 'retired session'] as const) {
     const entry = { agent: 'child', baseline: 'claude-opus-4-8', served: 'claude-sonnet-4-6',
       before_user_switch: true, routed: true, usage: { input_tokens: 1, output_tokens: 1 } };
     const requests = scenario === 'full history' ? Array.from({ length: 200 }, (_, i) => ({ entry, at: i + 1 })) : [];
-    const { state } = await savingsFixture($, on, {
+    const { state, clock } = await savingsFixture($, on, {
       clockNow: 201_000, storedUsage: { requests, request_history_complete: true },
       clockDelay: async () => { if (afterResponse) await blocked; },
     });
@@ -327,6 +319,12 @@ for (const scenario of ['full history', 'retired session'] as const) {
       await $.session.end({ reason: 'other', sessionId: state.sessionId });
       expect(state.usage.entries.find((item: any) => item.agent === 'main').usage.output_tokens).toBe(1);
       expect(state.usage.requests.find((item: any) => item.entry.agent === 'main')).toBeDefined();
+      if (scenario === 'clock never settles') {
+        afterResponse = false;
+        await clock.advance(5000);
+        await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/session' });
+        expect(state.usageReads).toBe(1); return;
+      }
       const saved = new Promise<void>(resolve => { state.afterWrite = resolve; });
       afterResponse = false;
       release();

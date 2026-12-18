@@ -1047,7 +1047,9 @@ export function register(on: On, options: PluginOptions): void {
             } catch {}
           };
           if (finished) {
-            stepTiming.ended = savingsNow($);
+            let timer: { cancel: () => void } | undefined;
+            const deadline = new Promise<undefined>(resolve => { timer = $.clock.after(REQUEST_CLOCK_TIMEOUT_MS, () => resolve(undefined)); });
+            stepTiming.ended = Promise.race([savingsNow($), deadline]).catch(() => undefined).finally(() => { try { timer?.cancel(); } catch {} });
             void stepTiming.ended.then(ended => { stepTiming.at = ended; report(ended); });
           } else report();
         }
@@ -1070,11 +1072,15 @@ export function register(on: On, options: PluginOptions): void {
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
                 const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
-                markPendingRequestTime(state, row, stepTiming.ended);
+                if (stepTiming.ended) {
+                  pendingRequestTimes.add(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+                }
                 state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
                   // Keep pending rows until their timestamps identify their eviction order.
-                  state.requests.sort(compareRequestTimes);
+                  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
+                  state.requests.sort((a, b) => { const x = at(a), y = at(b); return x === y ? 0 : x < y ? -1 : 1; });
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
@@ -1763,6 +1769,7 @@ const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
+const REQUEST_CLOCK_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
   'input_tokens',
   'output_tokens',
@@ -1860,16 +1867,6 @@ let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
 const pendingRequestTimes = new WeakSet<UsageRequest>();
 const pendingSessionClocks = new WeakMap<SessionUsage, number>();
-export function markPendingRequestTime(state: SessionUsage, row: UsageRequest, clock?: Promise<number | undefined>): void {
-  if (!clock) return;
-  pendingRequestTimes.add(row);
-  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
-}
-export function compareRequestTimes(a: UsageRequest, b: UsageRequest): number {
-  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
-  const x = at(a), y = at(b);
-  return x === y ? 0 : x < y ? -1 : 1;
-}
 let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;
