@@ -82,3 +82,16 @@ test("runningUnderApp uses one process listing on macOS and Windows, and the mar
     { app: true, via: "sandbox marker" },
   );
 });
+
+test("runningUnderApp takes the app runtime's marker without listing the processes", async () => {
+  const unused = async () => assert.fail("listed the processes");
+  for (const platform of ["darwin", "win32"]) {
+    for (const marker of ["0", "1"]) {
+      const env = { [SANDBOX_MARKER_ENV]: marker };
+      assert.deepEqual(await runningUnderApp({ home: homeWithAppPid(300), env, platform, pid: 302, run: unused }), {
+        app: true,
+        via: "sandbox marker",
+      });
+    }
+  }
+});
