@@ -4124,7 +4124,9 @@ def _model_service_fallback_destinations(service: dict) -> list | None:
     for entry in budget_fallbacks:
         if not isinstance(entry, dict):
             return None
-        destinations.append(entry.get("destination"))
+        destination = entry.get("destination")
+        if not (isinstance(destination, dict) and destination.get("traffic_percentage") == 0):
+            destinations.append(destination)
     return destinations
 
 
