@@ -45,7 +45,7 @@ AGENT_TOOL_TO_ENUM: dict[str, str] = {tool: enum for enum, tool in AGENT_ENUM_TO
 
 # Agents whose model config carries a flat `models` list. Claude instead uses per-family slots
 # (`ClaudeDefaultModels`), and Codex has no model list at all — it selects exactly one model.
-_FLAT_MODEL_LIST_AGENTS = frozenset({"opencode", "pi", "gemini", "copilot"})
+_FLAT_MODEL_LIST_AGENTS = frozenset({"opencode", "kilo", "pi", "gemini", "copilot"})
 
 # Claude family slot names in `ClaudeDefaultModels`, keyed by ucode's family name. Public because
 # the wizard prompts one slot at a time.
@@ -61,6 +61,7 @@ _AGENT_MODEL_FAMILIES: dict[str, tuple[str, ...]] = {
     "gemini": ("gemini",),
     "codex": ("codex", "oss"),
     "opencode": ("claude", "codex", "gemini", "oss"),
+    "kilo": ("claude", "codex", "gemini", "oss"),
     "pi": ("claude", "codex", "gemini", "oss"),
     "copilot": ("claude", "codex", "oss"),
 }

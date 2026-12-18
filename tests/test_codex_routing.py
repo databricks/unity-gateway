@@ -10,7 +10,8 @@ from decimal import Decimal
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
+from tests.conftest import metric_observations
+from ucode import cli, metrics
 from ucode.smart_routing import (
     codex_interposer,
     codex_routing,
@@ -801,3 +802,205 @@ def test_owner_spawn_on_a_delegating_turn_reuses_the_prompt_pick(monkeypatch, tm
 
     model = output["hookSpecificOutput"]["updatedInput"]["model"]
     assert model == codex_routing.codex_model_id("system.ai.gpt-5-6-luna")
+
+
+def _throttled(code=503):
+    return urllib.error.HTTPError(
+        WS,
+        code,
+        "unavailable",
+        {},
+        __import__("io").BytesIO(b'{"error_code":"TASK_PROFILING_UNAVAILABLE"}'),
+    )
+
+
+def _router(monkeypatch, answers):
+    calls, sleeps = [], []
+
+    def fake_urlopen(request, timeout):
+        calls.append(timeout)
+        answer = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return _Response(answer)
+
+    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(codex_routing.routing.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+_PICK = {"route_selection": [{"route_option": {"model": "system.ai.gpt-5-6-sol"}}]}
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_a_throttled_router_is_retried_and_routes_the_task(monkeypatch, code):
+    calls, sleeps = _router(monkeypatch, [_throttled(code), _PICK])
+
+    decision, error = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert error is None and decision.model == "system.ai.gpt-5-6-sol"
+    assert len(calls) == 2 and len(sleeps) == 1
+
+
+def test_a_router_that_stays_throttled_fails_open_after_the_retries(monkeypatch, metrics_recorder):
+    calls, sleeps = _router(monkeypatch, [_throttled()])
+
+    decision, error = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert decision is None and error.startswith("router returned HTTP 503")
+    assert len(calls) == codex_routing.routing.ROUTE_MAX_RETRIES + 1
+    assert len(sleeps) == codex_routing.routing.ROUTE_MAX_RETRIES
+    attempts = metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+    assert [labels["attempt"] for _, labels in attempts] == [1, 2, 3]
+    assert all(
+        labels["api_operation"] == "routes_select"
+        and labels["http_method"] == "POST"
+        and labels["http_status_code"] == 503
+        for _, labels in attempts
+    )
+    retries = metric_observations(metrics_recorder, metrics.HTTP_RETRY_COUNT)
+    assert len(retries) == 2
+    assert all(
+        value == 1
+        and labels["api_operation"] == "routes_select"
+        and labels["http_method"] == "POST"
+        for value, labels in retries
+    )
+
+
+@pytest.mark.parametrize("code", [400, 499, 500, 502, 504])
+def test_non_throttle_router_errors_are_not_retried(monkeypatch, code):
+    calls, sleeps = _router(monkeypatch, [_throttled(code), _PICK])
+
+    decision, _ = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"]
+    )
+
+    assert decision is None and len(calls) == 1 and sleeps == []
+
+
+def test_retries_stay_inside_the_callers_timeout(monkeypatch):
+    calls, sleeps = _router(monkeypatch, [_throttled(), _PICK])
+
+    decision, error = codex_routing.routing.select_route(
+        WS,
+        "token",
+        "task",
+        [("system.ai.gpt-5-6-sol", "codex")],
+        router_name="r",
+        timeout=codex_routing.routing.ROUTE_RETRY_MIN_ATTEMPT_S,
+    )
+
+    assert decision is None and error.startswith("router returned HTTP 503")
+    assert len(calls) == 1 and sleeps == []
+    assert calls[0] <= codex_routing.routing.ROUTE_RETRY_MIN_ATTEMPT_S
+
+
+def test_retry_timeout_excludes_the_first_attempt_and_backoff(monkeypatch):
+    now = 100.0
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        nonlocal now
+        calls.append(timeout)
+        if len(calls) == 1:
+            now += 3.0
+            error = _throttled()
+            error.headers["Retry-After"] = "2"
+            raise error
+        return _Response(_PICK)
+
+    def sleep(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(codex_routing.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(codex_routing.routing.time, "perf_counter", lambda: now)
+    monkeypatch.setattr(codex_routing.routing.time, "sleep", sleep)
+    monkeypatch.setattr("ucode.databricks.random.uniform", lambda lower, upper: 0.0)
+
+    decision, error = codex_routing.request_routing_decision(
+        WS, "token", "task", ["system.ai.gpt-5-6-sol"], timeout=10.0
+    )
+
+    assert error is None and decision.model == "system.ai.gpt-5-6-sol"
+    assert calls == [10.0, 5.0]
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch, write_fails):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    if write_fails:
+        # A failed record write keeps the summary but never claims a pointer.
+        monkeypatch.setattr(
+            session_log, "_append", lambda *_a: (_ for _ in ()).throw(OSError("disk full"))
+        )
+    explanation = {
+        "selected_model": "gpt-5-6-sol",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "gpt-5-6-sol",
+                "name": "Sol",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        codex_routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _Response(
+            {
+                "route_selection": [
+                    {
+                        "route_option": {"model": "system.ai.gpt-5-6-sol"},
+                        "params": {"routing_explanation": explanation},
+                    }
+                ],
+            }
+        ),
+    )
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        show_notice=False,
+    )
+    record = json.loads(decisions.read_text())
+    assert "explanation" not in record
+    context = output["hookSpecificOutput"]["additionalContext"]
+    # The receipt is the only JSON object in the context; comparing the parsed
+    # object keeps the file path exact on Windows, where json.dumps escapes
+    # the backslashes a substring match would miss.
+    receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
+    if write_fails:
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+        }
+    else:
+        (logged,) = session_log.read_decisions("codex", "s1")
+        assert logged["explanation"] == explanation
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+            "decision_id": logged["decision_id"],
+        }
+    assert "Best fit." not in context
+    assert "systemMessage" not in output

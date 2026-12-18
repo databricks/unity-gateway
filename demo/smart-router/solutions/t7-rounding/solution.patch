@@ -1,0 +1,9 @@
+--- a/tinyledger/money.py
++++ b/tinyledger/money.py
+@@ -54,5 +54,5 @@
+     quotient, remainder = divmod(abs(amount * numerator), denominator)
+-    return round(amount * numerator / denominator)
++    return sign * (quotient + int(remainder * 2 >= denominator))
+
+
+ def allocate(amount: int, weights: list[int]) -> list[int]:

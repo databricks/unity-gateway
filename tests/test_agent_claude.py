@@ -6058,7 +6058,7 @@ class TestGatewayModelsCache:
     ):
         monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR)
         monkeypatch.delenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", raising=False)
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
         state = {"workspace": WS, "claude_relayed": relayed}
         if relayed:
             monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
@@ -8024,7 +8024,7 @@ def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
     monkeypatch.setattr(
-        v2, "_model_picker_catalog", lambda *, include_user=True: object() if include_user else None
+        v2, "model_picker_catalog", lambda *, include_user=True: object() if include_user else None
     )
     refresh = Mock()
     monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refresh)
@@ -8043,7 +8043,7 @@ def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
     monkeypatch.setattr(claude, "get_databricks_token", lambda *args: "token")
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **kwargs: None)
     fetch = Mock(
         return_value=(
             [

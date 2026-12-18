@@ -93,6 +93,12 @@ IMAGE_URI_EXAMPLE = "main.agents.agent-base:v1"
 # as a bare name, a registry path or a stray space, before a Sandbox request is made.
 _IMAGE_URI_RE = re.compile(r"[^\s.:/@]+\.[^\s.:/@]+\.[^\s.:/@]+:[^\s:/@]+")
 CREATE_TIMEOUT_SECONDS = 300
+# The create request can return before the Sandbox is Running; this bounds that further wait.
+STARTUP_TIMEOUT_SECONDS = 300
+STARTUP_POLL_SECONDS = 2
+STARTUP_POLL_FAILURES = 3
+SANDBOX_RUNNING = "SANDBOX_STATE_RUNNING"
+SANDBOX_STOPPED_STATES = frozenset({"SANDBOX_STATE_STOPPED", "SANDBOX_STATE_STOPPING"})
 DEFAULT_DIRECTORY = "/home/sandbox-agent/project"
 HOST_KEY_GUIDANCE = (
     "The Sandbox's SSH host key does not match the key the Databricks CLI just pinned in "
@@ -363,13 +369,15 @@ def _create_failure(recent: deque[str], returncode: int) -> str:
 
 
 def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
-    """Use the same create API for persistent homes and custom images.
+    """The call that creates the Sandbox: the REST request the Databricks CLI makes, plus options.
 
-    The CLI added --persistence-enabled in 1.31. UG also supports 1.29 and 1.30.
-    Keep the CLI's default ephemeral create for one-off tasks on the default image.
+    Always sends `persistence_enabled` explicitly. Without it the service picks a default per
+    workspace, account and creator, so an ephemeral request could silently get persistent
+    storage; the CLI's own create only sends the field from 1.31 and UG supports 1.29 and 1.30.
+    `environment.image_uri` is added only for a chosen image. The reply is the same Sandbox
+    object, and the unique `name` is both the display name and the ID, so reconcile-by-name and
+    delete work unchanged.
     """
-    if not persistent and t.image_uri is None:
-        return t.cli("create", "--name", name, "--json", "--debug")
     spec: dict[str, Any] = {
         "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
         "storage": {"persistence_enabled": persistent},
@@ -387,6 +395,9 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
         *(["-p", t.profile] if t.profile else []),
         "--debug",
     ]
+
+
+_PERSISTENCE_REJECTION_RE = re.compile(r"persist", re.IGNORECASE)
 
 
 def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
@@ -430,6 +441,14 @@ def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
             returncode = process.wait(timeout=30)
             if returncode:
                 failure = _create_failure(recent, returncode)
+                if persistent and _PERSISTENCE_REJECTION_RE.search(failure):
+                    # Eligibility is a service decision; never fall back to temporary storage
+                    # without the user choosing it.
+                    raise RuntimeError(
+                        f"The service did not allow persistent home storage: {failure}\n"
+                        "Run with --ephemeral to use temporary storage instead. Files and "
+                        "conversations are then lost when the Sandbox stops."
+                    )
                 if t.image_uri:
                     # The service's own reason (unknown schema, no access, bad tag) is the useful part.
                     failure = f"Could not create a Sandbox from image {t.image_uri}: {failure}"
@@ -446,6 +465,63 @@ def create_sandbox(t: Target, name: str, *, persistent: bool) -> str:
                     process.wait()
             reader.join(timeout=5)
             stderr.close()
+
+
+def _sandbox_state(row: Any) -> str | None:
+    status = row.get("status") if isinstance(row, dict) else None
+    state = status.get("state") if isinstance(status, dict) else None
+    return state if isinstance(state, str) else None
+
+
+def wait_until_running(t: Target, sid: str, created: Any) -> None:
+    """Block until the new Sandbox is Running, as `databricks sandbox create` did natively.
+
+    The REST create can return while the Sandbox is still PENDING. Without this wait, a slow
+    cold start would be spent inside the first remote command's own deadline. This deadline
+    belongs to the create phase and is independent of the remote-command timeouts.
+    """
+    deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
+    state = _sandbox_state(created)
+    failures = 0
+    while state != SANDBOX_RUNNING:
+        if state in SANDBOX_STOPPED_STATES:
+            raise RuntimeError(
+                f"Sandbox {sid} stopped during startup (state {state}). "
+                "Try again; if it persists, check databricks sandbox status."
+            )
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Sandbox {sid} did not reach Running within {STARTUP_TIMEOUT_SECONDS} seconds "
+                f"(last state: {state or 'unknown'})."
+            )
+        time.sleep(STARTUP_POLL_SECONDS)
+        try:
+            result = run(
+                [
+                    databricks_cli_path(),
+                    "api",
+                    "get",
+                    f"/api/2.0/sandboxes/{sid}",
+                    *(["-p", t.profile] if t.profile else []),
+                ],
+                env=t.env(),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            )
+            if result.returncode:
+                raise RuntimeError(redact((result.stderr or result.stdout or "").strip()))
+            state = _sandbox_state(json.loads(result.stdout))
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            # Tolerate a blip, but a persistent failure (auth, deleted Sandbox) must surface.
+            failures += 1
+            if failures >= STARTUP_POLL_FAILURES:
+                raise RuntimeError(
+                    f"Could not check Sandbox {sid} startup: {_brief(exc)}"
+                ) from None
+            continue
+        failures = 0
 
 
 def sandbox_id(row: Any) -> str | None:
@@ -516,7 +592,8 @@ def options(
         envvar="UG_CLOUD_EPHEMERAL",
         help=(
             "Use temporary home storage for new interactive Sandboxes. Otherwise storage "
-            "persists across stops and is billed until deletion. One-off tasks are always temporary."
+            "persists across stops (billed until deletion once Sandbox charges apply). One-off tasks "
+            "are always temporary."
         ),
     ),
     image_uri: str | None = typer.Option(
@@ -1618,7 +1695,7 @@ def ensure_remote_auth(
             "it, or use a Sandbox configured with its service-mounted credential."
         )
     # UG_SKIP_OS_SETTINGS keeps the repair from running ug's sudo step, which a non-tty ssh cannot
-    # answer. Unlike `--user`, it does not refuse a workspace that publishes a managed config.
+    # answer.
     configure = login_shell(
         shlex.join(
             [
@@ -2087,8 +2164,8 @@ def _run(
             persistent = not headless and not t.ephemeral
             if persistent:
                 typer.echo(
-                    "Home storage persists across stops and is billed until you delete the Sandbox. "
-                    "Use ug cloud --ephemeral for temporary storage.",
+                    "Home storage persists across stops. Once Sandbox charges apply, it is billed until "
+                    "you delete the Sandbox. Use ug cloud --ephemeral for temporary storage.",
                     err=True,
                 )
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
@@ -2117,6 +2194,11 @@ def _run(
             typer.echo(
                 f"Sandbox: {sid}" + (f" (image {t.image_uri})" if t.image_uri else ""), err=True
             )
+            with (
+                timer.phase("create"),
+                _status_spinner("Waiting for Sandbox to start...", show_progress),
+            ):
+                wait_until_running(t, sid, data)
         if not headless and not t.bookmark_key:
             if t.selected and t.selected.get("saved"):
                 row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
