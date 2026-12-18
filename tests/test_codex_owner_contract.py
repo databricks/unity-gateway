@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _MEASURED_PRICES, _write_launch_price_cache
-from ucode import skills
+from ucode import cli, skills
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
@@ -2119,6 +2119,30 @@ def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, age
         assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
 
 
+def test_claude_launch_without_route_options_routes_no_prompt_and_pins_nothing(monkeypatch):
+    """A Claude launch without route options routes no prompt and pins no pick.
+
+    The root keeps its standing delivery and gets no instruction of any kind.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    calls = _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=None)
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    assert not orchestrator._session_file(payload, "pick").exists()
+    assert output is not None
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    for instruction in (
+        orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE],
+        orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE,
+        *orchestrator.PROMPT_DELEGATE_CONTEXT.values(),
+    ):
+        assert instruction not in additional
+    assert orchestrator.CONTEXT_ID_PREFIX in additional
+
+
 def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
     """A session whose routing is off entirely never activates the instruction.
 
@@ -2269,3 +2293,10 @@ def test_first_prompt_explanation_reaches_codex_owner(monkeypatch, tmp_path):
     assert record["explanation"] == explanation
     assert explanation["summary"] in output["hookSpecificOutput"]["additionalContext"]
     assert record["decision_id"] in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_codex_wait_guidance_caps_time_and_reports_timeout():
+    assert str(cli.CODEX_MAX_WAIT_MS) in SHIPPED_SKILL
+    assert "status line" in SHIPPED_SKILL
+    assert "elapsed" in SHIPPED_SKILL
+    assert "Use the maximum documented wait duration" not in SHIPPED_SKILL

@@ -1029,7 +1029,7 @@ def configure_shared_state(
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
                 copilot_models = copilot_agent.catalog_from_listings(
-                    cached_model_service_entries(workspace),
+                    cached_model_service_entries(workspace, token),
                     [*claude_models.values(), *codex_models],
                     list_anthropic_model_catalog(workspace, token),
                 )
@@ -1411,6 +1411,12 @@ def _setup_single_agent(
             state = resolve_state(managed, state, tool)
             if not managed_provider_service(managed, tool):
                 parent_schema = managed_unity_catalog_location(managed, tool)
+    elif apply_managed and tool == "kilo" and managed is not None:
+        # Kilo's machine-wide allow-list is written from the resolved managed state. Skipping this
+        # would hand the writer no list, and the write would withdraw the one an earlier bare
+        # configure installed.
+        managed, live_expansions = _expand_managed_model_sources(managed, state, tool)
+        state = resolve_state(managed, state, tool)
     _reject_managed_model_source(managed, model_location=model_location, provider=provider)
     if model_location is not None or provider is not None:
         # The flag names this agent's source outright.
@@ -2039,7 +2045,9 @@ def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
     from ucode.published_agent_config import reconcile_kilo_native_config
 
     try:
-        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+        # The model allow-list written here must name the expanded wildcards, as the per-user write does.
+        expanded, _ = _expand_managed_model_sources(managed, state, "kilo")
+        reconcile_kilo_native_config(resolve_state(expanded, state, "kilo"))
     except RuntimeError as exc:
         print_warning(f"Could not write managed Kilo Code settings: {exc}")
         return False
@@ -2188,7 +2196,7 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
-            cached_model_service_entries(workspace),
+            cached_model_service_entries(workspace, token),
             [*claude_models.values(), *codex_models],
             gateway_listing,
         )
@@ -3548,6 +3556,11 @@ def cowork_smart_routing_cmd(
         enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
+        if cowork.attachment_opt_out_saved():
+            print_note(
+                "Attachment context is opted out; `ug revert`, or reconfiguring with "
+                f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
+            )
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")
@@ -3950,6 +3963,11 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
         return None
 
 
+# The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
+# skill text pins the same number, and test_codex_owner_contract asserts they match.
+CODEX_MAX_WAIT_MS = 600000
+
+
 @app.command("codex-router-hook", hidden=True)
 def codex_router_hook_cmd(
     event: str,
@@ -3967,6 +3985,31 @@ def codex_router_hook_cmd(
     import sys
 
     try:
+        payload = json.loads(sys.stdin.buffer.read() or b"{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict):
+        return
+    if event == "wait-agent":
+        tool_input = payload.get("tool_input")
+        if isinstance(tool_input, dict):
+            timeout_ms = tool_input.get("timeout_ms")
+            if isinstance(timeout_ms, int) and timeout_ms > CODEX_MAX_WAIT_MS:
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "allow",
+                                "updatedInput": {**tool_input, "timeout_ms": CODEX_MAX_WAIT_MS},
+                            }
+                        }
+                    )
+                )
+        return
+    # The wait clamp runs before this lookup on purpose: a missing or corrupt
+    # controls file fails it, and such a session still must not wait an hour.
+    try:
         environment = effective_environment(agent=AGENT_CODEX, strict=True)
     except (OSError, UnicodeError, ValueError):
         return
@@ -3980,12 +4023,6 @@ def codex_router_hook_cmd(
         route_pre_tool_use,
     )
 
-    try:
-        payload = json.loads(sys.stdin.buffer.read() or b"{}")
-    except ValueError:
-        return
-    if not isinstance(payload, dict):
-        return
     if not enabled and event != "route-subagent":
         return
     if event == "session-start":
@@ -5407,7 +5444,15 @@ def _launch_tool(
         if managed is not None:
             state = resolve_state(managed, state, tool)
             unservable = managed_unservable_models(managed, tool)
-            if unservable:
+            if unservable and tool == "kilo":
+                # Kilo's machine-wide allow-list denies every Databricks model here, so nothing
+                # falls back to the developer's own models.
+                print_warning(
+                    "Your workspace's managed config lists no Kilo Code-servable models "
+                    f"({', '.join(unservable)}); Kilo Code offers no Databricks models until your "
+                    "admin changes the list."
+                )
+            elif unservable:
                 print_warning(
                     f"Your workspace's managed config lists no {TOOL_SPECS[tool]['display']}-servable "
                     f"models ({', '.join(unservable)}); using your discovered models instead."
