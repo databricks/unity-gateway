@@ -9724,7 +9724,6 @@ class TestConfigureSharedStateUsePat:
 
     def test_gateway_scoped_token_connects_through_gateway_model_listing(self, monkeypatch, capsys):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
-        monkeypatch.setattr(cli_mod, "_GATEWAY_LISTING_NOTED", set())
 
         def fake_get(url, token, **kwargs):
             if "/ai-gateway/v1/models" in url:

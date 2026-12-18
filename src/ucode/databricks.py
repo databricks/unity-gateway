@@ -5478,6 +5478,13 @@ def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe
     model_service_probe = _probe_model_services(workspace, token)
     if model_service_probe.resource_available:
         _GATEWAY_PROBE_CACHE[cache_key] = model_service_probe
+        # Shown once per credential: later probes in this process answer from the cache above.
+        if model_service_probe.listed_by_gateway:
+            print_warning(
+                "Unity Catalog refused the model-services listing (HTTP 403), so models were "
+                "listed through Unity Gateway. Skills, MCP services, and custom model services "
+                "call Unity Catalog and may not work."
+            )
     if model_service_probe.reachable:
         # resource_available, reachable-but-empty, and inconclusive are all non-fatal: the
         # caller surfaces the detail as a warning when no accessible model service came back.
