@@ -3527,7 +3527,17 @@ def test_pinned_launch_on_a_hold_revision_waits_for_the_rates_its_hook_routes_wi
     assert route.rate_wait is False
 
 
-@pytest.mark.parametrize("args", [["-pteam"], ["-p=team"], ["-p", "team"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-pteam"],
+        ["-p=team"],
+        ["-p", "team"],
+        ["-c", "profile=team"],
+        ["--config=profile=team"],
+        ["-cprofile=team"],
+    ],
+)
 def test_short_codex_profile_spellings_pin_both_gates(monkeypatch, args):
     from ucode.smart_routing import config
 
@@ -3542,3 +3552,4 @@ def test_codex_profile_scan_skips_option_values(monkeypatch):
 
     monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V3)
     assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "-pteam"], None).route_options is True
+    assert v2._launch_prompt_route(v2.AGENT_CODEX, ["-c", "x=1"], None).route_options is True

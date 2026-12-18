@@ -771,13 +771,7 @@ def _refresh_savings_prices(
 
 
 class LaunchPromptRoute(NamedTuple):
-    """One launch shape's two prompt-route gates.
-
-    ``route_options`` is whether the launch's prompt hook registers its routing
-    options, so the hook can make its routes:select calls. ``rate_wait`` is
-    whether the launch waits for the rates a per-prompt-routed first turn
-    prices.
-    """
+    """One launch shape's two prompt-route gates: the hook's route options and the rate wait."""
 
     route_options: bool
     rate_wait: bool
@@ -788,16 +782,12 @@ def _launch_prompt_route(
 ) -> LaunchPromptRoute:
     """Both prompt-route gates for this launch shape.
 
-    The revision's per-prompt route replaces the session's own model choice,
-    so a pinned root model — ug's ``--model`` or a forwarded model flag — or a
-    headless run (Claude ``--print``, Codex ``exec``, which has no turn to hand
-    a delegated answer back through) drops it. A first-prompt preset's launch
-    hold is unchanged: its hook keeps its route options on a pinned or headless
-    launch and routes every prompt as hold presets always have, so the pin
-    cannot drop that routing without changing every hold preset. The rate wait
-    follows what the hook will route with: only a per-prompt-route revision
-    (`first_prompt_and_subagent_orch_v1` among the holds), or the legacy flag
-    on a launch with no selector, turns it on, and a hold alone never did.
+    A pinned root model or a headless run drops the revision's per-prompt route.
+    A first-prompt hold keeps its hook route options and routes every prompt
+    as hold presets always have, so a pin cannot drop that routing without
+    changing every hold preset. The rate wait follows what the hook will route
+    with: a per-prompt-route revision, or the legacy flag on a launch with no
+    selector.
     """
     from ucode.agents.args import has_explicit_model_arg
     from ucode.cloud import codex_command
@@ -827,10 +817,6 @@ def _launch_prompt_route(
         environment=environment,
         revision="" if pinned else selected_version(),
     )
-    # The rate wait follows the revision the hook will read at runtime: a hold
-    # carrying a per-prompt-route revision (`first_prompt_and_subagent_orch_v1`)
-    # still routes every prompt of a pinned launch, so it waits for rates; the
-    # hold's own presets and a no-selector V2 session never did.
     rate_wait = route_options and prompt_route_selected(agent, selected_version(), hook_environment)
     return LaunchPromptRoute(route_options, rate_wait)
 
@@ -839,8 +825,8 @@ def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
     """Whether Codex arguments pin the root model through config or a profile.
 
     One grammar with `_codex_config_model`: any model override that parser
-    reads pins, plus `-p/--profile`, whose machine config the launch shape
-    cannot resolve here.
+    reads pins, plus `-p/--profile` and a `profile=` config override, whose
+    machine config the launch shape cannot resolve here.
     """
     if _codex_config_model(tool_args) is not None:
         return True
@@ -848,9 +834,20 @@ def _codex_model_pinned_by_args(tool_args: list[str]) -> bool:
     for arg in args:
         if arg == "--":
             return False
-        if arg in {"-c", "--config", "-m", "--model"}:
+        if arg in {"-c", "--config"}:
+            override = next(args, "")
+        elif arg.startswith("--config="):
+            override = arg[len("--config=") :]
+        elif arg.startswith("-c"):
+            override = arg[2:].removeprefix("=")
+        elif arg in {"-m", "--model"}:
             next(args, None)
+            continue
         elif arg in {"-p", "--profile"} or arg.startswith(("--profile=", "-p")):
+            return True
+        else:
+            continue
+        if override.partition("=")[0].strip() == "profile":
             return True
     return False
 
