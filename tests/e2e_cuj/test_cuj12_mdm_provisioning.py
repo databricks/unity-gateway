@@ -24,9 +24,7 @@ CUJ_NAME = "CUJ 12 · MDM provisioning"
 
 pytestmark = [pytest.mark.managed, pytest.mark.workspace_isolated]
 
-WORKSPACE_URL = (
-    "https://REPLACE-ME-cuj12.cloud.databricks.com"  # TODO(cuj12): set after workspace is created
-)
+WORKSPACE_URL = "https://dbc-d53cee05-369b.cloud.databricks.com"
 
 ADMIN_CLIENT_ID_ENV = "MDM_E2E_PROVISION_CLIENT_ID"
 ADMIN_CLIENT_SECRET_ENV = "MDM_E2E_PROVISION_CLIENT_SECRET"

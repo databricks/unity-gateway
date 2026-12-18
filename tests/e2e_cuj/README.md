@@ -416,13 +416,14 @@ uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
 
 ## CUJ 12 · MDM provisioning
 
-`test_cuj12_mdm_provisioning.py` runs `scripts/mdm/linux-provision.sh` as root on the runner,
+`test_cuj12_mdm_provisioning.py` uses `https://dbc-d53cee05-369b.cloud.databricks.com`, workspace
+`7474653828925225`. It runs `scripts/mdm/linux-provision.sh` as root on the runner,
 installing ug from the commit under test (`UG_REF`), then creates a non-admin OS user and checks,
 as that user without sudo, the login-shell aliases, `ug status`, headless Claude Code and Codex
 inference on the published default models, and that the machine-wide files stay unchanged.
 Its dedicated workspace publishes one `CodingAgentConfig` enabling Claude Code and Codex with no
 overrides. It uses `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET` to provision
-and `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` (non-admin, `CAN_QUERY` on the
+and `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` (non-admin with only consumer access, `CAN_QUERY` on the
 default models) as the developer. It needs a disposable Linux runner with passwordless sudo.
 
 ```bash
