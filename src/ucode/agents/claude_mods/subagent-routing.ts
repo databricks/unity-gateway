@@ -418,13 +418,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
-  // Show an effort only after it was passed to a successful spawn.
-  if (record.spawned?.effort) {
+  // Effort mirrors the model pair: the proposal sits beside the selected model until the
+  // launch, whose receipt level then replaces it beside the launched model. The level
+  // attached to the spawn is the one the record carried, so the two never differ here.
+  if (record.effort && !record.spawned) {
     lines.push(Box({
       paddingLeft: reasonPadding,
       children: [Text({ children: [
-        Text({ dimColor: true, children: ['Effort: '] }),
-        record.spawned.effort,
+        Text({ dimColor: true, children: ['Selected Effort: '] }),
+        record.effort,
       ] })],
     }))
   }
@@ -434,6 +436,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
       children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
+    if (record.spawned.effort) {
+      lines.push(Box({
+        paddingLeft: reasonPadding,
+        children: [Text({ children: [
+          Text({ dimColor: true, children: ['Launched Effort: '] }),
+          record.spawned.effort,
+        ] })],
+      }))
+    }
   }
   if (record.rationale) {
     lines.push(Box({
@@ -854,9 +865,9 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // The routed level is added when the spawn carries no effort of its own and
     // replaces an inherited one; an agent definition that pins a level still wins,
-    // because Claude Code applies it over the spawn input.
-    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    // because Claude Code applies it over the spawn input. The gate already clamped
+    // the level to the selected model's levels, and this spawn runs that model.
+    const routedEffort = route?.effort
     const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {

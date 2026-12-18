@@ -17,4 +17,4 @@ def test_decision_log_only_records_a_proposed_effort(tmp_path, monkeypatch, effo
     (record,) = session_log.read_decisions("codex", "s1")
     assert record.get("effort") == effort
     detail = session_log.render_detail(record)
-    assert ("Routed effort:" in detail) is (effort is not None)
+    assert ("Selected effort:" in detail) is (effort is not None)
