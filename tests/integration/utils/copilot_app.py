@@ -1059,14 +1059,29 @@ def pick_model(desktop: AppDesktop, label: str) -> None:
         desktop.fail(f"Closing the picker changed the model from {model!r}")
 
 
+def _composer_values(desktop: AppDesktop) -> list[str]:
+    return [row["labels"][-1] for row in desktop.find("entry", r"^Message$")]
+
+
+def _composer_holds(desktop: AppDesktop, prompt: str) -> bool:
+    return any(value.strip() == prompt for value in _composer_values(desktop))
+
+
 def send(desktop: AppDesktop, prompt: str, expect: str, timeout: float = 180) -> str:
     """Type ``prompt`` into the composer, send it with Return, and return the turn's reply headings
     once one shows ``expect``, or the headings it showed by ``timeout``.
 
     The model can say something before a tool call, such as renaming the chat, and answer after."""
     before = len(desktop.find("heading", r"^Copilot said: "))
-    desktop.press("entry", r"^Message$")
-    desktop.type_text(prompt)
+    for attempt in range(2):
+        desktop.press("entry", r"^Message$")
+        desktop.type_text(prompt)
+        if desktop.platform != "win32" or _wait_until(lambda: _composer_holds(desktop, prompt), 5):
+            break
+        # On Windows keys sent while the app moves focus after a pick can land nowhere; they are
+        # typed again then.
+        if attempt or any(_composer_values(desktop)):
+            desktop.fail(f"The composer never held the prompt {prompt!r}")
     desktop.key("Return")
     replies: list[str] = []
 
