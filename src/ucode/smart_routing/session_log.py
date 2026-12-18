@@ -49,6 +49,7 @@ TABLE_TASK_COLUMN = 2
 TABLE_MODEL_COLUMN = 3
 TABLE_COLUMN_GAP = 2
 TABLE_MIN_TASK_WIDTH = 12
+TABLE_EMPTY_CELL = "—"
 ID_PREFIX_CHARS = 8
 MAX_EPOCH_SECONDS = 8.64e12  # largest time a JavaScript Date accepts
 PROMPT_PLACEHOLDER = "(prompt not recorded)"
@@ -85,6 +86,24 @@ def session_log_path(harness: str, session_id: object) -> Path | None:
     return LOG_DIR / f"{harness}-{safe}.jsonl"
 
 
+def receipt_fields(
+    explanation: Mapping[str, Any] | None,
+    decision_id: str | None,
+) -> dict[str, str]:
+    """Spawn-receipt fields, shared by the Claude and Codex hook responses.
+
+    The summary appears only when the route kept an explanation; the decision
+    id appears whenever its record write succeeded. The record's file stays
+    unnamed: it holds the per-model reasoning the receipt deliberately keeps
+    private, and the summary is what the parent needs to explain the pick."""
+    fields: dict[str, str] = {}
+    if explanation is not None:
+        fields["explanation_summary"] = explanation["summary"]
+    if decision_id:
+        fields["decision_id"] = decision_id
+    return fields
+
+
 def append_decision(
     harness: str,
     payload: dict[str, Any],
@@ -95,7 +114,7 @@ def append_decision(
     routing_ms: int,
     display_model: str | None = None,
     candidate_display_names: Mapping[str, str] | None = None,
-) -> None:
+) -> str | None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
         path = session_log_path(harness, payload.get("session_id"))
@@ -145,8 +164,9 @@ def append_decision(
             "raw_rationale": decision.raw_rationale,
         }
         _append(path, record)
+        return record["decision_id"]
     except (OSError, TypeError, ValueError):
-        pass
+        return None
 
 
 def _append(path: Path, record: dict[str, Any]) -> None:
@@ -420,10 +440,15 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
             _short_id(record["validation_id"]),
             _age(record["at"], now),
             _validation_task(record),
-            "—",
+            TABLE_EMPTY_CELL,
+            TABLE_EMPTY_CELL,
             f"{round(record['validation_ms'])} ms",
         )
     summary = overview(record)
+    # The router's recorded level; a spawn that kept its own effort is reconciled
+    # by the detail view's receipt, not by this row.
+    effort = summary.get("effort")
+    routed_effort = _clean(" ".join(effort.split())) if isinstance(effort, str) else ""
     return (
         _short_id(summary["decision_id"]),
         _age(summary["at"], now),
@@ -431,6 +456,7 @@ def _table_row(record: dict[str, Any], now: float) -> tuple[str, ...]:
         _display_model(
             summary["selected_model"], record.get("display_model"), harness=record.get("harness")
         ),
+        routed_effort or TABLE_EMPTY_CELL,
         f"{round(summary['routing_ms'])} ms",
     )
 
@@ -474,7 +500,7 @@ def render_table(
     shown = records[-TABLE_MAX_ROWS:]
     rows = [_table_row(record, now) for record in shown]
     decisions = sum(1 for record in records if not _is_validation(record))
-    headers = ("ID", "WHEN", "TASK", "MODEL", "ROUTING")
+    headers = ("ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING")
     if markdown:
         return "\n\n".join(
             [
@@ -592,7 +618,7 @@ def render_detail(
     # Only the router's effort request is shown; a spawn or turn that kept its own
     # level is reconciled by its receipt, not by this record.
     if isinstance(record.get("effort"), str) and record["effort"]:
-        fields.append(("Routed effort:", record["effort"]))
+        fields.append(("Selected effort:", _clean(" ".join(record["effort"].split()))))
     fields.append(("Rationale:", _clean(" ".join(rationale.split()))))
     if markdown:
         rows = [(label.removesuffix(":"), value) for label, value in fields]

@@ -2717,6 +2717,14 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
+    persisted: list[routing.RoutingDecision] = []
+    record_owner_pick = orchestrator.record_owner_pick
+
+    def capture_owner_pick(payload, decision, **kwargs):
+        persisted.append(decision)
+        return record_owner_pick(payload, decision, **kwargs)
+
+    monkeypatch.setattr(orchestrator, "record_owner_pick", capture_owner_pick)
     payload = {
         "session_id": "s1",
         "transcript_path": _user_transcript(tmp_path, "PRIVATE-MARKER-735"),
@@ -2733,7 +2741,11 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
         v2,
         "request_claude_routing_decision",
         lambda *_a, **_k: (
-            routing.RoutingDecision(model="model", rationale="PRIVATE-MARKER-735"),
+            routing.RoutingDecision(
+                model="model",
+                rationale="PRIVATE-MARKER-735",
+                explanation={"summary": "Chosen for the composed brief."},
+            ),
             None,
         ),
     )
@@ -2749,6 +2761,79 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     assert "PRIVATE-MARKER-735" in output["prompt"]
     assert "PRIVATE-MARKER-735" not in decisions.read_text()
     assert "PRIVATE-MARKER-735" not in session_log.session_log_path("claude", "s1").read_text()
+    # The brief guard clears the explanation from every log, but the parent still
+    # gets the decision id of the record the successful write produced.
+    (record,) = session_log.read_decisions("claude", "s1")
+    assert "explanation" not in record
+    assert "explanation_summary" not in output
+    assert output["decision_id"] == record["decision_id"]
+    assert "decision_file" not in output
+    # Only the persisted copy is guarded: the live decision keeps the router's
+    # rationale — the same decision the response and systemMessage notice carry.
+    assert output["rationale"] == "PRIVATE-MARKER-735"
+    # The pick file is a persisted record too: it stores the guarded decision,
+    # so a later spawn that reuses the pick never brings the explanation back.
+    # The caller hands record_owner_pick the live decision; the guard applies
+    # only to what the pick file persists.
+    assert persisted and persisted[0].explanation is not None
+    pick = orchestrator._session_file(payload, "pick")
+    assert pick is not None and pick.exists()
+    assert "explanation" not in json.loads(pick.read_text())
+    reused = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE)
+    assert reused is not None
+    assert reused.explanation is None
+
+
+def test_composed_brief_live_notice_keeps_the_rationale(monkeypatch, tmp_path):
+    from ucode.smart_routing import routing, session_log
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_orchestrating", lambda _agent: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "logs")
+    payload = {
+        "session_id": "s1",
+        "transcript_path": _user_transcript(tmp_path, "PRIVATE-MARKER-735"),
+        "tool_name": "Agent",
+        "tool_use_id": "t1",
+        "tool_input": {"subagent_type": "worker", "prompt": "implement"},
+    }
+    orchestrator._remember_user_task(
+        {"session_id": "s1", "prompt": "PRIVATE-MARKER-735"}, agent=AGENT_CLAUDE
+    )
+    orchestrator._delegation_marker(payload).write_text(json.dumps({"delegate": True}))
+    orchestrator.promise_brief_attachment(payload)
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_a, **_k: (
+            routing.RoutingDecision(
+                model="model",
+                rationale="PRIVATE-MARKER-735",
+                explanation={"summary": "Chosen for the composed brief."},
+            ),
+            None,
+        ),
+    )
+
+    output = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["model"],
+        audit_decision=True,
+        hook_output=True,
+    )
+
+    # The live notice keeps the router's rationale; only the persisted pick is
+    # guarded, and it stores no explanation.
+    assert "PRIVATE-MARKER-735" in output["systemMessage"]
+    pick = orchestrator._session_file(payload, "pick")
+    assert pick is not None and pick.exists()
+    stored = json.loads(pick.read_text())
+    assert "explanation" not in stored
+    assert "PRIVATE-MARKER-735" not in pick.read_text()
 
 
 def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established(
@@ -3751,3 +3836,74 @@ def test_explicit_first_owner_effort_does_not_erase_the_pinned_router_effort(mon
     second = v2.route_claude_subagent({**payload, "tool_use_id": "t2"}, **kwargs)
     assert "effort" not in first
     assert second.get("effort") == "high"
+
+
+def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    payload = {"session_id": "s1", "tool_input": {"agent_type": "worker"}}
+    explanation = {"summary": "Chosen by a refinement rule."}
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "owner-model", "explanation": explanation}))
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == explanation
+    # A pick read as plain state re-checks the explanation: a missing summary or
+    # identities naming another request drop it instead of crashing the receipt.
+    pick.write_text(json.dumps({"model": "owner-model", "explanation": {"models": []}}))
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
+    pick.write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": {"summary": "Chosen by a refinement rule.", "session_id": "other"},
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
+    # A stored dict comes back allowlisted: unknown fields never reach the
+    # receipt or the session log, the summary is sanitized, a models list that
+    # is not entirely well-formed entries is dropped, and an invalid name is
+    # dropped rather than stored as None.
+    pick.write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": {
+                    "selected_model": "model-b",
+                    "summary": "Chosen \x1b[31mby\x07 a refinement rule.",
+                    "task_understanding": ["\x1b[31munderstanding"],
+                    "formula": {"score": "junk"},
+                    "evidence": {"session_id": "s1"},
+                    "models": [
+                        {
+                            "id": "model-b",
+                            "name": "\x1b[31m",
+                            "reason": "Best fit.",
+                            "selected": True,
+                            "formula": "leak",
+                        },
+                        "not-a-dict",
+                    ],
+                },
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == {
+        "selected_model": "model-b",
+        "summary": "Chosen by a refinement rule.",
+    }
+    pick.write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": {
+                    "summary": "Chosen by a refinement rule.",
+                    "models": [{"id": "model-b", "name": "Model \x1b[31mB", "selected": True}],
+                },
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == {
+        "summary": "Chosen by a refinement rule.",
+        "models": [{"id": "model-b", "name": "Model B", "selected": True}],
+    }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
 import os
 import shlex
@@ -85,6 +86,66 @@ def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     check_auto_validation_case(native_binary, tmp_path, case)
 
 
+def _explanation_receipt_fixture(tmp_path, test_path, monkeypatch):
+    """Write the real route response the native receipt test replays."""
+    from ucode.smart_routing import routing, session_log, v2
+
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
+    explanation = {
+        "selected_model": "model-b",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "model-b",
+                "name": "Model B",
+                "selected": True,
+                "considered": True,
+                "reason": "Private model detail",
+            }
+        ],
+    }
+    response = {
+        "route_selection": [
+            {
+                "route_option": {"model": "model-b"},
+                "params": {"routing_explanation": explanation},
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: io.BytesIO(json.dumps(response).encode()),
+    )
+    route = v2.route_claude_subagent(
+        {
+            "session_id": "fixture-session",
+            "tool_use_id": "fixture-call",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "Inspect the parser"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=["model-b"],
+        audit_decision=True,
+    )
+    (record,) = session_log.read_decisions("claude", "fixture-session")
+    assert record["explanation"] == explanation
+    (test_path.parent / "explanation-fixture.ts").write_text(
+        "export const routeResponse = " + json.dumps(route) + ";\n"
+        "export const decisionId = " + json.dumps(record["decision_id"]) + ";\n"
+    )
+
+
+# Cross-language fixtures generate real producer output for native tests to replay;
+# the map keeps the shared runner free of per-file branches.
+_NATIVE_TEST_FIXTURES = {
+    "explanation-receipt.test.ts": _explanation_receipt_fixture,
+}
+
+
 @pytest.mark.parametrize(
     "test_file",
     sorted(
@@ -92,7 +153,7 @@ def test_auto_validation_native_confirmations(native_binary, tmp_path, case):
     ),
     ids=lambda path: str(path.relative_to(_MOD_TEST_ROOT)),
 )
-def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file):
+def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file, monkeypatch):
     path = tmp_path / "plugin"
     _write_routed_claude_plugin(path, [])
     manifest = path / ".claude-plugin/plugin.json"
@@ -107,6 +168,9 @@ def test_mod_validation_and_event_forwarding(native_binary, tmp_path, test_file)
     test_path = path / "tests" / test_file.relative_to(_MOD_TEST_ROOT)
     test_path.parent.mkdir(parents=True)
     shutil.copyfile(test_file, test_path)
+    fixture = _NATIVE_TEST_FIXTURES.get(test_file.name)
+    if fixture is not None:
+        fixture(tmp_path, test_path, monkeypatch)
     if test_file.name == "register.test.ts":
         # Both native and Python handoffs use this wire contract fixture.
         contract = Path(__file__).parents[1] / "fixtures" / "routing_off_observation.json"

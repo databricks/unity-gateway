@@ -2492,7 +2492,11 @@ class TestSubcommandRouting:
                 ),
             ),
             patch("ucode.smart_routing.routing.write_decision_record"),
-            patch("ucode.smart_routing.session_log.append_decision"),
+            # The receipt serializes the decision id the record write returns.
+            patch(
+                "ucode.smart_routing.session_log.append_decision",
+                return_value="0123456789abcdef0123456789abcdef",
+            ),
         ):
             result = runner.invoke(
                 app,
@@ -2517,6 +2521,8 @@ class TestSubcommandRouting:
         assert hook["updatedInput"]["model"] == "gpt-5.6-luna"
         assert ("systemMessage" in output) is show_notice
         assert ("permissionDecisionReason" in hook) is show_notice
+        # The receipt's decision id rides along at every notice visibility.
+        assert "0123456789abcdef0123456789abcdef" in hook["additionalContext"]
 
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     @pytest.mark.parametrize("agent", ["claude", "codex"])

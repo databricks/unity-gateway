@@ -1131,6 +1131,30 @@ def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypa
     assert not session_env.revision_record_path(controls).exists()
 
 
+@pytest.mark.parametrize(
+    "revision,flag,routing,prompt,effort",
+    [
+        (config.SUBAGENT_ORCH_V3, "0", "1", False, False),
+        (config.SUBAGENT_ORCH_V3, "true", "0", True, True),
+        (config.SUBAGENT_ORCH_V0, "1", "1", False, False),
+        (config.SUBAGENT_ONLY_V2, "1", "1", False, True),
+        ("unknown_v99", "1", "1", True, True),
+        ("unknown_v99", "true", "1", False, True),
+        ("unknown_v99", "1", "0", True, False),
+    ],
+)
+def test_revision_capabilities_preserve_prompt_and_effort_legacy_rules(
+    revision, flag, routing, prompt, effort
+):
+    env = {
+        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: flag,
+        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: flag,
+        ENABLE_SMART_ROUTING_ENV_VAR: routing,
+    }
+    assert config.prompt_route_selected(AGENT_CODEX, revision, env) is prompt
+    assert config.routed_effort_accepted(revision, env) is effort
+
+
 def test_routed_effort_acceptance_gates_by_revision_and_overrides():
     legacy_on = {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",

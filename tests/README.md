@@ -384,9 +384,10 @@ checks the OpenCode cap offline (low vs minimal, image-only skip, other provider
 
 `test_codex_statusline.py` covers live control-file reads, Claude-style green ON/gray
 OFF badges, ON/OFF/UNKNOWN recovery, nullable snapshots, MCP advertisement and
-protocol errors, and two real stdio providers using Python's `-P` flag.
-`test_codex_smart_routing_v2.py` also checks the footer's POSIX/Windows app-server
-registration, terminal selection, and preservation of unrelated MCP entries.
+protocol errors, two real stdio providers using Python's `-P` flag, and selected Git
+branches with bounded, silent lookup failures. `test_codex_smart_routing_v2.py` also
+checks the footer's POSIX/Windows app-server registration, terminal selection, and
+preservation of unrelated MCP entries.
 Native UI and credentialed gateway validation are separate, as described in the
 [validation guide](../docs/codex-smart-router-statusline.md).
 
@@ -641,8 +642,9 @@ Python component tests gate the routed level against the selected model's levels
 and cover both router opt-in states. Native component tests cover the routed level
 the mod applies: the proven levels only, inherited-effort replacement including an
 omitted subagent_type and GPT targets, an explicit call effort winning, a record
-without effort leaving the spawn untouched, and a fallback launch model or missing
-parent keeping the spawn's own effort.
+without effort leaving the spawn untouched, and any parent model — a different one,
+a missing one or an invalid one — still carrying the level, which the card shows
+after a successful spawn.
 These tests use controlled router responses, not live model requests.
 Native routing components check the streamed parent reply on both sides of the fallback
 gate: with Claude's local auto-mode fallback check on, parallel Agent calls are routed once
@@ -1075,7 +1077,11 @@ retain raw candidate/explanation identity even when labels collide, and fall bac
 stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
 recorded profile labels; these checks do not establish a live Desktop UI pass.
 Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
-and `--decision` hit/miss; local component checks only. Native logs-pane tests cover rendering and
+and `--decision` hit/miss; local component checks only. The table, its Markdown form and the
+native pane rows list the recorded routed effort beside the selected model; the pane drops a
+level Claude does not accept rather than showing it, and the table shows `—` for older records
+without effort.
+Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
 errors and recovery including truncated output, missing configuration, and refreshes on turn
@@ -1285,8 +1291,9 @@ Agent-specific smart-routing preset component checks cover shared base presets, 
 complete per-agent validation, session precedence, and preserving the preset selector
 until managed-default agent selection.
 They also cover the `subagent_orch_v2` alias of the V1 mapping, Claude's preserved V1
-mapping, unknown-selector no-op behavior, and routing/environment restoration. These checks
-do not establish live agent coverage.
+mapping, unknown-selector no-op behavior, routing/environment restoration, and the distinct
+legacy and revision gates for per-prompt routing and routed effort. These checks do not
+establish live agent coverage.
 
 The Codex orchestration component suite is `test_codex_owner_contract.py`. It covers the
 forwarding instruction the orchestrator hook appends when the bundled skill carries
@@ -3463,6 +3470,21 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It checks that new interactive sessions request persistent homes by default, that
+`--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
+ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
+Every create posts an explicit `persistence_enabled` (checked on the real request body, including
+headless launches). A service refusal of persistent storage for an ineligible workspace is
+matched on the service's own eligibility messages or its error code plus a persistence mention: the launch retries once as ephemeral with a
+visible warning, while other create errors (unknown field, transient eligibility check, timeouts)
+never fall back and an `--ephemeral` request is never retried. A timed-out or interrupted ephemeral
+retry reconciles and deletes a created Sandbox. The storage notice retains the selected ug version
+and gives the deletion command. `--ephemeral` is refused with `--id` and `resume` on the command line
+and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited on until Running with no remote
+command beforehand; the sleep and each status poll are bounded by the startup deadline. Status-poll
+failures are tolerated twice, the third consecutive one surfaces, and a success resets the count.
+The stopped, timeout and poll-failure cleanup tests run headless (`-p hi`) only. Resume finds the Claude transcript under a custom
+`CLAUDE_CONFIG_DIR`.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless

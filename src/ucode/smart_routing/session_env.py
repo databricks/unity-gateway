@@ -359,7 +359,11 @@ def validation_warning(result: dict[str, Any] | None) -> str | None:
 
 
 def effective_environment(
-    env: Mapping[str, str] | None = None, *, agent: str, strict: bool = False
+    env: Mapping[str, str] | None = None,
+    *,
+    agent: str,
+    strict: bool = False,
+    retry: bool = True,
 ) -> dict[str, str]:
     """Overlay the latest session controls on the hook process environment."""
     effective = resolve_environment(env, agent=agent)
@@ -368,7 +372,7 @@ def effective_environment(
     except RuntimeError:
         return effective
     try:
-        effective.update(_read_with_retry(path))
+        effective.update(_read_with_retry(path) if retry else _read(path))
     except (OSError, UnicodeError, ValueError) as exc:
         logging.getLogger(__name__).debug(
             "Smart Router could not read session controls at %s: %s", path, exc
