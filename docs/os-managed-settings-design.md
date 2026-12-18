@@ -29,7 +29,7 @@ denied, the agent does not launch.
 | Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys only. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
-configuration, except for Claude subscription relay.
+configuration. A non-fixed Claude subscription relay writes only its managed mod registrations there.
 
 ## Machine-wide Only
 
@@ -37,8 +37,8 @@ An explicit `ug configure --global` writes only the OS-managed files: the Claude
 config files, user MCP registrations, skills, Databricks AI Tools, Claude Desktop, Cowork, and the
 Codex app settings are left unchanged. The run backs up a pre-existing per-user file under
 `~/.ucode` as usual, so `ug revert` restores it rather than deleting it. Agents without OS-managed
-files are skipped, so a run naming only them is a no-op. A subscription relay, Codex older than
-0.134.0, `UG_SKIP_OS_SETTINGS`, and platforms without managed files fail. So does an installation
+files are skipped, so a run naming only them is a no-op. Codex older than 0.134.0,
+`UG_SKIP_OS_SETTINGS`, and platforms without managed files fail. So does an installation
 whose `ug` or Python, as given or with symlinks resolved, is in the current user's home folder or the
 folder holding every user's home (`/home`, `/Users`, `%SystemDrive%\Users`): the managed settings run
 that installation for every user. Each user's later launch
@@ -258,12 +258,14 @@ reconciliation.
 
 ## Claude Subscription Relay
 
-Claude relay is intentionally local-only. It routes through a loopback refresh proxy whose address
-and lifetime belong to one `ucode claude` session. Persisting that address in OS-managed settings
-would break bare `claude` launches and future sessions.
+A non-fixed Claude relay uses a loopback refresh proxy whose address and lifetime belong to one
+`ucode claude` session. Persisting that address in OS-managed settings would break bare `claude`
+launches and future sessions. Explicit configure installs and registers the managed header and recipe
+mods without writing the relay URL, auth, picker, or other gateway settings into that file. Launches
+never install the mods. Machine-wide provisioning can instead pin a fixed relay address.
 
-Relay therefore never creates or updates the managed file. It allows an absent file or unrelated
-enterprise settings, but blocks these higher-precedence conflicts:
+A non-fixed relay allows an absent file or unrelated enterprise settings, but blocks these
+higher-precedence conflicts:
 
 - `apiKeyHelper`;
 - `env.ANTHROPIC_BASE_URL`;
