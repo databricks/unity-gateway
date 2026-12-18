@@ -303,7 +303,7 @@ export const routedModels = {
 export const ANIMALS: readonly string[] = [
   'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
   'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
-  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Frog', 'Gazelle',
   'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
   'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
   'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',

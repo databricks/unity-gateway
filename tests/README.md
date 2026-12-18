@@ -918,7 +918,7 @@ These deliberately unauthenticated requests do not establish
 successful inference or delegation quality.
 See [the mod guide](../docs/claude-mod.md).
 
-Native mod component tests cover stable random animal labels, 100 distinct names before
+Native mod component tests cover stable random animal labels, 101 distinct names before
 numbered reuse, unchanged execution inputs and row controls, and pending-to-completed
 name stability. They cover a lone call's decision under its Agent row and parallel calls
 drawn as cards above the parent's next reply in call order (replies drawn before routing
