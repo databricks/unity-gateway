@@ -52,9 +52,9 @@ each `/smart-router on|off`, and hides once the next prompt's turn completes. Th
 input with the permission mode) carries `smart router ON` or `smart router OFF`, or
 `smart router ERROR (/smart-router logs for details)` once the startup check turns routing off
 until the next `/smart-router on|off`, followed by
-` · N subagents running: <name> <model> <elapsed>, ...` while Claude's native agent list has
+` · N subagents running: <name> <model> <elapsed> <tools>, ...` while Claude's native agent list has
 running agents (singular for one). Names are the routing mod's animals; elapsed time counts from
-when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. Entries
+when the row first saw the helper and rounds down to 5 s steps, then minutes, then hours. `<tools>` names the tools the helper has in flight, joined with `+`, truncated to 24 characters (possibly mid-name), and omitted when it has none. Entries
 past a 90-character budget collapse to `+N more`. With
 `ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0` the model is left out. The model is the launched one from
 the spawn receipt. Helpers with no routing record list by their description and show no model.

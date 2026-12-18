@@ -54,11 +54,15 @@ if TYPE_CHECKING:
     from ucode.smart_routing.routing import RoutingDecision
 
 HOOK_MODULE = "ucode.smart_routing.orchestrator"
-CLAUDE_AGENT_DESCRIPTION = """Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
+INLINE_TASK_GUIDANCE = (
+    "Handle simple answers and bounded lookups directly when you can finish faster "
+    "than delegating. Honor explicit no-subagent requests."
+)
+CLAUDE_AGENT_DESCRIPTION = f"""Launch a subagent to own a complete task under the active Smart Router Orchestrator workflow.
 
 When orchestration is on, delegate substantive investigation, implementation, debugging,
-research, and verification before gathering source evidence. Handle simple answers and
-bounded lookups directly. Follow explicit user ownership choices and the latest activation
+research, and verification before gathering source evidence. {INLINE_TASK_GUIDANCE}
+Follow explicit user ownership choices and the latest activation
 context; when orchestration is off, do not start automatic delegation. A delegated worker
 executes its assignment directly without delegating again.
 
@@ -213,14 +217,14 @@ PROMPT_FULL_BRIEF_CONTEXT = {
 # is not already picked — Smart Router chooses it when the root spawns the owner — and
 # the skill's easy-task rule keeps a direct answer for prompts that need no owner.
 UNROUTED_DELEGATE_CONTEXT = (
-    "Smart Router: delegate this whole task now. Your first action is one spawn_agent call "
+    f"Smart Router: {INLINE_TASK_GUIDANCE} Otherwise, delegate this whole task now. "
+    "Your first action for delegated work is one spawn_agent call "
     'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router chooses '
     "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
     "write the owner's message yourself in full, starting from the user's request "
-    "preserved in your own prompt. Do not read files first. When it returns, confirm any "
-    "required output file exists, then relay the owner's result to the user faithfully and "
-    "in full. Answer directly, without spawning, when the prompt is a greeting, a one-line "
-    "factual answer you already know, or an explicit no-subagent request."
+    "preserved in your own prompt. For delegated work, do not read files first. "
+    "When it returns, confirm any required output file exists, then relay the owner's result "
+    "to the user faithfully and in full."
 )
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
