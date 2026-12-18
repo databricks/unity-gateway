@@ -33,6 +33,7 @@ import contextlib
 import hmac
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -339,6 +340,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
     # synthetic 200; 0 disables. Only the gateway-auth handler implements it.
     early_headers_after_s: float = 0.0
     early_keepalive_s: float = 15.0
+    # Seconds of early-header waiting after which one parallel upstream request is sent; 0 disables.
+    early_hedge_after_s: float = 0.0
     _early_headers_sent = False
 
     def log_message(self, format: str, *args: object) -> None:
@@ -479,11 +482,12 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         body: bytes | None,
         extensions: dict[str, Any] | None,
         on_connect_retry: Callable[[int, httpx.ConnectError | httpx.ConnectTimeout], None],
+        client: httpx.Client | None = None,
     ) -> Iterator[httpx.Response]:
         for attempt in range(1, UPSTREAM_CONNECT_ATTEMPTS + 1):
             entered = False
             try:
-                with self.client.stream(
+                with (client or self.client).stream(
                     self.command, url, headers=headers, content=body, extensions=extensions
                 ) as response:
                     entered = True
@@ -907,32 +911,89 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
             return
         ready = threading.Event()
         lock = threading.Lock()
-        state: dict[str, Any] = {"abandoned": False}
+        # A successful (< 400) open wins at once; a failure wins only when no other attempt is
+        # still pending, and a held HTTP error beats a later transport exception, so the client
+        # gets the gateway's real status.
+        state: dict[str, Any] = {"done": False, "pending": 0, "hedge_pending": False}
+        # The hedge gets its own client, so it opens a fresh connection whose socket the trace
+        # captures; shutting that socket down aborts a losing in-flight hedge (closing alone does
+        # not wake a blocked read). shortcut: a losing original on the shared pool runs until its
+        # headers or read timeout.
+        hedge_client: list[httpx.Client] = []
+        hedge_sockets: list[socket.socket] = []
 
-        def open_stream() -> None:
+        def hedge_trace(name: str, info: dict[str, Any]) -> None:
+            if name == "connection.connect_tcp.complete":
+                sock = info["return_value"].get_extra_info("socket")
+                if sock is not None:
+                    hedge_sockets.append(sock)
+            if extensions is not None:
+                extensions["trace"](name, info)
+
+        def abort_hedge() -> None:
+            for sock in hedge_sockets:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+            hedge_client[0].close()
+
+        def settle(
+            hedge: bool, stream: Any, resp: httpx.Response | None, exc: BaseException | None
+        ) -> None:
+            with lock:
+                state["pending"] -= 1
+                state["hedge_pending"] = state["hedge_pending"] and not hedge
+                if state["done"]:
+                    losers = [stream]
+                else:
+                    held = state.pop("held", None)
+                    candidate = (stream, resp, exc)
+                    if held is not None and held[1] is not None and resp is None:
+                        candidate, held = held, candidate
+                    losers = [held[0]] if held else []
+                    if (resp is not None and resp.status_code < 400) or state["pending"] == 0:
+                        state.update(
+                            done=True, stream=candidate[0], resp=candidate[1], error=candidate[2]
+                        )
+                        ready.set()
+                    else:
+                        state["held"] = candidate
+                hedge_lost = state["done"] and state["hedge_pending"]
+            for loser in losers:
+                if loser is not None:
+                    loser.__exit__(None, None, None)
+            if hedge_lost:
+                abort_hedge()
+
+        def open_stream(client: httpx.Client | None) -> None:
+            attempt_extensions = (
+                extensions if client is None else {**(extensions or {}), "trace": hedge_trace}
+            )
             stream = super(_GatewayAuthProxyHandler, self)._open_upstream(
-                url, headers, body, extensions, on_connect_retry
+                url, headers, body, attempt_extensions, on_connect_retry, client
             )
             try:
-                state["resp"] = stream.__enter__()
+                resp = stream.__enter__()
             except BaseException as exc:
-                state["error"] = exc
-                ready.set()
+                settle(client is not None, None, None, exc)
                 return
-            with lock:
-                state["stream"] = stream
-                abandoned = state["abandoned"]
-            if abandoned:
-                stream.__exit__(None, None, None)
-            ready.set()
+            settle(client is not None, stream, resp, None)
 
-        threading.Thread(target=open_stream, daemon=True).start()
+        def start_attempt(client: httpx.Client | None = None) -> None:
+            with lock:
+                state["pending"] += 1
+                state["hedge_pending"] = state["hedge_pending"] or client is not None
+            threading.Thread(target=open_stream, args=(client,), daemon=True).start()
+
+        start_attempt()
+        waited_s = 0.0
+        hedged = False
         try:
             wait_s = (
                 self.early_keepalive_s if self._early_headers_sent else self.early_headers_after_s
             )
             keepalives = 0
             while not ready.wait(wait_s):
+                waited_s += wait_s
                 if not self._early_headers_sent:
                     self._send_early_headers()
                     log_proxy_diagnostic(
@@ -943,21 +1004,37 @@ class _GatewayAuthProxyHandler(_ProxyHandler):
                     self.wfile.flush()
                     keepalives += 1
                     log_proxy_diagnostic("early_stream_keepalive_sent", count=keepalives)
+                if not hedged and 0 < self.early_hedge_after_s <= waited_s and not ready.is_set():
+                    # The client never sees this wait end on its own (keepalives defeat its
+                    # header timeout), so a stalled gateway request gets one parallel twin.
+                    hedged = True
+                    log_proxy_diagnostic("upstream_hedge_start", after_s=round(waited_s, 3))
+                    hedge_client.append(
+                        httpx.Client(timeout=self.client.timeout, follow_redirects=False)
+                    )
+                    start_attempt(hedge_client[0])
                 wait_s = self.early_keepalive_s
         except BaseException:
             # The client went away while waiting; release the upstream when it opens.
             with lock:
-                state["abandoned"] = True
-                stream = state.pop("stream", None)
-            if stream is not None:
-                stream.__exit__(None, None, None)
+                state["done"] = True
+                held = state.pop("held", None)
+                streams = [state.pop("stream", None), held and held[0]]
+            for stream in streams:
+                if stream is not None:
+                    stream.__exit__(None, None, None)
+            if hedge_client:
+                abort_hedge()
             raise
-        if "error" in state:
-            raise state["error"]
         try:
+            if state["error"] is not None:
+                raise state["error"]
             yield state["resp"]
         finally:
-            state["stream"].__exit__(None, None, None)
+            if state["stream"] is not None:
+                state["stream"].__exit__(None, None, None)
+            if hedge_client:
+                hedge_client[0].close()
 
     def _relay_early(self, resp: httpx.Response, **kwargs: Any) -> None:
         """Relay a response whose 200 SSE headers were already sent to the client."""
@@ -1339,6 +1416,7 @@ def start_gateway_auth_proxy(
     discarded_paths: Iterable[str] = (),
     early_headers_after_s: float = 0.0,
     early_keepalive_s: float = 15.0,
+    early_hedge_after_s: float = 0.0,
 ) -> tuple[ThreadingHTTPServer, TokenCache, httpx.Client]:
     """Start a per-session proxy for agents that only hold a static credential.
 
@@ -1353,7 +1431,9 @@ def start_gateway_auth_proxy(
     with an empty 200 and never forwarded. With ``early_headers_after_s`` > 0, a Gemini
     ``:streamGenerateContent?alt=sse`` request whose upstream headers take longer than that gets
     a synthetic ``200 text/event-stream`` plus an SSE comment every ``early_keepalive_s``, and a
-    later upstream failure is sent as an in-stream error event. Binds an OS-assigned port, read from ``server.server_address[1]``.
+    later upstream failure is sent as an in-stream error event; once that wait reaches
+    ``early_hedge_after_s`` (> 0), one parallel upstream request is sent and the first to answer
+    is relayed. Binds an OS-assigned port, read from ``server.server_address[1]``.
     """
     return _start_proxy(
         workspace,
@@ -1382,6 +1462,7 @@ def start_gateway_auth_proxy(
             "discarded_paths": frozenset(discarded_paths),
             "early_headers_after_s": early_headers_after_s,
             "early_keepalive_s": early_keepalive_s,
+            "early_hedge_after_s": early_hedge_after_s,
         },
         on_refresh_failure=on_refresh_failure,
     )

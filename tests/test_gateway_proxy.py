@@ -1199,11 +1199,27 @@ class TestProxyMetrics:
 class _SlowUpstream:
     """A loopback gateway that waits `delay_s` before answering with `status`/`body`."""
 
-    def __init__(self, delay_s: float, status: int = 200, body: bytes = b'data: {"ok": 1}\n\n'):
+    def __init__(
+        self,
+        delay_s: float,
+        status: int = 200,
+        body: bytes = b'data: {"ok": 1}\n\n',
+        later_delay_s: float | None = None,
+        later_status: int | None = None,
+        later_body: bytes | None = None,
+        later_drop: bool = False,
+    ):
+        """``later_*`` (when set) replace ``delay_s``/``status``/``body`` after the first request.
+
+        ``later_drop`` closes later connections without a response, a transport error.
+        ``disconnects`` counts requests whose client hung up while the upstream was still waiting.
+        """
+        import select
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         outer = self
         self.requests = 0
+        self.disconnects = 0
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_a):
@@ -1211,15 +1227,27 @@ class _SlowUpstream:
 
             def do_POST(self):
                 outer.requests += 1
+                later = outer.requests > 1 and later_delay_s is not None
                 self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
-                time.sleep(delay_s)
-                self.send_response(status)
+                deadline = time.monotonic() + (later_delay_s if later else delay_s)
+                while (left := deadline - time.monotonic()) > 0:
+                    if select.select([self.connection], [], [], left)[0]:
+                        if not self.connection.recv(1, socket.MSG_PEEK):
+                            outer.disconnects += 1
+                            return
+                        break
+                if later and later_drop:
+                    self.close_connection = True
+                    return
+                code = later_status if later and later_status is not None else status
+                payload = later_body if later and later_body is not None else body
+                self.send_response(code)
                 self.send_header(
-                    "Content-Type", "text/event-stream" if status == 200 else "application/json"
+                    "Content-Type", "text/event-stream" if code == 200 else "application/json"
                 )
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(payload)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -1334,6 +1362,89 @@ class TestEarlyStreamHeaders:
         assert names.count("early_stream_headers_sent") == 1
         keepalives = [e["count"] for e in events if e["event"] == "early_stream_keepalive_sent"]
         assert keepalives and keepalives == list(range(1, len(keepalives) + 1))
+
+    def test_stalled_upstream_gets_one_parallel_request_and_relays_its_answer(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")
+        monkeypatch.delenv("UCODE_RELAYED_PROXY_DIAGNOSTICS_FILE", raising=False)
+        upstream = _SlowUpstream(delay_s=2.0, later_delay_s=0)
+        headers_after, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.3
+        )
+        assert headers_after < 1
+        assert raw.count(b"HTTP/1.0 200") == 1
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert raw.count(b'data: {"ok": 1}') == 1
+        assert upstream.requests == 2
+        assert capsys.readouterr().err.count('"event":"upstream_hedge_start"') == 1
+
+    def test_fast_failing_hedge_does_not_discard_the_pending_original(self):
+        error = b'{"error": {"code": 429, "message": "hedge rejected"}}'
+        upstream = _SlowUpstream(delay_s=1.0, later_delay_s=0, later_status=429, later_body=error)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert b"hedge rejected" not in raw
+        assert upstream.requests == 2
+
+    def test_both_attempts_failing_relays_an_in_stream_error(self):
+        error = b'{"error": {"code": 503, "message": "still down"}}'
+        upstream = _SlowUpstream(delay_s=0.6, status=503, body=error, later_delay_s=0)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert b" 200 " in raw.split(b"\r\n", 1)[0]
+        assert b'data: {"error": {"code": 503, "message": "still down"' in raw
+        assert upstream.requests == 2
+
+    def test_held_http_failure_beats_a_later_transport_error(self):
+        error = b'{"error": {"code": 503, "message": "gateway overloaded"}}'
+        upstream = _SlowUpstream(
+            delay_s=0.6, status=503, body=error, later_delay_s=1.2, later_drop=True
+        )
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert b'"code": 503, "message": "gateway overloaded"' in raw
+        assert upstream.requests == 2
+
+    def test_original_answering_first_aborts_the_in_flight_hedge(self):
+        upstream = _SlowUpstream(delay_s=0.6, later_delay_s=10.0)
+        server, cache, client = _proxy_to(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        try:
+            _, raw = _post(server)
+            deadline = time.monotonic() + 3
+            while upstream.disconnects == 0 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            server.shutdown()
+            server.server_close()
+            cache.stop()
+            client.close()
+            upstream.close()
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 2
+        assert upstream.disconnects == 1
+
+    def test_upstream_answering_before_the_hedge_threshold_gets_one_request(self):
+        upstream = _SlowUpstream(delay_s=0.6)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=5.0
+        )
+        assert raw.endswith(b'data: {"ok": 1}\n\n')
+        assert upstream.requests == 1
+
+    def test_hedge_is_sent_at_most_once(self):
+        upstream = _SlowUpstream(delay_s=1.5, later_delay_s=1.5)
+        _, raw = self._run(
+            upstream, early_headers_after_s=0.1, early_keepalive_s=0.1, early_hedge_after_s=0.2
+        )
+        assert raw.count(b'data: {"ok": 1}') == 1
+        assert upstream.requests == 2
 
     def test_fast_upstream_logs_no_early_event(self, monkeypatch, capsys):
         monkeypatch.setenv("UCODE_RELAYED_PROXY_DIAGNOSTICS", "1")

@@ -658,3 +658,13 @@ class TestEarlyHeadersSetting:
     def test_garbage_falls_back_to_default(self, monkeypatch):
         monkeypatch.setenv(antigravity.EARLY_HEADERS_ENV, "soon")
         assert antigravity.early_headers_after_s() == 30.0
+
+    def test_hedge_defaults_to_ninety_seconds_and_env_overrides(self, monkeypatch):
+        monkeypatch.delenv(antigravity.EARLY_HEDGE_ENV, raising=False)
+        assert antigravity.early_hedge_after_s() == 90.0
+        monkeypatch.setenv(antigravity.EARLY_HEDGE_ENV, "150")
+        assert antigravity.early_hedge_after_s() == 150.0
+        monkeypatch.setenv(antigravity.EARLY_HEDGE_ENV, "0")
+        assert antigravity.early_hedge_after_s() == 0
+        monkeypatch.setenv(antigravity.EARLY_HEDGE_ENV, "later")
+        assert antigravity.early_hedge_after_s() == 90.0
