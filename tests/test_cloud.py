@@ -1285,8 +1285,11 @@ def test_temporary_home_for_interactive_launch(fake, monkeypatch, environment, a
 def test_ephemeral_cannot_change_existing_storage(fake, monkeypatch, args):
     interactive(monkeypatch)
     result = invoke("--profile", "test", "--ephemeral", *args)
-    assert result.exit_code == 2 and "original storage settings" in plain(result.output)
-    assert not fake.created_names and fake.session_argv is None
+    assert result.exit_code == 2
+    # A narrow Rich error panel can put its vertical borders between words.
+    message = plain(result.output.replace("│", " "))
+    assert "--ephemeral" in message and "original storage settings" in message
+    assert not fake.created_names and not fake.deleted and fake.session_argv is None
 
 
 def test_ephemeral_default_does_not_block_reuse(fake, monkeypatch):
