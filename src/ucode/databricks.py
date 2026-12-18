@@ -2907,14 +2907,20 @@ def _is_rejected_filter(reason: str | None) -> bool:
     )
 
 
+def _is_forbidden_reason(reason: str | None) -> bool:
+    """True when a model-services request was refused with HTTP 403: the token's grants or scopes
+    lack access, which a retry can't change."""
+    return (reason or "").startswith("HTTP 403")
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
 ) -> tuple[dict | list | None, str | None]:
     """GET one model-services page, retrying on failure.
 
-    The endpoint intermittently 499/504s under load; a retry usually succeeds.
-    Returns the same (payload, reason) shape as ``_http_get_json`` — the last
+    The endpoint intermittently 499/504s under load; a retry usually succeeds. A 403 is not
+    retried. Returns the same (payload, reason) shape as ``_http_get_json`` — the last
     attempt's result when all retries are exhausted."""
     payload: dict | list | None = None
     reason: str | None = None
@@ -2928,7 +2934,7 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
-        if _is_rejected_filter(reason):
+        if _is_rejected_filter(reason) or _is_forbidden_reason(reason):
             break
     return payload, reason
 
