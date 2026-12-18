@@ -1029,7 +1029,7 @@ def configure_shared_state(
                 oss_models, oss_reason = ms_oss, ms_reason
             if want_copilot:
                 copilot_models = copilot_agent.catalog_from_listings(
-                    cached_model_service_entries(workspace),
+                    cached_model_service_entries(workspace, token),
                     [*claude_models.values(), *codex_models],
                     list_anthropic_model_catalog(workspace, token),
                 )
@@ -2188,7 +2188,7 @@ def _live_status_model_state(state: dict, tools: set[str]) -> tuple[dict, str]:
     )
     if "copilot" in tools:
         copilot_models = copilot_agent.catalog_from_listings(
-            cached_model_service_entries(workspace),
+            cached_model_service_entries(workspace, token),
             [*claude_models.values(), *codex_models],
             gateway_listing,
         )
@@ -3548,6 +3548,11 @@ def cowork_smart_routing_cmd(
         enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
+        if cowork.attachment_opt_out_saved():
+            print_note(
+                "Attachment context is opted out; `ug revert`, or reconfiguring with "
+                f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
+            )
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")

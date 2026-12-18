@@ -22,6 +22,7 @@ from ucode import metrics
 from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
@@ -38,7 +39,11 @@ SESSION_DIRECTORY_PREFIX = "ug-session-env-"
 SESSION_PYTHON_ENV_VAR = "UCODE_SMART_ROUTER_PYTHON"
 CONTROLS_READ_ATTEMPTS = 10
 CONTROLS_READ_RETRY_SECONDS = 0.1
-_ALLOWED_KEYS = frozenset(SMART_ROUTING_CONFIG_KEYS)
+# The retired attachment flag is read again as a session opt-out, so controls
+# files from older ugs keep it; a key ug genuinely stops reading is dropped.
+_ALLOWED_KEYS = frozenset(
+    {*SMART_ROUTING_CONFIG_KEYS, ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR}
+)
 
 
 class SessionFileWrites:
@@ -232,15 +237,18 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
             return recorded
     except (RuntimeError, OSError, UnicodeError):
         pass
-    from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
+    from ucode.smart_routing.config import (
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        scoped_version,
+        selected_version,
+    )
 
     # Fallback for the window before the record exists: the launch may still
-    # hold a live selector or its scoped selection.
-    selector = (
-        source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-        or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
-    ).strip()
-    return selector or selected_version()
+    # hold a live selector or its scoped selection. A caller's own mapping is
+    # read without the process environment, so an ambient selector it never
+    # chose cannot grant capabilities.
+    selector = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    return selector or (selected_version() if env is None else scoped_version())
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
@@ -266,9 +274,26 @@ def validate_overrides(values: object) -> dict[str, str]:
     return values
 
 
+def _read_validate(values: object) -> dict[str, str]:
+    """Ignore obsolete control keys while preserving remaining overrides; writes stay strict."""
+    if not isinstance(values, dict):
+        raise ValueError("invalid session environment")
+    kept: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in _ALLOWED_KEYS:
+            logging.getLogger(__name__).debug(
+                "Dropping session control %r: this ug no longer reads it.", key
+            )
+            continue
+        if not isinstance(value, str):
+            raise ValueError("invalid session environment")
+        kept[key] = value
+    return kept
+
+
 def _read(path: Path) -> dict[str, str]:
     with open_text_read_shared(path) as handle:
-        return validate_overrides(json.load(handle))
+        return _read_validate(json.load(handle))
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
