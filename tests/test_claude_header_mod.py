@@ -161,9 +161,7 @@ def test_mod_entries_never_count_as_conflicts():
 def test_mod_files_are_on_the_sudo_allowlist():
     for os_family, root in CLAUDE_HEADER_MOD_ROOTS.items():
         files = set(claude.managed_mod_files(root))
-        gate = root / "ug-smart-router-recipe/hooks/request_gate.ts"
-        expected = {root / name for name in CLAUDE_HEADER_MOD_FILES} | {gate}
-        assert files == expected - {gate}
+        assert files == {root / name for name in CLAUDE_HEADER_MOD_FILES}
         assert files <= managed_files._SUDO_REPLACE_TARGETS[os_family]
 
 
