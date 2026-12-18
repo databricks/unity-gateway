@@ -11,7 +11,8 @@ export const RESTART_LOG_FILE = "app-restart.log";
 const LINUX_APP = "/usr/bin/github";
 const MAC_BUNDLE_ID = "com.github.githubapp";
 
-// What the restart needs to close the app and start it again, or null when it can't here.
+// What the restart needs to close the app and start it again, or null when it can't here. On Windows
+// the app ends every process it started when it closes, so nothing it starts can reopen it.
 export async function planRestart({
   home = copilotHome(),
   platform = process.platform,
@@ -25,9 +26,6 @@ export async function planRestart({
     return (env.DISPLAY || env.WAYLAND_DISPLAY) && exists(LINUX_APP) ? { platform, pid, app: LINUX_APP } : null;
   }
   if (platform === "darwin") return { platform, pid, app: MAC_BUNDLE_ID };
-  // The helper reads the executable from the pid: PowerShell, which the extension would need for it,
-  // can take over 10 s to start on a busy machine.
-  if (platform === "win32") return { platform, pid, app: null };
   return null;
 }
 

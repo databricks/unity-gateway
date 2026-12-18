@@ -34,6 +34,7 @@ KEYRING_SERVICE = "github-copilot-app"
 LOGIN_FIELDS = ("token", "account_id", "login", "host", "client_id", "scope")
 LOGIN_ENV = "UG_INTEGRATION_COPILOT_APP_LOGIN"
 APP_LABEL_SUFFIX = " (Databricks)"
+RESTART_HINT = "Restart the GitHub Copilot app"
 STEP_TIMEOUT_S = 60
 POLL_S = 1.0
 SIGN_IN_WALL = r"^Sign in to GitHub"
@@ -382,7 +383,7 @@ class AppDesktop:
     def __enter__(self):
         if self.platform == "win32":
             # The Windows app resolves its home from the user profile, not USERPROFILE, and
-            # honors COPILOT_HOME, as ug and ug's restart of the app do.
+            # honors COPILOT_HOME, as ug does.
             self.session.env["COPILOT_HOME"] = str(self.home / ".copilot")
         if self.platform == "darwin":
             self.session.run(
@@ -864,6 +865,32 @@ def app_rows(session) -> dict[str, str]:
     }
 
 
+def _extension_events(log: Path) -> list[dict]:
+    events = []
+    for path in (log.with_name(log.name + ".1"), log):
+        if path.is_file():
+            for line in path.read_text(errors="replace").splitlines():
+                with contextlib.suppress(ValueError):
+                    events.append(json.loads(line))
+    return [event for event in events if isinstance(event, dict)]
+
+
+def _record_restart(desktop: AppDesktop, **found) -> None:
+    folder = plugin_dir(desktop.session)
+    restart_log = folder / "app-restart.log"
+    debug = folder / "seat-relay-debug.log"
+    extension = debug.read_text(errors="replace")[-20000:] if debug.is_file() else None
+    desktop.session.record(
+        "copilot-app-restart.json",
+        {
+            **found,
+            "log": restart_log.read_text() if restart_log.is_file() else None,
+            "files": sorted(path.name for path in folder.iterdir()),
+            "extension_log": desktop.redact(extension) if extension else None,
+        },
+    )
+
+
 def wait_for_restart(desktop: AppDesktop, reopened: int, timeout: float = 240) -> int:
     """Wait for ug's plugin to restart the app once, and return the relaunched app's pid."""
     log = plugin_dir(desktop.session) / "app-restart.log"
@@ -874,22 +901,42 @@ def wait_for_restart(desktop: AppDesktop, reopened: int, timeout: float = 240) -
         return pid if pid and pid != reopened and "relaunched" in text else None
 
     pid = _wait_until(relaunched, timeout)
-    restart_log = log.read_text() if log.is_file() else None
-    debug = log.with_name("seat-relay-debug.log")
-    extension = debug.read_text(errors="replace")[-20000:] if debug.is_file() else None
-    desktop.session.record(
-        "copilot-app-restart.json",
-        {
-            "log": restart_log,
-            "pid": pid,
-            "files": sorted(path.name for path in log.parent.iterdir()),
-            "extension_log": desktop.redact(extension) if extension else None,
-        },
-    )
+    _record_restart(desktop, pid=pid)
     if not pid:
-        desktop.fail(f"ug's plugin did not restart the app within {timeout}s: {restart_log!r}")
+        desktop.fail(f"ug's plugin did not restart the app within {timeout}s")
     desktop.actions.append(f"ug restarted the app ({reopened} -> {pid})")
     return pid
+
+
+def wait_for_restart_hint(desktop: AppDesktop, timeout: float = 240) -> None:
+    """Wait for ug's plugin to sync its rows into the reopened app and post its restart hint
+    instead of restarting it, as it does on Windows."""
+    debug = plugin_dir(desktop.session) / "seat-relay-debug.log"
+
+    def restart_result():
+        results = [
+            event.get("result")
+            for event in _extension_events(debug)
+            if event.get("event") == "restart"
+        ]
+        return results[-1] if results else None
+
+    result = _wait_until(restart_result, timeout)
+
+    def hint():
+        return [
+            record["data"]["message"]
+            for records in agent_sessions(desktop.session, "copilot").values()
+            for record in records
+            if record.get("type") == "session.info"
+            and RESTART_HINT in str((record.get("data") or {}).get("message"))
+        ]
+
+    shown = _wait_until(hint, 30) if result == "unsupported" else None
+    _record_restart(desktop, restart=result, hint=shown, pid=desktop.owner_pid())
+    if result != "unsupported":
+        desktop.fail(f"ug's plugin did not post its restart hint within {timeout}s: {result!r}")
+    desktop.actions.append("ug's plugin posted its restart hint")
 
 
 def row_label(row: dict) -> str:

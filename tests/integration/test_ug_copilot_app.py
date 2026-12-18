@@ -2,6 +2,7 @@
 
 import configparser
 import re
+import sys
 import time
 
 import pytest
@@ -20,6 +21,7 @@ from utils.copilot_app import (
     saved_turn,
     send,
     wait_for_restart,
+    wait_for_restart_hint,
 )
 from utils.evidence import fresh_id
 from utils.request_recorder import TuiRequestRecorder, assert_served
@@ -86,26 +88,26 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
     Expected: onboarding goes through its visible "Continue as" and Skip buttons; nothing is seeded
     but the fixture's restored sign-in (the app's Keychain item or Windows credential, and its
     account row), restored after a first signed-out launch showed the sign-in wall. After the
-    reopen, ug's plugin restarts the app once by itself (its restart log says relaunched and the
-    app's pid changes), and the running app is the pinned build. `ug status` reports the plugin
-    installed and the models registered for that app version. The picker's Model submenu lists both
-    test models as "(Databricks)" rows. Each chat answers with its random marker; every gateway
-    request of the turn reaches the model's route (Anthropic Messages, Responses) through a
-    recording forwarder for the picked model and gets a non-empty HTTP 200; the app's saved session
-    events record the turn on that model with an API call id and no error. `ug revert` removes the
-    rows from the open app, and after a reopen the picker lists no Databricks row. No file under the
-    home holds the Databricks bearer, except the developer's own ~/.databrickscfg profile, or the
-    GitHub token.
+    reopen, on macOS ug's plugin restarts the app once by itself (its restart log says relaunched
+    and the app's pid changes); on Windows, where nothing the app starts can reopen it, the plugin
+    logs that it posted its restart hint instead, and the developer quits and reopens the app once
+    more. The running app is the pinned build. `ug status` reports the plugin installed and the
+    models registered for that app version. The picker's Model submenu lists both test models as
+    "(Databricks)" rows. Each chat answers with its random marker; every gateway request of the
+    turn reaches the model's route (Anthropic Messages, Responses) through a recording forwarder
+    for the picked model and gets a non-empty HTTP 200; the app's saved session events record the
+    turn on that model with an API call id and no error. `ug revert` removes the rows from the open
+    app, and after a reopen the picker lists no Databricks row. No file under the home holds the
+    Databricks bearer, except the developer's own ~/.databrickscfg profile, or the GitHub token.
 
     Input is the OS accessibility API, the same clients ug's other desktop lanes use: on macOS AX
     mouse clicks at element frames and System Events keys (the app's WKWebView has no inspector or
     CDP); on Windows UI Automation Invoke or focus and SendInput keys. The app turns WebView2's UIA
     provider off, but UIA still reads its buttons and text through MSAA, and the reply's text is
     also asserted from the app's own session events. UIA is used over the app's test-only CDP mode
-    or a WebView2 debugging-port policy because ug's restart relaunches the app without that mode's
-    arguments, and both are undocumented or machine-wide extras the journey does not need. Not
-    covered: GitHub sign-in itself, Linux, a Copilot seat, provider services, MCP and tracing in
-    the app.
+    or a WebView2 debugging-port policy because both are undocumented or machine-wide extras the
+    journey does not need. Not covered: GitHub sign-in itself, Linux, a Copilot seat, provider
+    services, MCP and tracing in the app.
     """
     session = live_session
     desktop = copilot_app
@@ -142,8 +144,13 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
         desktop.quit()
         reopened = desktop.launch()
         desktop.wait("entry", r"^Message$", 120)
-        pid = wait_for_restart(desktop, reopened)
-        assert pid in desktop.app_pids(), (pid, desktop.app_pids())
+        if sys.platform == "win32":
+            wait_for_restart_hint(desktop)
+            desktop.quit()
+            desktop.launch()
+        else:
+            pid = wait_for_restart(desktop, reopened)
+            assert pid in desktop.app_pids(), (pid, desktop.app_pids())
         assert installed_version() == PINNED_VERSION
         desktop.wait("entry", r"^Message$", 120)
 

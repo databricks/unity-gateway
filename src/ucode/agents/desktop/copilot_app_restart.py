@@ -11,7 +11,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -21,25 +20,17 @@ from typing import Any, Protocol
 
 from ucode.agents.desktop import copilot_app
 from ucode.os_compatibility import subprocess_cross_os
-from ucode.os_compatibility.system_cross_os import process_image, process_running
+from ucode.os_compatibility.system_cross_os import process_running
 
 QUIET_S = 15.0
 IDLE_TIMEOUT_S = 180.0
 EXIT_TIMEOUT_S = 15.0
-CLOSE_GRACE_S = 5.0
 _POLL_S = 1.0
 _EXIT_POLL_S = 0.1
 _RELAUNCH_RETRY_S = 2.0
 _LAUNCH_CHECK_S = 3.0
 _COMMAND_TIMEOUT_S = 10.0
-_PLATFORMS = ("linux", "darwin", "win32")
-_DETACHED_PROCESS = 0x00000008
-_CREATE_NEW_PROCESS_GROUP = 0x00000200
-_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-_RESUME = (
-    "import sys; from ucode.agents.desktop import copilot_app_restart; "
-    "copilot_app_restart.main(sys.argv[1])"
-)
+_PLATFORMS = ("linux", "darwin")
 _TURN_STARTS = frozenset({"user.message", "assistant.turn_start"})
 # The extension that starts this has the Copilot runtime's environment, with the runtime's own
 # settings and credentials; the relaunched app gets only the user's session environment.
@@ -64,12 +55,10 @@ class Target:
 
     platform: str
     pid: int
-    # The executable to start again, or the bundle id on macOS. On Windows the helper reads it from
-    # the running app instead.
-    app: str | None
+    # The executable to start again, or the bundle id on macOS.
+    app: str
     home: Path
     log: Path | None = None
-    outside_job: bool = False
 
 
 def parse_target(text: str) -> Target | None:
@@ -87,18 +76,12 @@ def parse_target(text: str) -> Target | None:
         or not isinstance(pid, int)
         or isinstance(pid, bool)
         or pid <= 1
-        or not (isinstance(app, str) and app or platform == "win32" and app is None)
+        or not isinstance(app, str)
+        or not app
         or not isinstance(home, str)
     ):
         return None
-    return Target(
-        platform,
-        pid,
-        app,
-        Path(home),
-        Path(log) if isinstance(log, str) else None,
-        data.get("outside_job") is True,
-    )
+    return Target(platform, pid, app, Path(home), Path(log) if isinstance(log, str) else None)
 
 
 class Events(Protocol):
@@ -159,12 +142,6 @@ def _run(argv: list[str]) -> bool:
 
 
 def _launch(argv: list[str], env: Mapping[str, str]) -> bool:
-    if sys.platform == "win32":
-        detach: dict[str, Any] = {
-            "creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        }
-    else:
-        detach = {"start_new_session": True}
     try:
         process = subprocess_cross_os.popen(
             argv,
@@ -173,7 +150,7 @@ def _launch(argv: list[str], env: Mapping[str, str]) -> bool:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            **detach,
+            start_new_session=True,
         )
     except OSError:
         return False
@@ -201,39 +178,20 @@ def restart_app(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     env: Mapping[str, str] = os.environ,
-    image: Callable[[int], str | None] = process_image,
 ) -> str:
-    """Close the app and start it again once it has exited. On Windows, closing the window leaves
-    the app running in its tray by default, so an app still up after ``CLOSE_GRACE_S`` is forced
-    closed. An app that stays up even then is left running."""
-
-    def exited(timeout_s: float) -> bool:
-        deadline = clock() + timeout_s
-        while alive(target.pid):
-            if clock() >= deadline:
-                return False
-            sleep(_EXIT_POLL_S)
-        return True
-
-    app = target.app or image(target.pid)
-    if not app:
-        return "no_executable"
-    # A helper that ends with the app leaves only this line.
-    _log(target.log, "closing")
+    """Close the app and start it again once it has exited. It's never forced closed, so an app
+    that stays up is left running."""
     if target.platform == "darwin":
-        if not run(["/usr/bin/osascript", "-e", f'quit app id "{app}"']):
+        if not run(["/usr/bin/osascript", "-e", f'quit app id "{target.app}"']):
             terminate(target.pid)
-    elif target.platform == "win32":
-        # Without /F, taskkill closes the app's window as its close button does.
-        run(["taskkill", "/PID", str(target.pid)])
-        if not exited(CLOSE_GRACE_S):
-            # Not /T: this helper can be in the app's process tree.
-            run(["taskkill", "/F", "/PID", str(target.pid)])
     else:
         terminate(target.pid)
-    if not exited(EXIT_TIMEOUT_S):
-        return "still_running"
-    argv = ["/usr/bin/open", "-b", app] if target.platform == "darwin" else [app]
+    deadline = clock() + EXIT_TIMEOUT_S
+    while alive(target.pid):
+        if clock() >= deadline:
+            return "still_running"
+        sleep(_EXIT_POLL_S)
+    argv = ["/usr/bin/open", "-b", target.app] if target.platform == "darwin" else [target.app]
     clean = session_env(env)
     for attempt in range(2):
         if attempt:
@@ -283,37 +241,11 @@ def _log(path: Path | None, line: str) -> None:
         pass
 
 
-def leave_app_job(argument: str, *, popen: Callable[..., Any] = subprocess_cross_os.popen) -> bool:
-    """Start this helper again outside the app's job object, and say whether it started.
-
-    The app runs its extensions, and so this helper, in a job that ends every process in it when
-    the app closes, which would end the helper before its relaunch."""
-    data = json.loads(argument)
-    try:
-        popen(
-            [sys.executable, "-c", _RESUME, json.dumps({**data, "outside_job": True})],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=_DETACHED_PROCESS
-            | _CREATE_NEW_PROCESS_GROUP
-            | _CREATE_BREAKAWAY_FROM_JOB,
-        )
-    except OSError:
-        return False
-    return True
-
-
 def main(argument: str) -> None:
     """``ug copilot-app-restart``: never raises; the outcome goes to the target's log."""
     target = parse_target(argument)
     if target is None:
         return
-    if target.platform == "win32" and not target.outside_job:
-        if leave_app_job(argument):
-            return
-        # A job that refuses the breakaway may still let the helper outlive the app.
-        _log(target.log, "in_app_job")
     try:
         outcome = restart_when_idle(target)
     except Exception as exc:  # noqa: BLE001 -- a detached helper can report only to its log

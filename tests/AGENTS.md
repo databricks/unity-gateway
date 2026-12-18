@@ -120,8 +120,8 @@ exercise.
   lane follows rules 1-12 with its window in place of a TUI: visible clicks and keys, no seeded
   settings or VS Code state, no driver extension or internal commands. Also in scope: one
   GitHub Copilot desktop app journey on macOS and Windows (non-blocking lanes, the pinned app
-  build): onboarding through the app's own buttons, configure and ug's app restart, a Claude chat
-  and a GPT chat on Databricks rows, and revert with the app open. It drives the window through the
+  build): onboarding through the app's own buttons, configure and ug's app restart (on Windows,
+  a manual reopen), a Claude chat and a GPT chat on Databricks rows, and revert with the app open. It drives the window through the
   OS accessibility API (AX on macOS, UI Automation on Windows) and real key presses; its fixture
   restores only a dedicated test GitHub account's sign-in (the app's Keychain item or Windows
   credential, and its account row), never onboarding or model state. Do not add other

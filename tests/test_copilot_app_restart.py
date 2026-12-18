@@ -4,8 +4,6 @@ the app once no chat is running a turn."""
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -15,7 +13,6 @@ from ucode.agents.desktop import copilot_app
 from ucode.agents.desktop import copilot_app_restart as restart
 
 TARGET = restart.Target("linux", 4242, "/usr/bin/github", Path("/home/u"))
-WINDOWS_TARGET = restart.Target("win32", 4242, "C:\\GitHub\\github.exe", Path("/h"))
 
 
 class Clock:
@@ -53,18 +50,13 @@ class FakeEvents:
 
 
 class FakeSystem:
-    def __init__(
-        self, clock: Clock, *, exits=True, launches=(True,), osascript=True, tray=False, force=True
-    ) -> None:
+    def __init__(self, clock: Clock, *, exits=True, launches=(True,), osascript=True) -> None:
         self.clock = clock
         self.calls: list = []
         self.exits = exits
         self.stopped = False
         self.launches = list(launches)
         self.osascript = osascript
-        self.tray = tray
-        self.force = force
-        self.image = "C:\\Programs\\github.exe"
 
     def deps(self) -> dict:
         return {
@@ -75,7 +67,6 @@ class FakeSystem:
             "sleep": self.clock.sleep,
             "clock": self.clock,
             "env": {"HOME": "/home/u", "DISPLAY": ":0", "GH_TOKEN": "secret", "COPILOT_X": "1"},
-            "image": lambda pid: self.image if pid == 4242 else None,
         }
 
     def terminate(self, pid):
@@ -83,15 +74,9 @@ class FakeSystem:
         self.stopped = True
 
     def run(self, argv):
-        self.calls.append(("run", argv, self.clock.t))
+        self.calls.append(("run", argv))
         if argv[0] == "/usr/bin/osascript" and not self.osascript:
             return False
-        if argv[0] == "taskkill":
-            forced = "/F" in argv
-            if forced and not self.force:
-                return False
-            if not forced and self.tray:
-                return True
         self.stopped = True
         return True
 
@@ -112,17 +97,12 @@ def _restart(script=None, *, closes_at=None, **system_kwargs):
 class TestTarget:
     def test_parses_the_extensions_target(self):
         text = json.dumps(
-            {"platform": "win32", "pid": 7, "app": "C:\\a\\github.exe", "home": "/h", "log": "/l"}
+            {"platform": "linux", "pid": 7, "app": "/usr/bin/github", "home": "/h", "log": "/l"}
         )
 
         assert restart.parse_target(text) == restart.Target(
-            "win32", 7, "C:\\a\\github.exe", Path("/h"), Path("/l")
+            "linux", 7, "/usr/bin/github", Path("/h"), Path("/l")
         )
-
-    def test_a_windows_target_may_leave_the_executable_to_the_helper(self):
-        text = json.dumps({"platform": "win32", "pid": 7, "app": None, "home": "/h"})
-
-        assert restart.parse_target(text) == restart.Target("win32", 7, None, Path("/h"))
 
     @pytest.mark.parametrize(
         "text",
@@ -130,11 +110,10 @@ class TestTarget:
             "not json",
             "[]",
             json.dumps({"platform": "aix", "pid": 7, "app": "a", "home": "/h"}),
+            json.dumps({"platform": "win32", "pid": 7, "app": "C:\\a\\github.exe", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": True, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 1, "app": "a", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 7, "app": "", "home": "/h"}),
-            json.dumps({"platform": "darwin", "pid": 7, "app": None, "home": "/h"}),
-            json.dumps({"platform": "win32", "pid": 7, "app": "", "home": "/h"}),
             json.dumps({"platform": "linux", "pid": 7, "app": "a"}),
         ],
     )
@@ -231,7 +210,7 @@ class TestRestartApp:
 
         assert restart.restart_app(target, **system.deps()) == "relaunched"
 
-        assert system.calls[0][:2] == (
+        assert system.calls[0] == (
             "run",
             ["/usr/bin/osascript", "-e", 'quit app id "com.github.githubapp"'],
         )
@@ -244,55 +223,6 @@ class TestRestartApp:
         restart.restart_app(target, **system.deps())
 
         assert system.calls[1][0] == "terminate"
-
-    def test_windows_an_app_that_exits_on_close_is_not_forced(self):
-        system = FakeSystem(Clock())
-
-        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "relaunched"
-
-        runs = [call[1] for call in system.calls if call[0] == "run"]
-        assert runs == [["taskkill", "/PID", "4242"]]
-        assert system.calls[-1][1] == ["C:\\GitHub\\github.exe"]
-
-    def test_windows_an_app_that_closes_to_its_tray_is_forced_closed_then_relaunched(self):
-        system = FakeSystem(Clock(), tray=True)
-
-        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "relaunched"
-
-        runs = [call for call in system.calls if call[0] == "run"]
-        assert [call[1] for call in runs] == [
-            ["taskkill", "/PID", "4242"],
-            ["taskkill", "/F", "/PID", "4242"],
-        ]
-        assert runs[1][2] >= restart.CLOSE_GRACE_S
-        assert system.calls[-1][1] == ["C:\\GitHub\\github.exe"]
-
-    def test_windows_relaunches_the_executable_the_running_app_has(self):
-        system = FakeSystem(Clock())
-        target = restart.Target("win32", 4242, None, Path("/h"))
-
-        assert restart.restart_app(target, **system.deps()) == "relaunched"
-
-        assert system.calls[0][1] == ["taskkill", "/PID", "4242"]
-        assert system.calls[-1][1] == ["C:\\Programs\\github.exe"]
-
-    def test_windows_an_app_whose_executable_cant_be_read_is_left_running(self):
-        system = FakeSystem(Clock())
-        system.image = None
-        target = restart.Target("win32", 4242, None, Path("/h"))
-
-        assert restart.restart_app(target, **system.deps()) == "no_executable"
-
-        assert system.calls == []
-
-    def test_windows_an_app_that_survives_the_forced_close_is_left_running(self):
-        clock = Clock()
-        system = FakeSystem(clock, tray=True, force=False)
-
-        assert restart.restart_app(WINDOWS_TARGET, **system.deps()) == "still_running"
-
-        assert [call[0] for call in system.calls] == ["run", "run"]
-        assert clock.t <= restart.CLOSE_GRACE_S + restart.EXIT_TIMEOUT_S + 1
 
 
 def test_session_env_keeps_the_users_session_and_drops_the_runtimes():
@@ -332,66 +262,6 @@ def test_main_logs_the_outcome_and_never_raises(tmp_path, monkeypatch):
 
     lines = log.read_text().splitlines()
     assert [line.split(" ", 1)[1] for line in lines] == ["relaunched", "failed: x"]
-
-
-class TestLeaveAppJob:
-    TARGET = {"platform": "win32", "pid": 4242, "app": None, "home": "/h"}
-
-    def test_windows_hands_the_target_to_a_copy_outside_the_apps_job(self, monkeypatch):
-        started = []
-
-        def leave(argument):
-            started.append(argument)
-            return True
-
-        monkeypatch.setattr(restart, "leave_app_job", leave)
-        monkeypatch.setattr(restart, "restart_when_idle", lambda target: pytest.fail("ran here"))
-
-        restart.main(json.dumps(self.TARGET))
-
-        assert [json.loads(argument) for argument in started] == [self.TARGET]
-
-    def test_the_copy_restarts_the_app_itself(self, monkeypatch, tmp_path):
-        log = tmp_path / "app-restart.log"
-        target = {**self.TARGET, "log": str(log), "outside_job": True}
-        monkeypatch.setattr(restart, "leave_app_job", lambda argument: pytest.fail("left again"))
-        monkeypatch.setattr(restart, "restart_when_idle", lambda target: "relaunched")
-
-        restart.main(json.dumps(target))
-
-        assert log.read_text().split()[1:] == ["relaunched"]
-
-    def test_a_job_that_refuses_the_breakaway_restarts_in_place(self, monkeypatch, tmp_path):
-        log = tmp_path / "app-restart.log"
-        monkeypatch.setattr(restart, "leave_app_job", lambda argument: False)
-        monkeypatch.setattr(restart, "restart_when_idle", lambda target: "relaunched")
-
-        restart.main(json.dumps({**self.TARGET, "log": str(log)}))
-
-        assert [line.split()[1] for line in log.read_text().splitlines()] == [
-            "in_app_job",
-            "relaunched",
-        ]
-
-    def test_the_copy_breaks_away_detached_with_the_marked_target(self):
-        calls = []
-
-        def popen(argv, **options):
-            calls.append((argv, options))
-
-        assert restart.leave_app_job(json.dumps(self.TARGET), popen=popen)
-
-        ((argv, options),) = calls
-        assert argv[:2] == [sys.executable, "-c"]
-        assert json.loads(argv[3]) == {**self.TARGET, "outside_job": True}
-        assert options["creationflags"] == 0x01000208
-        assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
-
-    def test_a_refused_breakaway_says_so(self):
-        def popen(argv, **options):
-            raise PermissionError("access denied")
-
-        assert not restart.leave_app_job(json.dumps(self.TARGET), popen=popen)
 
 
 def test_without_a_running_app_the_real_watch_gives_up(tmp_path):
