@@ -479,8 +479,12 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     )
     selection_error: str | None = None
 
-    def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
+    def settled(reason: str | None) -> None:
+        # The boundary hands over the reason it settled on; a late worker cannot swap its own in.
         nonlocal selection_error
+        selection_error = reason
+
+    def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         policy_version = config.get("policy_version")
         revision = config.get("attachment_revision")
         # The child's task text drives the attachment payload; the child's
@@ -519,9 +523,6 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
             ),
             attachment_context=attachments,
         )
-        # Only a reason that settled before the deadline counts; a later one is the timeout.
-        if time.monotonic() < deadline:
-            selection_error = reason
         return decision, reason
 
     route = routing.resolve_spawn_route(
@@ -530,6 +531,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         decision_fn=select_child_route,
         model_id_mapper=lambda model: model,
         deadline=deadline,
+        settled=settled,
     )
     if not _enabled(controls_config, payload):
         return {}

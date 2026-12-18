@@ -593,11 +593,16 @@ def test_late_pick_does_not_deny_the_spawn(monkeypatch):
         declined.set()
         return "declined"
 
+    def parked_boundary(*_args, **_kwargs):
+        # Park the boundary until the worker assigned decline, so the guard reads it set.
+        declined.wait(5)
+
     decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
     monkeypatch.setattr(
         codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
     )
     monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+    monkeypatch.setattr(codex_routing.routing, "report_spawn_timeout", parked_boundary)
     output = codex_routing.route_pre_tool_use(
         {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
         workspace=WS,

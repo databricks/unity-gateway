@@ -1097,12 +1097,14 @@ def resolve_spawn_route(
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
     model_id_mapper: Callable[[str], str],
     deadline: float | None = None,
+    settled: Callable[[str | None], None] | None = None,
 ) -> SpawnRoute | None:
     """Resolve one subagent-spawn payload to a routed model.
 
     ``deadline`` is the spawn's absolute routing deadline. Selection runs inside it, and a
     pick that arrives after it is never applied: the spawn gets the same fallback as a
-    failed selection.
+    failed selection. ``settled``, once the boundary has decided, receives the reason the
+    spawn settled on: the timeout reason for a miss, otherwise the selection's own reason.
     """
     if not is_spawn_agent(payload.get("tool_name")):
         return None
@@ -1148,6 +1150,8 @@ def resolve_spawn_route(
                     clock=time.monotonic,
                     owner=owner,
                 )
+        if settled is not None:
+            settled(reason)
     if decision is None:
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"

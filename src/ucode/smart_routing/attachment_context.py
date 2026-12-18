@@ -284,13 +284,12 @@ def routing_payload_within(
     path = resolver_path()
     if not _resolver_ready(path, agent, revision):
         return None, max(1.0, timeout - (time.monotonic() - started))
-    # The resolver may use only what the routing request does not need for itself.
-    payload = routing_payload(
+    # The resolver may use only what remains of the caller's own time, never more.
+    payload = _routing_payload(
         prompt,
         session_id,
         parent_session_id,
-        agent=agent,
-        budget=timeout - ROUTE_REQUEST_RESERVE_S,
-        revision=revision,
+        timeout - (time.monotonic() - started),
+        path,
     )
     return payload, max(1.0, timeout - (time.monotonic() - started))

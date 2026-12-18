@@ -170,7 +170,9 @@ def append_decision(
         _append(path, record, deadline)
         return record["decision_id"]
     except TimeoutError:
-        logger.warning("Smart Router decision log is locked past the routing budget; skipped it")
+        # The plain lock cap (no deadline) has always skipped silently; warn only past a budget.
+        if deadline is not None:
+            logger.warning("Smart Router decision log locked past the routing budget; skipped it")
         return None
     except (OSError, TypeError, ValueError):
         return None

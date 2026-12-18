@@ -517,7 +517,7 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
     from ucode.smart_routing import claude_routing, session_log
     from ucode.smart_routing.deadline import commit
 
-    deadline = time.monotonic() + 0.05
+    budget_s = 0.05
     visible: list[str] = []
 
     if crossed_by in ("slow_log", "two_appends"):
@@ -529,6 +529,8 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
         with log.open("a") as held:
             acquire_exclusive_file_lock(held)
             started = time.monotonic()
+            # The budget starts after the log setup, so a slow runner cannot spend it first.
+            deadline = started + budget_s
             result = commit(
                 deadline,
                 lambda: "applied",
@@ -558,7 +560,9 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
             return "decision"
 
         # The intended outcome: the write runs, and the caller never sees its late result.
-        assert commit(deadline, blocking_write) is None, "a late action is withheld"
+        assert commit(time.monotonic() + budget_s, blocking_write) is None, (
+            "a late action is withheld"
+        )
         assert visible == ["write"]
         return
     else:
@@ -574,7 +578,7 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
             model_id_mapper=lambda model: model,
             notice_config=claude_routing.SUBAGENT_NOTICE_CONFIG,
             record_decision=lambda *args: visible.append("record"),
-            deadline=deadline,
+            deadline=time.monotonic() + budget_s,
         )
         assert result is None
     assert visible == []
