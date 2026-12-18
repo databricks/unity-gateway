@@ -45,6 +45,7 @@ from ucode.databricks import (
 )
 from ucode.managed_config import (
     ManagedConfigTargetError,
+    _installed_config,
     _is_feature_disabled,
     _policy_content,
     get_managed_config,
@@ -843,6 +844,30 @@ def _hook_hash(group: dict) -> str:
     return hashlib.sha256(json.dumps(group, sort_keys=True).encode()).hexdigest()
 
 
+def _delivered_machine_hooks(state: dict | None) -> dict:
+    info = ((state or {}).get("agents") or {}).get("codex") or {}
+    if "delivered_hook_hashes" in info:
+        return info["delivered_hook_hashes"]
+    if str(agent_paths("codex")[0]) not in (info.get("paths") or []):
+        return {}
+    workspace = (state or {}).get("workspace")
+    if not isinstance(workspace, str) or not workspace:
+        return {}
+    raw = _installed_config(workspace)
+    if not raw:
+        return {}
+    manifest = normalize_managed_config(raw)
+    native = _native(_agent_entry(manifest, "codex"), "codex", "requirements") or {}
+    hooks = native.get("hooks")
+    if not isinstance(hooks, dict):
+        return {}
+    return {
+        event: [_hook_hash(group) for group in groups if isinstance(group, dict)]
+        for event, groups in hooks.items()
+        if isinstance(event, str) and isinstance(groups, list)
+    }
+
+
 def _merge_machine_hooks(path: Path, desired: dict, delivered: dict) -> dict:
     from ucode.agents.desktop.codex_routing import HOOK_MARKER
 
@@ -878,11 +903,11 @@ def _merge_machine_hooks(path: Path, desired: dict, delivered: dict) -> dict:
     return additions
 
 
-def _withdraw_machine_hooks(files: dict, info: dict) -> None:
+def _withdraw_machine_hooks(files: dict, state: dict) -> None:
     path = agent_paths("codex")[0]
-    if "delivered_hook_hashes" in info and path in files:
+    if path in files:
         remaining = {}
-        _merge_machine_hooks(path, remaining, info["delivered_hook_hashes"])
+        _merge_machine_hooks(path, remaining, _delivered_machine_hooks(state))
         if remaining:
             files[path] = tomlkit.dumps(remaining)
 
@@ -928,7 +953,7 @@ def plan_agents(
                 plan = AgentPlan(agent, display, "dropped")
                 plan.files = dict.fromkeys(_recorded_paths(previous_state, agent))
                 if agent == "codex":
-                    _withdraw_machine_hooks(plan.files, (previous_state or {})["agents"][agent])
+                    _withdraw_machine_hooks(plan.files, previous_state or {})
             else:
                 plan = AgentPlan(agent, display, "not enabled")
             plans.append(plan)
@@ -1017,7 +1042,7 @@ def plan_agents(
             )
             previous_info = ((previous_state or {}).get("agents") or {}).get("codex") or {}
             additions = _merge_machine_hooks(
-                req_path, requirements.doc, previous_info.get("delivered_hook_hashes", {})
+                req_path, requirements.doc, _delivered_machine_hooks(previous_state)
             )
             if requirements.doc.get("hooks") or "delivered_hook_hashes" in previous_info:
                 plan.delivered_hook_hashes = additions
@@ -1526,7 +1551,7 @@ def revert_machine() -> list[str]:
         for raw_path in (info or {}).get("paths") or []:
             files[Path(raw_path)] = None
         if agent == "codex":
-            _withdraw_machine_hooks(files, info)
+            _withdraw_machine_hooks(files, state)
     files[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = None
     # Last, so a failed revert leaves the marker and the next revert retries.
     files[managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH] = None

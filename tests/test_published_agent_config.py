@@ -1384,6 +1384,113 @@ def _configure(*args: str):
     return CliRunner().invoke(cli_mod.app, ["configure", "--global", "--workspace", WS, *args])
 
 
+@pytest.fixture
+def legacy_codex_hooks(monkeypatch, writes):
+    hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo policy"}]}
+    foreign = {"matcher": "Read", "hooks": [{"type": "command", "command": "echo other"}]}
+    edited = {**hook, "matcher": "Write"}
+    raw = _raw_config(codex_config={"codex": {"requirements": {"hooks": {"PreToolUse": [hook]}}}})
+    raw["default_agent"] = "CODING_AGENT_CODEX"
+    path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    marker = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+    policy = managed_files_mod.UNITY_GATEWAY_MANAGED_SETTINGS_PATH
+    for target in (path, marker, policy):
+        target.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [hook, foreign, edited]}}))
+    marker.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "workspace": WS,
+                "ug_version": "0.2.6",
+                "agents": {"codex": {"paths": [str(path)]}},
+            }
+        )
+    )
+    policy.write_text(json.dumps({"workspace": WS, "config": raw}))
+    monkeypatch.setattr(managed_config_mod, "MANAGED_CONFIG_PATH", policy)
+    monkeypatch.setattr(
+        machine,
+        "published_agent_config_marker",
+        lambda: json.loads(marker.read_text()) if marker.exists() else None,
+    )
+    monkeypatch.setattr(
+        machine,
+        "save_managed_state",
+        lambda key, config, **kwargs: policy.write_text(
+            json.dumps({"workspace": key, "config": config})
+        ),
+    )
+    return raw, path, policy, hook, foreign, edited
+
+
+class TestLegacyCodexHooks:
+    def test_legacy_native_hook_survives_reconfigure_then_is_withdrawn(self, legacy_codex_hooks):
+        raw, path, _, _, foreign, edited = legacy_codex_hooks
+        _run(raw, agents=["codex"])
+        _run(raw, agents=["codex"])
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        assert tomllib.loads(path.read_text())["hooks"]["PreToolUse"] == [foreign, edited]
+
+    def test_legacy_hook_replaced_then_reverted(self, legacy_codex_hooks):
+        raw, path, _, _, foreign, edited = legacy_codex_hooks
+        replacement = {"matcher": "Shell", "hooks": [{"type": "command", "command": "echo new"}]}
+        changed = _raw_config(
+            codex_config={"codex": {"requirements": {"hooks": {"PreToolUse": [replacement]}}}}
+        )
+        _run(changed, agents=["codex"])
+        assert tomllib.loads(path.read_text())["hooks"]["PreToolUse"] == [
+            foreign,
+            edited,
+            replacement,
+        ]
+        machine.revert_machine()
+        assert tomllib.loads(path.read_text())["hooks"]["PreToolUse"] == [foreign, edited]
+
+    @pytest.mark.parametrize("action", ["drop", "revert"])
+    def test_direct_legacy_withdrawal(self, legacy_codex_hooks, action):
+        _, path, _, _, foreign, edited = legacy_codex_hooks
+        if action == "drop":
+            _run(_raw_config(claude_config={}), agents=["codex"])
+        else:
+            machine.revert_machine()
+        assert tomllib.loads(path.read_text()) == {"hooks": {"PreToolUse": [foreign, edited]}}
+
+    @pytest.mark.parametrize("action", ["configure", "drop", "revert"])
+    @pytest.mark.parametrize(
+        "evidence", ["missing", "different_workspace", "unrecorded_path", "user_cache"]
+    )
+    def test_missing_legacy_evidence_preserves_hooks(
+        self, legacy_codex_hooks, monkeypatch, action, evidence
+    ):
+        _, path, policy, hook, foreign, edited = legacy_codex_hooks
+        if evidence == "missing":
+            policy.unlink()
+        elif evidence == "different_workspace":
+            saved = json.loads(policy.read_text())
+            saved["workspace"] = "https://other.example"
+            policy.write_text(json.dumps(saved))
+        elif evidence == "user_cache":
+            user_cache = policy.with_name("user-cache.json")
+            user_cache.write_text(policy.read_text())
+            policy.unlink()
+            monkeypatch.setattr(managed_config_mod, "USER_MANAGED_CONFIG_PATH", user_cache)
+            monkeypatch.setattr(managed_config_mod, "managed_settings_skipped", lambda: True)
+        else:
+            marker = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+            state = json.loads(marker.read_text())
+            state["agents"]["codex"]["paths"] = []
+            marker.write_text(json.dumps(state))
+        if action == "configure":
+            _run(_raw_config(codex_config={}), agents=["codex"])
+            machine.revert_machine()
+        elif action == "drop":
+            _run(_raw_config(claude_config={}), agents=["codex"])
+        else:
+            machine.revert_machine()
+        assert tomllib.loads(path.read_text()) == {"hooks": {"PreToolUse": [hook, foreign, edited]}}
+
+
 class TestGlobalCli:
     @pytest.mark.parametrize("mdm", [False, True])
     def test_shared_configure_installs_policy_trusted_desktop_hook(
@@ -2278,7 +2385,7 @@ class TestAfterPublishedAgentConfig:
         ]
         for path in (marker, saved, claude_path, *codex_paths):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n")
+            path.write_text("" if path == codex_paths[0] else "{}\n")
         state = {
             "workspace": WS,
             "agents": {
@@ -3731,7 +3838,7 @@ class TestWindowsPublishedAgentConfig:
         codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         for path in (claude_file, codex_req, codex_cfg, policy):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n", encoding="utf-8")
+            path.write_text("" if path == codex_req else "{}\n", encoding="utf-8")
         marker.write_text(
             json.dumps(
                 {
