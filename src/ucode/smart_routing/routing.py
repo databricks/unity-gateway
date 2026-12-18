@@ -47,6 +47,12 @@ ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
 VALIDATION_PATH = "/ai-gateway/routing/v1/routes:validate"
 MAX_ROUTE_OPTIONS = 128
 REQUEST_TIMEOUT_S = 30.0
+# The router answers 503 TASK_PROFILING_UNAVAILABLE (and gateways 429) while its profiler is
+# briefly throttled; a short retry inside the same timeout usually routes the task instead of
+# falling back to native.
+ROUTE_MAX_RETRIES = 2
+ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
+ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
 # Effort levels the router may ask the client to apply. Anything else — including the
 # "provider_default" sentinel the server sends when a policy sets no effort — leaves the
 # spawn or turn on its own effort.
@@ -790,6 +796,48 @@ def attribution_headers(
     return dict(headers.values())
 
 
+def _post_route(
+    request: urllib.request.Request, workspace: str, timeout: float, attempt: int
+) -> tuple[Any, str | None, str | None]:
+    """One ``routes:select`` attempt: ``(payload, reason, retry_after)``.
+
+    ``retry_after`` is set (possibly empty) only for a retryable status.
+    """
+    request_started = time.perf_counter()
+    status = None
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", None)
+            return json.loads(response.read().decode("utf-8")), None, None
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+        except OSError:
+            pass
+        reason = f"router returned HTTP {exc.code}"
+        if detail:
+            reason = f"{reason}: {detail[:300]}"
+        retry_after = None
+        if exc.code in ROUTE_RETRYABLE_STATUS_CODES:
+            retry_after = (exc.headers.get("Retry-After") if exc.headers else None) or ""
+        return None, reason, retry_after
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
+        return None, f"router request failed: {exc}", None
+    finally:
+        metrics.record(
+            metrics.HTTP_REQUEST_DURATION_MS,
+            (time.perf_counter() - request_started) * 1000,
+            workspace=workspace,
+            api_operation=metrics.api_operation(request.full_url),
+            http_method="POST",
+            http_status_code=status,
+            attempt=attempt,
+        )
+        metrics.annotate(http_status_code=status)
+
+
 @metrics.timed(
     metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
 )
@@ -842,36 +890,33 @@ def select_route(
         },
         method="POST",
     )
-    request_started = time.perf_counter()
-    status = None
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = getattr(response, "status", None)
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-        except OSError:
-            pass
-        reason = f"router returned HTTP {exc.code}"
-        if detail:
-            reason = f"{reason}: {detail[:300]}"
-        return None, reason
-    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as exc:
-        return None, f"router request failed: {exc}"
-    finally:
+    deadline = time.perf_counter() + timeout
+    attempt = 1
+    while True:
+        payload, reason, retry_after = _post_route(
+            request,
+            workspace,
+            timeout if attempt == 1 else deadline - time.perf_counter(),
+            attempt,
+        )
+        if retry_after is None or attempt > ROUTE_MAX_RETRIES:
+            break
+        from ucode.databricks import http_retry_delay
+
+        delay = http_retry_delay(retry_after or None, attempt - 1)
+        # A retry only runs while it still has time for a full answer within the caller's bound.
+        if time.perf_counter() + delay + ROUTE_RETRY_MIN_ATTEMPT_S > deadline:
+            break
         metrics.record(
-            metrics.HTTP_REQUEST_DURATION_MS,
-            (time.perf_counter() - request_started) * 1000,
-            workspace=workspace,
+            metrics.HTTP_RETRY_COUNT,
+            1,
             api_operation=metrics.api_operation(request.full_url),
             http_method="POST",
-            http_status_code=status,
-            attempt=1,
         )
-        metrics.annotate(http_status_code=status)
+        time.sleep(delay)
+        attempt += 1
+    if reason is not None:
+        return None, reason
 
     model = _selected_model(payload)
     if model is None:

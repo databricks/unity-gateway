@@ -3438,3 +3438,7 @@ headless auto defaults with the bypass-availability flag, BOM-prefixed permissio
 unreadable native settings. `tests/cloud_live.py` is the opt-in live driver, and `tests/cloud_integration/` the opt-in live pytest
 suite (see its README). Neither is run by the unit suite; these cases do not establish live Sandbox or
 native Claude behavior.
+
+`test_codex_routing.py` covers throttle-only route-selection retries, fallback without
+retry for other HTTP statuses, and a fake-clock check that HTTP retries receive only
+the timeout left after earlier attempts and backoff. These are component checks.

@@ -3303,3 +3303,6 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
 precedence have component regressions in `../test_cloud.py` and
 `../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.
+
+Router throttle retries and remaining-timeout accounting have component coverage in
+`../test_codex_routing.py`; these checks do not establish live gateway retry behavior.
