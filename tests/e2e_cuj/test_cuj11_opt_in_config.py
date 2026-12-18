@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import tomllib
 from contextlib import contextmanager
@@ -18,7 +17,6 @@ from tests.integration.utils.evidence import (
     FileTask,
     assert_completed_task_model,
     completed_task_models,
-    fresh_id,
 )
 
 from .base import BaseCujTest, bearer
@@ -29,16 +27,19 @@ from .helpers.constants import (
     CODEX,
     CODEX_LUNA_MODEL,
     CODEX_SOL_MODEL,
+    INFERENCE_PATHS,
     MANAGED_PATHS,
     NATIVE_MODEL_ALIASES,
     WORKSPACE_POLICY_PATH,
     CodingAgent,
 )
 from .helpers.evidence import (
-    assert_claude_headless_model,
+    _request_contains_task,
     assert_inference_evidence,
+    assert_served,
     canonical_model,
     claude_file_task,
+    served_inference_request,
 )
 from .helpers.session import (
     MACHINE_WIDE_LEAK,
@@ -46,6 +47,7 @@ from .helpers.session import (
     dirty_runner_message,
     record_machine_wide_leak,
 )
+from .helpers.shared_ug import shared_ug_install
 from .helpers.tui_request_recorder import TuiRequestRecorder
 from .helpers.workspace import Workspace, scrubbed_api_error
 
@@ -122,7 +124,7 @@ def _existing_machine_files() -> list[str]:
 
 
 def _headless_models(result) -> set[str]:
-    """Models from the final Claude JSON result's modelUsage, using the native-alias map."""
+    """Models with output in the final Claude JSON result, using native aliases."""
     final = None
     for line in result.stdout.splitlines():
         try:
@@ -134,7 +136,31 @@ def _headless_models(result) -> set[str]:
     assert final is not None and not final.get("is_error"), result.stdout
     usage = final.get("modelUsage") or {}
     assert usage, result.stdout
-    return {NATIVE_MODEL_ALIASES.get(model, model) for model in map(canonical_model, usage)}
+    models = (
+        canonical_model(model)
+        for model, counts in usage.items()
+        if counts.get("outputTokens", 0) > 0
+    )
+    return {NATIVE_MODEL_ALIASES.get(model, model) for model in models}
+
+
+def _assert_claude_task_not_default(recorder, checkpoint, task):
+    requests = [
+        request
+        for request in recorder.requests_after(checkpoint)
+        if request.method == "POST"
+        and request.path == INFERENCE_PATHS[CLAUDE]
+        and _request_contains_task(request, CLAUDE, task)
+    ]
+    assert requests, "No inference request contained the submitted task prompt"
+    for request in requests:
+        model = request.payload["model"]
+        canonical = canonical_model(model)
+        assert NATIVE_MODEL_ALIASES.get(canonical, canonical) != canonical_model(
+            OPT_IN_CLAUDE_DEFAULT_MODEL
+        ), model
+        served = served_inference_request(recorder, requests, request, CLAUDE)
+        assert_served(recorder, served, model)
 
 
 def _output(result) -> str:
@@ -177,7 +203,7 @@ class TestCujOptInConfig(BaseCujTest):
         assert not WORKSPACE_POLICY_PATH.exists(), (
             f"Existing workspace policy {WORKSPACE_POLICY_PATH}; use a clean disposable runner."
         )
-        assert not any(path.exists() for path in MACHINE_FILES), dirty_runner_message(
+        assert not _existing_machine_files(), dirty_runner_message(
             request.config.stash.get(MACHINE_WIDE_LEAK, None)
         )
         for tool in ("ug", CLAUDE, CODEX, "databricks"):
@@ -231,60 +257,9 @@ class TestCujOptInConfig(BaseCujTest):
     def admin_install(cls, cuj):
         """Install ug outside /home so `ug configure --global` accepts it; revert on teardown."""
         session, _, _ = cuj
-        sudo = shutil.which("sudo")
-        uv = shutil.which("uv")
-        assert sudo, "CUJ11 --global checks need sudo."
-        assert uv, "CUJ11 --global checks need uv on PATH."
-        repo_root = Path(__file__).resolve().parents[2]
-        root = Path("/opt") / f"ug-cuj11-{fresh_id()}"
-        subprocess.run(
-            [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
-            check=True,
-            timeout=30,
-        )
         original_binary = session.binary
         original_path = session.env.get("PATH", "")
-        try:
-            keep = (
-                "PATH",
-                "HOME",
-                "LANG",
-                "LC_ALL",
-                "UV_INDEX_URL",
-                "UV_HTTP_TIMEOUT",
-                "UV_HTTP_RETRIES",
-                "UV_CACHE_DIR",
-                "SSL_CERT_FILE",
-                "SSL_CERT_DIR",
-                "REQUESTS_CA_BUNDLE",
-                "HTTPS_PROXY",
-                "HTTP_PROXY",
-                "NO_PROXY",
-            )
-            env = {key: os.environ[key] for key in keep if key in os.environ}
-            env.update(
-                {
-                    "UV_TOOL_DIR": str(root / "tools"),
-                    "UV_TOOL_BIN_DIR": str(root / "bin"),
-                    "UV_PYTHON_INSTALL_DIR": str(root / "python"),
-                }
-            )
-            subprocess.run(
-                [
-                    uv,
-                    "tool",
-                    "install",
-                    "--force",
-                    "--python-preference",
-                    "only-managed",
-                    str(repo_root),
-                ],
-                env=env,
-                check=True,
-                timeout=300,
-            )
-            binary = root / "bin" / "ug"
-            assert binary.is_file(), f"Missing shared ug binary at {binary}"
+        with shared_ug_install("cuj11") as (binary, sudo):
             session.binary = binary
             session.env["PATH"] = os.pathsep.join([str(binary.parent), original_path])
             try:
@@ -292,16 +267,14 @@ class TestCujOptInConfig(BaseCujTest):
             finally:
                 try:
                     if AGENTS_STATE_PATH.exists() or WORKSPACE_POLICY_PATH.exists():
-                        session.run("-n", str(binary), "revert", binary=Path(sudo), ok=False)
+                        session.run("-n", str(binary), "revert", binary=sudo, ok=False)
                     leftovers = _existing_machine_files()
                     if leftovers:
-                        session.run("-n", "rm", "-rf", *leftovers, binary=Path(sudo), ok=False)
+                        session.run("-n", "rm", "-rf", *leftovers, binary=sudo, ok=False)
                     assert not _existing_machine_files(), "CUJ11 cleanup left machine files"
                 finally:
                     session.binary = original_binary
                     session.env["PATH"] = original_path
-        finally:
-            subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
     def _claude_turn(self, session, recorder, task, *flags: str):
         checkpoint = recorder.checkpoint()
@@ -368,10 +341,10 @@ class TestCujOptInConfig(BaseCujTest):
         assert not _user_cache_config(session), "Unforced configure cached an opt-in config"
 
         task = claude_file_task(session)
-        result, _ = self._claude_turn(session, recorder, task)
+        result, checkpoint = self._claude_turn(session, recorder, task)
         assert NO_CONFIG_NOTICE in _output(result), _output(result)
         assert RECEIPT_PREFIX not in _output(result), _output(result)
-        assert OPT_IN_CLAUDE_DEFAULT_MODEL not in _headless_models(result), _headless_models(result)
+        _assert_claude_task_not_default(recorder, checkpoint, task)
         assert not _existing_machine_files(), _existing_machine_files()
         settings = session.home / ".claude" / "ucode-settings.json"
         if settings.is_file():
@@ -399,7 +372,7 @@ class TestCujOptInConfig(BaseCujTest):
         result, checkpoint = self._claude_turn(session, recorder, task, "--force-agent-config")
         assert RECEIPT_PREFIX in _output(result), _output(result)
         assert NO_CONFIG_NOTICE not in _output(result), _output(result)
-        assert_claude_headless_model(result, OPT_IN_CLAUDE_DEFAULT_MODEL)
+        assert OPT_IN_CLAUDE_DEFAULT_MODEL in _headless_models(result), _headless_models(result)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, OPT_IN_CLAUDE_DEFAULT_MODEL)
         assert not _existing_machine_files(), _existing_machine_files()
 
@@ -419,19 +392,21 @@ class TestCujOptInConfig(BaseCujTest):
         with _env(session, UG_FORCE_AGENT_CONFIG="1"):
             result, checkpoint = self._claude_turn(session, recorder, task)
         assert RECEIPT_PREFIX in _output(result), _output(result)
-        assert_claude_headless_model(result, OPT_IN_CLAUDE_DEFAULT_MODEL)
+        assert OPT_IN_CLAUDE_DEFAULT_MODEL in _headless_models(result), _headless_models(result)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, OPT_IN_CLAUDE_DEFAULT_MODEL)
 
     def test_dropping_the_flag_rolls_back_in_the_same_session(self, cuj):
         session, _, recorder = cuj
         task = claude_file_task(session)
-        result, _ = self._claude_turn(session, recorder, task)
+        result, checkpoint = self._claude_turn(session, recorder, task)
         assert NO_CONFIG_NOTICE in _output(result), _output(result)
         assert RECEIPT_PREFIX not in _output(result), _output(result)
-        assert OPT_IN_CLAUDE_DEFAULT_MODEL not in _headless_models(result), _headless_models(result)
+        _assert_claude_task_not_default(recorder, checkpoint, task)
         assert not _user_cache_config(session).get("opt_in_only"), "Opt-in config was replayed"
 
-    def test_forced_global_configure_installs_machine_files(self, cuj, admin_install):
+    @pytest.fixture(scope="class")
+    @classmethod
+    def forced_global_configure(cls, cuj, admin_install):
         session, _, recorder = cuj
         session.run(
             "configure",
@@ -443,6 +418,8 @@ class TestCujOptInConfig(BaseCujTest):
             "--disable-databricks-ai-tools",
             timeout=240,
         )
+
+    def test_forced_global_configure_installs_machine_files(self, forced_global_configure):
         policy = json.loads(WORKSPACE_POLICY_PATH.read_text(encoding="utf-8"))
         _validate_opt_in_config(policy["config"])
         claude_env = (
@@ -463,12 +440,12 @@ class TestCujOptInConfig(BaseCujTest):
         ), codex
 
     def test_unforced_launch_after_admin_install_still_applies_machine_config(
-        self, cuj, admin_install
+        self, cuj, forced_global_configure
     ):
         session, _, recorder = cuj
         task = claude_file_task(session)
         result, checkpoint = self._claude_turn(session, recorder, task)
         assert RECEIPT_PREFIX in _output(result), _output(result)
         assert NO_CONFIG_NOTICE not in _output(result), _output(result)
-        assert_claude_headless_model(result, OPT_IN_CLAUDE_DEFAULT_MODEL)
+        assert OPT_IN_CLAUDE_DEFAULT_MODEL in _headless_models(result), _headless_models(result)
         assert_inference_evidence(recorder, checkpoint, CLAUDE, task, OPT_IN_CLAUDE_DEFAULT_MODEL)
