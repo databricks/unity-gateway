@@ -1070,13 +1070,11 @@ export function register(on: On, options: PluginOptions): void {
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
                 const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
-                pendingRequestTimes.add(row);
-                pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+                markPendingRequestTime(state, row, stepTiming.ended);
                 state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
                   // Keep pending rows until their timestamps identify their eviction order.
-                  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
-                  state.requests.sort((a, b) => at(a) - at(b));
+                  state.requests.sort(compareRequestTimes);
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
@@ -1862,6 +1860,16 @@ let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
 const pendingRequestTimes = new WeakSet<UsageRequest>();
 const pendingSessionClocks = new WeakMap<SessionUsage, number>();
+export function markPendingRequestTime(state: SessionUsage, row: UsageRequest, clock?: Promise<number | undefined>): void {
+  if (!clock) return;
+  pendingRequestTimes.add(row);
+  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+}
+export function compareRequestTimes(a: UsageRequest, b: UsageRequest): number {
+  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
+  const x = at(a), y = at(b);
+  return x === y ? 0 : x < y ? -1 : 1;
+}
 let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;

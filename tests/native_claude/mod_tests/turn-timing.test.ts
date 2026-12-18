@@ -5,11 +5,7 @@ for (const agentId of [undefined, 'helper-a']) {
     let now = 10_000;
     const logs: string[] = [];
     on('clock.now', () => ({ value: now }));
-    on('ui.log', ($, e) => {
-      if (e.text.includes('smart_router_step_timing')) expect(e.to).toBe('debug');
-      logs.push(e.text);
-      return { value: undefined };
-    });
+    on('ui.log', ($, e) => { if (e.text.includes('smart_router_step_timing')) expect(e.to).toBe('debug'); logs.push(e.text); return { value: undefined }; });
     on('turn.step', async function* ($, e) {
       yield { kind: 'text' as const, index: 0, text: 'private response' };
       now += 8000;
@@ -30,7 +26,8 @@ for (const agentId of [undefined, 'helper-a']) {
 for (const mode of ['closed', 'thrown'] as const) {
   test(`a ${mode} step logs incomplete without reading the clock again`, async ($, on) => {
     const logs: Array<{ text: string; to: unknown }> = [];
-    on('clock.now', () => ({ value: 10_000 }));
+    let clockReads = 0;
+    on('clock.now', () => { clockReads++; return { value: 10_000 }; });
     on('ui.log', ($, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined }; });
     on('turn.step', async function* () {
       yield { kind: 'text' as const, index: 0, text: 'private response' };
@@ -38,13 +35,9 @@ for (const mode of ['closed', 'thrown'] as const) {
     });
     const step = $.turn.step({ turnId: 'turn-b', index: 2, messageCount: 1, model: 'native-model' });
     await step.next();
-    if (mode === 'closed') {
-      await step.return(undefined);
-    } else {
-      let failed = false;
-      try { await step.next(); } catch { failed = true; }
-      expect(failed).toBe(true);
-    }
+    if (mode === 'closed') await step.return(undefined);
+    else await expect(step.next()).rejects.toThrow();
+    expect(clockReads).toBe(1);
     const records = logs.filter(log => log.text.includes('smart_router_step_timing'));
     expect(records).toHaveLength(1);
     expect(records[0].to).toBe('debug');

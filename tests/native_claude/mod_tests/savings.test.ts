@@ -1,6 +1,14 @@
 import type { On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { VALIDATION_FAILED_WARNING } from '../hooks/constants.ts';
+import { compareRequestTimes, markPendingRequestTime } from '../hooks/register.ts';
+
+for (const hasClock of [false, true]) test(`request-time ordering with ${hasClock ? 'two pending clocks' : 'no first clock'}`, () => {
+  const state = {} as any, first = { entry: {} } as any, second = { entry: {} } as any;
+  markPendingRequestTime(state, first, hasClock ? Promise.resolve(undefined) : undefined);
+  markPendingRequestTime(state, second, Promise.resolve(undefined));
+  expect(compareRequestTimes(first, second)).toBe(hasClock ? 0 : -1);
+});
 
 const options = {
   ENABLE_SMART_ROUTING_V2: '0',
@@ -120,8 +128,7 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const initialPath = `${options.savings_usage_dir}/session.json`;
   const clockOn = ((...args: any[]) => {
     if (args[0] === 'clock.now' && fixture.clockDelay) {
-      const handler = args[1];
-      args[1] = async (...event: any[]) => { await fixture.clockDelay!(); return handler(...event); };
+      const handler = args[1]; args[1] = async (...event: any[]) => { await fixture.clockDelay!(); return handler(...event); };
     }
     return (on as any)(...args);
   }) as On;
@@ -312,12 +319,9 @@ for (const scenario of ['full history', 'retired session'] as const) {
     });
     state.stepStarted = () => { afterResponse = true; };
     let timer!: ReturnType<typeof setTimeout>;
+    const bounded = (p: Promise<string>) => Promise.race([p, new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); })]);
     try {
-      const result = await Promise.race([
-        $.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel })
-          .next().then(() => 'completed'),
-        new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); }),
-      ]);
+      const result = await bounded($.turn.step({ turnId: 'clock-blocked', index: 0, messageCount: 1, model: state.selectedModel }).next().then(() => 'completed'));
       clearTimeout(timer);
       expect(result).toBe('completed');
       await $.session.end({ reason: 'other', sessionId: state.sessionId });
@@ -326,8 +330,7 @@ for (const scenario of ['full history', 'retired session'] as const) {
       const saved = new Promise<void>(resolve => { state.afterWrite = resolve; });
       afterResponse = false;
       release();
-      const written = await Promise.race([saved.then(() => 'saved'),
-        new Promise<string>(resolve => { timer = setTimeout(() => resolve('blocked'), 5000); })]);
+      const written = await bounded(saved.then(() => 'saved'));
       expect(written).toBe('saved');
       expect(state.usage.requests.find((item: any) => item.entry.agent === 'main').at).toBeDefined();
     } finally {
