@@ -120,51 +120,28 @@ def test_spawn_attachment_payload_follows_the_configured_revision(
     assert not any(payloads[1:]), bodies[1:]
 
 
-def test_configure_captures_the_attachment_opt_out(monkeypatch):
-    """Cowork's configure captures the exported =0 privacy tombstone.
-
-    Cowork hooks run under Desktop with no inherited shell environment, so
-    the opt-out is read once here and lands in the config beside the revision.
-    """
+@pytest.mark.parametrize("opted_out", [True, False])
+def test_configuration_stores_the_resolved_attachment_opt_out(opted_out):
+    """Cowork hooks inherit no shell env, so the config carries the opt-out resolved at configure."""
     saved = {
         "workspace": WORKSPACE,
         "profile": "chosen",
         cowork_routing.ENABLED_STATE_KEY: True,
     }
     state.save_state(saved)
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
     config = cowork_routing.configuration(
-        saved,
-        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
+        saved, {"inferenceModels": [{"name": HAIKU}]}, attachment_opt_out=opted_out
     )
-    assert config["attachment_opt_out"] is True
-    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
-    config = cowork_routing.configuration(
-        saved,
-        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
-    )
-    assert config["attachment_opt_out"] is False
+    assert config["attachment_opt_out"] is opted_out
 
 
-@pytest.mark.parametrize(
-    ("flag", "expected"), [(None, True), ("1", False), ("0", True)], ids=["unset", "true", "off"]
-)
-def test_reconfigure_keeps_a_saved_opt_out_until_a_true_flag_clears_it(monkeypatch, flag, expected):
-    """A later configure from a shell without the flag cannot re-enable the resolver."""
-    saved = {
-        "workspace": WORKSPACE,
-        "profile": "chosen",
-        cowork_routing.ENABLED_STATE_KEY: True,
-    }
-    state.save_state(saved)
-    if flag is None:
-        monkeypatch.delenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", raising=False)
-    else:
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", flag)
-    config = cowork_routing.configuration(
-        saved, {"inferenceModels": [{"name": HAIKU}]}, saved_opt_out=True
+def test_status_reports_a_saved_attachment_opt_out(cowork_cli):
+    runner, _, _ = cowork_cli
+    assert "opted out" not in runner.invoke(cli.app, ["cowork-smart-routing", "status"]).output
+    config_io.atomic_write_json(
+        config_io.APP_DIR / cowork.ATTACHMENT_OPT_OUT_FILENAME, {"version": 1}
     )
-    assert config["attachment_opt_out"] is expected
+    assert "opted out" in runner.invoke(cli.app, ["cowork-smart-routing", "status"]).output
 
 
 @pytest.mark.parametrize(

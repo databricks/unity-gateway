@@ -1267,3 +1267,29 @@ def test_attachment_context_is_accepted_only_by_the_capable_revisions():
             "ENABLE_SMART_ROUTING_V2": "1",
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("saved", "flag", "expected"),
+    [
+        (False, None, False),
+        (True, None, True),
+        (True, "1", False),
+        (False, "0", True),
+        (True, "off", True),
+        (True, "disabled", True),
+    ],
+)
+def test_opt_out_kept_follows_the_flag_and_the_saved_choice(saved, flag, expected):
+    """An unset flag keeps a saved opt-out, an off flag sets it, a true flag clears it."""
+    env = {} if flag is None else {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag}
+    assert config.attachment_context_opt_out_kept(saved, env) is expected
+
+
+def test_session_revision_reads_only_a_callers_own_environment(monkeypatch):
+    """A stale ambient selector cannot grant capabilities to a caller's own mapping."""
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v3")
+    assert session_env.session_revision({}) == ""
+    own = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_orch_v0"}
+    assert session_env.session_revision(own) == "subagent_orch_v0"
+    assert session_env.session_revision() == "subagent_orch_v3"

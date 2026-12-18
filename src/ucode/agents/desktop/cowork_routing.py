@@ -36,7 +36,6 @@ from ucode.smart_routing import (
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import (
-    attachment_context_opt_out_kept,
     known_revision,
     resolve_environment,
     selected_version,
@@ -67,7 +66,9 @@ def is_enabled(state: dict) -> bool:
     return agent.get("smart_routing_enabled") is True
 
 
-def configuration(state: dict, profile: dict | None, *, saved_opt_out: bool = False) -> dict | None:
+def configuration(
+    state: dict, profile: dict | None, *, attachment_opt_out: bool = False
+) -> dict | None:
     if not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
@@ -94,7 +95,7 @@ def configuration(state: dict, profile: dict | None, *, saved_opt_out: bool = Fa
         # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
         "attachment_revision": revision,
         # Desktop hooks inherit no shell env; reconfigure to change.
-        "attachment_opt_out": attachment_context_opt_out_kept(saved_opt_out),
+        "attachment_opt_out": attachment_opt_out,
     }
 
 

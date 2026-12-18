@@ -237,15 +237,18 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
             return recorded
     except (RuntimeError, OSError, UnicodeError):
         pass
-    from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
+    from ucode.smart_routing.config import (
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        scoped_version,
+        selected_version,
+    )
 
     # Fallback for the window before the record exists: the launch may still
-    # hold a live selector or its scoped selection.
-    selector = (
-        source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-        or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
-    ).strip()
-    return selector or selected_version()
+    # hold a live selector or its scoped selection. A caller's own mapping is
+    # read without the process environment, so an ambient selector it never
+    # chose cannot grant capabilities.
+    selector = source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
+    return selector or (selected_version() if env is None else scoped_version())
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
@@ -272,14 +275,7 @@ def validate_overrides(values: object) -> dict[str, str]:
 
 
 def _read_validate(values: object) -> dict[str, str]:
-    """The controls this ug understands, dropping keys it removed.
-
-    A controls file written by an older ug can still carry a key a newer ug
-    removed; dropping that key keeps the user's remaining overrides — a
-    routing-off override must survive an upgrade — while a malformed value for
-    a key this ug knows is still a broken file. Writes stay strict: a key
-    outside the allowlist is rejected.
-    """
+    """Ignore obsolete control keys while preserving remaining overrides; writes stay strict."""
     if not isinstance(values, dict):
         raise ValueError("invalid session environment")
     kept: dict[str, str] = {}

@@ -339,8 +339,9 @@ routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROU
 
 The retired attachment-context flag is not a preset or session-control key. An inherited
 off value remains a process privacy opt-out; do not overwrite it when expanding a preset.
-Attachment payloads follow the selected revision, and Cowork uses its saved revision. Cowork keeps its opt-out in `~/.ucode/cowork-attachment-opt-out.json`, which `ug revert`
-leaves in place; only an exported true value clears it. A launch
+Attachment payloads follow the selected revision, and Cowork uses its saved revision. Cowork keeps its opt-out in `~/.ucode/cowork-attachment-opt-out.json`, which a routing-off configure
+keeps and `ug revert` removes; an exported true value clears it, and `ug cowork-smart-routing
+status` reports it. A launch
 with no selector keeps the legacy opt-in (flag true, routing on), like routed effort.
 Unreadable session controls send no payload.
 

@@ -53,7 +53,7 @@ SUBAGENT_ORCH_V3 = "subagent_orch_v3"
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1 = "subagent_orch_v0_router_policies_v1"
 # subagent_orch_v0_router_policies_v1 plus the revision capabilities.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2 = "subagent_orch_v0_router_policies_v2"
-# Matches subagent_orch_v0_router_policies_v1.
+# subagent_orch_v0_router_policies_v1 plus routed effort.
 SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1_ROUTED_EFFORT_V0 = (
     "subagent_orch_v0_router_policies_v1_routed_effort_v0"
 )
@@ -94,11 +94,12 @@ SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v0_blind_
 # router-policies-v1 policy layer attached to routes:select, so the server
 # honors a model the user requests in their latest message. Routed effort
 # follows the revision gate (see _ROUTED_EFFORT_REVISIONS), which leaves this
-# revision out; the per-prompt route and the attachment-context resolver
-# still follow their preset keys.
+# revision out; the per-prompt route still follows its preset key, and
+# attachment context stays off because the revision is not in
+# _ATTACHMENT_CONTEXT_REVISIONS.
 SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v1_blind_subagent_model"
-# Savings v2 turns on the routed-effort and prompt-route preset keys and
-# carries the matching capabilities; the attachment-context preset key stays off.
+# Savings v2 turns on the routed-effort and prompt-route preset keys; attachment
+# context stays off because the revision is not in _ATTACHMENT_CONTEXT_REVISIONS.
 SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL = "subagent_orch_savings_v2_blind_subagent_model"
 
 SUBAGENT_AUTO_V0_CLAUDE_ONLY = "subagent_auto_v0_claude_only"
@@ -112,7 +113,7 @@ CODEX_AUTO_VERSIONS = (SUBAGENT_AUTO_V0, SUBAGENT_AUTO_SAVINGS_V0)
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0 = "first_prompt_and_subagent_orch_v0"
 # first_prompt_and_subagent_orch_v0 plus the revision capabilities.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V1 = "first_prompt_and_subagent_orch_v1"
-# Matches first_prompt_and_subagent_orch_v0.
+# first_prompt_and_subagent_orch_v0 plus routed effort.
 FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTED_EFFORT_V0 = (
     "first_prompt_and_subagent_orch_v0_routed_effort_v0"
 )
@@ -124,7 +125,7 @@ FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_CLAUDE_ONLY = "first_prompt_and_subagent_orch_
 DEFAULT_ENABLED_VERSION = SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL
 
 _RESTORE_KEYS = (*SMART_ROUTING_CONFIG_KEYS, SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
-# Both match subagent_orch_savings_v0_blind_subagent_model.
+# Savings v0 plus routed effort (_v0), and plus the prompt route as well (_v1).
 SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0 = (
     "subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0"
 )
@@ -559,12 +560,17 @@ _validate_versions(_VERSIONS)
 _selected_version: ContextVar[str] = ContextVar("smart_router_config_version", default="")
 
 
+def scoped_version() -> str:
+    """The launch's scoped selection alone, never the process environment."""
+    return _selected_version.get()
+
+
 def selected_version(env: Mapping[str, str] | None = None) -> str:
     """Read a selector or the current launch's already-consumed selector."""
     source = os.environ if env is None else env
     if env is not None or SMART_ROUTER_CONFIG_VERSION_ENV_VAR in source:
         return source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "").strip()
-    return _selected_version.get()
+    return scoped_version()
 
 
 @contextmanager

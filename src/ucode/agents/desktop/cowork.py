@@ -125,14 +125,15 @@ def _attachment_opt_out_path() -> Path:
     return config_io.APP_DIR / ATTACHMENT_OPT_OUT_FILENAME
 
 
-def _sync_attachment_opt_out() -> bool:
-    """Persist the attachment opt-out outside the plugin tree and return it.
+def attachment_opt_out_saved() -> bool:
+    return _attachment_opt_out_path().is_file()
 
-    The marketplace tree is rewritten whenever routing is off and removed by a
-    revert, so a flag recorded only in the plugin's config would be lost; this
-    file survives both, and `revert_cowork` leaves it in place on purpose: the
-    opt-out is a privacy preference, not generated plugin state. An exported off
-    value sets it, a true value clears it, and an unset flag keeps it.
+
+def _sync_attachment_opt_out() -> bool:
+    """Keep the privacy opt-out outside the generated plugin so regeneration preserves it.
+
+    An exported off value sets it, a true value clears it, an unset flag keeps it,
+    and `revert_cowork` removes it with the rest of UG's Cowork state.
     """
     path = _attachment_opt_out_path()
     opted_out = attachment_context_opt_out_kept(path.is_file())
@@ -181,7 +182,7 @@ def configure_cowork(
         opted_out = _sync_attachment_opt_out()
         try:
             routing_config = cowork_routing.configuration(
-                state, desktop_profile, saved_opt_out=opted_out
+                state, desktop_profile, attachment_opt_out=opted_out
             )
         except RuntimeError as exc:
             if require_routing:
@@ -252,6 +253,7 @@ def revert_cowork() -> bool:
     if state_path.exists():
         state_path.unlink()
         changed = True
+    _attachment_opt_out_path().unlink(missing_ok=True)
     cowork_routing.clear_session_cache()
     return changed
 

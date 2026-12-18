@@ -807,8 +807,8 @@ def test_connector_skill_description_is_bounded_with_many_connectors(tmp_path, c
     assert all(f"`{name}`" in text.split("---\n", 2)[2] for name in names)
 
 
-def test_attachment_opt_out_survives_routing_off_and_revert(tmp_path, monkeypatch):
-    """The opt-out lives outside the plugin tree that a routing-off rewrite and a revert replace."""
+def test_attachment_opt_out_survives_routing_off_and_is_removed_by_revert(tmp_path, monkeypatch):
+    """A routing-off rewrite keeps the opt-out outside the plugin tree; a revert removes it."""
     from ucode.agents.desktop import cowork_routing
 
     app_dir = tmp_path / ".ucode"
@@ -854,6 +854,9 @@ def test_attachment_opt_out_survives_routing_off_and_revert(tmp_path, monkeypatc
     assert not config_path.exists()
     assert configure(True) is True
     assert cowork.revert_cowork()
+    assert not cowork.attachment_opt_out_saved()
+    assert configure(True) is False
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
     assert configure(True) is True
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
     assert configure(True) is False
