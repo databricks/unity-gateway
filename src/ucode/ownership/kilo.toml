@@ -1,0 +1,43 @@
+# Ownership table for Kilo Code's managed config.
+#
+# Each [[managed_config]] entry is a key in the agent configuration's
+# `agent_native_config.kilo.managed_config`. Unity Gateway writes the admin's other keys into the
+# kilo.json in Kilo's machine-wide managed config directory, which Kilo applies over user and
+# project config. Unity Gateway's own provider settings stay in its isolated Kilo config, so it
+# writes none of its own values into that file. Every key not listed passes through unchanged.
+#
+# Fields are the same as in claude.toml.
+#
+# After editing, regenerate the admin docs:
+#   uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md
+# tests/test_ownership.py fails when the docs or the opencode_family provider ids disagree with
+# this file.
+
+agent = "kilo"
+display = "Kilo Code"
+native_config = "kilo"
+
+[[managed_config]]
+path = "model"
+class = "reserved"
+note = "Use `default_models` in the agent configuration."
+
+[[managed_config]]
+path = "provider.databricks-anthropic"
+class = "reserved"
+note = "The AI Gateway provider for Claude models."
+
+[[managed_config]]
+path = "provider.databricks-google"
+class = "reserved"
+note = "The AI Gateway provider for Gemini models."
+
+[[managed_config]]
+path = "provider.databricks-oss"
+class = "reserved"
+note = "The AI Gateway provider for open-weight models."
+
+[[managed_config]]
+path = "provider.databricks-openai"
+class = "reserved"
+note = "The AI Gateway provider for GPT models."

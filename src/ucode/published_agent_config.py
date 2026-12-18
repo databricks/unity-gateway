@@ -78,7 +78,8 @@ from ucode.telemetry import agent_version, ug_version
 from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
 
-MANAGED_AGENTS = ("claude", "codex")
+MANAGED_AGENTS = ("claude", "codex", "kilo")
+_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex", "kilo": "Kilo Code"}
 MARKER_VERSION = 1
 # Legacy highest-precedence Codex config; its values outrank user settings, so ug only removes
 # copies it previously wrote.
@@ -142,6 +143,7 @@ class AgentPlan:
     reports: list[tuple[Path, ownership.Composed]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
+    legacy_lock_warning: str | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -650,6 +652,13 @@ def reconcile_codex_native_config(
                 and snapshots.original_before_ug is None
                 and snapshots.last_applied_by_ug is not None
             ):
+                if (
+                    path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+                    and text is not None
+                    and managed_files.preserve_sessions()
+                ):
+                    managed_files.record_preserve_sessions_skip("codex", str(path))
+                    continue
                 companion = catalog_companion if tool == CODEX_NATIVE_CONFIG_TOOL else None
                 managed_files.revert_managed_file(
                     tool,
@@ -658,6 +667,13 @@ def reconcile_codex_native_config(
                     dumper=tomlkit.dumps,
                     companion_reference=companion,
                 )
+                continue
+            if (
+                path == managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH
+                and managed_files.preserve_sessions()
+                and managed_files.managed_file_has_changes(text, base, desired)
+            ):
+                managed_files.record_preserve_sessions_skip("codex", str(path))
                 continue
             outcome = managed_files._reconcile_managed_file(
                 path,
@@ -676,6 +692,138 @@ def reconcile_codex_native_config(
     if wrote and announce and not managed_files._managed_write_batch:
         print_success("Settings configured for Codex")
     return wrote
+
+
+KILO_NATIVE_CONFIG_TOOL = "kilo-native-config"
+
+
+def _parse_kilo_managed_config(text: str) -> dict:
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(config, dict):
+        raise RuntimeError("the top-level JSON value must be an object")
+    return config
+
+
+def kilo_system_config_overrides_gateway() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
+
+    Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
+    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone.
+    """
+    path = managed_files.kilo_system_config_path()
+    text = read_managed_file(path) if path is not None else None
+    if text is None:
+        return False
+    try:
+        doc = _parse_kilo_managed_config(text)
+    except RuntimeError:
+        return False
+    table = ownership.load_table("kilo")
+    for entry in ownership.entries_by_class(table.section("managed_config"), ownership.RESERVED):
+        node: object = doc
+        for key in entry.path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if node is not None:
+            return True
+    return False
+
+
+def _dump_kilo_managed_config(config: dict) -> str:
+    return json.dumps(config, indent=2, sort_keys=True) + "\n"
+
+
+def compose_kilo_native(manifest: dict) -> ownership.Composed:
+    """The admin's ``agent_native_config.kilo.managed_config`` without the keys ug owns.
+
+    ug's providers and model live in its isolated Kilo config, so it adds none of its own values.
+    """
+    return ownership.compose(
+        ownership.load_table("kilo").section("managed_config"),
+        native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
+        ug_values={},
+        features=set(),
+    )
+
+
+def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Write the admin's Kilo managed config into Kilo's machine-wide ``kilo.json``.
+
+    Merges only the admin's keys into the file, so settings another tool put there stay, and
+    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    """
+    path = managed_files.kilo_system_config_path()
+    if managed_files.managed_settings_skipped() or path is None:
+        return False
+    manifest = state.get("kilo_native_config_manifest")
+    composed = compose_kilo_native(manifest if isinstance(manifest, dict) else {})
+    for item in composed.items:
+        if item.outcome == ownership.SKIPPED:
+            print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
+    native = composed.doc
+    _prune_empty_dicts(native)
+    snapshots = managed_files.managed_file_snapshots(
+        KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
+    )
+    plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
+    if not plan.leaves and not snapshots.settings_passthrough:
+        return False
+    wrote = False
+    with managed_files.managed_write_session():
+        text = read_managed_file(path)
+        base = _parse_kilo_managed_config(text) if text is not None else {}
+        desired = managed_files.apply_settings_passthrough(
+            base,
+            plan,
+            previous_leaves=snapshots.settings_passthrough or [],
+            snapshots=snapshots,
+            restore_baseline=False,
+        )
+        if not desired and text is None:
+            return False
+        if (
+            not desired
+            and not is_dry_run()
+            and snapshots.original_before_ug is None
+            and snapshots.last_applied_by_ug is not None
+        ):
+            managed_files.revert_managed_file(
+                KILO_NATIVE_CONFIG_TOOL,
+                display="Kilo Code",
+                parser=_parse_kilo_managed_config,
+                dumper=_dump_kilo_managed_config,
+            )
+            return False
+        outcome = managed_files._reconcile_managed_file(
+            path,
+            _dump_kilo_managed_config(desired),
+            tool=KILO_NATIVE_CONFIG_TOOL,
+            display="Kilo Code",
+            owned_paths=plan.paths,
+            parser=_parse_kilo_managed_config,
+            dumper=_dump_kilo_managed_config,
+            expected_current_text=text,
+            quiet=True,
+        )
+        wrote = outcome in ("created", "written")
+        managed_files.record_settings_passthrough(KILO_NATIVE_CONFIG_TOOL, plan.record())
+    if wrote and announce and not managed_files._managed_write_batch:
+        print_success("Settings configured for Kilo Code")
+    return wrote
+
+
+def revert_kilo_native_config() -> str:
+    """Remove the admin keys ug merged into Kilo's machine-wide ``kilo.json``."""
+    return managed_files.revert_managed_file(
+        KILO_NATIVE_CONFIG_TOOL,
+        display="Kilo Code",
+        parser=_parse_kilo_managed_config,
+        dumper=_dump_kilo_managed_config,
+    )
 
 
 def _prune_empty_dicts(doc: dict) -> None:
@@ -794,6 +942,9 @@ def agent_paths(agent: str) -> list[Path]:
     if agent == "claude":
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
+    if agent == "kilo":
+        path = managed_files.kilo_system_config_path()
+        return [path] if path is not None else []
     if managed_files.current_os() is managed_files.OS.WINDOWS:
         return [
             managed_files.windows_codex_managed_settings_path(),
@@ -806,27 +957,18 @@ def _recorded_paths(previous_state: dict | None, agent: str) -> list[Path]:
     """The files the marker says a managed run wrote for ``agent``."""
     info = ((previous_state or {}).get("agents") or {}).get(agent) or {}
     recorded = [Path(raw) for raw in info.get("paths") or [] if isinstance(raw, str)]
+    if agent == "kilo":
+        # Kilo's managed file may be the administrator's own, so remove it only if ug wrote it.
+        return recorded
     return recorded or agent_paths(agent)
 
 
 def _written_paths(plan: AgentPlan) -> list[Path]:
     """The files ``plan`` writes, references before the files they name, so removing them in this
     order never leaves a dangling reference."""
-    paths = [path for path, text in plan.files.items() if text is not None]
-    if plan.agent == "claude":
-        # The settings name the mods' plugins, so they leave first: a removal that fails partway
-        # leaves settings referencing files still on disk, never settings without their plugins.
-        settings = next((path for path in agent_paths("claude") if path in paths), None)
-        if settings is not None:
-            paths.remove(settings)
-            paths.insert(0, settings)
-    catalog = codex_machine_catalog_path()
-    if catalog in paths:
-        # The config.toml that names the catalog leaves first, so a partial removal never leaves
-        # a dangling reference.
-        paths.remove(catalog)
-        paths.append(catalog)
-    return paths
+    return _ordered_recorded_paths(
+        plan.agent, [path for path, text in plan.files.items() if text is not None]
+    )
 
 
 def plan_agents(
@@ -844,7 +986,7 @@ def plan_agents(
     enabled = manifest.get("enabled_agents") or {}
     plans: list[AgentPlan] = []
     for agent in agents:
-        display = "Claude Code" if agent == "claude" else "Codex"
+        display = _AGENT_DISPLAY[agent]
         if agent not in enabled:
             if agent in previously_written:
                 plan = AgentPlan(agent, display, "dropped")
@@ -854,6 +996,22 @@ def plan_agents(
             plans.append(plan)
             continue
         plan = AgentPlan(agent, display, "written")
+        if agent == "kilo":
+            # Only the admin's native config is machine-wide; developers launch Kilo with `ug kilo`,
+            # which keeps ug's providers in its isolated config.
+            path = next(iter(agent_paths("kilo")), None)
+            if path is None:
+                raise ManagedRunError(
+                    EXIT_USAGE, "This platform has no machine-wide Kilo Code config file."
+                )
+            composed = compose_kilo_native(manifest)
+            if composed.doc:
+                plan.files[path] = _dump_kilo_managed_config(composed.doc)
+                plan.reports.append((path, composed))
+            elif path in _recorded_paths(previous_state, "kilo"):
+                plan.files[path] = None
+            plans.append(plan)
+            continue
         if agent == "claude":
             if not agent_paths("claude"):
                 raise ManagedRunError(
@@ -941,11 +1099,13 @@ def plan_agents(
             previous_paths = set(
                 (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
             )
-            plan.files.update(
-                _legacy_codex_lock_files(
-                    previous_paths, plan.warnings, machine_catalog, catalog_path is not None
-                )
+            warnings_before = len(plan.warnings)
+            legacy_files = _legacy_codex_lock_files(
+                previous_paths, plan.warnings, machine_catalog, catalog_path is not None
             )
+            if CODEX_MANAGED_CONFIG_PATH in legacy_files and len(plan.warnings) > warnings_before:
+                plan.legacy_lock_warning = plan.warnings[warnings_before]
+            plan.files.update(legacy_files)
             version_warning = _codex_version_warning()
             if version_warning:
                 plan.warnings.append(version_warning)
@@ -979,6 +1139,9 @@ def parse_agents(raw: str | None) -> list[str]:
         "claude-code": "claude",
         "claude_code": "claude",
         "codex": "codex",
+        "kilo": "kilo",
+        "kilo-code": "kilo",
+        "kilo_code": "kilo",
     }
     unknown = [name for name in names if name not in aliases]
     if unknown or not names:
@@ -1114,6 +1277,7 @@ CREATE = "create"
 REPLACE = "replace"
 REMOVE = "remove"
 UNCHANGED = "unchanged"
+SKIPPED = "skipped"
 
 
 def file_action(path: Path, text: str | None) -> str:
@@ -1203,14 +1367,129 @@ def _write_files(plans: list[AgentPlan]) -> None:
                 raise FileChangedDuringWrite(path)
 
 
-def _next_state(workspace: str, plans: list[AgentPlan], previous: dict | None) -> dict:
+def _codex_preserve_sessions_gated_paths() -> set[Path]:
+    if managed_files.current_os() is managed_files.OS.WINDOWS:
+        return {managed_files.windows_codex_managed_settings_path()}
+    return {managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH, CODEX_MANAGED_CONFIG_PATH}
+
+
+def _preserve_sessions_warning_labels(agent: str, deferred_paths: list[Path]) -> list[str]:
+    if agent != "claude":
+        return [str(path) for path in deferred_paths]
+    mod_root = claude_agent.claude_header_mod_root()
+    labels: list[str] = []
+    mod_deferred = False
+    for path in deferred_paths:
+        if mod_root is not None and path.is_relative_to(mod_root):
+            mod_deferred = True
+        else:
+            labels.append(str(path))
+    if mod_deferred and mod_root is not None:
+        labels.append(str(mod_root))
+    return labels
+
+
+def _apply_preserve_sessions_deferrals(
+    plans: list[AgentPlan],
+    actions: dict[Path, str],
+    *,
+    dry_run: bool,
+) -> dict[str, dict[Path, str]]:
+    """Defer gated files with pending changes when ``--preserve-sessions`` is set."""
+    if not managed_files.preserve_sessions():
+        return {}
+    deferred: dict[str, dict[Path, str]] = {}
+    codex_gated = _codex_preserve_sessions_gated_paths()
+    for plan in plans:
+        if plan.agent == "codex":
+            gated = [path for path in plan.files if path in codex_gated]
+        elif plan.agent == "claude":
+            gated = list(plan.files)
+        else:
+            continue
+        pending = [path for path in gated if actions.get(path) != UNCHANGED]
+        if not pending:
+            continue
+        agent_deferred: dict[Path, str] = {}
+        for path in pending:
+            agent_deferred[path] = actions[path]
+            actions[path] = SKIPPED
+            plan.files.pop(path, None)
+        deferred[plan.agent] = agent_deferred
+        if plan.agent == "codex" and CODEX_MANAGED_CONFIG_PATH in agent_deferred:
+            # Keep any catalog referenced by the retained legacy lock so it doesn't dangle.
+            catalog_path = codex_machine_catalog_path()
+            if (
+                catalog_path in plan.files
+                and plan.files[catalog_path] is None
+                and actions.get(catalog_path) == REMOVE
+            ):
+                agent_deferred[catalog_path] = actions[catalog_path]
+                actions[catalog_path] = SKIPPED
+                plan.files.pop(catalog_path, None)
+                pending.append(catalog_path)
+            if plan.legacy_lock_warning is not None:
+                plan.warnings = [w for w in plan.warnings if w != plan.legacy_lock_warning]
+        labels = _preserve_sessions_warning_labels(plan.agent, pending)
+        for label in labels:
+            managed_files.record_preserve_sessions_skip(plan.agent, label, warn=False)
+        plan.warnings.append(
+            managed_files.preserve_sessions_skip_message(
+                plan.agent, ", ".join(labels), dry_run=dry_run, command="ug configure --global"
+            )
+        )
+    return deferred
+
+
+def _ordered_recorded_paths(agent: str, paths: list[Path]) -> list[Path]:
+    ordered = list(dict.fromkeys(paths))
+    if agent == "claude":
+        settings = next((path for path in agent_paths("claude") if path in ordered), None)
+        if settings is not None:
+            ordered.remove(settings)
+            ordered.insert(0, settings)
+    catalog = codex_machine_catalog_path()
+    if catalog in ordered:
+        ordered.remove(catalog)
+        ordered.append(catalog)
+    return ordered
+
+
+def _next_state(
+    workspace: str,
+    plans: list[AgentPlan],
+    previous: dict | None,
+    *,
+    deferred: dict[str, dict[Path, str]] | None = None,
+) -> dict:
     agents = dict((previous or {}).get("agents") or {})
     for plan in plans:
+        plan_deferred = (deferred or {}).get(plan.agent) or {}
+        previous_info = agents.get(plan.agent)
+        previous_paths = set(
+            previous_info.get("paths") or [] if isinstance(previous_info, dict) else []
+        )
         if plan.outcome == "written":
-            info: dict[str, object] = {"paths": [str(path) for path in _written_paths(plan)]}
+            recorded = list(_written_paths(plan))
+            for path, original_action in plan_deferred.items():
+                if original_action == REPLACE or (
+                    original_action == REMOVE and str(path) in previous_paths
+                ):
+                    recorded.append(path)
+            recorded = _ordered_recorded_paths(plan.agent, recorded)
+            info: dict[str, object] = {"paths": [str(path) for path in recorded]}
             if plan.mcp_servers:
                 info["mcp_servers"] = list(plan.mcp_servers)
             agents[plan.agent] = info
+        elif plan.outcome == "dropped":
+            still_present = _ordered_recorded_paths(
+                plan.agent,
+                [path for path, action in plan_deferred.items() if action == REMOVE],
+            )
+            if still_present:
+                agents[plan.agent] = {"paths": [str(path) for path in still_present]}
+            else:
+                agents.pop(plan.agent, None)
         else:
             agents.pop(plan.agent, None)
     return {
@@ -1262,8 +1541,11 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
+    # Kilo's machine-wide file carries no provider, so only Claude Code and Codex can relay.
     provider_agents = [
-        agent for agent in agents if agent in enabled and managed_provider_service(manifest, agent)
+        agent
+        for agent in agents
+        if agent in enabled and agent != "kilo" and managed_provider_service(manifest, agent)
     ]
     if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
         token = sign_in(host, profile, require_existing=dry_run)
@@ -1309,10 +1591,31 @@ def run(
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
 
     marker_path = managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH
-    marker_text = json.dumps(_next_state(key, plans, previous), indent=2, sort_keys=True) + "\n"
     actions = {path: file_action(path, text) for plan in plans for path, text in plan.files.items()}
-    actions[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = _saved_config_action(key, raw)
-    actions[marker_path] = file_action(marker_path, marker_text)
+    deferred = _apply_preserve_sessions_deferrals(plans, actions, dry_run=dry_run)
+    workspace_switch_deferred = bool(
+        deferred and previous is not None and previous.get("workspace") != key
+    )
+    if workspace_switch_deferred:
+        # Don't advance the saved workspace or marker to the new workspace while deferred agent
+        # files still point at the previous one.
+        actions[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = SKIPPED
+        actions[marker_path] = SKIPPED
+        marker_text = None
+        print_warning(
+            f"Skipped switching saved machine workspace from {previous.get('workspace')} to {key} "
+            "under --preserve-sessions because agent files were deferred. Re-run "
+            "`ug configure --global` without --preserve-sessions to complete the workspace switch."
+        )
+    else:
+        marker_text = (
+            json.dumps(
+                _next_state(key, plans, previous, deferred=deferred), indent=2, sort_keys=True
+            )
+            + "\n"
+        )
+        actions[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = _saved_config_action(key, raw)
+        actions[marker_path] = file_action(marker_path, marker_text)
 
     if dry_run:
         print_file_actions(actions, dry_run=True)
@@ -1331,19 +1634,20 @@ def run(
     snapshot = _snapshot(actions)
     try:
         _write_files(plans)
-        try:
-            save_managed_state(key, raw, allow_sudo=True, sets_machine_workspace=True)
-            reconcile_privileged_files({marker_path: marker_text}, display="Unity Gateway")
-        except (
-            ManagedFileWriteUnavailable,
-            RuntimeError,
-            OSError,
-            subprocess.CalledProcessError,
-        ) as exc:
-            raise ManagedRunError(
-                EXIT_WRITE,
-                f"Could not save the published agent configuration's marker file: {exc}",
-            ) from exc
+        if not workspace_switch_deferred and marker_text is not None:
+            try:
+                save_managed_state(key, raw, allow_sudo=True, sets_machine_workspace=True)
+                reconcile_privileged_files({marker_path: marker_text}, display="Unity Gateway")
+            except (
+                ManagedFileWriteUnavailable,
+                RuntimeError,
+                OSError,
+                subprocess.CalledProcessError,
+            ) as exc:
+                raise ManagedRunError(
+                    EXIT_WRITE,
+                    f"Could not save the published agent configuration's marker file: {exc}",
+                ) from exc
     except FileChangedDuringWrite as exc:
         # Keep the other writer's file; restore the rest so the machine doesn't mix two runs.
         _restore({path: text for path, text in snapshot.items() if path != exc.path})
@@ -1399,7 +1703,7 @@ def _snapshot(actions: dict[Path, str]) -> dict[Path, str | None]:
     """The current contents of every file the run changes."""
     snapshot: dict[Path, str | None] = {}
     for path, action in actions.items():
-        if action == UNCHANGED:
+        if action in (UNCHANGED, SKIPPED):
             continue
         try:
             snapshot[path] = read_managed_file(path)

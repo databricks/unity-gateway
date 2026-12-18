@@ -156,6 +156,15 @@ class TestCodexParity:
         assert composed.doc["features"]["hooks"] is False
 
 
+class TestKiloParity:
+    def test_ug_providers_and_model_are_reserved(self):
+        from ucode.agents import opencode_family
+
+        entries = ownership.load_table("kilo").section("managed_config")
+        reserved = {entry.path for entry in entries if entry.cls == ownership.RESERVED}
+        assert reserved == {("model",), *(tuple(key) for key in opencode_family.provider_keys())}
+
+
 class TestCompose:
     ENTRIES = (
         ownership.Entry(("env", "BASE"), ownership.RESERVED, "gateway"),

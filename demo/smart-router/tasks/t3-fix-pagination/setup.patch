@@ -1,0 +1,11 @@
+--- a/tinyledger/pagination.py
++++ b/tinyledger/pagination.py
+@@ -36,7 +36,7 @@
+
+     @property
+     def total_pages(self) -> int:
+-        return (self.total_records + self.size - 1) // self.size
++        return (self.total_records + self.size) // self.size
+
+     @property
+     def has_next(self) -> bool:

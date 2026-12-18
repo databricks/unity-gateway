@@ -148,6 +148,8 @@ UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR = "UG_CLAUDE_SERVER_SIDE_WEB_SEARCH"
 UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR = "UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_MS"
 # Opt-in to pulling workspace coding agent configs marked opt_in_only=true.
 UG_FORCE_AGENT_CONFIG_ENV_VAR = "UG_FORCE_AGENT_CONFIG"
+# Interim: skip the Codex catalog build outside `ug configure --global` and model locations.
+UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR = "UG_SKIP_CODEX_CATALOG_BUILD"
 # Set to "1" by `ug cloud` for a headless Claude run in a Sandbox; the Sandbox's ug reads and
 # removes it, so it never reaches the agent.
 CLOUD_HEADLESS_AUTO_ENV_VAR = "UCODE_CLOUD_HEADLESS_AUTO"

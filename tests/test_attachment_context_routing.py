@@ -516,7 +516,9 @@ class TestSpawnTimeouts:
 
         assert len(captured) == 1
         assert "attachment_context" not in smart_router_config(captured[0])
-        assert captured.timeouts[0] <= base - 0.2
+        # Slack for Windows' ~15.6 ms clock tick: the 0.2 s sleep can measure ~0.188 s,
+        # while an unsubtracted timeout would sit at base and still fail this bound.
+        assert captured.timeouts[0] <= base - 0.15
 
 
 class TestFirstPromptTimeouts:
@@ -555,7 +557,9 @@ class TestFirstPromptTimeouts:
 
         assert len(captured) == 1
         assert "attachment_context" not in smart_router_config(captured[0])
-        assert captured.timeouts[0] <= base - 0.2
+        # Slack for Windows' ~15.6 ms clock tick: the 0.2 s sleep can measure ~0.188 s,
+        # while an unsubtracted timeout would sit at base and still fail this bound.
+        assert captured.timeouts[0] <= base - 0.15
 
 
 class TestResolverModule:

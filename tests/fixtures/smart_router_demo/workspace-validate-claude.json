@@ -1,0 +1,27 @@
+{
+  "reason": null,
+  "payload": {
+    "eligible_route_options": [
+      {
+        "model": "main.models.model-a[1m]",
+        "harness": "claude"
+      },
+      {
+        "model": "main.models.model-b[1m]",
+        "harness": "claude"
+      },
+      {
+        "model": "main.models.model-unpriced[1m]",
+        "harness": "claude"
+      }
+    ],
+    "ineligible_route_options": [
+      {
+        "model": "main.models.model-c[1m]",
+        "harness": "claude",
+        "reason": "model_not_in_recipe"
+      }
+    ],
+    "is_supported": true
+  }
+}

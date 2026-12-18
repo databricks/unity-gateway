@@ -1,0 +1,25 @@
+{
+  "is_supported": false,
+  "eligible_route_options": [
+    {
+      "model": "system.ai.main",
+      "harness": "codex"
+    }
+  ],
+  "ineligible_route_options": [
+    {
+      "model": "custom.models.target",
+      "harness": "codex",
+      "reason": "model_service_unresolved"
+    }
+  ],
+  "available_route_options": [
+    {
+      "model": "system.ai.extra",
+      "harness": "codex"
+    }
+  ],
+  "metadata": {
+    "routing_unsupported_reason": "missing_required_tier_option"
+  }
+}
