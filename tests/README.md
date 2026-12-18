@@ -25,8 +25,10 @@ validator. See [integration coverage](integration/README.md) for live gaps.
 
 `test_codex_admin_hooks.py` covers explicit administrator/global-only provisioning,
 foreign policy and trust preservation, unmanaged fallback, fixed isolated commands,
-idempotence, interrupted runtime updates, published rebuild/removal, write-failure rollback
-and retry, unreadable-state refusal, launch-session write fallback for stdio and TUI, private bounded
+idempotence, older hook-shape upgrade/revert and interrupted retry, published rebuild/removal,
+write-failure rollback and retry, unreadable-state refusal, deferred disable/reapply, published
+revert preserving external hooks and trust restrictions, launch-session write fallback for stdio
+and TUI, private bounded
 session data, process binding, session off, and cleanup. It uses temporary files and
 mocked administrator checks, never host policy. The offline native Codex 0.171.0 probe
 in `scripts/validate_codex_admin_hooks.py` verifies the requirements source and actual

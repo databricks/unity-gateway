@@ -176,6 +176,30 @@ def hook_groups(python: str) -> dict[str, list[dict]]:
     return result
 
 
+def _valid_hook_snapshot(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and bool(value)
+        and all(
+            isinstance(event, str)
+            and isinstance(groups, list)
+            and all(
+                isinstance(group, dict)
+                and isinstance(group.get("hooks"), list)
+                and bool(group["hooks"])
+                and all(
+                    isinstance(hook, dict)
+                    and hook.get("type") == "command"
+                    and isinstance(hook.get("command"), str)
+                    for hook in group["hooks"]
+                )
+                for group in groups
+            )
+            for event, groups in value.items()
+        )
+    )
+
+
 def _manifest() -> dict | None:
     path = policy_path().with_name(MANIFEST_NAME)
     if not path.exists():
@@ -187,9 +211,12 @@ def _manifest() -> dict | None:
         or value.get("protocol") != PROTOCOL
         or not isinstance(value.get("python"), str)
         or not isinstance(value.get("databricks"), str)
-        or value.get("hooks") != hook_groups(value["python"])
+        or not _valid_hook_snapshot(value.get("hooks"))
         or not isinstance(value.get("retiring", []), list)
-        or any(not isinstance(python, str) for python in value.get("retiring", []))
+        or any(
+            not isinstance(record, str) and not _valid_hook_snapshot(record)
+            for record in value.get("retiring", [])
+        )
     ):
         raise RuntimeError(f"Unrecognized UG hook ownership record: {path}")
     return value
@@ -199,8 +226,10 @@ def _remove_owned(doc: dict, manifest: dict | None) -> None:
     if manifest is None:
         return
     hooks = doc.get("hooks", {})
-    for python in [manifest["python"], *manifest.get("retiring", [])]:
-        for event, groups in hook_groups(python).items():
+    for record in [manifest["hooks"], *manifest.get("retiring", [])]:
+        # Legacy journals recorded only runtime paths; newer ones retain exact hook definitions.
+        groups_by_event = hook_groups(record) if isinstance(record, str) else record
+        for event, groups in groups_by_event.items():
             existing = hooks.get(event, [])
             kept = [entry for entry in existing if entry not in groups]
             if kept:
@@ -257,7 +286,8 @@ def published_configure(*, enabled: bool):
         return tomlkit.dumps(doc)
 
     yield compose
-    configure(enabled=enabled, previous=previous, previous_published=previous_published)
+    if ("codex", str(policy_path())) not in managed_files.preserve_sessions_skips():
+        configure(enabled=enabled, previous=previous, previous_published=previous_published)
 
 
 def _previous_published_policy() -> dict | None:
@@ -353,9 +383,7 @@ def _reconcile(
         return
     manifest_path = path.with_name(MANIFEST_NAME)
     if next_manifest is not None:
-        retiring = list(
-            dict.fromkeys([manifest["python"], *manifest.get("retiring", [])] if manifest else [])
-        )
+        retiring = [manifest["hooks"], *manifest.get("retiring", [])] if manifest else []
         # The journal covers both sides of a runtime update, including an interrupted write.
         _write_public(manifest_path, json.dumps({**next_manifest, "retiring": retiring}))
     _write_public(path, tomlkit.dumps(doc))
@@ -375,14 +403,13 @@ def _retain_hook_policy(doc: dict, previous: dict) -> None:
             ]
         elif event not in table:
             table[event] = entries
+    if not table:
+        doc.pop("hooks", None)
     if "allow_managed_hooks_only" in previous and "allow_managed_hooks_only" not in doc:
         doc["allow_managed_hooks_only"] = previous["allow_managed_hooks_only"]
-    feature_tables = ("features", "feature_requirements")
-    if not any("hooks" in doc.get(name, {}) for name in feature_tables):
-        for name in feature_tables:
-            if "hooks" in previous.get(name, {}):
-                doc.setdefault(name, {})["hooks"] = previous[name]["hooks"]
-                break
+    for name in ("features", "feature_requirements"):
+        if "hooks" in previous.get(name, {}) and "hooks" not in doc.get(name, {}):
+            doc.setdefault(name, {})["hooks"] = previous[name]["hooks"]
 
 
 def _remove_published_settings(previous: dict, published: dict) -> None:
@@ -454,7 +481,7 @@ def revert() -> None:
 def available() -> bool:
     try:
         manifest = _manifest()
-        if manifest is None:
+        if manifest is None or manifest["hooks"] != hook_groups(manifest["python"]):
             return False
         python = Path(manifest["python"])
         _protected_runtime(python)

@@ -2129,7 +2129,7 @@ class TestAfterPublishedAgentConfig:
         ]
         for path in (marker, saved, claude_path, *codex_paths):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n")
+            path.write_text("" if path.suffix == ".toml" else "{}\n")
         state = {
             "workspace": WS,
             "agents": {
@@ -3938,7 +3938,7 @@ class TestWindowsPublishedAgentConfig:
         codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         for path in (claude_file, codex_req, codex_cfg, policy):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n", encoding="utf-8")
+            path.write_text("" if path.suffix == ".toml" else "{}\n", encoding="utf-8")
         marker.write_text(
             json.dumps(
                 {
@@ -4053,3 +4053,78 @@ def test_global_cli_stops_before_rebuild_when_prior_hook_policy_is_unreadable(
     assert result.exit_code == machine.EXIT_WRITE
     assert "Cannot preserve existing Codex hook policy" in result.output
     assert writes == ({}, [])
+
+
+def test_published_disable_defers_hook_policy_and_journal_then_applies(
+    monkeypatch, writes, global_cli
+):
+    req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/ug/databricks"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
+
+    def read_marker():
+        path = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        return json.loads(path.read_text()) if path.exists() else None
+
+    monkeypatch.setattr(machine, "published_agent_config_marker", read_marker)
+    monkeypatch.setattr(managed_files_mod, "published_agent_config_marker", read_marker)
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    marker = req.with_name(codex_admin.MANIFEST_NAME)
+    original = req.read_bytes(), marker.read_bytes()
+    raw = _raw_config()
+    result = _configure("--agent", "codex", "--preserve-sessions")
+    assert result.exit_code == 0, result.output
+    assert (req.read_bytes(), marker.read_bytes()) == original
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    assert not marker.exists()
+    assert not req.exists() or not tomllib.loads(req.read_text()).get("hooks")
+
+
+@pytest.mark.parametrize("old_shape", [False, True])
+def test_published_revert_keeps_external_hook_policy(monkeypatch, writes, global_cli, old_shape):
+    req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/ug/databricks"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
+    external = {
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "/opt/audit"}]}]},
+        "allow_managed_hooks_only": True,
+        "features": {"hooks": False},
+        "feature_requirements": {"hooks": False},
+    }
+    req.parent.mkdir(parents=True, exist_ok=True)
+    req.write_text(tomlkit.dumps(external))
+
+    def read_marker():
+        path = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        return json.loads(path.read_text()) if path.exists() else None
+
+    monkeypatch.setattr(machine, "published_agent_config_marker", read_marker)
+    monkeypatch.setattr(managed_files_mod, "published_agent_config_marker", read_marker)
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+    current_groups = codex_admin.hook_groups
+    if old_shape:
+
+        def old_groups(python):
+            groups = current_groups(python)
+            groups["PreToolUse"][0]["matcher"] = "spawn_agent"
+            return groups
+
+        monkeypatch.setattr(codex_admin, "hook_groups", old_groups)
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    monkeypatch.setattr(codex_admin, "hook_groups", current_groups)
+    monkeypatch.setattr(cli_mod, "_running_as_root", lambda: True)
+    monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+    result = cli_mod._revert_published_agent_config()
+    assert result is not None and result.startswith("removed (")
+    assert str(req) not in result
+    assert tomllib.loads(req.read_text()) == external
+    assert not req.with_name(codex_admin.MANIFEST_NAME).exists()
+    assert not managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH.exists()
