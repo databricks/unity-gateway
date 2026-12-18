@@ -1202,18 +1202,20 @@ def test_retired_routing_flags_warn_once_per_install(monkeypatch, capsys, tmp_pa
     # Once per process: the second apply path stays silent.
     config.apply_config({"ENABLE_SMART_ROUTING_EFFORT": "1"}, agent=agent)
     assert capsys.readouterr().err == ""
-    # An exported "0" on the effort flag also draws the retirement notice —
-    # the variable no longer controls anything, off included — so a fresh
-    # marker directory proves the notice comes from the value, not a marker.
+    # An exported off value still works, so it draws its own once-marked
+    # note — never the retirement notice, which would tell the user to drop
+    # a variable that still opts them out. A fresh marker directory proves
+    # the note comes from the value, not a marker.
     monkeypatch.setattr(
         config_io, "warn_once_marker_file", lambda name: tmp_path / "zero" / name, raising=False
     )
     monkeypatch.setattr(config, "_retired_flag_warning_shown", False)
     config.apply_config({"ENABLE_SMART_ROUTING_EFFORT": "0"}, agent=agent)
     zero_notice = capsys.readouterr()
-    assert "no longer controls Smart Router" in zero_notice.err
-    assert "ENABLE_SMART_ROUTING_EFFORT" in zero_notice.err
-    assert (tmp_path / "zero" / "retired-routing-flags").is_file()
+    assert "still turns routed effort off" in zero_notice.err
+    assert "ENABLE_SMART_ROUTING_EFFORT=0" in zero_notice.err
+    assert "no longer controls" not in zero_notice.err
+    assert (tmp_path / "zero" / "retired-effort-off").is_file()
     # Without any retired flag set, a fresh process never warns.
     monkeypatch.setattr(
         config_io, "warn_once_marker_file", lambda name: tmp_path / "empty" / name, raising=False
@@ -1305,7 +1307,13 @@ def test_legacy_behavior_flags_map_only_a_no_selector_launch(
         if selector is None and any(name in exported for name in config.RETIRED_BEHAVIOR_FLAGS):
             notice = capsys.readouterr()
             assert "retired" not in notice.out
-            assert "no longer control" in notice.err
+            if config._effort_off_exported(exported):
+                # The off value still works, so it draws its own note instead
+                # of the retirement notice that would tell the user to drop it.
+                assert "still turns routed effort off" in notice.err
+                assert "no longer control" not in notice.err
+            else:
+                assert "no longer control" in notice.err
             assert "uses the default revision" not in notice.err
 
 
@@ -1462,6 +1470,46 @@ def test_an_unknown_selector_maps_retired_flags_like_no_selector(
     notice = capsys.readouterr()
     assert "records the revision" in notice.err
     assert "no longer control" in notice.err
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_session_revision_defers_an_unknown_selector_to_the_mapping(monkeypatch, tmp_path, agent):
+    """Before the record exists, an unknown selector cannot shadow the mapping.
+
+    A routing call in the window before the launch writes the record reads
+    session_revision's fallback: typo_v99 names no preset, so the launch's
+    scoped selection — where the retirement mapping recorded — answers, and
+    the mapped effort and prompt routes survive.
+    """
+    from ucode import config_io
+
+    monkeypatch.setattr(config, "_retired_flag_warning_shown", False)
+    monkeypatch.setattr(
+        config_io, "warn_once_marker_file", lambda name: tmp_path / name, raising=False
+    )
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    for name in config.RETIRED_ROUTING_FLAGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    monkeypatch.setenv(config.RETIRED_EFFORT_FLAG, "1")
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "typo_v99")
+
+    with config.version_scope():
+        previous = config.apply_config(agent=agent)
+        try:
+            assert session_env.session_revision() == (
+                config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0
+            )
+            # The hook-shaped read — a caller-owned dict — defers the same way.
+            assert (
+                session_env.session_revision({session_env.SESSION_ENV_VAR: str(controls)})
+                == config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0
+            )
+        finally:
+            v2.restore_smart_routing_env(previous)
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

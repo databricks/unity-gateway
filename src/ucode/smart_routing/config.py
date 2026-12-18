@@ -620,6 +620,13 @@ _RETIREMENT_MARKER = "retired-routing-flags"
 
 
 _ATTACHMENT_OPT_OUT_MARKER = "attachment-context-opt-out"
+_RETIRED_EFFORT_OFF_MARKER = "retired-effort-off"
+
+
+def _effort_off_exported(source: Mapping[str, str]) -> str:
+    """The exported effort off value, which still opts routed effort out."""
+    exported = source.get(RETIRED_EFFORT_FLAG, "").strip()
+    return exported if exported and exported.lower() not in TRUE_ENV_VALUES else ""
 
 
 def warn_retired_routing_flags(
@@ -627,23 +634,18 @@ def warn_retired_routing_flags(
     *,
     records_mapping: str | None = None,
 ) -> None:
-    """Note once per install that the retired opt-in flags no longer control routing.
+    """Note once per install, on stderr, what the retired routing flags do.
 
-    The notices go to stderr: hooks answer on stdout, and stdout is never safe
-    for a launch or hook process to write. Each notice keeps its own state-dir
-    marker — hooks are fresh processes, so a marker, not a flag, is the
-    shown-once record — so the attachment opt-out message and the retirement
-    message never mask each other. Every set value draws the retirement
-    notice except the attachment flag's off value, whose tombstone notice
-    says it still opts the process out. ``records_mapping`` names the revision
-    the caller's launch mapping actually records; the notice says so only
-    when the mapping applies, because only the caller knows the launch's
-    shape.
+    The still-working off opt-outs — attachment and effort — draw their own
+    once-marked notes; every other set value draws the one retirement notice.
+    ``records_mapping`` names the revision the caller's launch mapping
+    records, announced only when the mapping applies.
     """
     global _retired_flag_warning_shown
     from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
 
     source = os.environ if env is None else env
+    effort_off = _effort_off_exported(source)
     retired = [
         name
         for name in RETIRED_ROUTING_FLAGS
@@ -651,13 +653,15 @@ def warn_retired_routing_flags(
         and not (
             name == ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR and attachment_context_opted_out(source)
         )
+        and not (name == RETIRED_EFFORT_FLAG and effort_off)
     ]
     opted_out = attachment_context_opted_out(source)
     retirement_pending = bool(retired) and not (
         _retired_flag_warning_shown or warn_once_marker_shown(_RETIREMENT_MARKER)
     )
     opt_out_pending = opted_out and not warn_once_marker_shown(_ATTACHMENT_OPT_OUT_MARKER)
-    if not retirement_pending and not opt_out_pending:
+    effort_off_pending = bool(effort_off) and not warn_once_marker_shown(_RETIRED_EFFORT_OFF_MARKER)
+    if not retirement_pending and not opt_out_pending and not effort_off_pending:
         return
     if opt_out_pending:
         record_warn_once_marker(_ATTACHMENT_OPT_OUT_MARKER)
@@ -670,6 +674,15 @@ def warn_retired_routing_flags(
             " flag is retired: to make the opt-out durable, remove the resolver"
             " file (or the ATTACHMENT_CONTEXT_DIR directory) or pin a revision"
             " without attachment context (such as"
+            f" {SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL}).",
+            file=sys.stderr,
+        )
+    if effort_off_pending:
+        record_warn_once_marker(_RETIRED_EFFORT_OFF_MARKER)
+        print(
+            f"Unity Gateway: {RETIRED_EFFORT_FLAG}={effort_off} still turns routed"
+            " effort off, but the flag is retired: to make the opt-out durable,"
+            " pin a revision without routed effort (such as"
             f" {SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL}).",
             file=sys.stderr,
         )
@@ -721,12 +734,9 @@ def apply_config(
     """Consume the launch selector, returning the values needed to restore its input."""
     target = os.environ if env is None else env
     routing_agent = agent in (AGENT_CLAUDE, AGENT_CODEX)
-    # The retirement mapping applies only to the launch's own environment:
-    # it needs the scoped selection a caller-owned dict does not carry, a
-    # smart-routing agent, no known selector (an unknown one is a no-op), no
-    # already-consumed preset, and routing already on with a retired flag's
-    # on-value. The notice names the recorded revision only when this call
-    # actually records one.
+    # The mapping needs the launch's own env (a caller-owned dict carries no
+    # version scope), a smart-routing agent, no known or consumed selector,
+    # and routing already on with a retired flag's on-value.
     records_mapping = (
         legacy_behavior_version(target)
         if routing_agent
@@ -746,19 +756,10 @@ def apply_config(
         # consumed-version check applies to the launch's own env — a
         # caller-owned dict carries no version scope.
         launch_consumed_preset = target is os.environ and version_chosen()
-        # An unknown selector is a no-op per the contract — it launches like
-        # no selector at all — so both it and an absent selector take the
-        # no-selector paths below.
+        # An unknown selector is a no-op, so it takes the absent selector's
+        # paths: the mapping writes nothing and consumes nothing, recording
+        # only in the scoped selection the launch persists as the record.
         if version not in _VERSIONS and not launch_consumed_preset:
-            # The deprecation window: a no-selector launch that exports a
-            # retired behavior flag's "=1" records the revision whose
-            # capabilities are exactly those opt-ins. The mapping writes no
-            # preset key and consumes nothing — an unknown selector stays in
-            # the env as-is — so every routing key the user set or left unset
-            # keeps its value and the shell keeps its own routing mode,
-            # orchestrator and price wait; the recording lives only in the
-            # launch's scoped selection, which the launch then persists as
-            # the session record its hooks read.
             if records_mapping is not None:
                 _selected_version.set(records_mapping)
             if not version:

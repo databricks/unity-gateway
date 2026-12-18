@@ -23,7 +23,7 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_ENV_KEYS,
 )
-from ucode.smart_routing import config, orchestrator, session_env
+from ucode.smart_routing import config, orchestrator, session_env, v2
 from ucode.smart_routing.orchestrator import bound_owner_contract
 
 SHIPPED_SKILL = (
@@ -1743,6 +1743,31 @@ def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
     ],
 )
 @pytest.mark.parametrize("legacy", [False, True], ids=["revision", "legacy-opt-in"])
+def _record_launch_mapping(agent: str) -> None:
+    """Run the launch boundary's mapping and persist its recorded revision.
+
+    The same sequence the launch path itself runs — consume the selector
+    (recording the retirement mapping in the scoped selection), then write
+    the record the hooks read — so a launch-ordering change that breaks the
+    legacy branch breaks here too.
+    """
+    with config.version_scope():
+        previous = config.apply_config(agent=agent)
+        try:
+            session_env.record_session_revision(config.selected_version())
+        finally:
+            v2.restore_smart_routing_env(previous)
+
+
+@pytest.mark.parametrize(
+    "agent, pick_model",
+    [
+        (AGENT_CLAUDE, "databricks-claude-opus-5-5"),  # The root itself: 1.670 vs 1.670.
+        (AGENT_CLAUDE, "databricks-claude-sonnet-5-5"),  # 0.835, exactly half of 1.670.
+        (AGENT_CODEX, "system.ai.gpt-6-1-terra"),  # 0.4175, half of Sol's 0.835.
+    ],
+)
+@pytest.mark.parametrize("legacy", [False, True], ids=["revision", "legacy-opt-in"])
 def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_model, legacy):
     """A revision pick at or above half the root's blended rate runs native.
 
@@ -1757,14 +1782,7 @@ def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_
             "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
         ):
             monkeypatch.setenv(name, "1")
-        with config.version_scope():
-            previous = config.apply_config(agent=agent)
-            try:
-                session_env.record_session_revision(config.selected_version())
-            finally:
-                from ucode.smart_routing import v2
-
-                v2.restore_smart_routing_env(previous)
+        _record_launch_mapping(agent)
     else:
         _prompt_route_revision_on(monkeypatch)
     _priced_root(monkeypatch, agent)

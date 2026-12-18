@@ -231,15 +231,23 @@ def session_revision(env: Mapping[str, str] | None = None) -> str:
             return recorded
     except (RuntimeError, OSError, UnicodeError):
         pass
-    from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
+    from ucode.smart_routing.config import (
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        known_version,
+        selected_version,
+    )
 
-    # Fallback for the window before the record exists: the launch may still
-    # hold a live selector or its scoped selection.
+    # Fallback for the window before the record exists: a live selector the
+    # launch has not consumed still names the revision, and an unknown one —
+    # a no-op that names no preset — defers to the launch's scoped selection
+    # (where the retirement mapping records) through selected_version.
     selector = (
         source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
         or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
     ).strip()
-    return selector or selected_version()
+    if selector and known_version({SMART_ROUTER_CONFIG_VERSION_ENV_VAR: selector}):
+        return selector
+    return selected_version()
 
 
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:

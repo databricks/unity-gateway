@@ -1062,10 +1062,10 @@ Where a level applies:
   selected model; a routed `max` arrives as `high` on the Claude route.
 - Cowork never applies the routed effort.
 
-Routed effort follows the selected revision's Routed effort capability. Earlier revisions
-retain their shipped behavior; an exported retired effort flag does not override an
-explicit selector. The effort, per-prompt-route, and attachment opt-in flags are no longer
-preset keys, session controls, or native mod options.
+Routed effort follows the selected revision. Earlier revisions retain their shipped
+behavior; an exported `ENABLE_SMART_ROUTING_EFFORT=1` does not override an explicit
+selector, while `=0` still turns routed effort off. The effort, per-prompt-route, and
+attachment opt-in flags are no longer preset keys, session controls, or native mod options.
 
 During retirement, an already-routed launch with no selector records the revision whose
 capabilities are exactly the retired flags it exports: `ENABLE_SMART_ROUTING_EFFORT=1`
@@ -1075,10 +1075,10 @@ the user did not set and consumes nothing, so the shell keeps its own routing mo
 orchestrator, savings, model visibility and first-prompt launch hold a `V2` shell already
 had. An exported `ENABLE_SMART_ROUTING_EFFORT=0` still turns routed effort off, read from
 the effective environment. These flags alone never turn routing on; a known selector
-always wins, and an unknown selector is a no-op that launches like no selector at all,
-mapping included. Exported retired flags draw one combined stderr retirement notice, shown
-once per install. The attachment flag's off value remains the process privacy opt-out
-described below.
+always wins, and an unknown selector stays unconsumed in the environment — a no-op whose
+mapping still applies. Retired on-values draw one stderr retirement notice per install;
+the still-working off values draw their own: the attachment off keeps the privacy opt-out
+described below, and the effort off keeps its routed-effort opt-out.
 
 The orchestrator uses the selected revision's Per-prompt route. A prompt-time
 verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
