@@ -2773,7 +2773,9 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     assert output["rationale"] == "PRIVATE-MARKER-735"
     # The pick file is a persisted record too: it stores the guarded decision,
     # so a later spawn that reuses the pick never brings the explanation back.
-    assert persisted and persisted[0].explanation is None and persisted[0].rationale == ""
+    # The caller hands record_owner_pick the live decision; the guard applies
+    # only to what the pick file persists.
+    assert persisted and persisted[0].explanation is not None
     pick = orchestrator._session_file(payload, "pick")
     assert pick is not None and pick.exists()
     assert "explanation" not in json.loads(pick.read_text())
@@ -3858,3 +3860,20 @@ def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
         )
     )
     assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
+    # A stored dict is returned cleaned: the summary is sanitized and a models
+    # list that is not entirely well-formed entries is dropped, so neither the
+    # control characters nor the unvalidated models reach any surface.
+    pick.write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": {
+                    "summary": "Chosen \x1b[31mby\x07 a refinement rule.",
+                    "models": [{"id": "model-b", "reason": "Best \x1b[31mfit."}, "not-a-dict"],
+                },
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == {
+        "summary": "Chosen by a refinement rule."
+    }

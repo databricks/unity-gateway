@@ -1563,24 +1563,15 @@ def _route_claude_subagent(
                 claude_route=True,
             ),
         )
-        persisted = candidate
-        if payload.get("tool_input") is not brief_input:
-            # The pick file is a persisted record like the logs: a composed
-            # brief's decision text derives from the user's request, so the
-            # pick stores the guarded decision a later spawn reuses.
-            persisted = replace(candidate, rationale="", raw_rationale=None, explanation=None)
+        # A composed brief guards only what the pick file persists.
         pinned = orchestrator.record_owner_pick(
             payload,
-            persisted,
+            candidate,
             agent=AGENT_CLAUDE,
             task_sha256=owner_task_sha256,
             request_cache=request_cache,
+            persist_guarded=payload.get("tool_input") is not brief_input,
         )
-        if pinned is persisted:
-            # A fresh write echoes the pick it stored; a composed brief's pick
-            # is the guarded copy, so the live decision keeps its own rationale
-            # for the response and the systemMessage notice.
-            pinned = candidate
         if pinned is not None:
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]

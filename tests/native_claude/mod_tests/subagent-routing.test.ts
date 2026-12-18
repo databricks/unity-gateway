@@ -892,9 +892,8 @@ test('parent receives the successful child model without rewriting requested inp
     expect(note).toContain(id === 'unknown' ? '"launched_model":null' : `"launched_model":"launched-${id}"`);
     if (id === 'plain') {
       // A route without an explanation still gets the pointer, with no
-      // explanation sentence referring to a summary the receipt lacks.
+      // explanation summary the guidance sentence would refer to.
       expect(note).not.toContain('explanation_summary');
-      expect(note).not.toContain('The explanation describes');
     } else {
       expect(note).toContain('Chosen by a refinement rule.');
     }

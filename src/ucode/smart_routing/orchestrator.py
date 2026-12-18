@@ -2169,8 +2169,13 @@ def record_owner_pick(
     agent: str,
     task_sha256: str | None = None,
     request_cache: dict[str, str | None] | None = None,
+    persist_guarded: bool = False,
 ) -> RoutingDecision | None:
-    """Publish one complete owner pick, replacing only a verified obsolete task's pick."""
+    """Publish one complete owner pick, replacing only a verified obsolete task's pick.
+
+    ``persist_guarded`` stores the pick without the decision's request-derived
+    text — a composed brief's rationale and explanation — while the returned
+    decision keeps them for the live response and notice."""
     tool_input = payload.get("tool_input")
     if (
         not isinstance(tool_input, dict)
@@ -2196,17 +2201,22 @@ def record_owner_pick(
                     stale = json.loads(path.read_text(encoding="utf-8"))
                 except FileNotFoundError:
                     stale = None
+                persisted = decision
+                if persist_guarded:
+                    persisted = replace(
+                        decision, rationale="", raw_rationale=None, explanation=None
+                    )
                 value = {
-                    "model": decision.model,
-                    "rationale": decision.rationale,
+                    "model": persisted.model,
+                    "rationale": persisted.rationale,
                     # A guarded decision stores no explanation at all, like the
                     # session-log record: a reused pick cannot bring one back.
                     **(
-                        {"explanation": decision.explanation}
-                        if decision.explanation is not None
+                        {"explanation": persisted.explanation}
+                        if persisted.explanation is not None
                         else {}
                     ),
-                    "route_options": decision.route_options,
+                    "route_options": persisted.route_options,
                     **(
                         {"reasoning_effort": decision.reasoning_effort}
                         if decision.reasoning_effort

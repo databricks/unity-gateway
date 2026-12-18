@@ -668,10 +668,33 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
 
 
 def stored_explanation(value: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Re-validate a persisted pick's explanation for the reading request."""
-    if not isinstance(value, dict) or not _safe_explanation_text(value.get("summary"), 2000):
+    """Re-validate a persisted pick's explanation for the reading request.
+
+    The returned dict is the cleaned copy every surface uses: the summary is
+    sanitized, and a models list that is not entirely well-formed entries is
+    dropped, so nothing unvalidated reaches the receipt or the session log."""
+    if not isinstance(value, dict):
         return None
-    return value if _explanation_matches_request_ids(value, payload) else None
+    summary = _safe_explanation_text(value.get("summary"), 2000)
+    if not summary or not _explanation_matches_request_ids(value, payload):
+        return None
+    cleaned = {**value, "summary": summary}
+    models = value.get("models")
+    sanitized_models = []
+    for model in models if isinstance(models, list) else ():
+        if not isinstance(model, dict) or not _safe_explanation_text(model.get("id"), 128):
+            sanitized_models = None
+            break
+        entry = {**model, "id": _safe_explanation_text(model.get("id"), 128)}
+        for field, limit in (("name", 128), ("reason", 1200)):
+            if field in model:
+                entry[field] = _safe_explanation_text(model.get(field), limit)
+        sanitized_models.append(entry)
+    if sanitized_models:
+        cleaned["models"] = sanitized_models
+    else:
+        cleaned.pop("models", None)
+    return cleaned
 
 
 def configured_router_name() -> str:
