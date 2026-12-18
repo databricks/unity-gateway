@@ -145,6 +145,9 @@ def test_configure_with_current_mods_and_denied_policy_write(
     assert managed_path.read_bytes() == managed_before
     assert {path: path.read_bytes() for path in bundle_before} == bundle_before
     if relayed:
+        local_settings = json.loads(claude.CLAUDE_SETTINGS_PATH.read_text())
+        assert local_settings["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:9999"
+        assert "apiKeyHelper" not in local_settings
         assert any("could not be updated" in warning for warning in warnings)
         assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
     elif plural:

@@ -1,10 +1,12 @@
 """ug's Claude header mod: install beside the managed file, enable it there, and revert it."""
 
+import ast
 import copy
 import json
 import shutil
 import subprocess
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -119,9 +121,13 @@ def test_nonfixed_relay_configure_installs_only_managed_mods(tmp_path, monkeypat
         "sec-default@builtin",
     ]
     assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
-    count = len(writes)
+    original_bytes = path.read_bytes()
+    previous_writes = writes.copy()
     claude.write_tool_config(state, "system.ai.model", relayed=True)
-    assert len(writes) == count
+    assert path.read_bytes() == original_bytes
+    assert writes == previous_writes
+    assert root.is_dir()
+    assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
 
     settings["env"]["ADMIN_SETTING"] = "changed"
     settings["prependPlugins"].append("new@admin")
@@ -202,23 +208,13 @@ def test_nonfixed_relay_headless_repair_merges_parent(tmp_path, monkeypatch):
     assert "apiKeyHelper" not in settings
 
 
-def test_nonfixed_relay_failed_install_does_not_enable_mods(tmp_path, monkeypatch):
-    original = {"enabledPlugins": {"other@admin": True}}
-    path, root, _ = _managed_env(tmp_path, monkeypatch, original)
-    monkeypatch.setattr(claude, "_install_header_mod", lambda *a, **kw: False)
-    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
-
-    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
-
-    assert json.loads(path.read_text()) == original
-    assert not root.exists()
-
-
 @pytest.mark.parametrize("may_write", [True, False], ids=["writable", "headless"])
-def test_nonfixed_relay_failed_install_does_not_create_managed_file(
-    tmp_path, monkeypatch, may_write
+@pytest.mark.parametrize("existing_policy", [True, False], ids=["existing-policy", "absent-policy"])
+def test_nonfixed_relay_failed_install_preserves_policy(
+    tmp_path, monkeypatch, may_write, existing_policy
 ):
-    path, root, writes = _managed_env(tmp_path, monkeypatch)
+    original = {"enabledPlugins": {"other@admin": True}} if existing_policy else None
+    path, root, writes = _managed_env(tmp_path, monkeypatch, original)
     monkeypatch.setattr(claude, "_install_header_mod", lambda *args, **kwargs: False)
     monkeypatch.setattr(claude, "managed_writes_allowed", lambda **kwargs: may_write)
     monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
@@ -226,14 +222,20 @@ def test_nonfixed_relay_failed_install_does_not_create_managed_file(
 
     claude.write_tool_config(state, "system.ai.model", relayed=True)
 
-    assert not path.exists()
+    if existing_policy:
+        assert json.loads(path.read_text()) == original
+    else:
+        assert not path.exists()
     assert not root.exists()
     assert not writes
     assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
 
 
-@pytest.mark.parametrize("may_write", [True, False], ids=["writable", "headless"])
-@pytest.mark.parametrize("parent_present", [True, False], ids=["parent-current", "parent-absent"])
+@pytest.mark.parametrize(
+    ("may_write", "parent_present"),
+    [(False, True), (True, False), (False, False)],
+    ids=["headless-current", "writable-parent-absent", "headless-parent-absent"],
+)
 def test_nonfixed_relay_current_settings_are_not_rewritten(
     tmp_path, monkeypatch, may_write, parent_present
 ):
@@ -581,35 +583,44 @@ def test_header_mod_active_rejects_disabled_absent_or_unrelated_plugins(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("installed", "routed"),
+    ("installed", "routed", "managed_run"),
     [
-        ("missing", True),
-        ("stale", True),
-        ("other", True),
-        ("stale-other", True),
-        ("current", True),
-        ("missing", False),
+        ("missing", True, False),
+        ("stale", True, False),
+        ("other", True, False),
+        ("stale-other", True, False),
+        ("recipe-missing", True, False),
+        ("current", True, False),
+        ("missing", False, False),
+        ("missing", True, True),
     ],
 )
 def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
-    tmp_path, monkeypatch, installed, routed
+    tmp_path, monkeypatch, installed, routed, managed_run
 ):
     managed_path, root, writes = _managed_env(tmp_path, monkeypatch, {})
-    if installed in {"current", "stale", "stale-other"}:
+    if installed in {"current", "stale", "stale-other", "recipe-missing"}:
         claude.write_tool_config(
             {"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4"
         )
     if installed in {"stale", "stale-other"}:
         (root / "ug-headers/hooks/register.ts").write_text("// old version\n", encoding="utf-8")
+    if installed == "recipe-missing":
+        (root / "ug-smart-router-recipe/hooks/register.ts").unlink()
     if installed in {"other", "stale-other"}:
         settings = json.loads(managed_path.read_text())
         settings.setdefault("enabledPlugins", {})["ug-headers@other-managed"] = True
         managed_path.write_text(json.dumps(settings), encoding="utf-8")
 
-    assert claude.header_mod_active() == (installed in {"current", "other", "stale-other"})
-    assert claude.header_mod_active(require_current=True) == (installed == "current")
+    assert claude.header_mod_active() == (
+        installed in {"current", "other", "stale-other", "recipe-missing"}
+    )
+    assert claude.header_mod_active(require_current=True) == (
+        installed in {"current", "recipe-missing"}
+    )
     assert claude.recipe_mod_active() == (installed in {"current", "stale", "stale-other"})
     monkeypatch.setattr(claude, "_explicit_configure", False)
+    monkeypatch.setattr(claude, "published_agent_config_used", lambda: managed_run)
     writes.clear()
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     warning = Mock()
@@ -638,16 +649,33 @@ def test_routed_launch_warns_without_current_managed_mods_and_keeps_launching(
         routed_launch.assert_not_called()
         plain_launch.assert_called_once_with(["native-claude", *args])
     if routed and installed != "current":
-        # A stale header mod leaves the recipe mod verifiable, so the warning names only it.
-        unverifiable = (
-            "Smart Router language inheritance and the request recipe"
-            if installed in {"missing", "other"}
-            else "Smart Router language inheritance"
+        if managed_run or installed == "recipe-missing":
+            unverifiable = "the request recipe"
+        elif installed in {"missing", "other"}:
+            unverifiable = "Smart Router language inheritance and the request recipe"
+        else:
+            unverifiable = "Smart Router language inheritance"
+        remedy = (
+            "Have an administrator rerun `ug configure --global`."
+            if managed_run
+            else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
         )
         warning.assert_called_once_with(
-            f"Cannot verify {unverifiable}: it requires the current UG managed mods. Run "
-            "`ug configure` without `--user` or UG_SKIP_OS_SETTINGS. Routing continues."
+            f"Cannot verify {unverifiable}: it requires the current UG managed mods. "
+            f"{remedy} Routing continues."
         )
+        source = Path(__file__).parent / "integration/test_ug_claude_relayed.py"
+        assignments = ast.parse(source.read_text(encoding="utf-8")).body
+        marker = next(
+            ast.literal_eval(node.value)
+            for node in assignments
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "MANAGED_MOD_WARNING_MARKER"
+                for target in node.targets
+            )
+        )
+        assert marker in warning.call_args.args[0]
     else:
         warning.assert_not_called()
     assert writes == []

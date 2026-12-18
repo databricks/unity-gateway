@@ -495,32 +495,6 @@ def test_opencode_dependency_caches_save_only_from_trusted_main(caller):
         assert "inputs.ref == ''" in condition
 
 
-@pytest.mark.parametrize(
-    ("unverifiable", "managed_run"),
-    [
-        (["Smart Router language inheritance"], False),
-        (["the request recipe"], False),
-        (["Smart Router language inheritance", "the request recipe"], False),
-        (["the request recipe"], True),
-    ],
-)
-def test_relayed_integration_warning_marker_matches_launch(unverifiable, managed_run):
-    from ucode.agents import claude
-
-    path = Path(__file__).parent / "integration/test_ug_claude_relayed.py"
-    assignments = ast.parse(path.read_text(encoding="utf-8")).body
-    marker = next(
-        ast.literal_eval(node.value)
-        for node in assignments
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "MANAGED_MOD_WARNING_MARKER"
-            for target in node.targets
-        )
-    )
-    assert marker in claude._smart_routing_mod_warning(unverifiable, managed_run=managed_run)
-
-
 def test_claude_launch_smoke_does_not_inherit_repo_instructions(tmp_path, monkeypatch):
     from tests import test_e2e
     from ucode.agents import claude

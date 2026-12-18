@@ -4102,18 +4102,6 @@ def _write_launch_marker(tool_args: list[str]) -> None:
         pass
 
 
-def _smart_routing_mod_warning(unverifiable: list[str], *, managed_run: bool) -> str:
-    remedy = (
-        "Have an administrator rerun `ug configure --global`."
-        if managed_run
-        else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
-    )
-    return (
-        f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
-        f"managed mods. {remedy} Routing continues."
-    )
-
-
 def launch(
     state: dict,
     tool_args: list[str],
@@ -4218,7 +4206,15 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         )
         unverifiable = [role for role, active in checks if not active]
         if unverifiable:
-            print_warning(_smart_routing_mod_warning(unverifiable, managed_run=managed_run))
+            remedy = (
+                "Have an administrator rerun `ug configure --global`."
+                if managed_run
+                else "Run `ug configure` without `--user` or UG_SKIP_OS_SETTINGS."
+            )
+            print_warning(
+                f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
+                f"managed mods. {remedy} Routing continues."
+            )
         try:
             smart_routing_v2.launch_claude(
                 state,
