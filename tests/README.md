@@ -1038,7 +1038,7 @@ a `--global` workspace switch followed by a normal configure of the same workspa
 unit checks mock the sudo write. `integration/test_ug_configure_scope.py` covers the files a real
 `--global` run writes from a shared installation, and the later launch (see `integration/README.md`).
 
-`test_mcp.py` and `test_cli.py` cover Claude/Codex MCP setup without their CLIs:
+`test_mcp.py` and `test_cli.py` cover Claude/Codex/Cursor MCP setup without their CLIs:
 finding an existing config, creating one with `--agents`, and reporting status
 from the file. They also check malformed config errors and stale client choices.
 They use temporary files; real desktop apps remain untested.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -145,3 +147,51 @@ class TestWriteUserMcpServers:
         assert servers["mine"] == {"command": "z"}  # user's own kept
         assert "gone" not in servers
         assert servers["svc"] == {"command": "ug", "args": ["mcp-proxy", "u"]}
+
+    @pytest.mark.parametrize(
+        ("invalid", "write"),
+        [
+            ("[]", lambda: cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set())),
+            ("[]", lambda: cursor.write_user_mcp_servers({}, {"svc"})),
+            ("[]", lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
+            ("[]", lambda: cursor.write_http_mcp_server_config("svc", "https://ws/mcp", "id")),
+            ('{"mcpServers": ', lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
+            ("\xff", lambda: cursor.write_mcp_server_config("svc", PROXY_ARGV)),
+        ],
+        ids=["batch-add", "batch-remove", "stdio", "http", "malformed-json", "invalid-utf8"],
+    )
+    def test_invalid_config_is_left_untouched(self, tmp_path, monkeypatch, invalid, write):
+        path = tmp_path / "mcp.json"
+        path.write_bytes(invalid.encode("latin-1"))
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+
+        with pytest.raises(RuntimeError, match="is invalid"):
+            write()
+
+        assert path.read_bytes() == invalid.encode("latin-1")
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0,
+        reason="needs POSIX permissions as a non-root user",
+    )
+    def test_unreadable_config_is_reported_as_unreadable(self, tmp_path, monkeypatch):
+        path = tmp_path / "mcp.json"
+        path.write_text("{}")
+        path.chmod(0)
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+
+        try:
+            with pytest.raises(RuntimeError, match="Could not read Cursor MCP config"):
+                cursor.write_user_mcp_servers({"svc": {"command": "ug"}}, set())
+        finally:
+            path.chmod(0o600)
+
+    @pytest.mark.parametrize("blank", ["", " \n"])
+    def test_blank_config_is_treated_as_empty(self, tmp_path, monkeypatch, blank):
+        path = tmp_path / "mcp.json"
+        path.write_text(blank)
+        monkeypatch.setattr(cursor, "CURSOR_MCP_CONFIG_PATH", path)
+
+        assert cursor.write_mcp_server_config("svc", PROXY_ARGV) is False
+
+        assert json.loads(path.read_text())["mcpServers"]["svc"]["command"] == "ucode"

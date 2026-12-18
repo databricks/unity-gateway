@@ -4763,16 +4763,18 @@ class TestConfigureAgentsForMcp:
         mock_prompt.assert_not_called()
         mock_states.assert_not_called()
 
-    def test_missing_mcp_only_cli_errors_instead_of_prompting(self):
+    def test_cursor_without_cli_is_selected_with_other_clients(self):
         with (
-            patch("ucode.cli.load_state", return_value={}),
+            patch("ucode.cli.load_state", return_value={"workspace": "https://ws"}),
             patch("ucode.cli.available_mcp_clients", return_value=[]),
             patch("ucode.cli._prompt_for_configuration") as mock_prompt,
-            pytest.raises(RuntimeError, match="cursor-agent"),
+            patch("ucode.cli.save_state") as mock_save,
         ):
-            cli_mod._configure_agents_for_mcp(["cursor"])
+            scope = cli_mod._configure_agents_for_mcp(["claude", "codex", "cursor"])
 
+        assert scope == {"claude", "codex", "cursor"}
         mock_prompt.assert_not_called()
+        assert mock_save.call_args.args[0]["mcp_clients"] == ["claude", "codex", "cursor"]
 
     def test_other_clients_without_cli_still_fail_before_prompt(self):
         with (
@@ -4862,8 +4864,16 @@ class TestMcpAddWorkspaceState:
     def _save_workspace(workspace: str, **extra) -> None:
         real_save_state({"workspace": workspace, "available_tools": ["codex"], **extra})
 
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_explicit_config_writable_client_needs_no_cli(self, agent):
+    @pytest.mark.parametrize(
+        ("agents", "expected"),
+        [
+            ("claude", ["claude"]),
+            ("codex", ["codex"]),
+            ("cursor", ["cursor"]),
+            ("claude,codex,cursor", ["claude", "codex", "cursor"]),
+        ],
+    )
+    def test_explicit_config_writable_client_needs_no_cli(self, agents, expected):
         from ucode.mcp import setup_mcp_clients
         from ucode.state import load_state
 
@@ -4888,12 +4898,12 @@ class TestMcpAddWorkspaceState:
         ):
             result = runner.invoke(
                 app,
-                ["mcp", "add", "--agents", agent, "--names", "a.b.c", "--workspace", self.WS_B],
+                ["mcp", "add", "--agents", agents, "--names", "a.b.c", "--workspace", self.WS_B],
             )
 
         assert result.exit_code == 0, result.output
-        assert selected == [[agent]]
-        assert load_state()["mcp_clients"] == [agent]
+        assert selected == [expected]
+        assert load_state()["mcp_clients"] == expected
 
     def test_first_mcp_add_selects_its_workspace(self):
         from ucode.state import load_full_state

@@ -15,6 +15,7 @@ whole-file backup.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -56,11 +57,31 @@ def build_mcp_server_entry(argv: list[str]) -> dict:
     }
 
 
+def _read_config_for_rewrite() -> dict | None:
+    """The config to rewrite, or ``None`` when it doesn't exist. Raises for one that isn't a JSON
+    object, since replacing it would drop the user's own servers; a blank file holds none."""
+    path = CURSOR_MCP_CONFIG_PATH
+    try:
+        if not path.exists():
+            return None
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"Could not read Cursor MCP config at {path}: {exc.strerror}") from exc
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(text) if text.strip() else {}
+    except (UnicodeError, json.JSONDecodeError):
+        data = None
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Cursor MCP config at {path} is invalid. Fix it, then rerun.")
+    return data
+
+
 def _upsert_mcp_server(name: str, entry: dict) -> bool:
     """Add (or replace) one entry in ~/.cursor/mcp.json's `mcpServers`, merging so
     unrelated entries the user already configured survive. Returns True when an
     entry with this name was already present (i.e. this was a replacement)."""
-    existing = read_json_safe(CURSOR_MCP_CONFIG_PATH)
+    existing = _read_config_for_rewrite() or {}
     mcp_servers = existing.get("mcpServers")
     if not isinstance(mcp_servers, dict):
         mcp_servers = {}
@@ -73,6 +94,8 @@ def _upsert_mcp_server(name: str, entry: dict) -> bool:
 
 def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     """Apply ``add``/``remove`` to Cursor's `mcpServers` in a single read-modify-write. Returns the names actually removed."""
+    if _read_config_for_rewrite() is None and not add:
+        return set()
     return apply_json_mcp_diff(CURSOR_MCP_CONFIG_PATH, "mcpServers", add, remove)
 
 

@@ -123,16 +123,26 @@ class TestBuildMcpProxyArgv:
         assert "--profile" not in no_profile
 
 
+def _point_config_only_client(monkeypatch, tmp_path: Path, client: str) -> Path:
+    if client == "claude":
+        path = tmp_path / ".claude.json"
+        monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
+    elif client == "cursor":
+        path = tmp_path / ".cursor" / "mcp.json"
+        monkeypatch.setattr(mcp.cursor, "CURSOR_MCP_CONFIG_PATH", path)
+    else:
+        path = tmp_path / "config.toml"
+        monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
+    return path
+
+
 class TestConfigOnlyMcpClients:
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "cursor"])
     def test_detects_existing_config_without_cli(self, tmp_path, monkeypatch, client):
         monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
-        path = tmp_path / (".claude.json" if client == "claude" else "config.toml")
-        if client == "claude":
-            monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
-        else:
-            monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
-        path.write_text("{}" if client == "claude" else "")
+        path = _point_config_only_client(monkeypatch, tmp_path, client)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("" if client == "codex" else "{}")
 
         assert client in mcp.available_mcp_clients()
         assert client in mcp.configured_mcp_clients(
@@ -142,7 +152,7 @@ class TestConfigOnlyMcpClients:
         path.unlink()
         assert client not in mcp.available_mcp_clients()
 
-    @pytest.mark.parametrize("client", ["claude", "codex"])
+    @pytest.mark.parametrize("client", ["claude", "codex", "cursor"])
     def test_config_only_registration_creates_file_and_reports_no_live_health(
         self, tmp_path, monkeypatch, client
     ):
@@ -152,18 +162,13 @@ class TestConfigOnlyMcpClients:
         monkeypatch.setattr(mcp.claude, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp.codex, "read_managed_mcp_urls", lambda *_a: {})
         monkeypatch.setattr(mcp.subprocess_cross_os, "run", lambda *a, **kw: pytest.fail("CLI ran"))
-        monkeypatch.setattr(mcp, "_run_mcp_list", lambda selected: None)
-        if client == "claude":
-            path = tmp_path / ".claude.json"
-            monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
-        else:
-            path = tmp_path / "config.toml"
-            monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
+        monkeypatch.setattr(mcp, "_run_mcp_list", lambda selected: pytest.fail("mcp list ran"))
+        path = _point_config_only_client(monkeypatch, tmp_path, client)
 
         assert mcp.configure_client_mcp_server(client, "github", GH_URL, WS, "p") == []
         assert path.exists()
         status = mcp.query_live_mcp_status(client)
-        assert status["github"] == (mcp.LIVE_UNKNOWN if client == "claude" else mcp.LIVE_ENABLED)
+        assert status["github"] == (mcp.LIVE_ENABLED if client == "codex" else mcp.LIVE_UNKNOWN)
         if client == "codex":
             path.write_text(path.read_text() + "enabled = false\n")
             assert mcp.query_live_mcp_status(client)["github"] == mcp.LIVE_DISABLED
@@ -172,7 +177,7 @@ class TestConfigOnlyMcpClients:
 
     @pytest.mark.parametrize(
         ("client", "invalid"),
-        [("claude", "[]"), ("codex", 'command = "x')],
+        [("claude", "[]"), ("codex", 'command = "x'), ("cursor", "[]")],
     )
     @pytest.mark.parametrize("action", ["add", "remove"])
     def test_invalid_config_without_cli_reports_error_and_preserves_file(
@@ -183,18 +188,19 @@ class TestConfigOnlyMcpClients:
         monkeypatch.setattr(
             mcp.subprocess_cross_os, "run", lambda *args, **kwargs: pytest.fail("CLI ran")
         )
-        path = tmp_path / (".claude.json" if client == "claude" else "config.toml")
-        if client == "claude":
-            monkeypatch.setattr(mcp.claude, "claude_code_config_path", lambda: path)
-        else:
-            monkeypatch.setattr(mcp.codex, "user_mcp_config_path", lambda: path)
+        path = _point_config_only_client(monkeypatch, tmp_path, client)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(invalid)
 
-        with pytest.raises(RuntimeError, match=rf"{re.escape(str(path))} is invalid"):
-            if action == "add":
-                mcp.configure_client_mcp_server(client, "github", GH_URL, WS, "p")
-            else:
-                mcp.remove_client_mcp_server(client, "github")
+        if client == "cursor" and action == "remove":
+            # Nothing is removed, so the file is not rewritten.
+            assert mcp.remove_client_mcp_server(client, "github") == []
+        else:
+            with pytest.raises(RuntimeError, match=rf"{re.escape(str(path))} is invalid"):
+                if action == "add":
+                    mcp.configure_client_mcp_server(client, "github", GH_URL, WS, "p")
+                else:
+                    mcp.remove_client_mcp_server(client, "github")
 
         assert path.read_text() == invalid
 
@@ -210,6 +216,44 @@ class TestConfigOnlyMcpClients:
             state, "MCP servers", agents={"codex"}, require_auth=False, purge_foreign=False
         )
         assert clients == ["codex"]
+
+    def test_cursor_without_cli_keeps_user_servers_and_uses_proxy(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        monkeypatch.setattr(mcp, "workspace_supports_cimd", lambda workspace: True)
+        monkeypatch.setattr(mcp, "oauth_client_available", lambda workspace, client_id: True)
+        monkeypatch.setattr(mcp, "_native_oauth_http_entry", lambda client, *a, **kw: client)
+
+        def missing_cli(argv, **kwargs):
+            raise FileNotFoundError(argv[0])
+
+        monkeypatch.setattr(mcp.subprocess_cross_os, "run", missing_cli)
+        path = _point_config_only_client(monkeypatch, tmp_path, "cursor")
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"theme": "dark", "mcpServers": {"mine": {"command": "x"}}}))
+
+        assert mcp.configure_client_mcp_server("cursor", "github", GH_URL, WS, "p") == []
+
+        config = json.loads(path.read_text())
+        assert config["theme"] == "dark"
+        assert config["mcpServers"]["mine"] == {"command": "x"}
+        entry = config["mcpServers"]["github"]
+        assert "auth" not in entry
+        assert entry["args"][-len(PROXY_TAIL) :] == PROXY_TAIL
+        assert mcp.remove_client_mcp_server("cursor", "github") == [mcp.MCP_USER_SCOPE]
+        assert json.loads(path.read_text())["mcpServers"] == {"mine": {"command": "x"}}
+
+    def test_explicit_clients_without_cli_or_config_are_all_selected(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        agents = {"claude", "codex", "cursor"}
+        for client in agents:
+            _point_config_only_client(monkeypatch, tmp_path, client)
+        state = {"workspace": WS, "mcp_clients": sorted(agents)}
+
+        _, _, clients = mcp.setup_mcp_clients(
+            state, "MCP servers", agents=agents, require_auth=False, purge_foreign=False
+        )
+
+        assert clients == ["claude", "codex", "cursor"]
 
 
 class TestAddCodexMcpServer:
@@ -389,11 +433,34 @@ class TestCursorMcpClient:
         assert mcp.remove_client_mcp_server("cursor", "github-mcp") == [mcp.MCP_USER_SCOPE]
         assert calls == ["github-mcp"]
 
-    def test_eligible_when_installed_even_without_configured_tools(self):
+    def test_eligible_when_installed_even_without_configured_tools(self, monkeypatch):
         # Cursor is MCP-only: it never appears in available_tools, so eligibility
         # rests on the binary being installed (MCP_ONLY_CLIENTS).
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: f"/bin/{binary}")
         clients = mcp.configured_mcp_clients({"available_tools": ["claude"]}, ["claude", "cursor"])
         assert "cursor" in clients
+
+    def test_config_file_without_cli_needs_explicit_selection(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        path = _point_config_only_client(monkeypatch, tmp_path, "cursor")
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+        installed = mcp.available_mcp_clients()
+
+        assert "cursor" in installed
+        assert mcp.configured_mcp_clients({"available_tools": ["claude"]}, installed) == []
+        assert mcp.configured_mcp_clients({"mcp_clients": ["cursor"]}, installed) == ["cursor"]
+
+    def test_removal_without_config_creates_no_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        path = _point_config_only_client(monkeypatch, tmp_path, "cursor")
+        state = {"mcp_servers": [{"name": "github", "url": GH_URL, "clients": ["cursor"]}]}
+
+        assert mcp.remove_client_mcp_server("cursor", "github") == []
+        assert mcp.cursor.write_user_mcp_servers({}, {"github"}) == set()
+        mcp.revert_mcp_configs(state)
+
+        assert not path.exists()
 
     def test_skipped_when_binary_not_installed(self):
         clients = mcp.configured_mcp_clients({"available_tools": ["claude"]}, ["claude"])

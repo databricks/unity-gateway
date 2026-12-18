@@ -2991,8 +2991,8 @@ def mcp_add(
         typer.Option(
             "--agents",
             help="Comma-separated coding agents to register the server(s) for (e.g. "
-            "claude,codex,cursor). Claude/Codex user config can be written even without a CLI on "
-            "PATH. MCP registration is independent of model setup. Without --agents, "
+            "claude,codex,cursor). Claude/Codex/Cursor user config can be written even without a "
+            "CLI on PATH. MCP registration is independent of model setup. Without --agents, "
             "the server is registered for every already-configured agent.",
         ),
     ] = None,
@@ -7039,7 +7039,8 @@ def configure(
             # model-agent configure path. Split it out: model agents configure
             # normally; cursor only needs workspace state established here, and
             # its MCP servers are added separately via `ug mcp add`
-            # (which picks cursor up through MCP_ONLY_CLIENTS). If cursor is the
+            # (which picks cursor up through MCP_ONLY_CLIENTS when `cursor-agent` is
+            # installed; otherwise `ug mcp add --agents cursor`). If cursor is the
             # only agent, do a workspace-only configure so that a later `ug mcp
             # add` run has a current workspace to target.
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
