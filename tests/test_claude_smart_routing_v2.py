@@ -6213,5 +6213,47 @@ def test_spawn_hook_drops_a_late_pick(monkeypatch, tmp_path, command, event, sta
         release.set()
         # The abandoned routing worker runs the later stages; let it finish inside the test.
         for thread in threading.enumerate():
-            if thread.name == "claude-prompt-route":
+            if thread.name == "ug-route-deadline":
                 thread.join(5)
+
+
+def test_claude_hook_drops_a_pick_whose_owner_write_outlives_the_deadline(monkeypatch, tmp_path):
+    """The pick lock consumes the budget: the hook returns no rewrite and records no decision."""
+    from ucode import cli
+
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    controls = tmp_path / "session.env"
+    controls.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
+    monkeypatch.setattr(routing, "SPAWN_ROUTE_BUDGET_S", 0.25)
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(v2, "routing_payload_within", lambda timeout, *_a, **_k: (None, timeout))
+    monkeypatch.setattr(
+        v2,
+        "request_claude_routing_decision",
+        lambda *_a, **_k: (routing.RoutingDecision(model="model-b", rationale="pick"), None),
+    )
+
+    def slow_owner_write(*_args, **_kwargs):
+        # The pick lock waits out the budget, then reports that it was not published.
+        time.sleep(0.4)
+        return None
+
+    monkeypatch.setattr(orchestrator, "record_owner_pick", slow_owner_write)
+    payload = {
+        "session_id": "s1",
+        "tool_use_id": "t1",
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "inspect parser", "subagent_type": "general-purpose"},
+    }
+    result = CliRunner().invoke(
+        cli.app,
+        ["claude-router-hook", "route-subagent", "--host", "https://routing.invalid"],
+        input=json.dumps(payload),
+    )
+    assert result.exit_code == 0, result.output
+    assert "model-b" not in result.stdout
+    assert "updatedInput" not in result.stdout
+    assert not decisions.exists()

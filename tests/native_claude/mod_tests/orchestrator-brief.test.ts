@@ -2164,6 +2164,8 @@ test('a stalled hook start releases the spawn at the cutoff', async () => {
     async () => ({ result: 'original spawn' }));
   // Let the hook reach its wait on the router process, then let the cutoff pass.
   await new Promise((resolve) => setTimeout(resolve, 0));
+  // The release waits at least the marker reserve, so the hook can record the call first.
+  expect(timers[timers.length - 1].ms).toBeGreaterThanOrEqual(2000);
   timers[timers.length - 1].fire();
   expect(await call).toEqual({ result: 'original spawn' });
   expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');

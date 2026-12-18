@@ -163,7 +163,7 @@ def run_with_deadline[T](
         finally:
             done.set()
 
-    threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
+    threading.Thread(target=run, daemon=True, name="ug-route-deadline").start()
     finished = done.wait(max(0.0, deadline - clock()))
     if not owner.settle(finished):
         if message is not None:

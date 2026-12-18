@@ -1557,6 +1557,8 @@ def _route_claude_subagent(
     )
     user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
     routing_attempted = False
+    # Filled once the router answers, so a timed-out check is told apart from a router failure.
+    answered: list[bool] = []
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
@@ -1569,6 +1571,7 @@ def _route_claude_subagent(
             explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
+            answered.append(True)
             return pinned, None
         routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's
@@ -1598,6 +1601,7 @@ def _route_claude_subagent(
             timeout=selection_timeout,
         )
         selected_decision = decision
+        answered.append(True)
         return decision, routing_failure
 
     route = routing.resolve_spawn_route(
@@ -1608,14 +1612,13 @@ def _route_claude_subagent(
         deadline=deadline,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    attempted = routing_attempted
-    if route is None and attempted and time.monotonic() >= deadline:
+    if route is None and routing_attempted and not answered:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
             if (
-                attempted
+                answered
                 and "reviewer" in orchestrator.spawn_roles(payload)
                 and orchestrator.selective_decline(
                     payload,
@@ -1673,6 +1676,10 @@ def _route_claude_subagent(
             persist_guarded=payload.get("tool_input") is not brief_input,
             deadline=deadline,
         )
+        # The owner pick was not published inside the budget, so the native side discards this
+        # pick too: no rewrite and no decision record.
+        if time.monotonic() >= deadline:
+            return complete(None)
         if pinned is not None:
             explicit_effort = any(
                 isinstance(route.tool_input.get(field), str) and route.tool_input[field]

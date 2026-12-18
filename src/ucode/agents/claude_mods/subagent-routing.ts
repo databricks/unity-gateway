@@ -708,7 +708,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const released = budgetStart !== undefined && sentAt !== undefined
       ? new Promise<never>((_resolve, reject) => {
         releaseTimer = $.clock.after(
-          Math.max(0, budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt),
+          // At the cutoff, but never sooner than the marker reserve the hook needs to record the call.
+          Math.max(budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt, ROUTER_MARK_RESERVE_MS),
           () => reject(new Error('Routing released at the cutoff')),
         )
       })
@@ -720,9 +721,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       releaseTimer?.cancel()
     }
     if (result.exitCode !== 0) throw new Error('Router command failed')
-    // The hook's startup allowance lets it finish after the spawn's own deadline, so a pick is
-    // applied only if it arrives inside the original budget. Without a start clock the
-    // deadline cannot be checked, and the pick is kept as before.
+    // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
+    // cannot check arrival, so its pick is kept.
     const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
     const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
@@ -739,7 +739,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
-      else if (!refusal && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
