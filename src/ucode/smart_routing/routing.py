@@ -1219,8 +1219,6 @@ def route_spawn_tool(
         )
 
     def publish() -> dict[str, Any]:
-        if record_decision is not None:
-            record_decision(payload, route.task, route.decision, route.routed_model)
         updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
         if route.decision.reasoning_effort:
             updated_input["reasoning_effort"] = route.decision.reasoning_effort
@@ -1242,8 +1240,11 @@ def route_spawn_tool(
         return result
 
     # The native caller discards a pick past the cutoff, so the hook records and prints nothing
-    # for one that lands after its own deadline either.
-    return commit(deadline, publish)
+    # for one that lands after its own deadline either. The record follows the in-time commit.
+    result = commit(deadline, publish)
+    if result is not None and record_decision is not None:
+        record_decision(payload, route.task, route.decision, route.routed_model)
+    return result
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

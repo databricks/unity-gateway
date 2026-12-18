@@ -2080,7 +2080,9 @@ def test_cowork_spawn_budget_is_ten_seconds(configured, monkeypatch, elapsed):
         assert "timed out" in output["systemMessage"]
 
 
-def test_decision_log_write_past_the_cutoff_falls_back_without_a_rewrite(configured, monkeypatch):
+def test_decision_log_write_past_the_cutoff_keeps_the_log_and_the_rewrite_in_step(
+    configured, monkeypatch
+):
     monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
     monkeypatch.setattr(
@@ -2088,15 +2090,18 @@ def test_decision_log_write_past_the_cutoff_falls_back_without_a_rewrite(configu
         "select_route",
         lambda *args, **kwargs: (routing.RoutingDecision(model="model-b"), None),
     )
+    real_append = session_log.append_decision
 
-    def blocked_append(*args, **kwargs):
-        # The decision log holds the write past the cutoff, then returns.
+    def slow_append(*args, **kwargs):
         time.sleep(0.3)
+        return real_append(*args, **kwargs)
 
-    monkeypatch.setattr(session_log, "append_decision", blocked_append)
-    output = cowork_routing.hook_output(spawn(), configured)
-    assert "timed out" in output.get("systemMessage", ""), output
-    assert "model" not in output
+    monkeypatch.setattr(session_log, "append_decision", slow_append)
+    payload = spawn()
+    output = cowork_routing.hook_output(payload, configured)
+    decisions = session_log.read_decisions("cowork", payload["session_id"])
+    # A decision is logged exactly when its rewrite is returned: never a logged, unapplied pick.
+    assert ("model" in output) is bool(decisions), (output, decisions)
 
 
 @pytest.mark.parametrize(

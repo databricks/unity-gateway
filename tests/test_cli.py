@@ -2578,22 +2578,23 @@ class TestSubcommandRouting:
         assert orchestrator.synthetic_prompt(hand_back)
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
-    @pytest.mark.parametrize(
-        ("token_env", "expected_token"),
-        [
-            ({"OAUTH_TOKEN": _jwt(time.time() + 300)}, None),
-            ({"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}, "pat-token"),
-        ],
-    )
+    @pytest.mark.parametrize("source", ["fresh_oauth", "bearer"])
     def test_subagent_hook_reuses_a_usable_token_without_refreshing(
-        self, monkeypatch, agent, token_env, expected_token
+        self, monkeypatch, agent, source
     ):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        # Built inside the test so its expiry is measured from the run, not from collection.
+        if source == "fresh_oauth":
+            token_env = {"OAUTH_TOKEN": _jwt(time.time() + 300)}
+            expected_token = token_env["OAUTH_TOKEN"]
+        else:
+            token_env = {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}
+            expected_token = "pat-token"
 
         mock_token, mock_route = self._invoke_subagent_hook(token_env, agent)
 
         mock_token.assert_not_called()
-        assert mock_route.call_args.kwargs["token"] == (expected_token or token_env["OAUTH_TOKEN"])
+        assert mock_route.call_args.kwargs["token"] == expected_token
 
     @pytest.mark.parametrize("agent", ["claude", "codex"])
     def test_subagent_hook_refreshes_near_expiry_oauth_token(self, monkeypatch, agent):

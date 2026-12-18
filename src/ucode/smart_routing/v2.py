@@ -1746,14 +1746,11 @@ def _route_claude_subagent(
                 routing_ms=routing_ms,
             )
 
-        if decline:
-            explanation, decision_id = audit()
-        else:
-            # A pick that outlived the budget leaves no audit row and no rewrite.
-            audited = commit(deadline, audit)
-            if audited is None:
-                return complete(None)
-            explanation, decision_id = audited
+        # A pick that outlived the budget leaves no audit row and no rewrite. The row is written
+        # only after the budget check, so it records a pick that was still in budget.
+        if not decline and commit(deadline, lambda: True) is None:
+            return complete(None)
+        explanation, decision_id = audit()
     if decline:
         return complete(
             orchestrator.deny_output(decline) if hook_output else {"deny": decline},

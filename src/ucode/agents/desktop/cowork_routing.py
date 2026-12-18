@@ -544,28 +544,29 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
 
-    def publish() -> dict:
-        session_log.append_decision(
-            COWORK_HARNESS,
-            payload,
-            route.task,
-            route.decision,
-            route.routed_model,
-            routing_ms=round((time.monotonic() - started) * 1000),
-            display_model=display_model,
-            candidate_display_names=config.get("model_display_names"),
-        )
-        session_log.append_cowork_display(payload)
+    def applied() -> dict:
         return {
             "model": route.routed_model,
             "display_model": display_model,
             "rationale": route.decision.rationale,
         }
 
-    # A pick that settled in time is recorded only while the budget still holds.
-    published = commit(deadline, publish)
+    # The rewrite is applied, and so recorded, only if it settles in time. A late pick is
+    # neither recorded nor applied, as in the Claude and Codex paths.
+    published = commit(deadline, applied)
     if published is None:
         return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
+    session_log.append_decision(
+        COWORK_HARNESS,
+        payload,
+        route.task,
+        route.decision,
+        route.routed_model,
+        routing_ms=round((time.monotonic() - started) * 1000),
+        display_model=display_model,
+        candidate_display_names=config.get("model_display_names"),
+    )
+    session_log.append_cowork_display(payload)
     return published
 
 
