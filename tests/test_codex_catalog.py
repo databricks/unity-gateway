@@ -742,6 +742,114 @@ def test_native_models_do_not_require_destination_lookup(monkeypatch, bundled):
     assert result["models"][0]["base_instructions"] == bundled[2]["base_instructions"]
 
 
+class TestKnownAiDevtoolsServices:
+    @pytest.fixture
+    def prepare(self, monkeypatch, bundled):
+        monkeypatch.setattr(
+            catalog,
+            "_run_catalog_command",
+            lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
+        )
+        return catalog.prepare_codex_catalog
+
+    def test_known_services_use_local_metadata_without_authentication(self, bundled, prepare):
+        suffixes = [
+            "gpt-6-1-sol",
+            "gpt-6-2-astra",
+            "gpt-6-3-astra",
+            "gpt-6-1-terra",
+            "gpt-6-astra",
+            "gpt-6-luna",
+            "glm-5-3",
+            "glm-5-3-flash",
+            "kimi-k3",
+            "grok-4-7",
+        ]
+        for slug in (
+            "gpt-6.1-sol",
+            "gpt-6.2-astra",
+            "gpt-6.3-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+        ):
+            bundled.append({**bundled[1], "slug": slug, "base_instructions": f"Native {slug}"})
+        names = [f"ai_devtools_prod.default.{suffix}" for suffix in suffixes]
+        expected = catalog.build_codex_catalog(bundled, suffixes)["models"][: len(names)]
+
+        models = prepare(
+            "/selected/codex",
+            names,
+            workspace="https://selected",
+            get_token=lambda: pytest.fail("known metadata must not authenticate or fetch services"),
+        )["models"]
+
+        assert [model["slug"] for model in models] == names
+        for model, native in zip(models, expected, strict=True):
+            if not model["slug"].split(".")[-1].startswith("gpt-"):
+                native["description"] = f"{model['slug']} served on the Databricks Unity Gateway."
+            assert model == {
+                **native,
+                "slug": model["slug"],
+                "display_name": catalog.model_picker_label(model["slug"]),
+            }
+
+    def test_other_services_still_resolve_destination_metadata(self, monkeypatch, prepare):
+        known = "ai_devtools_prod.default.gpt-6-astra[1m]"
+        others = [
+            "other.default.gpt-6-astra[1m]",
+            "ai_devtools_prod.other.gpt-6-astra",
+            "ai_devtools_prod.default.unlisted",
+        ]
+        requests = []
+
+        def get_json(url, token, *, timeout):
+            requests.append(url)
+            return {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {"pay_per_token_config": {"model": "models/system.ai.kimi-k3"}}
+                        ]
+                    }
+                }
+            }, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", get_json)
+        models = prepare(
+            "/selected/codex",
+            [known, *others],
+            workspace="https://selected",
+            get_token=lambda: "token",
+        )["models"]
+
+        assert requests == [
+            f"https://selected/api/2.1/unity-catalog/model-services/{name.removesuffix('[1m]')}"
+            for name in others
+        ]
+        assert [model["slug"] for model in models] == [known, *others]
+        assert models[0]["base_instructions"] == "Prompt for gpt-6-astra"
+        assert all(model["default_reasoning_level"] == "max" for model in models[1:])
+
+    def test_known_metadata_survives_unrelated_auth_failure(self, monkeypatch, prepare):
+        def token():
+            raise RuntimeError("expired")
+
+        warnings = []
+        monkeypatch.setattr(catalog, "print_warning", warnings.append)
+        names = ["ai_devtools_prod.default.kimi-k3", "main.team.opaque"]
+
+        models = prepare("/selected/codex", names, workspace="https://selected", get_token=token)[
+            "models"
+        ]
+
+        assert [model["slug"] for model in models] == names
+        assert models[0]["context_window"] == 1048576
+        assert models[0]["default_reasoning_level"] == "max"
+        assert models[1]["context_window"] == 32768
+        assert models[1]["default_reasoning_level"] == "none"
+        assert "check your workspace login" in warnings[0]
+
+
 @pytest.mark.parametrize("error", [RuntimeError("expired"), OSError("unavailable")])
 def test_service_metadata_auth_failure_warns_and_keeps_catalog(monkeypatch, bundled, error):
     def token():

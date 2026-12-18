@@ -451,6 +451,11 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
+The ten known `ai_devtools_prod.default` aliases reuse local canonical metadata without
+authentication or service GETs. Checks retain native GPT fields, existing hosted-model
+capabilities, and generic Grok defaults; other catalogs, schemas, and service names still
+resolve destinations. Context hints preserve catalog IDs without bypassing unknown-service
+lookup. Known metadata survives an unrelated authentication failure.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
