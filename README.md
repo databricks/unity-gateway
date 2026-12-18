@@ -980,7 +980,7 @@ For validation and upgrade behavior, see
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
 Each version defines separate Claude Code and Codex flag mappings. The Replaces column
-names the opt-in predecessor a new revision succeeds; the managed default stays
+names the predecessor a new revision succeeds; the managed default stays
 `subagent_orch_savings_v1_blind_subagent_model`. The Claude-only
 versions disable routing for Codex:
 
@@ -1090,25 +1090,37 @@ version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
 launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
 `ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
 or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
+selected, the version owns the flag, so a raw `ENABLE_SMART_ROUTING_EFFORT=0` has no
+effect — but a session's explicit `0` override, applied after the version, still turns
+effort off.
 `first_prompt_and_subagent_orch_v0_routed_effort_v0` and
 `subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
 otherwise preserving their respective base versions. Routed effort follows the
 table's Routed effort column; a preset with the column Off turns effort off,
 overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
-`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
-per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
-cheaper owner, or run it natively. A native turn still honors an explicit request for a
-subagent, a named agent or a named model. A route that gets no router verdict falls
-back to the standing orchestrator workflow; a route whose pick cannot be published runs
-the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Presets with the Per-prompt route column On set the flag to `1`; presets
-with the column Off set it to `0`, so to opt out of the savings line launch
-`..._routed_effort_v0` instead. With no version selector, an inherited
-`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
-turns the route on for orchestrated sessions. Launch with
+The orchestrator uses the selected revision's Per-prompt route. A prompt-time
+verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
+to that turn only; on a revision with the per-prompt route it still honors an explicit
+request for a subagent, a named agent, or a named model, while a session routed only by
+the first-prompt hold — a first-prompt-routing preset without the per-prompt route, or a
+no-selector V2 session without the legacy `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in — keeps
+the no-spawning instruction. A route that produces no verdict — a failed or refused router
+call, or a missing root model or rate — returns to the standing orchestration workflow; a
+verdict that cannot be published — the pick or delegate marker cannot be written, or the
+skill cannot be read — runs the turn natively instead. Existing V2 first-prompt routing
+keeps its launch hold; routing and orchestration switches still gate all prompt-time
+decisions.
+
+The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
+other per-prompt-route revisions carry the route with their selection. Existing no-selector
+orchestrated sessions — an unknown selector is a no-op — retain
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement. A session's explicit
+`0` override turns the route off wherever the first-prompt hold does not already own the
+prompt; on a first-prompt-routing preset the hold keeps routing, and the override only
+keeps the native verdict's no-spawning instruction. Select a revision without the
+per-prompt route to keep the standing workflow. Managed routing still selects savings
+v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 

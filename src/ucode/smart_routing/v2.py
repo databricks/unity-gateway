@@ -777,7 +777,9 @@ def _prompt_route_launch(agent: str) -> bool:
     except (OSError, RuntimeError, UnicodeError, ValueError):
         return False
     return (
-        orchestrator.prompt_route_active(agent, environment=environment)
+        orchestrator.prompt_route_active(
+            agent, environment=environment, revision=selected_version()
+        )
         and environment.get(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR) == "1"
     )
 
