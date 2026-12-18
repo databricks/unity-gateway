@@ -2780,7 +2780,9 @@ _INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 # Unity Gateway's `system.ai` listing is readable with only the `ai-gateway` OAuth scope, so a token
 # limited to the gateway (such as a scoped sandbox credential) can list models when UC refuses it.
 # Current gateway deployments filter it to services the caller can invoke, as the filter above
-# does; older ones list every service the caller can read.
+# does; older ones list every service the caller can read, and no response field tells them
+# apart. The fallback runs only for tokens UC already refuses, which can't configure at all
+# without it, so the user warning names the possible 403 instead of gating on the deployment.
 _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # One budget for every caller, as short as the probe's own UC request: the configure probe can
 # wait on discovery's request for the same listing. A caller that waited on a request shares its
@@ -3231,7 +3233,8 @@ def _warn_gateway_listing_used(workspace: str, token: str) -> None:
     print_warning(
         "Unity Catalog refused the model-services listing (HTTP 403), so models were "
         "listed through Unity Gateway. Skills, MCP services, and custom model services "
-        "call Unity Catalog and may not work."
+        "call Unity Catalog and may not work. Older gateway deployments can list models you "
+        "can't invoke; if a model returns HTTP 403, choose another."
     )
 
 
