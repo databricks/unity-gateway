@@ -1599,8 +1599,13 @@ class TestV2Launch:
 
     @requires_pty
     @pytest.mark.parametrize("savings_enabled", [False, True])
+    @pytest.mark.parametrize(
+        ("canonical_model", "shown_model"),
+        [(None, "Claude Sonnet 5"), ("claude-sonnet-5", "claude-sonnet-5")],
+        ids=["catalog-label", "canonical"],
+    )
     def test_restores_model_captured_immediately_before_switch(
-        self, tmp_path, monkeypatch, savings_enabled
+        self, tmp_path, monkeypatch, savings_enabled, canonical_model, shown_model
     ):
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
@@ -1641,6 +1646,7 @@ class TestV2Launch:
             lambda *_args, **_kwargs: v2.routing.RoutingDecision(
                 model="system.ai.claude-sonnet-5",
                 rationale="Selected for the parser task.",
+                canonical_model=canonical_model,
             ),
         )
         captured: dict = {}
@@ -1734,7 +1740,7 @@ class TestV2Launch:
         assert captured["argv"][-1] == "--debug"
         assert captured["routed_model"] == claude_pty.FirstPromptRoute(
             model="system.ai.claude-sonnet-5[1m]",
-            display_model="Claude Sonnet 5",
+            display_model=shown_model,
             rationale="Selected for the parser task.",
         )
         assert captured["plugin_models"] == set()

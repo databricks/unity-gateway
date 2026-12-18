@@ -719,6 +719,16 @@ decision records above, the reason is not capped, and it can quote task content.
 `/smart-router logs` pane reads this log. In Codex, `$smart-router logs` prints a table of
 the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
 
+Wherever Smart Routing names the model it picked (the routing card and launch receipt, the
+first-prompt notice, the logs, and Cowork's routing label), it shows the router's canonical
+model id from the `canonical_model` field of the `routes:select` selection `params`. That
+id also names a custom model service or Model Provider Service by the model behind it. A
+server that omits the field gets the model as it was offered to the router, with any
+Anthropic gateway alias decoded and nothing else removed. Only the selected model has a
+canonical id: a log detail shows it as `Selected Model`, and adds `Model Source` with the
+service id it resolves from when that differs. Candidates in a log detail, and the models in
+a route validation, show their service ids as offered.
+
 ### Auto in Claude Code
 
 Auto requires an explicit Auto version for both configure and launch, including workspaces with managed smart routing enabled:

@@ -11,8 +11,8 @@ const pane = {
 const command = { command: 'smart-router', args: 'logs' };
 const now = Date.now() / 1000;
 const records = [
-  { decision_id: 'd1', at: now - 2 * 3600, preview: 'older task', selected_model: 'system.ai.claude-sonnet', routing_ms: 1400 },
-  { decision_id: 'd2', at: now - 5, preview: null, selected_model: 'databricks-fast', routing_ms: 250 },
+  { decision_id: 'd1', at: now - 2 * 3600, preview: 'older task', selected_model: 'system.ai.claude-sonnet', selected_model_display_name: 'claude-sonnet', routing_ms: 1400 },
+  { decision_id: 'd2', at: now - 5, preview: null, selected_model: 'databricks-fast', selected_model_display_name: 'fast', routing_ms: 250 },
 ];
 const decision = {
   v: 1,
@@ -21,10 +21,12 @@ const decision = {
     session_id: 'session-one', tool_use_id: 't1',
     prompt: { preview: 'Recorded prompt preview', sha256: 'a'.repeat(64), length: 23 },
     original: { model: null, subagent_type: 'Explore' },
-    selected_model: 'system.ai.claude-sonnet', requested_model: 'system.ai.claude-opus',
+    selected_model: 'system.ai.claude-sonnet', canonical_model: 'claude-sonnet',
+    selected_model_display_name: 'claude-sonnet', requested_model: 'system.ai.claude-opus',
+    // The reader names the selection by its canonical id; candidates name their service id.
     candidates: [
-      { model: 'system.ai.claude-sonnet', harness: 'claude' },
-      { model: 'system.ai.glm-5', harness: 'claude' },
+      { model: 'system.ai.claude-sonnet', harness: 'claude', display_name: 'system.ai.claude-sonnet' },
+      { model: 'system.ai.glm-5', harness: 'claude', display_name: 'system.ai.glm-5' },
     ],
     router_name: 'router', routing_ms: 840, rationale: 'Because it is a search.', raw_rationale: null,
   },
@@ -131,7 +133,39 @@ test('uses reader display names while matching candidates by raw identity', { op
   await ui.unmount();
 });
 
-test('invalid optional display fields retain prefix-only compatibility', { options }, async ($, on) => {
+test('the decision detail shows the canonical model and the service it resolves from', { options }, async ($, on) => {
+  const detailRecord = {
+    ...decision,
+    decision: {
+      ...decision.decision,
+      selected_model: 'main.default.leellyluna',
+      selected_model_display_name: 'gpt-6-luna',
+      selected_model_source: 'main.default.leellyluna',
+      candidates: [
+        { model: 'system.ai.gpt-6-sol', harness: 'claude', display_name: 'system.ai.gpt-6-sol' },
+        { model: 'main.default.leellyluna', harness: 'claude', display_name: 'main.default.leellyluna' },
+      ],
+    },
+  };
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: {
+    exitCode: 0, stderr: '', stdout: JSON.stringify(e.argv.includes('--decision') ? detailRecord : { v: 1, decisions: records }),
+  } }));
+  await $.command.run(command);
+  const ui = await $.ui.mount(pane);
+  await ui.press({ key: 'd1' });
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected Model: "]');
+  expect(tree).toContain('"children":["gpt-6-luna"]');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Model Source: "]');
+  expect(tree).toContain('"children":["main.default.leellyluna"]');
+  expect(tree).toContain('○ system.ai.gpt-6-sol');
+  expect(tree).toContain('● main.default.leellyluna');
+  await ui.unmount();
+});
+
+test('invalid optional display fields fall back to the recorded model unmodified', { options }, async ($, on) => {
   const alias = 'anthropic-aigw-12345678-system.ai.original';
   const detailRecord = {
     ...decision,
@@ -154,13 +188,13 @@ test('invalid optional display fields retain prefix-only compatibility', { optio
   } }));
   await $.command.run(command);
   const ui = await $.ui.mount(pane);
-  expect(JSON.stringify(await ui.drawn())).toContain('claude-sonnet');
+  expect(JSON.stringify(await ui.drawn())).toContain('system.ai.claude-sonnet');
   await ui.press({ key: 'd1' });
   const tree = JSON.stringify(await ui.drawn());
-  expect(tree).toContain('● claude-sonnet');
+  expect(tree).toContain('● system.ai.claude-sonnet');
   expect(tree).toContain(`○ ${alias}`);
-  expect(tree).toContain('○ plain');
-  expect(tree).toContain('○ blank');
+  expect(tree).toContain('○ databricks-plain');
+  expect(tree).toContain('○ system.ai.blank');
   expect(tree).not.toContain('Could not load');
   await ui.unmount();
 });
@@ -202,11 +236,11 @@ test('a route validation row opens its detail without another read', { options }
   expect(tree).toContain('At least two supported models are required. Please reach out to your workspace admin');
   expect(tree).toContain('"children":["Validation Time: "]');
   expect(tree).toContain('1.2s');
-  expect(tree).toContain('✓ claude-sonnet');
-  expect(tree).toContain('✗ claude-haiku-4-5  Not available in Smart Router');
+  expect(tree).toContain('✓ system.ai.claude-sonnet');
+  expect(tree).toContain('✗ system.ai.claude-haiku-4-5  Not available in Smart Router');
   expect(tree).toContain('"✗ gpt-x"');
   expect(tree).toContain('✗ main.custom  Not eligible for routing');
-  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  glm-5'));
+  expect(tree.indexOf('Supported models')).toBeLessThan(tree.indexOf('  databricks-glm-5'));
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('"key":"c1"');
   await ui.unmount();
@@ -235,8 +269,8 @@ test('validation options use reader names and tolerate missing or invalid names'
   expect(tree).toContain('✓ reader-eligible');
   expect(tree).toContain('✗ reader-ineligible  Not available in Smart Router');
   expect(tree).toContain('  reader-available');
-  expect(tree).toContain('  old');
-  expect(tree).toContain('  invalid');
+  expect(tree).toContain('  system.ai.old');
+  expect(tree).toContain('  databricks-invalid');
   expect(tree).not.toContain('encoded-');
   await ui.unmount();
 });
@@ -334,19 +368,21 @@ test('pressing a row fetches the decision and Back returns to the list', { optio
   expect(tree).not.toContain('SHA-256');
   expect(tree).not.toContain('Full prompt is not stored.');
   // The routing outcome is three labeled lines in order.
-  expect(tree.indexOf('Selected: ')).toBeGreaterThanOrEqual(0);
-  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Selected: '));
-  expect(tree.indexOf('Selected: ')).toBeLessThan(tree.indexOf('Routing Time: '));
+  expect(tree.indexOf('Selected Model: ')).toBeGreaterThanOrEqual(0);
+  expect(tree.indexOf('Agent type: ')).toBeLessThan(tree.indexOf('Selected Model: '));
+  expect(tree.indexOf('Selected Model: ')).toBeLessThan(tree.indexOf('Routing Time: '));
   expect(tree.indexOf('0.8s')).toBeLessThan(tree.indexOf('Rationale: '));
   expect(tree.indexOf('Rationale: ')).toBeLessThan(tree.indexOf('Because it is a search.'));
-  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected: "]');
+  expect(tree).toContain('"props":{"dimColor":true},"children":["Selected Model: "]');
+  // Without a canonical name that differs from the selection, no source line is shown.
+  expect(tree).not.toContain('Model Source: ');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Routing Time: "]');
   expect(tree).toContain('"props":{"dimColor":true},"children":["Rationale: "]');
   // The record's requested model differs from the selection, yet no Requested line is shown.
   expect(tree).not.toContain('Requested:');
   expect(tree).toContain('Because it is a search.');
-  expect(tree).toContain('● claude-sonnet');
-  expect(tree).toContain('○ glm-5');
+  expect(tree).toContain('● system.ai.claude-sonnet');
+  expect(tree).toContain('○ system.ai.glm-5');
   await ui.press({ key: 'back' });
   expect(JSON.stringify(await ui.drawn())).toContain('2 routed prompts this session');
   await ui.press({ key: 'd1' });
@@ -539,7 +575,7 @@ test('invalid explanation identity, selected model, catalog, or numbers keep the
       children: Array<{ props?: { flexDirection?: string } }>;
     };
     const selectedRow = tree.children.find(row => row.props?.flexDirection === 'row'
-      && JSON.stringify(row).includes('Selected: ')
+      && JSON.stringify(row).includes('Selected Model: ')
       && JSON.stringify(row).includes('claude-sonnet'));
     expect(selectedRow).toBeDefined();
     const rendered = JSON.stringify(tree);
@@ -692,6 +728,50 @@ test('truncates long previews for the pane width', { options }, async ($, on) =>
   expect(fallbackTree).toContain('…');
   expect(fallbackTree).not.toContain('A'.repeat(63));
   await fallback.unmount();
+});
+
+test('long model names fit the list and remain complete in decision details', { options }, async ($, on) => {
+  const service = `catalog.schema.${'model'.repeat(16)}`;
+  const canonical = `canonical-${'name'.repeat(20)}`;
+  const overview = [
+    { ...records[0], selected_model: service, selected_model_display_name: undefined },
+    { ...records[1], selected_model: service, selected_model_display_name: canonical },
+  ];
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('--decision')
+      ? { ...decision, decision: { ...decision.decision, decision_id: e.argv.at(-1), selected_model: service,
+        selected_model_display_name: e.argv.at(-1) === 'd2' ? canonical : undefined,
+        selected_model_source: e.argv.at(-1) === 'd2' ? service : undefined,
+        candidates: [{ model: service }] } }
+      : { v: 1, decisions: overview },
+  ) } }));
+  await $.command.run(command);
+  for (const width of [80, 40, 12]) {
+    const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: width } });
+    const tree = JSON.parse(JSON.stringify(await ui.drawn())) as {
+      children: Array<{ props?: { key?: string; label?: string } }>;
+    };
+    for (const id of ['d1', 'd2']) {
+      const label = tree.children.find(row => row.props?.key === id)?.props?.label;
+      expect(label).toBeDefined();
+      expect(label!.length).toBeLessThanOrEqual(width);
+      if (width > 12) expect(label).toContain('…');
+      await ui.press({ key: id });
+      const detail = JSON.stringify(await ui.drawn());
+      expect(detail).toContain(`● ${service}`);
+      if (id === 'd2') expect(detail).toContain(canonical);
+      else expect(detail).toContain(`"children":["${service}"]`);
+      await ui.press({ key: 'back' });
+    }
+    await ui.unmount();
+  }
+  const wide = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: 120 } });
+  const wideTree = JSON.stringify(await wide.drawn());
+  expect(wideTree).toContain(service);
+  expect(wideTree).toContain(canonical);
+  await wide.unmount();
 });
 
 test('shows a failure for command errors and malformed JSON', { options }, async ($, on) => {

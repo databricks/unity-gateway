@@ -263,9 +263,10 @@ class _Session:
                 self._record_root_model(self.thread_id, self.target)
                 if self.switch_message_fn is not None:
                     # The notice names the effort only when it is actually applied.
-                    self.notice_args = (decision.model, decision.rationale)
+                    shown_model = decision.canonical_model or decision.model
+                    self.notice_args = (shown_model, decision.rationale)
                     self.switch_message = self.switch_message_fn(
-                        decision.model, decision.rationale, self.routed_effort
+                        shown_model, decision.rationale, self.routed_effort
                     )
                 self.notice_pending = self.switch_message is not None
                 self.log(f"[ROUTE] selected {decision.model!r}; rationale={decision.rationale!r}")
