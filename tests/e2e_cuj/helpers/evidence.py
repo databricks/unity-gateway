@@ -135,6 +135,7 @@ def assert_claude_headless_model(result, expected):
     usage = final["modelUsage"]
     assert set(usage) == {expected}, {"expected": expected, "observed": sorted(usage)}
     assert usage[expected]["outputTokens"] > 0, usage
+    return final
 
 
 def _request_contains_task(request, agent, task):

@@ -65,6 +65,13 @@ def _as_developer(session: UserSession, *argv: str, timeout: int = 240, ok: bool
         "--preserve-env=DATABRICKS_BEARER",
         "-H",
         "--",
+        # Own session: the harness reaps sudo's process group, which it may not signal.
+        "setsid",
+        "-w",
+        "timeout",
+        "-k",
+        "10",
+        str(max(timeout - 20, 30)),
         *argv,
         binary=_sudo(),
         timeout=timeout,
@@ -80,13 +87,6 @@ def _developer_shell(session: UserSession, script: str, *, timeout: int = 240, o
 def _json(path: Path) -> dict:
     assert path.is_file(), f"Missing {path}"
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _parse_json_line(line: str):
-    try:
-        return json.loads(line)
-    except json.JSONDecodeError:
-        return None
 
 
 def _lower_headers(headers: dict | None) -> dict[str, str]:
@@ -205,7 +205,8 @@ class TestCujMdmProvisioning(BaseCujTest):
             )
             yield session, _machine_snapshot()
         finally:
-            subprocess.run([sudo, "-n", "userdel", "-r", DEV_USER], check=False, timeout=120)
+            subprocess.run([sudo, "-n", "pkill", "-KILL", "-u", DEV_USER], check=False, timeout=60)
+            subprocess.run([sudo, "-n", "userdel", "-r", "-f", DEV_USER], check=False, timeout=120)
             record_machine_wide_leak(request)
 
     @pytest.fixture(scope="class")
@@ -328,12 +329,7 @@ class TestCujMdmProvisioning(BaseCujTest):
             f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
             f"claude -p {shlex.quote(prompt)} --output-format json --allowedTools Read",
         )
-        assert_claude_headless_model(result, expected)
-        final = [
-            payload
-            for payload in map(_parse_json_line, result.stdout.splitlines())
-            if isinstance(payload, dict) and payload.get("type") == "result"
-        ][-1]
+        final = assert_claude_headless_model(result, expected)
         assert value in final["result"], final
         assert _machine_snapshot() == before
 
@@ -350,26 +346,7 @@ class TestCujMdmProvisioning(BaseCujTest):
             session,
             f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
             f"codex exec --skip-git-repo-check --json {shlex.quote(prompt)}",
-            ok=False,
         )
-        if result.returncode != 0:
-            diagnostics = _developer_shell(
-                session,
-                f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
-                "printf 'cwd=%s\\n' \"$PWD\"; id; "
-                "namei -l /usr/local/bin/ug; "
-                "ug_path=$(readlink -f /usr/local/bin/ug); "
-                'printf \'ug_path=%s\\n\' "$ug_path"; namei -l "$ug_path"; '
-                "python_path=$(sed -n '1s/^#!//p' \"$ug_path\"); "
-                'printf \'python_path=%s\\n\' "$python_path"; namei -l "$python_path"',
-                ok=False,
-            )
-            pytest.fail(
-                "Codex failed from the developer-owned working directory.\n"
-                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}\n"
-                "Developer-user executable diagnostics:\n"
-                f"{diagnostics.stdout}\n{diagnostics.stderr}"
-            )
         assert value in result.stdout, result.stdout
 
         # Copy the developer's native session transcripts (root reads them) for the model evidence helper.
