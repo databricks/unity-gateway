@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  sessionId?: string; effort?: string
+  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
@@ -301,9 +301,9 @@ export const routedModels = {
 // Names that read as human first names or common surnames are excluded: they sit
 // next to real collaborators in a transcript and read as people, not labels.
 export const ANIMALS: readonly string[] = [
-  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
+  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Bufo', 'Camel',
   'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
-  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Frog', 'Gazelle',
   'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
   'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
   'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',
@@ -418,13 +418,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
-  // Show an effort only after it was passed to a successful spawn.
-  if (record.spawned?.effort) {
+  // Effort mirrors the model pair: the proposal sits beside the selected model until the
+  // launch, whose receipt level then replaces it beside the launched model. The level
+  // attached to the spawn is the one the record carried, so the two never differ here.
+  if (record.effort && !record.spawned) {
     lines.push(Box({
       paddingLeft: reasonPadding,
       children: [Text({ children: [
-        Text({ dimColor: true, children: ['Effort: '] }),
-        record.spawned.effort,
+        Text({ dimColor: true, children: ['Selected Effort: '] }),
+        record.effort,
       ] })],
     }))
   }
@@ -434,6 +436,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
       children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
+    if (record.spawned.effort) {
+      lines.push(Box({
+        paddingLeft: reasonPadding,
+        children: [Text({ children: [
+          Text({ dimColor: true, children: ['Launched Effort: '] }),
+          record.spawned.effort,
+        ] })],
+      }))
+    }
   }
   if (record.rationale) {
     lines.push(Box({
@@ -489,6 +500,39 @@ const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
 // each goes with its `attempted` mark when the calling agent's turn ends.
 const denials = new Map<string, { reason: string; owner: string }>()
+export const BRIEF_NOT_ATTACHED_DENY = "Smart Router could not attach the user's request to this "
+  + "brief. Re-spawn now with the user's full request written into the prompt, followed by your note."
+
+// A composed brief the spawn cannot carry is refused rather than letting the child start from a
+// bare note the router never saw. The hook composes a brief only on a turn that promised the
+// attach, so a held brief always means the spawn must not run as written.
+function refuseUnattachedBrief(id: string, owner: string): string {
+  denials.set(id, { reason: BRIEF_NOT_ATTACHED_DENY, owner })
+  return BRIEF_NOT_ATTACHED_DENY
+}
+// Owners refused for a held brief this turn. Every later owner route call of the turn sends
+// _brief_retry, so the hook composes nothing and the router routes the exact text the child
+// receives: no composed brief is ever refused again, so no loop can form. An owner refused in a
+// step joins this set at its next turn.step, so the refusing step's parallel siblings are still
+// refused. Cleared at turn end.
+const briefRetry = new Set<string>()
+const pendingRetry = new Set<string>()
+export function promoteBriefRetry(agentId: string | undefined): void {
+  const owner = agentId ?? ''
+  if (pendingRetry.delete(owner)) briefRetry.add(owner)
+}
+// Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
+// equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
+export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
+// Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
+function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
+  const roles = ['subagent_type', 'agent_type'].flatMap(field => {
+    const value = input[field]
+    return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
+  })
+  const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
+  return !explorer && input.subagent_type !== 'fork' && !input.resume
+}
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -505,6 +549,8 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
+  briefRetry.delete(owner)
+  pendingRetry.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -551,7 +597,7 @@ export function routeIo($: any) {
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<string | undefined> {
+async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
@@ -610,7 +656,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     sessionId = session_id
     const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
     const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry }),
       timeoutMs: 35000,
     })
     if (result.exitCode !== 0) throw new Error('Router command failed')
@@ -650,6 +696,8 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
+        ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
+        ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
         seconds,
         sessionId,
         ...(effort ? { effort } : {}),
@@ -686,20 +734,32 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
+    const refusedOwners = new Set<string>()
     // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
       const input = inputs.get(index)
       if (!input) return
       try {
-        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const retry = isRoutedOwnerSpawn(input) && briefRetry.has(step.agentId ?? '')
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
         if (!record) return
         const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
-        if (brief && typeof $.reviewableRewrite === 'function') {
+        if (brief) {
+          // A held brief the review did not approve, or could not be reviewed at all, is refused
+          // rather than run as the bare note the router never saw.
           const candidate = { ...label, prompt: brief }
-          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+          let approved = false
+          if (typeof $.reviewableRewrite === 'function') {
+            try { approved = await $.reviewableRewrite(call.tool, input, candidate) } catch {}
+          }
+          if (approved) changed = candidate
+          else {
+            refuseUnattachedBrief(call.id, step.agentId ?? '')
+            refusedOwners.add(step.agentId ?? '')
+          }
         }
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))
@@ -707,6 +767,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
     }))
+    for (const owner of refusedOwners) pendingRetry.add(owner)
     const written = new Set<number>()
     for (const chunk of held) {
       const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined
@@ -754,15 +815,23 @@ export const registerSubagentRouting = (
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
+  briefRetry.clear()
+  pendingRetry.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    const refusal = await routeCall(routeIo($), e)
+    const retry = isRoutedOwnerSpawn(e) && briefRetry.has(e.agentId ?? '')
+    const refusal = await routeCall(routeIo($), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
-    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
+    // A brief still held here was never attached: the stream rewrite did not run.
+    const unattached = tool_use_id && record?.prompt && refusal === undefined
+      ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '')
+      : undefined
+    if (unattached !== undefined) pendingRetry.add(e.agentId ?? '')
+    const denied = refusal ?? unattached ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) {
       discardBrief(record)
       return { deny: denied }
@@ -778,10 +847,13 @@ export const registerSubagentRouting = (
       agent_id: record.spawned.agentId,
       selected_model: record.model,
       launched_model: record.spawned.model ?? null,
+      ...(record.explanationSummary ? { explanation_summary: record.explanationSummary } : {}),
+      ...(record.decisionId ? { decision_id: record.decisionId } : {}),
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `
-      + 'this child. Report only that model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.',
+      + 'this child. Report only the launched_model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.'
+      + (record.explanationSummary ? ' The explanation_summary describes why selected_model was chosen.' : ''),
     ] }
   })
 
@@ -793,9 +865,9 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // The routed level is added when the spawn carries no effort of its own and
     // replaces an inherited one; an agent definition that pins a level still wins,
-    // because Claude Code applies it over the spawn input.
-    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    // because Claude Code applies it over the spawn input. The gate already clamped
+    // the level to the selected model's levels, and this spawn runs that model.
+    const routedEffort = route?.effort
     const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {

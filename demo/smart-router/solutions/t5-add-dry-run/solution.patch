@@ -1,0 +1,21 @@
+--- a/tinyledger/cli.py
++++ b/tinyledger/cli.py
+@@ -25,6 +25,8 @@
+     export = commands.add_parser("export", help="export invoice records")
+     export.add_argument("--output", required=True, help="destination path")
+     export.add_argument("--format", choices=("csv", "json"), default=None)
++    export.add_argument("--dry-run", action="store_true",
++                        help="preview without writing export files")
+     export.add_argument("--customer-id")
+     export.add_argument("--status", choices=("draft", "open", "paid", "void"))
+     export.add_argument("--include-void", action="store_true", default=None)
+@@ -54,6 +56,9 @@
+         store, customer_id=args.customer_id, status=args.status,
+         include_void=settings.get("export.include_void"),
+     )
++    if args.dry_run:
++        print(f"would write {len(records)} records to {args.output}")
++        return 0
+     count = write_export(records, args.output, settings.get("export.format"))
+     print(f"wrote {count} records to {args.output}")
+     return 0

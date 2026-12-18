@@ -35,7 +35,12 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
-from ucode.smart_routing.config import resolve_environment
+from ucode.smart_routing.config import (
+    known_revision,
+    resolve_environment,
+    selected_version,
+    with_default_version,
+)
 from ucode.state_file import read_state_file
 from ucode.workspace import state_workspace_key, workspace_id_args, workspace_key
 
@@ -61,11 +66,15 @@ def is_enabled(state: dict) -> bool:
     return agent.get("smart_routing_enabled") is True
 
 
-def configuration(state: dict, profile: dict | None) -> dict | None:
+def configuration(
+    state: dict, profile: dict | None, *, attachment_opt_out: bool = False
+) -> dict | None:
     if not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
+    # Desktop hooks have no launch record or session file; resolve the revision here.
+    revision = selected_version(with_default_version())
     return {
         "version": 1,
         "workspace": state["workspace"],
@@ -79,9 +88,14 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         # the live env. The raw env read would miss a SMART_ROUTER_CONFIG_VERSION
         # preset the configure flow never expanded, so resolve it here; a preset
         # change needs a reconfigure to reach Desktop, as with router_name.
+        # Without a selector, the shell's own resolution applies.
         "policy_version": routing.configured_policy_version(
             resolve_environment(agent=AGENT_CLAUDE)
         ),
+        # Named for its only use: the policy above keeps the shell resolution a CLI launch shipped.
+        "attachment_revision": revision,
+        # Desktop hooks inherit no shell env; reconfigure to change.
+        "attachment_opt_out": attachment_opt_out,
     }
 
 
@@ -433,13 +447,24 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     def select_child_route(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
         nonlocal selection_error
         policy_version = config.get("policy_version")
+        revision = config.get("attachment_revision")
         # The child's task text drives the attachment payload; the child's
         # session id is not known at spawn time, so the payload's session id is
         # the parent the child inherits items from. The resolver's time comes
         # out of the request timeout.
-        attachments, request_timeout = routing_payload_within(
-            ROUTE_TIMEOUT_SECONDS, task, None, payload.get("session_id"), agent=AGENT_CLAUDE
-        )
+        attachments = None
+        request_timeout = ROUTE_TIMEOUT_SECONDS
+        # A missing or unknown saved revision fails closed: the legacy flag
+        # fallback is for CLI launches, not Cowork's saved-revision boundary.
+        if not config.get("attachment_opt_out") and known_revision(revision):
+            attachments, request_timeout = routing_payload_within(
+                ROUTE_TIMEOUT_SECONDS,
+                task,
+                None,
+                payload.get("session_id"),
+                agent=AGENT_CLAUDE,
+                revision=revision,
+            )
         decision, selection_error = routing.select_route(
             config["workspace"],
             token,

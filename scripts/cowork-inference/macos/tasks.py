@@ -805,7 +805,7 @@ def _capture_sessions(desktop, task):
     started = datetime.fromisoformat(task["startedAfter"]).timestamp()
     for index, path in enumerate(session_root().glob("**/*.jsonl")):
         try:
-            if path.stat().st_mtime < started:
+            if not session_evidence["mtime_is_current"](path.stat().st_mtime, started):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:

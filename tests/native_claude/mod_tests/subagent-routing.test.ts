@@ -231,7 +231,7 @@ test('animal names stay distinct and stable without changing routed calls or row
     return { type: 'Text', props: {}, children: [`${event.props.tool}(${event.props.input.description}) · Backgrounded agent`] };
   });
 
-  for (let index = 0; index < 101; index++) {
+  for (let index = 0; index <= ANIMALS.length; index++) {
     const id = `animal-${index}`;
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input });
     const event = { ...row(id), props: { ...row(id).props, input } };
@@ -251,17 +251,17 @@ test('animal names stay distinct and stable without changing routed calls or row
     }
     expect(forwarded[index]).toEqual({ ...input, tool: 'Agent', tool_use_id: id });
   }
-  expect(new Set(names).size).toBe(101);
-  expect(names.slice(0, 100).every((name) => !name.includes(' '))).toBe(true);
-  expect(names[100]).toMatch(/ 2$/);
+  expect(new Set(names).size).toBe(ANIMALS.length + 1);
+  expect(names.slice(0, ANIMALS.length).every((name) => !name.includes(' '))).toBe(true);
+  expect(names[ANIMALS.length]).toMatch(/ 2$/);
 });
 
 test('the animal list is alphabetical, unique and free of person-like names', () => {
   // Labels sit next to real collaborators in a transcript, so names that read as
   // human first names or common surnames must stay out of the list.
   const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
-  expect(ANIMALS).toHaveLength(100);
-  expect(new Set(ANIMALS).size).toBe(100);
+  expect(ANIMALS).toHaveLength(102);
+  expect(new Set(ANIMALS).size).toBe(102);
   expect([...ANIMALS].sort()).toEqual(ANIMALS);
   for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });
@@ -761,6 +761,45 @@ test('a waiting call shows a spinner on its row and its card keeps the routing t
   await cards.unmount();
 });
 
+for (const [delay, fails] of [[8000, false], [20000, true]] as const) {
+  test(`a ${delay / 1000}s router ${fails ? 'failure' : 'reply'} keeps routing activity visible and releases the original call`, async ($, on) => {
+    let now = 10_000;
+    let finish!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const calls: unknown[] = [];
+    const logs: string[] = [];
+    on('clock.now', () => ({ value: now }));
+    on('clock.every', () => ({ value: { cancel: () => {} } }));
+    on('session.id', () => ({ value: 'slow-router' }));
+    on('process.run', async ($, e) => {
+      entered();
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { value: { exitCode: 0, stdout: fails ? '' : JSON.stringify({
+        model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      }), stderr: fails ? 'Smart Router could not route subagent: router request failed; using the original model' : '' } };
+    });
+    on('tool.call', ($, e) => { calls.push(e); return { result: 'native result' }; });
+    on('ui.log', ($, e) => { logs.push(e.text); return { value: undefined }; });
+    on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.component === 'Spinner' ? e.props.message ?? e.props.word : 'native row'] }));
+    const call = $.tool.call({ tool: 'Agent', tool_use_id: 'delayed', ...originalInput });
+    await started;
+    now += delay;
+    const spinner = { ...panel, component: 'Spinner' as const, requestId: 'delayed-spinner', props: { word: 'Working', message: null, suffix: '…', mode: 'tool-use' as const } };
+    const pending = await $.ui.mount(spinner);
+    expect(await pending.find({ type: 'Text', text: `Selecting a model… ${delay / 1000}s` })).toBeDefined();
+    expect(calls).toEqual([]);
+    await pending.unmount();
+    finish();
+    expect(await call).toEqual({ result: 'native result' });
+    expect(calls).toEqual([{ tool: 'Agent', tool_use_id: 'delayed', ...originalInput }]);
+    expect(logs.length).toBe(fails ? 1 : 0);
+    const settled = await $.ui.mount(spinner);
+    expect(await settled.find({ type: 'Text', text: 'Working' })).toBeDefined();
+    await settled.unmount();
+  });
+}
+
 test('fork and resumed calls retain their native model without requesting a route', async ($, on) => {
   const calls: any[] = [];
   let routes = 0;
@@ -785,7 +824,9 @@ test('a name the call gave is kept as the routed agent name', async ($, on) => {
   expect(forwarded[0].name).toBe('scout');
 });
 
-test('parent receives the successful child model without rewriting requested inputs or results', async ($, on) => {
+test('parent receives the successful child model without rewriting requested inputs or results', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
   const forwarded: any[] = [];
   const finish = new Map<string, (result: any) => void>();
   let allStarted: () => void = () => {};
@@ -793,8 +834,14 @@ test('parent receives the successful child model without rewriting requested inp
   on('session.id', () => ({ value: 'session-1' }));
   on('process.run', ($, e) => {
     const { tool_use_id } = JSON.parse(e.init.stdin);
+    const plain = tool_use_id === 'plain';
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: `selected-${tool_use_id}`, rationale: 'Selected for the task',
+      decision_id: `decision-${tool_use_id}`,
+      ...(plain ? {} : {
+        explanation_summary: 'Chosen by a refinement rule.',
+        explanation: { models: [{ reason: 'Private model detail' }] },
+      }),
     }) } };
   });
   on('agent.spawn', ($, e) => e.tool_use_id === 'denied' ? { deny: 'Permission denied' }
@@ -804,10 +851,10 @@ test('parent receives the successful child model without rewriting requested inp
     forwarded.push(e);
     return new Promise(resolve => {
       finish.set(e.tool_use_id, resolve);
-      if (finish.size === 6) allStarted();
+      if (finish.size === 7) allStarted();
     });
   });
-  const inputs = ['background', 'foreground', 'unknown', 'denied', 'error', 'no-child'].map(id => ({
+  const inputs = ['background', 'foreground', 'unknown', 'denied', 'error', 'plain', 'no-child'].map(id => ({
     tool: 'Agent' as const, tool_use_id: id, ...originalInput,
     prompt: 'Use requested-model to compute 1+1', name: 'requested-model',
     subagent_type: 'ug-smart-router:ucode-route-requested-model-hash',
@@ -843,7 +890,17 @@ test('parent receives the successful child model without rewriting requested inp
     expect(note).toContain(`"agent_id":"child-${id}"`);
     expect(note).toContain(`"selected_model":"selected-${id}"`);
     expect(note).toContain(id === 'unknown' ? '"launched_model":null' : `"launched_model":"launched-${id}"`);
-    expect(note).toContain('Report only that model in ordinary updates and answers');
+    if (id === 'plain') {
+      // A route without an explanation still gets the pointer, with no
+      // explanation summary or explanation note referring to one.
+      expect(note).not.toContain('explanation_summary');
+      expect(note).not.toContain('The explanation describes the selected model.');
+    } else {
+      expect(note).toContain('Chosen by a refinement rule.');
+    }
+    expect(note).toContain(`decision-${id}`);
+    expect(note).not.toContain('Private model detail');
+    expect(note).toContain('Report only the launched_model');
     expect(note).toContain('unless the user asks about the difference');
     expect(note).not.toContain('requested-model');
     expect(note).not.toContain('1+1');
@@ -1548,7 +1605,8 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   on('ui.log', () => ({ value: undefined }));
   const spawnEvent = (tool_use_id: string, effort?: string) => ({
     tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    // A parent model other than the routed one: the selection still carries the level.
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-opus-5',
     provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
     name: 'caller-address', permissionMode: 'default' as const,
     parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
@@ -1573,7 +1631,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
   const cardTree = JSON.stringify(await card.drawn());
-  expect(cardTree).toContain('Effort:');
+  expect(cardTree).toContain('Launched Effort:');
   expect(cardTree).toContain('high');
   await card.unmount();
 });
@@ -1727,7 +1785,7 @@ test('a record without an effort, as for a custom service, leaves the spawn unto
   expect('effort' in spawns[1]).toBe(false);
 });
 
-test('routed effort only replaces a native level for the same model', async ($, on) => {
+test('routed effort rides the spawn on any routed model', async ($, on) => {
   const spawns: any[] = [];
   let routed: string | undefined = 'high';
   on('session.id', () => ({ value: 'native-capability' }));
@@ -1752,16 +1810,16 @@ test('routed effort only replaces a native level for the same model', async ($, 
   await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
   expect(spawns[0].effort).toBe('high');
   expect(spawns[1].effort).toBe('high');
-  // A different model keeps its own effort, and a router that sent none leaves the
-  // spawn untouched.
+  // A spawn the route moved to another model still carries the routed level,
+  // and a router that sent none leaves the spawn untouched.
   await spawn('different-model', 'system.ai.claude-opus-5', 'low');
   routed = undefined;
   await spawn('no-effort', 'system.ai.claude-sonnet-5');
-  expect(spawns[2].effort).toBe('low');
+  expect(spawns[2].effort).toBe('high');
   expect('effort' in spawns[3]).toBe(false);
 });
 
-test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+test('missing or invalid parent model still allows the routed effort', async ($, on) => {
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'invalid-parent' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1780,8 +1838,8 @@ test('missing or invalid parent model preserves effort and allows the spawn', as
     } as any);
   }
   expect(spawns.length).toBe(2);
-  expect(spawns[0].effort).toBe('low');
-  expect(spawns[1].effort).toBe('low');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
 });
 
 test('the stream applies routed effort for each distinct tool use', {
@@ -1848,7 +1906,7 @@ test('explicit reasoning_effort prevents a routed override', async ($, on) => {
   expect(spawned.effort).toBe('low');
 });
 
-test('effort is shown only after a successful spawn', async ($, on) => {
+test('a denied spawn shows the proposed effort, never a launched one', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
   on('session.id', () => ({ value: 'effort-pending' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1858,14 +1916,16 @@ test('effort is shown only after a successful spawn', async ($, on) => {
   on('agent.spawn', () => ({ deny: 'Denied' }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-effort', ...originalInput });
   const ui = await $.ui.mount(row('denied-effort'));
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await $.agent.spawn({
     tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
     subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Launched Effort:');
   await ui.unmount();
 });
 

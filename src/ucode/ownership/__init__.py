@@ -36,7 +36,7 @@ CLASSES = (RESERVED, CONDITIONALLY_RESERVED, DEFAULT, SHARED_LIST, SHARED_TABLE)
 FEATURES = ("tracing", "models", "smart_routing")
 
 # Agents with an ownership table, in display order.
-AGENTS = ("claude", "codex")
+AGENTS = ("claude", "codex", "kilo")
 
 # Report outcomes for one admin-supplied key.
 APPLIED = "applied"

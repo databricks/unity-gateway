@@ -66,6 +66,10 @@ jobs:
           UG_CUJ_SP_CLIENT_SECRET: ''
           UG_BUDGET_CUJ_SP_CLIENT_ID: ''
           UG_BUDGET_CUJ_SP_CLIENT_SECRET: ''
+          MDM_E2E_PROVISION_CLIENT_ID: ''
+          MDM_E2E_PROVISION_CLIENT_SECRET: ''
+          MDM_E2E_CALLER_CLIENT_ID: ''
+          MDM_E2E_CALLER_CLIENT_SECRET: ''
           DATABRICKS_BEARER_COMMAND: ''
         run: echo "BUDGET_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - &checkout
@@ -143,6 +147,10 @@ jobs:
           UG_CUJ_SP_CLIENT_SECRET: ''
           UG_BUDGET_CUJ_SP_CLIENT_ID: ''
           UG_BUDGET_CUJ_SP_CLIENT_SECRET: ''
+          MDM_E2E_PROVISION_CLIENT_ID: ''
+          MDM_E2E_PROVISION_CLIENT_SECRET: ''
+          MDM_E2E_CALLER_CLIENT_ID: ''
+          MDM_E2E_CALLER_CLIENT_SECRET: ''
           DATABRICKS_BEARER_COMMAND: ''
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD -- uv.lock pyproject.toml)

@@ -148,7 +148,7 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _route_options(
+def parse_route_options(
     options: object, *, harness: str | None = None, with_reason: bool = False
 ) -> list[dict[str, str | None]]:
     return [
@@ -177,11 +177,11 @@ def _unsupported_details(
         "routing_unsupported_reason": _text(
             metadata.get("routing_unsupported_reason") if isinstance(metadata, dict) else None
         ),
-        "eligible_route_options": _route_options(payload.get("eligible_route_options")),
-        "ineligible_route_options": _route_options(
+        "eligible_route_options": parse_route_options(payload.get("eligible_route_options")),
+        "ineligible_route_options": parse_route_options(
             payload.get("ineligible_route_options"), with_reason=True
         ),
-        "available_route_options": _route_options(
+        "available_route_options": parse_route_options(
             payload.get("available_route_options"), harness=available_harness
         ),
     }
@@ -437,6 +437,25 @@ def check_failed(router_name: str, started: float) -> dict[str, Any]:
         **_failure_details(CHECK_FAILED_REASON, router_name),
         "validation_ms": round((time.monotonic() - started) * 1000),
     }
+
+
+def inspect_route_options(
+    workspace: str,
+    token: str,
+    route_options: list[tuple[str, str]],
+    *,
+    router_name: str,
+    provider: str | None = None,
+) -> tuple[object, str | None]:
+    """Return the full gateway payload for diagnostics, including supported recipe lists.
+
+    Launch verdicts intentionally retain their existing compact shape; diagnostic callers need
+    the original eligibility metadata even when the router accepts the offered options.
+    """
+    payload, _diagnostics, reason = _check_route_options_once(
+        workspace, token, _request_body(route_options, router_name), provider
+    )
+    return payload, reason
 
 
 def validate(

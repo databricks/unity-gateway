@@ -102,11 +102,25 @@ export function formatElapsed(seconds: number): string {
   return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
 }
 
-export type HelperRow = { name: string; model?: string; seconds?: number }
+export type HelperRow = { name: string; model?: string; seconds?: number; activity?: string }
+const activeTools = new Map<string, Map<object, string>>()
+
+function startHelperTool(agentId: string | undefined, tool: string): (() => void) | undefined {
+  if (!agentId) return
+  const tools = activeTools.get(agentId) ?? new Map<object, string>()
+  activeTools.set(agentId, tools)
+  // Each call owns its entry: parallel calls of the same tool settle independently.
+  const call = {}
+  tools.set(call, safeText(tool, HELPER_NAME_LIMIT) ?? 'tool')
+  return () => {
+    tools.delete(call)
+    if (!tools.size && activeTools.get(agentId) === tools) activeTools.delete(agentId)
+  }
+}
 
 export function helperSummary(rows: readonly HelperRow[], budget = HELPER_BUDGET): string {
-  const entries = rows.map(({ name, model, seconds }) =>
-    [name.slice(0, HELPER_NAME_LIMIT), model, seconds === undefined ? undefined : formatElapsed(seconds)]
+  const entries = rows.map(({ name, model, seconds, activity }) =>
+    [name.slice(0, HELPER_NAME_LIMIT), model, seconds === undefined ? undefined : formatElapsed(seconds), activity]
       .filter(Boolean).join(' '))
   let shown = 0
   let length = 0
@@ -144,7 +158,9 @@ function routingWarning(): string | undefined {
 // The text after the hint's state: the count, then each running helper. Empty with none running.
 async function describeRunning($: any, showModel: boolean): Promise<string> {
   const running: AgentInfo[] = (await $.agent.list()).filter((agent: AgentInfo) => agent.status === 'running')
-  for (const id of [...firstSeen.keys()]) if (!running.some((agent) => agent.id === id)) firstSeen.delete(id)
+  const isRunning = (id: string) => running.some((agent) => agent.id === id)
+  for (const id of firstSeen.keys()) if (!isRunning(id)) firstSeen.delete(id)
+  for (const id of activeTools.keys()) if (!isRunning(id)) activeTools.delete(id)
   if (!running.length) return ''
   let now: number | undefined
   try {
@@ -162,6 +178,7 @@ async function describeRunning($: any, showModel: boolean): Promise<string> {
       // child inference when the launch differs, and this row reports what actually runs.
       model: showModel && record?.spawned?.model ? shortModel(record.spawned.model) : undefined,
       seconds: now !== undefined && started !== undefined ? (now - started) / 1000 : undefined,
+      activity: safeText([...new Set(activeTools.get(agent.id)?.values())].join('+'), HELPER_NAME_LIMIT),
     }
   })
   return ` · ${running.length} subagent${running.length === 1 ? '' : 's'} running: ${helperSummary(rows)}`
@@ -174,6 +191,13 @@ export const registerStatusBand = (on: On, auto?: AutoPicker, options?: PluginOp
   let refresh: { cancel: () => void } | undefined
   // A fresh registration starts the elapsed timers over, the way routedModels resets records.
   firstSeen.clear()
+  activeTools.clear()
+
+  on('tool.call', { tool: /.*/ }, async ($, e, next) => {
+    const finish = startHelperTool(e.agentId, e.tool)
+    try { return await next(e) }
+    finally { finish?.() }
+  })
 
   // The prompt hint row always carries the state as a plain tail, so it stays visible after
   // the band hides and flips as soon as a toggle succeeds.

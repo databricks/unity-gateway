@@ -25,7 +25,7 @@ PINNED_MODEL = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 def test_auto_window_respects_limits_and_native_settings(tmp_path, monkeypatch):
     path = tmp_path / "settings.json"
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: (path,))
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: (path,))
     models = ["small", "large", "managed", "unlisted-limit"]
     rows = [{"model": model, "autoModel": auto_variant({"model": model})} for model in models]
     catalog = AnthropicModelCatalog(
@@ -307,7 +307,7 @@ def _launch_for_sandbox(
     if user_settings is not None:
         user_path.write_text(json.dumps(user_settings), encoding="utf-8")
     monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_path)
-    monkeypatch.setattr(claude, "native_settings_paths", lambda: (user_path,))
+    monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: (user_path,))
     monkeypatch.setattr(claude, "ensure_hooks_modules_gate", lambda: None)
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda _binary: "native-claude")
     monkeypatch.setattr(claude, "use_server_side_web_search", lambda _state: False)
