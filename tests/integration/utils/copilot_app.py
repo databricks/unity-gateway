@@ -294,10 +294,13 @@ def _windows_keys(*keys: str, text: str = "") -> None:
         _anonymous_ = ("u",)
         _fields_ = [("type", wintypes.DWORD), ("u", Union)]
 
-    codes = {"Escape": 0x1B, "Return": 0x0D}
+    codes = {"Escape": 0x1B, "Return": 0x0D, "Control": 0x11, "Shift": 0x10, "E": 0x45}
     events = []
     for key in keys:
-        events += [(codes[key], 0, 0), (codes[key], 0, 2)]
+        *held, last = (codes[part] for part in key.split("+"))
+        events += [(code, 0, 0) for code in held]
+        events += [(last, 0, 0), (last, 0, 2)]
+        events += [(code, 0, 2) for code in reversed(held)]
     for char in text:
         events += [(0, ord(char), 4), (0, ord(char), 4 | 2)]
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -751,14 +754,14 @@ class AppDesktop:
             self._osascript("".join(f"key code {codes[key]}\n" for key in keys))
 
     def open_picker(self) -> None:
-        """Open the composer's model picker: UIA Invoke on Windows, and on macOS the picker's own
-        shortcut from the composer, because a posted mouse click doesn't open it there and the
-        shortcut does nothing while another control, such as the New button, has focus."""
-        if self.platform == "win32":
-            self.press("picker", PICKER)
-            return
+        """Open the composer's model picker with its own shortcut from the composer: a posted
+        mouse click on macOS and UIA Invoke on Windows only show its tooltip, and the shortcut does
+        nothing while another control, such as the New button, has focus."""
         self.wait("picker", PICKER)
         self.press("entry", r"^Message$")
+        if self.platform == "win32":
+            self.key("Control+Shift+E")
+            return
         self.actions.append("key Command+Shift+E")
         self._osascript('keystroke "e" using {command down, shift down}\n')
 
