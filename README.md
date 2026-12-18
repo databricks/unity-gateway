@@ -1239,6 +1239,91 @@ project trust. Smart routing selects subagent models; separate role-model
 preferences are ignored and their files are left untouched. See the bundled
 [Smart Router Orchestrator documentation](skills/smart-router-orchestrator/README.md) for details.
 
+### Smart Router demo and doctor
+
+Run a side-by-side comparison in your configured Unity Gateway workspace.
+Use Claude Code by default or add `--codex`. Both require a configured, supported
+agent with Databricks-hosted models. Use `--profile NAME` or `--workspace URL`
+to require a specific installed target. A mismatch stops before sign-in. Use
+`ug configure` to switch workspaces.
+
+```sh
+ug smart-router doctor --all-harnesses
+ug smart-router demo
+ug smart-router demo --codex
+ug smart-router demo tasks
+ug smart-router demo --tasks t2,t3
+ug smart-router demo --all
+```
+
+**Doctor** uses the installed agent's actual launch options and the current
+recipe's `routes:validate` verdict. It makes no inference or pricing requests.
+Use `--verbose` for model names, `--codex` for Codex alone or `--json` for
+machine-readable results. When the gateway returns alternatives, they are
+options for meeting recipe requirements. The recipe can accept a subset.
+Eligibility alone cannot establish model invocation permissions.
+
+**Demo preflight** discovers the worker pool independently of the installed
+picker. It checks visible `system.ai` services with `routes:validate` in batches
+of up to 50 and keeps the recipe's eligible options for the selected agent.
+There is no provider allowlist. It snapshots USD rates and sends tiny **billable**
+access probes only for the eligible models. It lists exclusions for models whose
+API explicitly rejects the agent's protocol, then validates the exact remaining
+pool. Missing rates, unsupported recipes and failed access checks block the demo.
+`--skip-missing` permits excluding failed non-main probes only if the final pool
+still validates. Run `ug smart-router demo preflight --verbose` (optionally
+`--codex`) to check access without launching coding sessions. Above 25 probes,
+confirm the count interactively or pass `--yes`.
+
+**What runs** · The quick comparison traces a setting, tests coupon boundaries,
+repairs pagination and adds an export preview. `--all` runs all ten
+[Tinyledger tickets](demo/smart-router/README.md#tasks). Each side starts with
+a separate copy of the same project per ticket. The demo explicitly delegates
+one worker per ticket. With routing off the main model does the work. With
+routing on the Gateway's `routes:select` chooses from the validated pool.
+On both sides the same main model reviews the result and can correct it.
+This measures a controlled workflow. It does not measure how often an agent
+would decide to delegate in an ordinary interactive session.
+
+The [demo manifest](demo/smart-router/manifest.toml) sets the default main model for each agent.
+Override both sides with `--model system.ai.MODEL` from the recipe.
+The run uses three concurrent tickets per side by default (`--concurrency`).
+Agents and verifiers execute local code with your permissions. The sample
+project is isolated in fresh working directories, which are not a security
+sandbox. `--yes` confirms execution and probe costs for unattended runs.
+The demo reuses the installed configuration. Interactive sign-in may save
+or refresh authentication credentials.
+
+**Follow a run** · Interactive demos open a local browser view that refreshes
+during execution and becomes an offline summary. Use `--no-open` for the terminal
+only. JSON and noninteractive runs open the browser only with `--open`. Expand any ticket to see the
+router's rationale, worker and review costs and verification results.
+In a second terminal, watch a task or reopen a completed report.
+
+```sh
+ug smart-router demo watch --arm on --task t2
+ug smart-router demo report --open
+ug smart-router demo report RUN_ID --json
+```
+
+Runs live under `~/.ucode/smart-router/demo/<run-id>/`. Keep raw transcripts,
+working copies and JSON diagnostics private. The standalone `report.html`
+includes task names, model selections, router rationales and measurements.
+Development checkouts use the local contents of `demo/smart-router/`.
+Installed releases fetch the matching release tag and defer fetching verifiers
+until agents stop. Agents never receive the reference solutions.
+
+**Interpreting cost** · Both sides use the same Gateway rate snapshot and
+observed token counts, including review. Claude reports per-model usage.
+Codex reports turn usage, attributed to the explicitly requested model when
+the event omits its identity. The default observed limit is $5 per side
+(`--max-cost-per-arm`). In-flight work can exceed the limit, particularly
+when Codex only reports usage at turn completion. Probe costs are separate.
+Incomplete sessions, missing routing evidence and partial accounting suppress
+the delta. Positive ON minus OFF means a cost increase. Check task outcomes
+alongside cost because a cheaper run can fail checks. One comparison describes
+this sample workload and can vary across runs.
+
 ## Managed Files
 
 `ug` backs up files before overwriting them. `ug revert` restores backups.

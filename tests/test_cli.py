@@ -2771,14 +2771,15 @@ class TestSubcommandRouting:
             )
         assert result.exit_code == 0, result.output
         default_token.assert_not_called()
-        custom_token.assert_called_once_with(
+        assert custom_token.call_args.args == (
             "https://example.com",
             "custom-client",
             "http://localhost:8020",
-            scopes=["offline_access", "all-apis"],
-            profile="custom-profile",
-            force_refresh=True,
         )
+        options = custom_token.call_args.kwargs
+        assert options["scopes"] == ["offline_access", "all-apis"]
+        assert options["profile"] == "custom-profile" and options["use_saved_cli_profile"]
+        assert options["force_refresh"]
         assert route.call_args.kwargs["token"] == "custom-token"
 
 
@@ -11147,7 +11148,9 @@ class TestWarmClaudeLaunchGatewayVerification:
         self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
         policy = tmp_path / "settings.json"
         policy.write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod.claude_agent, "native_settings_paths", lambda **kwargs: (policy,)
+        )
         managed = {
             "enabled_agents": {
                 "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
@@ -11187,7 +11190,9 @@ class TestWarmClaudeLaunchGatewayVerification:
         self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
         policy = tmp_path / "settings.json"
         policy.write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod.claude_agent, "native_settings_paths", lambda **kwargs: (policy,)
+        )
         monkeypatch.setattr(
             cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
         )
