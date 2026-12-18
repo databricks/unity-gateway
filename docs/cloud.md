@@ -183,8 +183,9 @@ To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. The
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
 from the original launch and Codex uses `resume --last`, or the exact conversation ID when it
-came from a saved session. UG only treats the agent as exited
-when the terminal recorded its exit. If the terminal is gone without one, which can follow a
+came from a saved session. An explicit native Codex `resume --last` does not identify the
+conversation to UG in advance, so it cannot claim that conversation against another launch; stop
+any other writer before using it. UG only treats the agent as exited when the terminal recorded its exit. If the terminal is gone without one, which can follow a
 killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
 conversation once you know the agent is stopped, or start a new one, so two agents never write
 to the same conversation. Sessions created by older launchers

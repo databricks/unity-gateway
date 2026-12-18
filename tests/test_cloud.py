@@ -2308,6 +2308,21 @@ def test_two_computers_reopening_one_conversation_name_the_same_terminal(fake, m
     assert all(claim in command and bookmark not in command for command in commands)
 
 
+@pytest.mark.parametrize(
+    ("agent", "options"),
+    [("claude", ["--resume"]), ("codex", ["--model", "resume", "resume"])],
+)
+def test_explicit_native_resume_claims_the_conversation(fake, monkeypatch, agent, options):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    session = str(uuid.uuid4())
+    result = invoke("--profile", "test", "--id", "existing", agent, *options, session)
+    assert result.exit_code == 0, result.output
+    claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), agent, session)
+    assert claim in fake.session_argv[-1]
+
+
 def test_reopening_a_conversation_another_computer_is_running_attaches_to_it(fake, monkeypatch):
     interactive(monkeypatch)
     row, bookmark, session, claim = _saved_codex(fake, stopped=False)

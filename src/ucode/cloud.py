@@ -1323,7 +1323,7 @@ def session_path(t: Target, agent: str) -> Path:
     return SESSION_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".json")
 
 
-def codex_command(args: list[str]) -> str | None:
+def _codex_command_index(args: list[str]) -> int | None:
     """Locate a command after known ug/Codex options without scanning prompt text.
 
     Keep argv unchanged for the remote launcher. Unknown options are ambiguous
@@ -1379,7 +1379,7 @@ def codex_command(args: list[str]) -> str | None:
         if arg == "--":
             return None  # All remaining tokens are positional prompt text.
         if not arg.startswith("-"):
-            return arg
+            return index
         flag, separator, _ = arg.partition("=")
         if flag in value_options:
             index += 1 if separator else 2
@@ -1390,6 +1390,11 @@ def codex_command(args: list[str]) -> str | None:
         else:
             return None
     return None
+
+
+def codex_command(args: list[str]) -> str | None:
+    index = _codex_command_index(args)
+    return args[index] if index is not None else None
 
 
 def native_session_requested(agent: str, region: list[str]) -> bool:
@@ -1421,6 +1426,12 @@ def choose_previous(
                         session = str(uuid.UUID(value))
                     except ValueError:
                         pass
+        elif (index := _codex_command_index(region)) is not None and region[index] == "resume":
+            if index + 1 < len(region):
+                try:
+                    session = str(uuid.UUID(region[index + 1]))
+                except ValueError:
+                    pass
         return t.sandbox, args, session, None
     if native_session_requested(agent, region):
         raise RuntimeError(
