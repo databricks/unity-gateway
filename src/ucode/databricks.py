@@ -2777,12 +2777,8 @@ _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
 # Without it the listing returns every service the caller can read, including ones they can't
 # invoke, and a default picked from those fails every request with 403.
 _INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
-# Unity Gateway's `system.ai` listing is readable with only the `ai-gateway` OAuth scope, so a token
-# limited to the gateway (such as a scoped sandbox credential) can list models when UC refuses it.
-# Current gateway deployments filter it to services the caller can invoke, as the filter above
-# does; older ones list every service the caller can read, and no response field tells them
-# apart. The fallback runs only for tokens UC already refuses, which can't configure at all
-# without it, so the user warning names the possible 403 instead of gating on the deployment.
+# Gateway-scoped tokens can use this when UC refuses them; older deployments may list models the
+# caller cannot invoke, so the fallback warns that an invocation can return 403.
 _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # One budget for every caller, as short as the probe's own UC request: the configure probe can
 # wait on discovery's request for the same listing. A caller that waited on a request shares its
@@ -2977,10 +2973,7 @@ class _GatewayModelListingFlight:
     reason: str | None = "Unity Gateway model listing failed"
 
 
-# Successful Unity Gateway model listings, keyed by ``(workspace, token)`` like the gateway probe
-# cache. Configure runs the gateway probe and model discovery in parallel, and both fall back to
-# this listing on the same UC refusal, so a caller arriving while a request for its key is in flight
-# waits for that request's result instead of sending its own.
+# The probe and discovery share a token-specific request when both fall back to the gateway.
 _GATEWAY_MODEL_LISTING_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 _GATEWAY_MODEL_LISTING_LOCK = threading.Lock()
 _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlight] = {}
@@ -2989,10 +2982,18 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
 
 
-def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
-    """The model services this process already listed for ``workspace``, without a request."""
+def cached_model_service_entries(
+    workspace: str, token: str | None = None
+) -> list[ModelServiceEntry] | None:
+    """Return the already-listed UC entries or this token's gateway fallback without a request."""
     cached = _MODEL_SERVICES_CACHE.get(workspace)
-    return list(cached) if cached is not None else None
+    if cached is not None:
+        return list(cached)
+    if token is not None:
+        with _GATEWAY_MODEL_LISTING_LOCK:
+            cached = _GATEWAY_MODEL_LISTING_CACHE.get((workspace, token))
+            return list(cached) if cached is not None else None
+    return None
 
 
 def clear_model_services_cache() -> None:
@@ -3057,8 +3058,9 @@ def list_model_service_entries(
     ``unity-catalog`` scope), the entries come from :func:`list_gateway_model_entries` instead;
     if that also fails, the UC reason is returned.
 
-    Successful default-schema results are memoized per workspace for the life of the process;
-    pass ``use_cache=False`` to force a fresh walk. Other schemas bypass that cache.
+    Successful default-schema UC results are memoized per workspace for the life of the process;
+    gateway results are memoized per credential. Pass ``use_cache=False`` to force a fresh walk.
+    Other schemas bypass the cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
@@ -3209,10 +3211,7 @@ def list_gateway_model_entries(
         flight.done.wait()
         return list(flight.entries), flight.reason
     try:
-        # Callers report this request's outcome through the refused UC request's
-        # `continued_with_fallback`. Reporting its failure here too would de-duplicate that
-        # report away when both fail with the same status. Detached, it also leaves the caller's
-        # `http_status_code` label describing the UC request, whichever thread sends this one.
+        # Keep gateway failures and status labels from obscuring the caller's UC failure report.
         with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
             flight.entries, flight.reason = _fetch_gateway_model_entries(workspace, token)
     finally:

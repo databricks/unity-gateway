@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+Copilot catalog component coverage in `test_cli.py` checks configure and live status with
+synthetic scoped-token gateway listings followed by full-scope UC listings, including open
+models. It does not exercise a live gateway or Copilot inference.
+
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
 feedback capture and follow-ups, cancellation before capture dispatch and during active
 capture or inference, resume, failed saves, session isolation,

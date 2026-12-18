@@ -11403,6 +11403,46 @@ class TestConfigureSharedStateCopilotCatalog:
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], reason))
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
 
+    @pytest.mark.parametrize("view", ["configure", "status"])
+    def test_copilot_catalog_uses_the_current_credential_listing(self, monkeypatch, view):
+        TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {})
+        monkeypatch.setattr(cli_mod, "load_full_state", lambda: {})
+        token = ["scoped"]
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: token[0])
+        monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
+        monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
+        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+
+        def model_services_page(url, credential):
+            if credential == "scoped":
+                return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+            return {"model_services": [{"name": "system.ai.deepseek-v3"}]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", model_services_page)
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, credential, **kwargs: (
+                {"data": [{"query_name": "system.ai.glm-5-2"}]},
+                None,
+            ),
+        )
+
+        def catalog():
+            if view == "configure":
+                state = cli_mod.configure_shared_state(self.WS, tools=["copilot"])
+            else:
+                state, freshness = cli_mod._live_status_model_state(
+                    {"workspace": self.WS, "profile": "DEFAULT"}, {"copilot"}
+                )
+                assert freshness == "live"
+            return state["copilot_catalog"]["models"]
+
+        assert catalog() == ["system.ai.glm-5-2"]
+        token[0] = "full"
+        assert catalog() == ["system.ai.deepseek-v3"]
+
     def test_saves_the_classified_catalog(self, monkeypatch):
         state = self._configure(
             monkeypatch,
