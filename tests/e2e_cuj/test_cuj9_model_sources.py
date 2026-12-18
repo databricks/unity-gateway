@@ -14,6 +14,7 @@ from tests.integration.utils.evidence import (
     assert_completed_task_model,
     assert_no_session_registry_left,
     assert_no_terminal_api_error,
+    is_child_session,
 )
 from tests.integration.utils.model_discovery import assert_picker_inventory
 from tests.integration.utils.provider_catalog import (
@@ -22,6 +23,7 @@ from tests.integration.utils.provider_catalog import (
     parse_codex_provider_catalog,
 )
 from tests.integration.utils.terminal import AgentTerminal
+from ucode.smart_routing.config import SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL
 
 from .base import BaseCujTest
 from .helpers.constants import (
@@ -179,6 +181,17 @@ def _assert_no_routes(recorder, checkpoint):
     assert not [
         request for request in recorder.requests_after(checkpoint) if request.path == ROUTING_PATH
     ], "A source inference task unexpectedly invoked Smart Router"
+
+
+def _codex_usage_results(session, previous_records):
+    return [
+        result
+        for path, records in agent_sessions(session, CODEX).items()
+        if not is_child_session(CODEX, path, records)
+        for result in codex.completed_smart_router_results(
+            records[previous_records.get(path, 0) :], "usage"
+        )
+    ]
 
 
 def _copilot_request_contains_task(request, agent, task):
@@ -419,6 +432,114 @@ class TestModelSources(BaseCujTest):
         assert_completed_task_model(session, CODEX, task.value, model)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
         _assert_no_routes(recorder, checkpoint)
+
+    @pytest.mark.claude
+    @pytest.mark.tui
+    @pytest.mark.parametrize("model", CLAUDE_MODELS)
+    def test_sources_claude_smart_router_usage(self, cuj, model, source_contract, monkeypatch):
+        """Scenario: run a source model and open Claude's native Smart Router usage.
+
+        Expected: the exact source serves a completed file task and the native
+        usage pane opens without reporting an unavailable estimate.
+        """
+        session, _, recorder = cuj
+        model = _resolved_model(model, source_contract)
+        monkeypatch.setitem(
+            session.env,
+            "SMART_ROUTER_CONFIG_VERSION",
+            SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        )
+        recorder.configure_session(session, ["configure", "--skip-upgrade"])
+        task = claude_file_task(session)
+        task.prompt += " Do not delegate."
+        evidence = SessionEvidence(session.home, CLAUDE)
+        checkpoint = recorder.checkpoint()
+        recorder.prepare_launch()
+        with Terminal(
+            session,
+            "sources-claude-savings",
+            [CLAUDE, "--enable-smart-routing", "--model", claude.discovery_model_id(model)],
+        ) as tui:
+            tui.boot(timeout=150)
+            tui.submit(task.prompt)
+            tui.task(evidence, task)
+            tui.wait_for_background_tasks()
+            tui.submit("/smart-router usage")
+            tui.wait_for(
+                lambda screen: "Open Claude's Usage screen" in screen,
+                "Claude Smart Router usage for the completed source task",
+                stable_for=0.5,
+            )
+            assert "not available" not in " ".join(tui.visible.lower().split()), tui.visible
+            session.record(
+                "sources-claude-savings-ui.json",
+                {"model": model, "screen": tui.visible, "transcript": "".join(tui.output)},
+            )
+            tui.send("\x1b", "close Smart Router usage")
+            tui.wait_for(
+                lambda screen: "Open Claude's Usage screen" not in screen,
+                "the prompt after closing Smart Router usage",
+            )
+            tui.exit_normally()
+        task.assert_completed(session, CLAUDE)
+        assert_inference_evidence(recorder, checkpoint, CLAUDE, task, model)
+
+    @pytest.mark.codex
+    @pytest.mark.tui
+    @pytest.mark.harness_latest
+    @pytest.mark.parametrize("model", CODEX_MODELS)
+    def test_sources_codex_smart_router_usage(self, cuj, model, monkeypatch):
+        """Scenario: run a source model and invoke Codex's native Smart Router usage.
+
+        Expected: the exact source serves a completed file task and the completed
+        native usage result does not report an unavailable estimate.
+        """
+        session, _, recorder = cuj
+        monkeypatch.setitem(
+            session.env,
+            "SMART_ROUTER_CONFIG_VERSION",
+            SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL,
+        )
+        recorder.configure_session(session, ["configure", "--skip-upgrade"])
+        task = FileTask(session)
+        task.prompt += " Do not delegate."
+        evidence = SessionEvidence(session.home, CODEX)
+        checkpoint = recorder.checkpoint()
+        recorder.prepare_launch()
+        with Terminal(
+            session, "sources-codex-savings", [CODEX, "--enable-smart-routing", "--model", model]
+        ) as tui:
+            tui.boot(timeout=150)
+            tui.submit(task.prompt)
+            tui.task(evidence, task)
+            usage_records = {
+                path: len(records) for path, records in agent_sessions(session, CODEX).items()
+            }
+            tui.submit("$smart-router usage")
+            tui.wait_until(
+                lambda: bool(_codex_usage_results(session, usage_records)),
+                "the completed native Codex usage command",
+            )
+            reports = [
+                result.get("report") for result in _codex_usage_results(session, usage_records)
+            ]
+            for report in reports:
+                assert isinstance(report, str) and report.strip(), report
+                assert "not available" not in " ".join(report.lower().split()), report
+            tui.wait_for(lambda screen: "Smart Routing usage" in screen, "the native usage report")
+            session.record(
+                "sources-codex-savings-ui.json",
+                {
+                    "model": model,
+                    "reports": reports,
+                    "screen": tui.visible,
+                    "transcript": "".join(tui.output),
+                },
+            )
+            tui.exit_normally()
+        task.assert_completed(session, CODEX)
+        assert_completed_task_model(session, CODEX, task.value, model)
+        assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
 
     # TODO(AIGTWY-5588): investigate GPT luna on Copilot. The gateway rejects the
     # provider-service gpt-6-luna request with 400 "Unsupported native_api_type for

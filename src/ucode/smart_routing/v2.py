@@ -571,14 +571,15 @@ savings_model_services = _savings_model_services
 
 def _savings_billing_models(
     workspace: str, token: str, model_services: list[str], *, timeout: float = 10
-) -> tuple[dict[str, str], set[str]]:
-    """Resolve custom services only when all destinations share one hosted billing model.
+) -> tuple[dict[str, str], set[str], set[str]]:
+    """Resolve hosted billing identities and verified native cache-write semantics.
 
     Called inside the price-refresh worker. Names alone cannot establish a custom
     service's prices. Return retryable failures separately from answered but
     unpriceable services, including services that are missing or access-denied.
     """
     resolved = {}
+    base_cache_writes = set()
     # MPS sources have no model-service metadata; the rates query prices them directly.
     custom = dict.fromkeys(custom_model_services(model_services))
     unavailable = set(custom)
@@ -612,10 +613,12 @@ def _savings_billing_models(
         targets = model_service_destination_models(service, pay_per_token_only=True)
         if not targets or any(not target.startswith("system.ai.") for target in targets):
             continue
+        if all(savings.uses_base_cache_writes(target, native_responses=True) for target in targets):
+            base_cache_writes.add(name)
         models = {pricing.model_key(target) for target in targets}
         if len(models) == 1:
             resolved[name] = targets[0]
-    return resolved, unavailable
+    return resolved, unavailable, base_cache_writes
 
 
 def _keeps_verified_custom_price(
@@ -676,7 +679,7 @@ def _refresh_savings_prices(
         # ordering keeps the selected main first among equally cold services and
         # lets subsequent launches progress before revalidating warm entries.
         cached_keys = pricing.read_price_cache_keys(price_cache)
-        aliases, unavailable = _savings_billing_models(
+        aliases, unavailable, base_cache_writes = _savings_billing_models(
             workspace,
             token,
             sorted(model_services, key=lambda name: pricing.model_key(name) in cached_keys),
@@ -715,6 +718,9 @@ def _refresh_savings_prices(
         for name, model in aliases.items():
             if (price := by_model.get(pricing.model_key(model))) is not None:
                 prices[name] = replace(price, billing_model=model)
+        for name in base_cache_writes:
+            if (price := prices.get(name)) is not None and price.billing_model is None:
+                prices[name] = replace(price, native_responses_base_cache_writes=True)
         cached = pricing.read_price_cache(price_cache) or {}
         retained = {
             name
@@ -734,6 +740,16 @@ def _refresh_savings_prices(
             # 403/404 metadata lookup) may remove one. A metadata answer that changed the
             # billing model is re-established by the next successful refresh.
             retained |= {name for name in model_services if pricing.model_key(name) in cached}
+            changed_semantics = {
+                name
+                for name in model_services
+                if name not in unavailable
+                and name not in base_cache_writes
+                and (price := cached.get(pricing.model_key(name))) is not None
+                and price.native_responses_base_cache_writes
+            }
+            retained -= changed_semantics
+            failed |= changed_semantics
         invalidated = failed - retained
         # Nothing becomes unpriced on an outage either; the next launch retries it.
         refreshed = set(model_services) - retained - failed if reason is None else set()
