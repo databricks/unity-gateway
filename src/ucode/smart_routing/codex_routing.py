@@ -21,7 +21,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -30,7 +30,9 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.config import routed_effort_accepted
 from ucode.smart_routing.routing import RoutingDecision
+from ucode.smart_routing.session_env import session_revision
 
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
@@ -114,9 +116,12 @@ def request_routing_decision(
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
-    environment = session_env.effective_environment(agent=AGENT_CODEX)
-    effort_enabled = (
-        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a codex select accepts an effort level
+    # only on a revision that enables it (a routed session only), and a
+    # session's explicit effort off beats the revision.
+    revision = session_revision()
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
     )
     return routing.select_route(
         workspace,
@@ -127,7 +132,7 @@ def request_routing_decision(
         timeout=timeout,
         attribution_headers=attribution_headers,
         attachment_context=attachment_context,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         **({"provider": provider} if provider else {}),
         **(
             {

@@ -48,7 +48,6 @@ from ucode.constants import (
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
@@ -60,7 +59,6 @@ from ucode.constants import (
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
     SMART_ROUTING_ENV_KEYS,
-    TRUE_ENV_VALUES,
     UG_CLAUDE_BACKGROUND_IDLE_TIMEOUT_ENV_VAR,
 )
 from ucode.custom_oauth import custom_oauth_cli_enabled, launch_token, state_cli_profile
@@ -120,6 +118,7 @@ from ucode.smart_routing.config import (
     auto_mode_enabled,
     first_prompt_routing_enabled,
     resolve_environment,
+    routed_effort_accepted,
     selected_version,
 )
 from ucode.smart_routing.session_env import (
@@ -130,7 +129,9 @@ from ucode.smart_routing.session_env import (
     effective_environment,
     mark_codex_app_server_session,
     prune_stale_codex_app_server_sessions,
+    record_session_revision,
     session_env_path,
+    session_revision,
     start_session,
     validation_result_path,
 )
@@ -1222,19 +1223,19 @@ def request_claude_routing_decision(
         return None, "Anthropic models endpoint returned no Claude models"
     if attribution_headers is None:
         attribution_headers = routing.attribution_headers("claude")
-    effort_enabled = accept_subagent_effort and (
-        effective_environment(agent=AGENT_CLAUDE)
-        .get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "")
-        .strip()
-        .lower()
-        in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a spawn whose agent accepts an effort
+    # level carries it on a revision that enables it (a routed session only).
+    # The launch writes the revision record before its first prompt routes,
+    # and a session's explicit effort off beats the revision either way.
+    accept_effort = accept_subagent_effort and routed_effort_accepted(
+        session_revision(), effective_environment(agent=AGENT_CLAUDE)
     )
     return routing.select_route(
         workspace,
         token,
         prompt,
         route_options,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         router_name=routing.configured_router_name(),
         provider=provider,
         timeout=timeout,
@@ -1997,6 +1998,7 @@ def launch_claude(
             if route_first_prompt:
                 env[FIRST_PROMPT_SOCKET_ENV] = str(socket_path)
             session_path = _prepare_smart_router_session("claude", directory=launch_dir)
+            record_session_revision(selected_version())
             # Claude Code loads --plugin-dir plugins outside its cache; the hook reads the
             # recorded roots to recognize their agents as caller-defined.
             orchestrator.record_caller_plugin_roots(session_path, remaining)
@@ -2374,6 +2376,7 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex")
     else:
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
+    record_session_revision(selected_version())
     config_model = _codex_config_model(tool_args) if app_server_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.
