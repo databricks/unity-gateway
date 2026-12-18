@@ -16,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from importlib import metadata
@@ -520,9 +521,8 @@ def test_remote_command_quotes_directory_and_keeps_tty_environment(monkeypatch):
     outer = shlex.split(command)
     assert outer[:2] == ["bash", "-lc"]
     script = outer[2]
-    assert script.startswith(
-        "mkdir -p -- '/tmp/a; touch nope' && cd -- '/tmp/a; touch nope' && exec "
-    )
+    assert script.startswith("mkdir -p -- '/tmp/a; touch nope' && cd -- '/tmp/a; touch nope' && ")
+    assert "term=xterm-256color" in script
     assert "TERM_PROGRAM=test; $(touch /tmp/nope)" in script
     assert "stty rows 30 cols 100" in script
     assert "UCODE_QUIET_STARTUP=1" in script
@@ -534,7 +534,7 @@ def test_terminal_type_fallback(monkeypatch):
     command = cloud.remote_command(
         t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
     )
-    assert "TERM=xterm-256color" in command
+    assert "term=xterm-256color" in command
 
 
 @_POSIX_ONLY
@@ -948,28 +948,93 @@ def test_resume_does_not_risk_a_duplicate_or_drop_arguments(fake, monkeypatch, r
     assert fake.created_names == fake.deleted == []
 
 
-@_POSIX_ONLY
-@pytest.mark.parametrize("missing", ["python3", "tmux"])
-def test_cloud_without_tmux_warns_and_runs_the_original_terminal(tmp_path, missing):
-    # Only the missing executable should prevent a live terminal.
-    (tmp_path / ("tmux" if missing == "python3" else "python3")).symlink_to("/bin/false")
-    for tool in ("mkdir", "env"):
-        (tmp_path / tool).symlink_to(shutil.which(tool))
-    script = tmp_path / "script"
-    script.write_text('#!/bin/sh\nprintf "%s" "$4"\nexit 17\n')
-    script.chmod(0o755)
-    target = cloud.Target(WORKSPACE, None, None, str(tmp_path))
+def _sandbox_shell(tmp_path, *, home=None, **tools):
+    """Run a launch command in bash against a PATH holding only stub tools.
+
+    ``tools`` maps a tool name to its stub body; ``None`` omits the tool. The stub ``script``
+    prints the TERM it received and exits 17, which stands in for the original terminal.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("mkdir", "env", "chmod"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    stubs = {
+        "tmux": "exit 0",
+        "python3": f'exec {shlex.quote(sys.executable)} "$@"',
+        "infocmp": "exit 0",
+        "script": 'printf "%s|%s" "$TERM" "$4"; exit 17',
+        **tools,
+    }
+    for name, body in stubs.items():
+        if body is not None:
+            stub = bin_dir / name
+            stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
     command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
-    result = subprocess.run(
+    return subprocess.run(
         ["/bin/bash", "-c", shlex.split(command)[2]],
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(bin_dir), "HOME": str(home or tmp_path)},
         capture_output=True,
         text=True,
         timeout=10,
     )
-    assert result.returncode == 17
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    "tools",
+    [
+        {"python3": None},
+        {"tmux": None},
+        {"infocmp": 'test "$1" != screen-256color'},
+        {"python3": "exit 1"},
+    ],
+    ids=["no-python", "no-tmux", "no-terminfo", "python-too-old"],
+)
+def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
+    monkeypatch, tmp_path, tools
+):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    result = _sandbox_shell(tmp_path, **tools)
+    assert result.returncode == 17, result.stderr
     assert "exec ug codex" in result.stdout
-    assert missing in result.stderr
+    assert "Live resume unavailable" in result.stderr
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("term", "known", "expected"),
+    [("xterm-ghostty", False, "xterm-256color"), ("xterm-kitty", True, "xterm-kitty")],
+)
+def test_cloud_client_terminal_the_image_lacks_falls_back_to_a_known_one(
+    monkeypatch, tmp_path, term, known, expected
+):
+    """The local terminal can be one the image has no terminfo for, such as xterm-ghostty."""
+    monkeypatch.setenv("TERM", term)
+    # No tmux, so the original terminal runs and prints the TERM it was given.
+    result = _sandbox_shell(
+        tmp_path, tmux=None, infocmp=f'test "$1" != {term}' if not known else "exit 0"
+    )
+    assert result.stdout.startswith(f"{expected}|"), result.stderr
+
+
+@_POSIX_ONLY
+def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode():
+    """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
+    program = (
+        "import os, sys\n"
+        "del os.waitstatus_to_exitcode\n"
+        "sys.argv = ['client', 'sh', '-c', 'exit 7']\n"
+        f"exec({cloud._TERMINAL_CLIENT!r})\n"
+    )
+    # Keep stdin open: its EOF would end the client before it reads the child's status.
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", program], stdin=subprocess.PIPE, stderr=subprocess.PIPE
+    ) as client:
+        code = client.wait(timeout=20)
+        stderr = client.stderr.read()
+    assert code == 7, stderr
 
 
 @_POSIX_ONLY
@@ -982,6 +1047,10 @@ def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(tmp_pat
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     monkeypatch.delenv("TMUX", raising=False)
+    # A Unix socket path is limited to ~104 bytes, which pytest's tmp_path can exceed on macOS.
+    home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
+    monkeypatch.setenv("HOME", str(home))
+    tmux_env = {**os.environ, "TMUX_TMPDIR": str(home / ".ug-cloud")}
     terminal = uuid.uuid4().hex
     target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
     program = """
@@ -1032,7 +1101,10 @@ sys.exit(17)
 
             def option(name):
                 return subprocess.check_output(
-                    [*cloud._tmux(terminal), "show-options", "-sv", name], text=True, timeout=5
+                    [*cloud._tmux(terminal), "show-options", "-sv", name],
+                    text=True,
+                    timeout=5,
+                    env=tmux_env,
                 ).strip()
 
             assert option("escape-time") == "0"
@@ -1047,8 +1119,15 @@ sys.exit(17)
             assert second.wait(timeout=10) == 17
         assert (Path(target.directory) / "launch").read_text() == prompt
         assert (Path(target.directory) / "received").read_bytes() == b"x"
+        # The pane records its own exit; that, not a missing socket, is what lets resume
+        # reopen the transcript.
+        assert (home / ".ug-cloud" / f"{terminal}.exit").read_text().strip() == "17"
+        assert (home / ".ug-cloud" / f"{terminal}.started").exists()
     finally:
-        subprocess.run([*cloud._tmux(terminal), "kill-server"], capture_output=True, timeout=5)
+        subprocess.run(
+            [*cloud._tmux(terminal), "kill-server"], capture_output=True, timeout=5, env=tmux_env
+        )
+        shutil.rmtree(home, ignore_errors=True)
 
 
 def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkeypatch):
@@ -1061,30 +1140,121 @@ def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkey
     assert fake.session_argv is None
 
 
-@_POSIX_ONLY
-@pytest.mark.parametrize("failure", ["missing", "denied", "ended"])
-def test_probe_only_resumes_after_confirmed_exit(monkeypatch, tmp_path, failure):
-    if failure != "missing":
-        tmux = tmp_path / "tmux"
-        reason = "permission denied" if failure == "denied" else "no server running on /tmp/socket"
-        tmux.write_text(f"#!/bin/sh\necho '{reason}' >&2\nexit 1\n")
-        tmux.chmod(0o755)
+def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner=""):
+    """Run the real probe script in bash with a stub tmux and the given on-disk records."""
+    terminal = uuid.uuid4().hex
+    home = tmp_path / "home"
+    state = home / ".ug-cloud"
+    state.mkdir(parents=True)
+    for kind in records:
+        (state / f"{terminal}.{kind}").write_text("0\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if tmux is not None:
+        stub = bin_dir / "tmux"
+        stub.write_text(f"#!/bin/sh\n{tmux}\n")
+        stub.chmod(0o755)
 
     def remote(_t, _endpoint, command):
-        return subprocess.run(
-            ["/bin/bash", "-c", shlex.split(command)[2]],
-            env={"PATH": str(tmp_path)},
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+        return (
+            banner
+            + subprocess.run(
+                ["/bin/bash", "-c", shlex.split(command)[2]],
+                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
 
     monkeypatch.setattr(cloud, "remote_checked", remote)
-    if failure == "ended":
-        assert not cloud._live_terminal(None, None, uuid.uuid4().hex)
-    else:
-        with pytest.raises(RuntimeError, match="Check tmux"):
-            cloud._live_terminal(None, None, uuid.uuid4().hex)
+    return cloud._terminal_state(None, None, terminal, managed=False)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("tmux", "records", "expected"),
+    [
+        ("exit 0", (), "live"),
+        # A socket that is gone says nothing; only the pane's own exit record confirms an exit.
+        ("echo 'no server running on /tmp/x' >&2; exit 1", ("started", "exit"), "ended"),
+        ("echo 'no server running on /tmp/x' >&2; exit 1", ("started",), "unconfirmed"),
+        ("echo 'permission denied' >&2; exit 1", ("started",), "unconfirmed"),
+        (None, ("started",), "unconfirmed"),
+        ("echo 'no server running on /tmp/x' >&2; exit 1", (), "never"),
+    ],
+    ids=["live", "exited", "socket-gone", "denied", "no-tmux", "never-started"],
+)
+def test_terminal_state_trusts_only_the_pane_exit_record(
+    monkeypatch, tmp_path, tmux, records, expected
+):
+    assert _run_terminal_probe(monkeypatch, tmp_path, tmux=tmux, records=records) == expected
+
+
+@_POSIX_ONLY
+def test_terminal_state_reads_the_last_line_past_a_login_banner(monkeypatch, tmp_path):
+    state = _run_terminal_probe(
+        monkeypatch, tmp_path, tmux="exit 0", banner="Welcome back\nlive?\n"
+    )
+    assert state == "live"
+
+
+@pytest.mark.parametrize("state", ["unconfirmed", "never"])
+def test_resume_fails_closed_when_the_terminal_vanished_without_an_exit(fake, monkeypatch, state):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", "claude").exit_code == 0
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))
+    fake.session_argv = None
+    fake.terminal_status = _ok(f"{state}\n")
+    result = invoke("--profile", "test", "resume", "claude")
+    assert result.exit_code != 0
+    assert fake.session_argv is None  # No second writer, no transcript resume.
+    assert "shell" in result.output and "existing" in result.output
+    if state == "unconfirmed":
+        assert f"--resume {saved['session']}" in result.output.replace("\n", " ")
+
+
+@pytest.mark.parametrize(
+    ("state", "kept"), [("never", False), ("ended", True), ("unconfirmed", True), ("lost", True)]
+)
+def test_new_sandbox_is_deleted_only_when_the_agent_provably_never_started(
+    fake, monkeypatch, state, kept
+):
+    interactive(monkeypatch)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok(f"{state}\n") if state != "lost" else _ok(returncode=255)
+    result = invoke("--profile", "test", "codex")
+    assert result.exit_code == 1
+    assert (fake.deleted == []) is kept
+    assert ("Sandbox retained: test-sbx" in result.output) is kept
+
+
+def test_unsaved_shortcut_never_leaves_an_unreachable_live_terminal(fake, monkeypatch):
+    interactive(monkeypatch)
+
+    def unwritable(path, data):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(cloud, "atomic_write_json", unwritable)
+    result = invoke("--profile", "test", "--id", "existing", "claude")
+    assert result.exit_code == 0, result.output
+    launched = fake.session_argv[-1]
+    assert "new-session" not in launched and "script" in launched
+    assert "Live resume is off" in result.output
+    # With no shortcut and no live terminal, the printed command is the explicit transcript resume.
+    assert "Resume: ug cloud --profile test --id existing" in result.output.replace("\n", " ")
+
+
+def test_terminal_probe_and_attach_resolve_tools_like_the_launch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        cloud, "remote_checked", lambda _t, _e, command: seen.append(command) or "live"
+    )
+    assert cloud._terminal_state(None, None, uuid.uuid4().hex, managed=True) == "live"
+    t = cloud.Target(WORKSPACE, None, None, "/tmp/project")
+    attach = cloud.remote_command(t, [], tty=True, managed=True, terminal="a" * 32, attach=True)
+    for command in (*seen, attach):
+        assert cloud_version.MANAGED_BIN_DIR in shlex.split(command)[2]
 
 
 def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):
