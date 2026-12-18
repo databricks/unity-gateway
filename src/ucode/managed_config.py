@@ -405,6 +405,8 @@ class CodingAgentConfig:
     skills: NamesOrLocation | None = None
     smart_defaults: SmartDefaults | None = None
     opt_in_only: bool = False
+    # Projects a developer may tag requests with (``project`` request tag); empty = any.
+    projects: tuple[str, ...] = ()
 
     @classmethod
     def from_wire(cls, raw: object) -> CodingAgentConfig:
@@ -434,6 +436,7 @@ class CodingAgentConfig:
         smart_defaults_value = raw_dict.get("smart_defaults", raw_dict.get("spend_tiers"))
         smart_defaults = SmartDefaults.from_wire(smart_defaults_value)
         opt_in_only = raw_dict.get("opt_in_only") is True
+        projects = _projects_from_wire(raw_dict.get("projects"))
 
         return cls(
             name=name,
@@ -444,6 +447,7 @@ class CodingAgentConfig:
             skills=skills,
             smart_defaults=smart_defaults,
             opt_in_only=opt_in_only,
+            projects=projects,
         )
 
     def to_internal(self) -> dict:
@@ -480,7 +484,25 @@ class CodingAgentConfig:
         if self.opt_in_only:
             result["opt_in_only"] = True
 
+        if self.projects:
+            result["projects"] = list(self.projects)
+
         return result
+
+
+def _projects_from_wire(raw: object) -> tuple[str, ...]:
+    """Published project names, in order, from a list of strings or ``{"name": ...}`` objects.
+
+    Blank, duplicate, multi-line and malformed entries are dropped."""
+    if not isinstance(raw, list):
+        return ()
+    names: list[str] = []
+    for entry in raw:
+        value = entry.get("name") if isinstance(entry, dict) else entry
+        name = value.strip() if isinstance(value, str) else ""
+        if name and "\n" not in name and "\r" not in name and name not in names:
+            names.append(name)
+    return tuple(names)
 
 
 class FetchedManagedConfig(NamedTuple):

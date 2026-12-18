@@ -535,6 +535,26 @@ but no inherited model or counterfactual native choice is guessed. The existing
 Actual execution still requires the child transcript or the separate subagent-start
 audit; that event can omit its model. Existing records are not backfilled.
 
+## Project tag (`/project`)
+
+The recipe mod owns `/project`, a session-only choice of the `project` key in the
+`Databricks-Ai-Gateway-Request-Tags` line of `ANTHROPIC_CUSTOM_HEADERS`. A ug launch sets
+`UG_AVAILABLE_PROJECTS` (a JSON array of the workspace's published projects, `[]` when none) and,
+when a project was resolved at launch, `UG_PROJECT`; the launch-time tag is already in the settings
+header. The mod registers `/project` only when `UG_AVAILABLE_PROJECTS` is present, so other
+sessions keep Claude's own handling.
+
+- `/project` opens a picker of the published projects, with the current one first and "No
+  project" last. When none are published, it replies with the current project and how to type one.
+- `/project <name>` selects a name. When a list is published, only names in it are accepted.
+- `/project none` removes the `project` key, and drops the tag line when no other tag remains.
+
+After a selection the mod rewrites only the `project` key before each request (`session.start`
+and `turn.step`), because a settings reload restores the launch value. Other tags and header lines
+are kept. A tag line that is not a JSON object is left alone. The mod also sets `UG_PROJECT` so
+tools and nested ug launches started from the session inherit the choice. Nothing is written to
+disk, and the selection ends with the session. `project-tag.ts` holds the header merge.
+
 ## Savings estimate
 
 Select `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model` for

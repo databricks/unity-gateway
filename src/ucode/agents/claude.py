@@ -52,6 +52,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
     SMART_ROUTER_RECIPE_HEADER,
+    UG_AVAILABLE_PROJECTS_ENV_VAR,
     UG_CLAUDE_SERVER_SIDE_WEB_SEARCH_ENV_VAR,
     UG_HEADERS_ENV_VAR,
 )
@@ -2722,6 +2723,7 @@ def managed_mod_files(root: Path) -> dict[Path, str]:
     mods = Path(__file__).with_name("claude_mods")
     for name, origin in (
         ("register.ts", recipe_mod / "register.ts"),
+        ("project-tag.ts", recipe_mod / "project-tag.ts"),
         ("constants.ts", mods / "constants.ts"),
         ("extra-body.ts", mods / "extra-body.ts"),
         ("routing-state.ts", mods / "routing-state.ts"),
@@ -2863,6 +2865,20 @@ def header_mod_active(*, require_current: bool = False) -> bool:
         }:
             return False
     return _managed_mod_current(settings, root, CLAUDE_HEADER_MOD_ID)
+
+
+def _note_project_command_unavailable() -> None:
+    """Say once that in-session ``/project`` needs the recipe mod when the workspace publishes
+    projects; the launch's project tag is sent either way."""
+    try:
+        published = json.loads(os.environ.get(UG_AVAILABLE_PROJECTS_ENV_VAR) or "[]")
+    except ValueError:
+        return
+    if published and not is_quiet_startup() and not recipe_mod_active():
+        print_note(
+            "/project is unavailable in this session; run `ug configure` without `--user` to "
+            "enable it. Pick a project at launch with `ug --project <name>`."
+        )
 
 
 def recipe_mod_active() -> bool:
@@ -4172,6 +4188,7 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
         if is_auto_model(os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION", "")):
             for key in AUTO_CUSTOM_MODEL_ENV_KEYS:
                 os.environ.pop(key, None)
+    _note_project_command_unavailable()
     routing_setup_failed = False
     if options.launch_smart_routing:
         # A missing recipe mod costs routed requests their recipe; a stale header mod only

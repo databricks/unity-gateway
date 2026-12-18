@@ -351,6 +351,14 @@ def managed_default_model(managed: dict, tool: str) -> str | None:
     return _str(_agent_model_config(managed, tool).get("default_model"))
 
 
+def managed_projects(managed: dict | None) -> tuple[str, ...]:
+    """Project names the workspace publishes for the ``project`` request tag (empty: any)."""
+    projects = (managed or {}).get("projects")
+    if not isinstance(projects, list):
+        return ()
+    return tuple(p for p in projects if isinstance(p, str) and p)
+
+
 def managed_claude_family_models(managed: dict) -> dict[str, str] | None:
     """Claude family models explicitly authored by Coding Agent Config."""
 

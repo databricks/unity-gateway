@@ -100,6 +100,14 @@ LEGACY_RAW_MANIFEST = {
 
 
 class TestNormalize:
+    def test_projects_accept_names_and_objects_in_order(self):
+        raw = {"projects": ["beta", {"name": "alpha"}, " ", "beta", {"x": 1}, 3, "a\nb"]}
+        assert normalize_managed_config(raw)["projects"] == ["beta", "alpha"]
+
+    def test_projects_absent_or_malformed_are_omitted(self):
+        assert "projects" not in normalize_managed_config(RAW_MANIFEST)
+        assert "projects" not in normalize_managed_config({"projects": "alpha"})
+
     def test_maps_agents_to_tool_names(self):
         cfg = normalize_managed_config(RAW_MANIFEST)
         assert cfg["default_agent"] == "claude"
