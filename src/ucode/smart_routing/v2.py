@@ -1575,7 +1575,9 @@ def _route_claude_subagent(
             explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
-            answered.append(True)
+            # A transcript scan that finishes after the budget is no answer, so it cannot
+            # take the reviewer-refusal branch on a timed-out spawn.
+            commit(deadline, lambda: answered.append(True))
             return pinned, None
         routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's

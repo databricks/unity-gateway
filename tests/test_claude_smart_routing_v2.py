@@ -5106,6 +5106,39 @@ def test_reviewer_router_failures_have_one_truthful_reason(monkeypatch, failure,
     assert result == ({"deny": expected} if expected else None)
 
 
+def test_late_pinned_pick_cannot_deny_a_timed_out_spawn(monkeypatch):
+    def parked_timeout(*_args, **_kwargs):
+        # The boundary reports the miss only after the abandoned scan finished, so the
+        # answered check below sees the worker's late append in the unfixed order.
+        time.sleep(0.2)
+
+    monkeypatch.setattr(routing, "report_spawn_timeout", parked_timeout)
+
+    def slow_transcript_scan(*_args, **_kwargs):
+        # The transcript scan finishes after the deadline, on the abandoned worker.
+        time.sleep(0.05)
+        return routing.RoutingDecision(model="system.ai.child")
+
+    monkeypatch.setattr(orchestrator, "pinned_pick", slow_transcript_scan)
+    monkeypatch.setattr(orchestrator, "selective_decline", lambda *_args, **_kwargs: "declined")
+    payload = {
+        "session_id": "s1",
+        "root_model": "system.ai.root",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "reviewer", "prompt": "review"},
+    }
+    result = v2.route_claude_subagent(
+        payload,
+        workspace="https://example.com",
+        token="token",
+        available_models=["model"],
+        deadline=time.monotonic() + 0.02,
+    )
+    # A timed-out spawn keeps its settings: the late scan is not an answer, so the
+    # reviewer-refusal branch never runs on it.
+    assert result is None
+
+
 def test_reviewer_router_outage_with_unknown_prices_keeps_the_spawn(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 # Re-exported so tests can patch the shared ``urlopen`` seam via
@@ -31,6 +32,7 @@ from ucode.smart_routing import (
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import routed_effort_accepted
+from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.routing import RoutingDecision
 from ucode.smart_routing.session_env import session_revision
 
@@ -172,6 +174,8 @@ def route_pre_tool_use(
     decision_id = None
     explanation = None
     decline: str | None = None
+    answered: list[bool] = []
+    decided = threading.Event()
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -232,47 +236,56 @@ def route_pre_tool_use(
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
-        explorer_root_fallback = False
-        if pinned is None:
-            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
-            explorer_root_fallback = pinned is not None
-        if pinned is not None:
-            decision, reason = pinned, None
-        else:
-            # The spawn's own task text drives the attachment payload; the
-            # child's Codex session is not born yet, so the routing hook's
-            # session id is the parent the child inherits items from.
-            attachments, request_timeout = routing_payload_within(
-                max(0.0, deadline - time.monotonic()),
-                task,
-                None,
-                payload.get("session_id"),
-                agent=AGENT_CODEX,
+        try:
+            pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+            explorer_root_fallback = False
+            if pinned is None:
+                pinned = orchestrator.explorer_root_pick(
+                    payload, available_models, agent=AGENT_CODEX
+                )
+                explorer_root_fallback = pinned is not None
+            if pinned is not None:
+                decision, reason = pinned, None
+            else:
+                # The spawn's own task text drives the attachment payload; the
+                # child's Codex session is not born yet, so the routing hook's
+                # session id is the parent the child inherits items from.
+                attachments, request_timeout = routing_payload_within(
+                    max(0.0, deadline - time.monotonic()),
+                    task,
+                    None,
+                    payload.get("session_id"),
+                    agent=AGENT_CODEX,
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return routing.BUDGET_SPENT
+                decision, reason = request_routing_decision(
+                    workspace,
+                    token,
+                    task,
+                    available_models,
+                    timeout=min(request_timeout, remaining),
+                    attribution_headers=attribution,
+                    policy_version=policy_version,
+                    latest_user_instruction=user_instruction,
+                    attachment_context=attachments,
+                    **({"provider": provider} if provider else {}),
+                )
+            # A pick that settles in budget is an answer, so the price-gate refusal it earns
+            # is enforced even when the gate's own check runs past the deadline, as the
+            # Claude route enforces; a pick the budget dropped is no answer.
+            commit(deadline, lambda: answered.append(True))
+            # An unknown price does not establish that the pick costs at least the root;
+            # a failed router call likewise leaves the original delegation unchanged.
+            decline = (
+                orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+                if decision is not None and not explorer_root_fallback
+                else None
             )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return routing.BUDGET_SPENT
-            decision, reason = request_routing_decision(
-                workspace,
-                token,
-                task,
-                available_models,
-                timeout=min(request_timeout, remaining),
-                attribution_headers=attribution,
-                policy_version=policy_version,
-                latest_user_instruction=user_instruction,
-                attachment_context=attachments,
-                **({"provider": provider} if provider else {}),
-            )
-        # An unknown price does not establish that the pick costs at least the root;
-        # a failed router call likewise leaves the original delegation unchanged.
-        decline = (
-            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None and not explorer_root_fallback
-            else None
-        )
-        return decision, reason
+            return decision, reason
+        finally:
+            decided.set()
 
     output = routing.route_spawn_tool(
         payload,
@@ -285,9 +298,13 @@ def route_pre_tool_use(
         record_decision=record,
         deadline=deadline,
     )
-    # The selector can still finish on its worker after a timeout. Only an accepted decision
-    # can decline the original spawn.
-    if output is not None and decline:
+    # The selector can still finish on its worker after a timeout. A refusal whose pick
+    # settled in budget is enforced once the gate's check lands, the way the Claude route
+    # never drops one; a pick the budget dropped is no answer, so its refusal is not.
+    if output is None and answered and not decided.is_set():
+        # The boundary only waits out the gate's check, never a pick the budget dropped.
+        decided.wait()
+    if decline and answered:
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)

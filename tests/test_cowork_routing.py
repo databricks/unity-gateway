@@ -690,6 +690,25 @@ def test_auth_timeout_reports_the_spawn_budget_before_selection(
         release.set()
 
 
+def test_timeout_after_routing_turned_off_reports_nothing(configured, monkeypatch):
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
+    release = Event()
+    controls = cowork_routing._controls_path(configured, spawn())
+
+    def disable_and_stall_auth(*args, **kwargs):
+        # Routing is turned off while the spawn's auth is still running.
+        config_io.atomic_write_json(controls, {cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+        release.wait(5)
+        return "token"
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", disable_and_stall_auth)
+    try:
+        # Like the selection path, a timeout that finds routing off is a quiet skip.
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+    finally:
+        release.set()
+
+
 def test_classifier_slower_than_spawn_budget_falls_back(configured, monkeypatch):
     # Long enough for the request to reach the recorder on a loaded CI runner; the
     # classifier still blocks until teardown, so the spawn falls back.
@@ -748,6 +767,58 @@ def test_classifier_slower_than_spawn_budget_falls_back(configured, monkeypatch)
     assert "model" not in output
     assert "timed out" in output["systemMessage"]
     assert not session_log.read_decisions("cowork", "session")
+
+
+def test_classifier_within_spawn_budget_records_the_decision(configured, monkeypatch):
+    # A real HTTP 200 that arrives inside the budget routes the spawn and records the
+    # decision; the recorder confirms the prompt and offered models reached the router.
+    class Classifier(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("routes:validate"):
+                body = json.dumps({"is_supported": True}).encode()
+            else:
+                body = json.dumps(
+                    {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+                ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Classifier)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    payload = spawn()
+    try:
+        with TuiRequestRecorder(f"http://127.0.0.1:{server.server_port}") as recorder:
+            configured["workspace"] = recorder.url
+            saved = state.load_state()
+            saved["workspace"] = recorder.url
+            state.save_state(saved)
+            output = cowork_routing.hook_output(payload, configured)
+            requests = recorder.requests_after(0)
+            assert requests
+            for request in requests:
+                assert request.path.endswith(("/routes:select", "/routes:validate"))
+                if request.path.endswith("/routes:select"):
+                    assert request.payload["task"]["prompt"] == payload["tool_input"]["prompt"]
+                    assert {option["model"] for option in request.payload["route_options"]} == {
+                        HAIKU,
+                        SONNET,
+                    }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert output["model"] == SONNET
+    (record,) = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == SONNET
+    assert record["tool_use_id"] == "spawn-1"
 
 
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
