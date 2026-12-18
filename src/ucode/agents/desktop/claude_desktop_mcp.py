@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from ucode import config_io
 from ucode.config_io import atomic_write_json, ensure_parent_dir, is_dry_run, write_json_file
 from ucode.databricks import databricks_cli_path
 from ucode.os_compatibility.file_lock_cross_os import (
@@ -31,7 +32,9 @@ def config_path(*, home: Path | None = None, platform: str | None = None) -> Pat
 def build_mcp_server_entry(argv: list[str]) -> dict:
     cli = databricks_cli_path()
     directories = [os.path.dirname(cli)] if os.path.isabs(cli) else []
-    directories.extend(os.environ.get("PATH", "").split(os.pathsep))
+    directories.extend(
+        directory for directory in os.environ.get("PATH", "").split(os.pathsep) if directory
+    )
     return {
         "command": argv[0],
         "args": argv[1:],
@@ -75,8 +78,10 @@ def write_user_mcp_servers(add: dict[str, dict], remove: set[str]) -> set[str]:
     if is_dry_run():
         return update()
     ensure_parent_dir(path)
+    lock_path = config_io.APP_DIR / "claude-desktop-mcp.lock"
+    ensure_parent_dir(lock_path)
     try:
-        with path.with_name(path.name + ".lock").open("a+b") as lock_file:
+        with lock_path.open("a+b") as lock_file:
             acquire_exclusive_file_lock(lock_file, timeout=5)
             try:
                 return update()

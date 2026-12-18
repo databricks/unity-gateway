@@ -34,17 +34,28 @@ def test_windows_config_uses_appdata(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("absolute_cli", [True, False])
-def test_stdio_entry_includes_databricks_cli_in_path(tmp_path, monkeypatch, absolute_cli):
+@pytest.mark.parametrize("path_case", ["normal", "empty-entries", "unset"])
+def test_stdio_entry_includes_databricks_cli_in_path(
+    tmp_path, monkeypatch, absolute_cli, path_case
+):
     cli_dir = str(tmp_path / "cli")
-    inherited = [str(tmp_path / "bin"), cli_dir, str(tmp_path / "bin")]
-    monkeypatch.setenv("PATH", os.pathsep.join(inherited))
+    bin_dir = str(tmp_path / "bin")
+    inherited = [bin_dir, cli_dir, bin_dir]
+    if path_case == "unset":
+        monkeypatch.delenv("PATH", raising=False)
+    else:
+        if path_case == "empty-entries":
+            inherited = ["", bin_dir, "", cli_dir, bin_dir, ""]
+        monkeypatch.setenv("PATH", os.pathsep.join(inherited))
     monkeypatch.setattr(
         desktop,
         "databricks_cli_path",
         lambda: str(Path(cli_dir) / "databricks") if absolute_cli else "databricks",
     )
     argv = [str(tmp_path / "ug"), "mcp-proxy", "--profile", "selected"]
-    expected = [cli_dir, inherited[0]] if absolute_cli else [inherited[0], cli_dir]
+    expected = [cli_dir, bin_dir] if absolute_cli else [bin_dir, cli_dir]
+    if path_case == "unset":
+        expected = [cli_dir] if absolute_cli else []
     assert desktop.build_mcp_server_entry(argv) == {
         "command": argv[0],
         "args": argv[1:],
@@ -63,6 +74,12 @@ def test_add_creates_missing_config(config):
     entry = {"command": "/opt/ug", "args": ["mcp-proxy"]}
     assert desktop.write_user_mcp_servers({"ug-server": entry}, set()) == set()
     assert json.loads(config.read_text()) == {"mcpServers": {"ug-server": entry}}
+
+
+def test_writer_keeps_its_lock_outside_desktop_config_directory(config):
+    desktop.write_user_mcp_servers({"ug-server": {"command": "/opt/ug"}}, set())
+    assert set(config.parent.iterdir()) == {config}
+    assert (config_io.APP_DIR / "claude-desktop-mcp.lock").is_file()
 
 
 def test_add_and_remove_preserve_other_servers_and_preferences(config):

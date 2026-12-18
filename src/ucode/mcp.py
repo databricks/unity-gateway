@@ -110,7 +110,6 @@ PINNED_CIMD_CLIENT_IDS = {
 }
 
 MCP_CLIENTS = {
-    "claude-desktop": {"display": "Claude Desktop"},
     "claude": {
         "binary": "claude",
         "display": "Claude Code",
@@ -159,15 +158,16 @@ MCP_CLIENTS = {
         "display": "Antigravity CLI",
         "list_command": "agy mcp list",
     },
+    "claude-desktop": {"display": "Claude Desktop"},
 }
 
 # These clients read their user MCP files on every supported OS. UG can write those files
 # directly, including when a desktop app exists without a CLI on PATH.
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
-    "claude-desktop": lambda: claude_desktop_mcp.config_path(),
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
     "genie": lambda: genie.config_path(),
+    "claude-desktop": lambda: claude_desktop_mcp.config_path(),
 }
 SKILLS_MCP_KIND = "skills"
 SKILLS_MCP_SERVER_NAME = "databricks-skill-registry"
@@ -2039,7 +2039,6 @@ def _discover_selected_mcp_sources(
 # analogue of `configure_tool`'s per-agent `write_tool_config`). Each module exposes
 # ``write_user_mcp_servers(add, remove)`` and an entry builder used by `_managed_mcp_entry`.
 _MCP_CLIENT_MODULES = {
-    "claude-desktop": claude_desktop_mcp,
     "claude": claude,
     "codex": codex,
     "gemini": gemini,
@@ -2049,6 +2048,7 @@ _MCP_CLIENT_MODULES = {
     "opencode": opencode,
     "kilo": kilo,
     "antigravity": antigravity,
+    "claude-desktop": claude_desktop_mcp,
 }
 
 
