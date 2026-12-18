@@ -65,6 +65,9 @@ from ucode.databricks import (
     workspace_hostname,
     workspace_origin,
 )
+from ucode.smart_routing import v2
+from ucode.smart_routing.session_env import SessionFileWrites
+from ucode.workspace import workspace_key
 
 WS = "https://example.databricks.com"
 WS_HOST = "example.databricks.com"
@@ -4500,6 +4503,101 @@ class TestGetDatabricksToken:
         calls = log.read_text().splitlines()
         assert sum("auth token" in call for call in calls) == 2
         assert calls.count("auth login --help") == 1
+
+    @pytest.mark.parametrize("backend", ["cli", "custom-profile", "custom-derived-profile"])
+    def test_attachment_price_refresh_never_reauthenticates_cli(
+        self, tmp_path, monkeypatch, capfd, backend
+    ):
+        env, log = self._logging_fake(
+            tmp_path,
+            self._HELP_WITH_NO_BROWSER
+            + "print('invalid refresh token', file=sys.stderr)\n"
+            + "sys.exit(1)",
+        )
+        monkeypatch.setattr("os.environ", env)
+        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        state = {"workspace": WS, "profile": "saved-profile"}
+        profile = "saved-profile"
+        if backend != "cli":
+            state["custom_oauth"] = {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": ["offline_access", "all-apis"],
+            }
+            if backend == "custom-profile":
+                profile = "custom-profile"
+                state["custom_oauth"]["profile"] = profile
+            else:
+                profile = f"ug-oauth-{WS_HOST}-custom-client"
+        prices = Mock()
+        monkeypatch.setattr(v2, "_refresh_savings_prices", prices)
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(5)
+            assert not worker.is_alive()
+            calls = log.read_text().splitlines()
+            assert any("auth token" in call and f"--profile {profile}" in call for call in calls)
+            assert not any("auth login" in call for call in calls)
+            prices.assert_not_called()
+            assert capfd.readouterr() == ("", "")
+        finally:
+            if worker is not None:
+                worker.join(5)
+            writes.close()
+
+    def test_attachment_price_refresh_reuses_foreground_token_on_shared_host(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        env, log = self._logging_fake(
+            tmp_path,
+            "print(json.dumps({'access_token': 'cached-token', 'expires_in': 3600}))",
+        )
+        monkeypatch.setattr("os.environ", env)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        state = {"workspace": WS, "workspace_id": "123", "profile": "saved-profile"}
+        workspace = workspace_key(WS, "123")
+        assert get_databricks_token(WS, "saved-profile") == "cached-token"
+        requested = []
+
+        def endpoint_rates(selected_workspace, token, models, **_kwargs):
+            requested.append((selected_workspace, token, models))
+            return [
+                {
+                    "model_service": "system.ai.gpt-6-sol",
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [{"token_type": "TOKEN_TYPE_INPUT", "cost": 2}],
+                        }
+                    ],
+                }
+            ], None
+
+        monkeypatch.setattr(v2, "fetch_endpoint_rates", endpoint_rates)
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(5)
+            assert not worker.is_alive()
+            assert requested == [(workspace, "cached-token", ["system.ai.gpt-6-sol"])]
+            cache = v2.pricing.price_cache_path(v2.APP_DIR / "price-cache", workspace)
+            assert v2.pricing.read_price_cache(cache) == {
+                "gpt-6-sol": v2.pricing.ModelPrice(input=Decimal(2))
+            }
+            calls = log.read_text().splitlines()
+            assert sum("auth token" in call for call in calls) == 1
+            assert not any("auth login" in call for call in calls)
+            assert capfd.readouterr() == ("", "")
+        finally:
+            if worker is not None:
+                worker.join(5)
+            writes.close()
 
     def test_skipped_reauth_failure_is_not_memoized(self, tmp_path, monkeypatch):
         """The speculative non-reauth fetch must not poison configure's own fetch: a

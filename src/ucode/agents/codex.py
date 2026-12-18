@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import tempfile
 import threading
 import time
@@ -51,6 +50,7 @@ from ucode.config_io import (
 from ucode.constants import (
     AGENT_CODEX,
     AI_GATEWAY_REQUEST_TAGS_HEADER,
+    ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     LOOPBACK_HOST,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
@@ -76,7 +76,7 @@ from ucode.databricks import (
     custom_model_services,
     get_model_provider_service,
 )
-from ucode.launcher import exec_or_spawn
+from ucode.launcher import exec_or_spawn, run_child
 from ucode.managed_files import (
     CODEX_MODEL_CATALOG_NAME,
     CODEX_REQUIREMENTS_FILE,
@@ -2773,19 +2773,12 @@ def _launch_codex_with_otel_proxy(
             threading.Thread(target=otel[0].serve_forever, daemon=True).start()
             endpoint = f"http://{LOOPBACK_HOST}:{otel[0].server_address[1]}/v1/traces"
             otel_args = codex_config_args(_otel_proxy_overlay(endpoint))
-        metrics.agent_handoff()
-        proc = subprocess_cross_os.popen([*base_argv, *otel_args, *tool_args])
-        try:
-            returncode = proc.wait()
-        except KeyboardInterrupt:
-            proc.send_signal(signal.SIGINT)
-            returncode = proc.wait()
+        _launch_codex_terminal(state, [*base_argv, *otel_args], tool_args, keep_parent=True)
     finally:
         for server, cache, client in proxies:
             cache.stop()
             server.shutdown()
             client.close()
-    raise SystemExit(returncode)
 
 
 def _has_chatgpt_login(binary: str) -> bool:
@@ -2989,6 +2982,26 @@ def _ensure_chatgpt_login(binary: str) -> None:
     print_success("ChatGPT subscription authenticated")
 
 
+def preserved_subcommand_env(args: list[str]) -> tuple[str, ...]:
+    """Remote terminals can display server-owned savings without local routing."""
+    from ucode.smart_routing.codex_remote import has_remote_option
+
+    return (ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,) if has_remote_option(args) else ()
+
+
+def _launch_codex_terminal(
+    state: dict, base_argv: list[str], tool_args: list[str], *, keep_parent: bool = False
+) -> None:
+    from ucode.smart_routing import codex_remote
+
+    if codex_remote.has_remote_option(tool_args):
+        codex_remote.launch(state, base_argv, tool_args)
+    if keep_parent:
+        metrics.agent_handoff()
+        raise SystemExit(run_child([*base_argv, *tool_args]))
+    exec_or_spawn([*base_argv, *tool_args])
+
+
 def _run_codex(
     state: dict,
     base_argv: list[str],
@@ -3012,7 +3025,7 @@ def _run_codex(
             relay=relay,
         )
     else:
-        exec_or_spawn([*base_argv, *tool_args])
+        _launch_codex_terminal(state, base_argv, tool_args)
 
 
 def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:

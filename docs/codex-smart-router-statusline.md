@@ -95,11 +95,31 @@ estimate: Codex 0.171.0 cannot enable exact response events on cold resume or pr
 that no unobserved work happened between launches. Start a new conversation to get a
 fresh estimate. Context-window token counters are never used as billed usage.
 
-This display is limited to UG's interactive Codex terminal. Direct app-server consumers
-own their presentation and do not run this adapter. Native Windows savings rendering
-has not been validated.
+On POSIX, a terminal launched with `ug codex --remote ws://127.0.0.1:PORT`
+can also collect savings from a local app-server launched through UG. Both launches
+must enable savings and select the same workspace. The terminal reuses the existing
+accounting adapter and leaves the caller's app-server running when it exits.
+Tracing-enabled terminals use the same adapter. Savings-only app-servers do not
+wait for prices at startup; the attached terminal refreshes missing rates in the
+background without interactive sign-in. Missing credentials leave prices unavailable
+until a later authenticated attachment. Orchestration keeps its existing bounded price prewarm.
+Loopback IPv6 is also supported. Other hosts, transports and Windows keep native
+attachment behavior. Discovery reads only the live app-server's private UG files
+and has a bounded startup wait; unavailable discovery leaves native attachment intact.
+Enable routing and savings before attaching. If the app-server session is disabled
+when the terminal attaches, enable it and reattach to start savings collection.
+Cold resume retains the accounting limits described above. Direct app-server clients
+without a UG terminal do not collect savings. Native Windows savings rendering has
+not been validated.
 
 ## Validation
+
+For the tracing-enabled attachment check, configure the workspace's Codex entry
+with `tracing.enabled: true`, complete a routed task, then exit and resume the
+conversation through the same app-server. The native demo can supply this admin
+input with `tests/fixtures/managed_config/codex_remote_savings_tracing.json` through the existing
+managed-config fixture hook. Inference, routing, prices and native terminals must
+remain live.
 
 Install the checkout in an isolated Python environment and use Codex
 `0.171.0` on that environment's PATH. Do not replace the user's

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -22,6 +23,8 @@ from ucode.custom_oauth import (
     build_custom_auth_token_argv,
     get_custom_client_token,
 )
+from ucode.smart_routing import prompt_route, v2
+from ucode.smart_routing.session_env import SessionFileWrites
 
 WS = "https://example.databricks.com"
 TEST_SCOPES = ("offline_access", "catalog.catalogs:read")
@@ -173,6 +176,58 @@ class TestCustomClientToken:
         output = capsys.readouterr()
         assert "Sign in again" in output.err
         assert "sensitive server response" not in output.err
+
+    @pytest.mark.parametrize("cached", ["fresh", "expired", "revoked", "missing"])
+    def test_attachment_price_refresh_never_opens_custom_oauth_login(
+        self, tmp_path, monkeypatch, capsys, metrics_recorder, cached
+    ):
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path / "ug")
+        if cached != "missing":
+            self._cache().save(self._credentials("cached", "refresh"))
+            if cached != "fresh":
+                cache_path = Path(self._cache().filename)
+                payload = json.loads(cache_path.read_text())
+                payload["token"]["expiry"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+                cache_path.write_text(json.dumps(payload))
+        if cached == "revoked":
+            self.refresh.side_effect = ValueError("revoked refresh token")
+        prices = Mock()
+        monkeypatch.setattr(v2, "_refresh_savings_prices", prices)
+        state = {
+            "workspace": WS,
+            "profile": "unrelated-profile",
+            "custom_oauth": {
+                "client_id": "custom-client",
+                "redirect_url": "http://localhost:8020",
+                "scopes": list(TEST_SCOPES),
+            },
+        }
+        writes = SessionFileWrites()
+        worker = None
+        try:
+            worker = v2.start_attachment_price_refresh(state, ["system.ai.gpt-6-sol"], writes)
+            assert worker is not None
+            worker.join(2)
+            assert not worker.is_alive()
+            self.browser.assert_not_called()
+            output = capsys.readouterr()
+            assert output.out == output.err == ""
+            if cached in {"fresh", "expired"}:
+                prices.assert_called_once()
+                assert prices.call_args.args[:2] == (
+                    WS,
+                    "cached" if cached == "fresh" else "refreshed",
+                )
+            else:
+                prices.assert_not_called()
+                [(count, labels)] = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+                assert count == 1
+                assert labels["operation"] == metrics.DATABRICKS_TOKEN_FETCH_OPERATION
+                assert labels["continued_with_fallback"] is True
+        finally:
+            if worker is not None:
+                worker.join(2)
+            writes.close()
 
     def test_cached_only_mode_never_starts_consent(self):
         callbacks = []
@@ -477,3 +532,43 @@ def test_launch_token_uses_persisted_custom_cli_profile(monkeypatch, allow_login
         assert token == "cached"
         cached.assert_called_once_with(WS, "workspace-named")
         refresh.assert_not_called()
+
+
+def test_refresh_child_uses_saved_custom_oauth_client(monkeypatch, capsys):
+    """The bounded refresh child retains the launch's custom-client contract."""
+    custom = {
+        "client_id": "custom-client",
+        "redirect_url": "http://localhost:8020",
+        "scopes": ["offline_access", "all-apis"],
+        "profile": "custom-profile",
+    }
+    monkeypatch.setattr(
+        prompt_route, "load_full_state", lambda: {"workspaces": {WS: {"custom_oauth": custom}}}
+    )
+    default_token = Mock(side_effect=AssertionError("The refresh must use the custom client"))
+    custom_token = Mock(return_value="custom-token")
+    monkeypatch.setattr(custom_oauth, "get_databricks_token", default_token)
+    monkeypatch.setattr(custom_oauth, "get_custom_client_token", custom_token)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prompt_route",
+            "--refresh-token",
+            "--host",
+            WS,
+            "--profile",
+            "fallback",
+            "--force-refresh",
+        ],
+    )
+    prompt_route.main()
+    assert json.loads(capsys.readouterr().out) == {"token": "custom-token"}
+    default_token.assert_not_called()
+    assert custom_token.call_count == 1
+    assert custom_token.call_args.args == (WS, "custom-client", "http://localhost:8020")
+    options = custom_token.call_args.kwargs
+    assert options["allow_login"]
+    assert options["scopes"] == ["offline_access", "all-apis"]
+    assert options["profile"] == "custom-profile" and options["use_saved_cli_profile"]
+    assert options["force_refresh"]
