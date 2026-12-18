@@ -1590,7 +1590,7 @@ def ensure_remote_auth(
             "it, or use a Sandbox configured with its service-mounted credential."
         )
     # UG_SKIP_OS_SETTINGS keeps the repair from running ug's sudo step, which a non-tty ssh cannot
-    # answer. Unlike `--user`, it does not refuse a workspace that publishes a managed config.
+    # answer.
     configure = login_shell(
         shlex.join(
             [

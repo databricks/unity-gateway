@@ -168,6 +168,20 @@ class TestNormalize:
             }
         }
 
+    def test_kilo_agent_and_native_config_variant(self):
+        raw = {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_KILO",
+                    "config": {
+                        "agent_native_config": {"kilo": {"managed_config": {"share": "disabled"}}}
+                    },
+                }
+            ]
+        }
+        agents = normalize_managed_config(raw)["enabled_agents"]
+        assert agents["kilo"] == {"kilo": {"managed_config": {"share": "disabled"}}}
+
     def test_struct_integral_floats_normalize_to_ints(self):
         # protobuf's Struct serializes every JSON number as an IEEE-754 double, so an admin's
         # integers arrive as floats. The harness configs distinguish the two (Codex's Rust parser

@@ -21,9 +21,25 @@ OTHER_WORKSPACE = "https://other.test"
 SYNTHETIC_BEARER = "local-endpoint-rates-fixture"
 
 
+# The query POST answers 404/NOT_FOUND by default, like the real endpoint while its server
+# flag is off, so default uses exercise the batchGet fallback.
+_FLAG_OFF_PAYLOAD = {"error_code": "NOT_FOUND"}
+
+
 class EndpointRatesTransport:
-    def __init__(self, root: Path, payload, *, status=200, hold=False, disconnect=False):
+    def __init__(
+        self,
+        root: Path,
+        payload,
+        *,
+        status=200,
+        post_payload=_FLAG_OFF_PAYLOAD,
+        post_status=404,
+        hold=False,
+        disconnect=False,
+    ):
         self.requests = []
+        self.post_requests = []
         self.validation_requests = []
         self.validation_finished = threading.Event()
         self.targets = []
@@ -74,6 +90,26 @@ class EndpointRatesTransport:
             def log_message(self, format, *args):
                 pass
 
+            def _record(self, requests):
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                requests.append(
+                    {
+                        "path": self.path,
+                        "headers": {key.lower(): value for key, value in self.headers.items()},
+                        "body": json.loads(body),
+                    }
+                )
+
+            def _send_json(self, status_code, response_payload):
+                body = json.dumps(response_payload).encode()
+                self.send_response(status_code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                self.close_connection = True
+
             def do_GET(self):
                 fixture.requests.append(
                     {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}}
@@ -82,38 +118,22 @@ class EndpointRatesTransport:
                 if not fixture.release.wait(timeout=30):
                     raise TimeoutError("endpoint-rate response was not released")
                 if not disconnect:
-                    body = json.dumps(payload).encode()
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    self.wfile.flush()
+                    self._send_json(status, payload)
                 fixture.finished.set()
                 self.close_connection = True
 
             def do_POST(self):
+                if self.path == "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates":
+                    self._record(fixture.post_requests)
+                    self._send_json(post_status, post_payload)
+                    return
                 if self.path != "/ai-gateway/routing/v1/routes:validate":
                     fixture.errors.append(f"Unexpected POST: {self.path}")
                     self.send_error(404)
                     return
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                fixture.validation_requests.append(
-                    {
-                        "path": self.path,
-                        "headers": {key.lower(): value for key, value in self.headers.items()},
-                        "body": json.loads(body),
-                    }
-                )
-                response = json.dumps({"is_supported": True}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(response)))
-                self.end_headers()
-                self.wfile.write(response)
-                self.wfile.flush()
+                self._record(fixture.validation_requests)
+                self._send_json(200, {"is_supported": True})
                 fixture.validation_finished.set()
-                self.close_connection = True
 
             def do_CONNECT(self):
                 fixture.targets.append(self.path)

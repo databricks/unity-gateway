@@ -210,6 +210,7 @@ class _Turn:
     baseline: str | None
     enabled: bool | None
     responses: list[tuple[str, dict | None, bool | None, float]] = field(default_factory=list)
+    compaction_response: bool = False
     completed: bool = False
 
 
@@ -237,6 +238,9 @@ class Accounting:
         self.roots: dict[str, dict] = {}
         self.threads: dict[str, dict] = {}
         self.turns: dict[tuple[str, str], _Turn] = {}
+        # Threads between a compaction item's start and completion; their responses
+        # in that window are compaction work and stay out of the totals.
+        self.compacting: set[str] = set()
         self.deferred: dict[str, list[_DeferredEvent]] = {}
         self.requests: dict[str | int, str] = {}
         self.selected: str | None = None
@@ -421,10 +425,13 @@ class Accounting:
             self._model(thread, _text(_object(params.get("threadSettings")).get("model")))
         elif method in ("item/started", "item/completed"):
             if _object(params.get("item")).get("type") == "contextCompaction":
-                # Compaction may use a different model; native events do not
-                # identify its request model, so these totals cannot be priced.
-                if enabled is not False:
-                    document["incomplete_usage"] = True
+                # Compaction runs a request whose model the native events do not
+                # identify, so its responses are skipped instead of poisoning the
+                # whole session's totals.
+                if method == "item/started":
+                    self.compacting.add(thread)
+                else:
+                    self.compacting.discard(thread)
             else:
                 self._spawn(params, document)
         elif method == "model/rerouted" and enabled is not False:
@@ -450,12 +457,15 @@ class Accounting:
             turn_id = _text(turn.get("id"))
             if turn_id is None:
                 return
+            # An interrupted compaction never completes its item; the turn's end bounds it.
+            self.compacting.discard(thread)
             key = (thread, turn_id)
             pending = self.turns.get(key)
             if pending:
                 pending.completed = True
                 if pending.enabled is not False and (
-                    turn.get("status") != "completed" or not pending.responses
+                    turn.get("status") != "completed"
+                    or not (pending.responses or pending.compaction_response)
                 ):
                     document["incomplete_usage"] = True
                 self._finish(key)
@@ -538,6 +548,12 @@ class Accounting:
         if key in seen:
             if seen[key] != digest:
                 document["incomplete_usage"] = True
+            return
+        if thread in self.compacting:
+            # Keep identities for replays, but never price the unidentified model.
+            seen[key] = digest
+            if pending is not None:
+                pending.compaction_response = True
             return
         if pending is None:
             if enabled is not False:

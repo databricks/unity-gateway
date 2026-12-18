@@ -52,7 +52,8 @@ CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS = "claude_gateway_catalog_refresh_dur
 HTTP_REQUEST_DURATION_MS = "http_request_duration_ms"
 HTTP_RETRY_COUNT = "http_retry_count"
 UG_USAGE_DURATION_MS = "ug_usage_duration_ms"
-ROUTING_DECISION_DURATION_MS = "routing_decision_duration_ms"
+ROUTING_DECISION_OPERATION = "routing_decision"
+ROUTING_DECISION_DURATION_MS = f"{ROUTING_DECISION_OPERATION}_duration_ms"
 SAVINGS_PRICE_REFRESH_OPERATION = "savings_price_refresh"
 ATTACHMENT_CONTEXT_RESOLVE_OPERATION = "attachment_context_resolve"
 SAVINGS_PRICE_REFRESH_DURATION_MS = f"{SAVINGS_PRICE_REFRESH_OPERATION}_duration_ms"
@@ -714,6 +715,7 @@ def api_operation(url: str) -> str:
         ("budget", "budget_spend_statuses"),
         ("routes:select", "routes_select"),
         ("endpoint-rates:batchget", "endpoint_rates_batch_get"),
+        ("endpoint-rates:queryendpointrates", "endpoint_rates_query"),
         ("routes:validate", "routes_validate"),
         ("model-provider-services", "model_provider_services_list"),
         ("model-services", "model_services_list"),
