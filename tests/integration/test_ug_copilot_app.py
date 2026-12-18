@@ -90,15 +90,16 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
     account row), restored after a first signed-out launch showed the sign-in wall. After the
     reopen, on macOS ug's plugin restarts the app once by itself (its restart log says relaunched
     and the app's pid changes); on Windows, where nothing the app starts can reopen it, the plugin
-    logs that it posted its restart hint instead, and the developer quits and reopens the app once
-    more. The running app is the pinned build. `ug status` reports the plugin installed and the
-    models registered for that app version. The picker's Model submenu lists both test models as
-    "(Databricks)" rows. Each chat answers with its random marker; every gateway request of the
-    turn reaches the model's route (Anthropic Messages, Responses) through a recording forwarder
-    for the picked model and gets a non-empty HTTP 200; the app's saved session events record the
-    turn on that model with an API call id and no error. `ug revert` removes the rows from the open
-    app, and after a reopen the picker lists no Databricks row. No file under the home holds the
-    Databricks bearer, except the developer's own ~/.databrickscfg profile, or the GitHub token.
+    posts its restart hint to the chat's timeline instead (a session event the app saves), and the
+    developer quits and reopens the app once more. The running app is the pinned build. `ug status`
+    reports the plugin installed and the models registered (for that app version on macOS, where
+    ug reads it). The picker's Model submenu lists both test models as "(Databricks)" rows. Each
+    chat answers with its random marker; every gateway request of the turn reaches the model's
+    route (Anthropic Messages, Responses) through a recording forwarder for the picked model and
+    gets a non-empty HTTP 200; the app's saved session events record the turn on that model with
+    an API call id and no error. `ug revert` removes the rows from the open app, and after a
+    reopen the picker lists no Databricks row. No file under the home holds the Databricks bearer,
+    except the developer's own ~/.databrickscfg profile, or the GitHub token.
 
     Input is the OS accessibility API, the same clients ug's other desktop lanes use: on macOS AX
     mouse clicks at element frames and System Events keys (the app's WKWebView has no inspector or
@@ -154,8 +155,12 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
         assert installed_version() == PINNED_VERSION
         desktop.wait("entry", r"^Message$", 120)
 
+        # ug reads the app's version from its bundle on macOS; the Windows install records none.
+        registered = "models registered" + (
+            "" if sys.platform == "win32" else f" (app {PINNED_VERSION})"
+        )
         deadline = time.monotonic() + 120
-        while f"models registered (app {PINNED_VERSION})" not in (status := _ug_status(session)):
+        while registered not in (status := _ug_status(session)):
             assert time.monotonic() < deadline, status
             time.sleep(5)
         assert "plugin installed" in status, status
