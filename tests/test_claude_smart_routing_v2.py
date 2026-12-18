@@ -1507,7 +1507,8 @@ class TestV2Launch:
 
         claude.exec_or_spawn.assert_not_called()
 
-    def test_live_demo_stops_if_claude_cannot_route(self, monkeypatch):
+    @pytest.mark.parametrize("routed", [True, False])
+    def test_live_demo_stops_if_claude_cannot_route(self, monkeypatch, routed):
         def fail(*args, **kwargs):
             assert kwargs["on_demo_started"]
             raise v2.ClaudeRoutingSetupError("No eligible models")
@@ -1515,12 +1516,13 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "launch_claude", fail)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         monkeypatch.setattr(claude, "exec_or_spawn", lambda *_: pytest.fail("unrouted launch"))
-        with pytest.raises(RuntimeError, match="No eligible models"):
+        message = "No eligible models" if routed else "Smart Routing"
+        with pytest.raises(RuntimeError, match=message):
             claude.launch(
                 {},
                 ["Fix pagination"],
                 options=LaunchOptions(
-                    launch_smart_routing=True,
+                    launch_smart_routing=routed,
                     on_demo_started=lambda: pytest.fail("handoff on setup failure"),
                 ),
             )

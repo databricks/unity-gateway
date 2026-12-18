@@ -4089,6 +4089,8 @@ def launch(
     *,
     options: LaunchOptions,
 ) -> None:
+    if options.on_demo_started and not options.launch_smart_routing:
+        raise RuntimeError("The live demo requires Smart Routing. Check ug smart-router doctor.")
     # Read and removed here, so the agent this launch starts never inherits the request.
     headless_auto = os.environ.pop(CLOUD_HEADLESS_AUTO_ENV_VAR, None) == "1"
     tool_args = _external_web_search_args(state, tool_args)

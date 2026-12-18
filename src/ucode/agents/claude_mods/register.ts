@@ -2547,6 +2547,7 @@ function renderUsageModels(ui: SavingsUi, usage: UsageSummary) {
 }
 
 let demoPending = false;
+let demoOpening = false;
 
 // Claude may decline an unsolicited pane on narrow terminals. Show the
 // same priced snapshot in the transcript and leave the full command available.
@@ -2578,11 +2579,7 @@ async function openUsage($: EngineInterface, demo?: SessionUsage) {
       // keeps unavailable totals hidden and retains access to native usage.
       if (session === sessionUsage && savingsSessionActive && savingsActive) {
         // A person may have submitted a follow-up while ready() read the controls.
-        // Claim the one automatic opening only after the last asynchronous read.
-        if (demo) {
-          if (!demoCurrent(demo)) return {};
-          demoPending = false;
-        }
+        if (demo && !demoCurrent(demo)) return {};
         attemptedPane = true;
         const pane = await $.ui.open({
           id: SAVINGS_PANE, title: 'Usage', focus: true, closeOnEscape: true, placement: 'full',
@@ -2604,6 +2601,8 @@ async function openUsage($: EngineInterface, demo?: SessionUsage) {
   } catch {
     // An unavailable pane must not reach the routing controls.
   }
+  // An unavailable session must not close a pane opened manually during ready().
+  if (demo && !attemptedPane && !demoCurrent(demo)) return {};
   if (usagePaneOpen) await closeUsagePane($);
   const reason = attemptedPane
     ? 'The Smart Routing usage panel could not be opened.'
@@ -2616,23 +2615,30 @@ async function openUsage($: EngineInterface, demo?: SessionUsage) {
 // the pane if this one ended while a helper was still working.
 function scheduleDemoUsage($: EngineInterface, state: SessionUsage): void {
   $.clock.after(1500, async () => {
-    if (!demoCurrent(state)) return;
+    if (demoOpening || !demoCurrent(state)) return;
     try {
       if (state.pendingSteps || (await $.agent.list()).some(agent => agent.status === 'running')) return;
       if (state.dirty) await flush($);
-      if (!demoCurrent(state)) return;
-      const result = await openUsage($, state);
-      if (result.text && state === sessionUsage) {
-        demoPending = false;
-        await expireEstimate($);
-        if (state !== sessionUsage || !savingsActive || !state.turnCompleted) return;
-        // Native log entries are single-line and replace newlines with U+FFFD.
-        for (const line of demoUsageSummary(currentSavingsEstimate())) $.ui.log(line);
-      }
     } catch {
-      if (!demoCurrent(state)) return;
+      if (demoOpening || !demoCurrent(state)) return;
       demoPending = false;
       $.ui.log('Open /smart-router usage to review this session.');
+      return;
+    }
+    // Several completion timers can settle together. Claim one attempt, but
+    // keep it cancellable through the final async read, including inline usage.
+    if (demoOpening || !demoCurrent(state)) return;
+    demoOpening = true;
+    try {
+      const result = await openUsage($, state);
+      if (!result.text || !demoCurrent(state)) return;
+      await expireEstimate($);
+      if (!demoCurrent(state)) return;
+      // Native log entries are single-line and replace newlines with U+FFFD.
+      for (const line of demoUsageSummary(currentSavingsEstimate())) $.ui.log(line);
+    } finally {
+      demoPending = false;
+      demoOpening = false;
     }
   });
 }

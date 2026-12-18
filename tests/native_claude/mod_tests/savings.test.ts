@@ -91,6 +91,7 @@ type SavingsFixture = {
 async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   const { incompleteUsage = false, pendingSteps = 0, legacyBaseline = false, legacyChild = false, legacySession = false, usageFile, invalidSavedUsage } = fixture;
   const state = {
+    beforeSessionRead: null as (() => Promise<void>) | null,
     prompts: [] as string[],
     controls: {} as Record<string, string>, failWrites: false, writes: 0, prices: 0,
     usage: null as any, sessionId: 'session', usageReads: 0, amount: '$0.18',
@@ -187,7 +188,10 @@ async function savingsFixture($: any, on: On, fixture: SavingsFixture = {}) {
   on('session.end', () => ({ sessionId: state.sessionId }));
   on('session.model', () => state.failModelRead
     ? { deny: 'model lookup unavailable' } : { value: state.selectedModel });
-  on('session.id', () => ({ value: state.sessionId }));
+  on('session.id', async () => {
+    if (state.beforeSessionRead) await state.beforeSessionRead();
+    return { value: state.sessionId };
+  });
   on('session.usage', (_, e) => {
     expect(e.breakdown).not.toBe('full');
     return state.denyNativeUsage ? { deny: 'native usage unavailable' }
@@ -375,7 +379,9 @@ for (const saved of [true, false]) {
     await $.prompt.submit({ text: 'Fix pagination' });
     await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
     await $.turn.complete({ answer: 'fixed', isAborted: false });
+    await $.turn.complete({ answer: 'notification', isAborted: false });
     await clock.advance(2000);
+    expect(state.logs.filter(line => line.includes('/smart-router usage')).length).toBe(1);
     const report = state.logs.join(' ');
     expect(report).toContain(saved ? 'savings' : 'extra cost');
     expect(report).toContain(saved ? '$0.1200' : '$0.4800');
@@ -417,6 +423,25 @@ test('a follow-up during the automatic usage control read keeps focus', { option
   await $.turn.complete({ answer: 'follow-up', isAborted: false });
   await clock.advance(2000);
   expect(state.openedPanes).toBe(0);
+});
+
+test('an unavailable session cannot log stale usage over a follow-up', { options: liveDemo }, async ($, on) => {
+  on('agent.list', () => {
+    state.beforeSessionRead = async () => {
+      state.beforeSessionRead = null;
+      await appendFollowUp($);
+      state.sessionId = '';
+    };
+    return { value: [] };
+  });
+  const { state, clock } = await savingsFixture($, on, { usageFile: 'missing', expectEstimate: false });
+  await $.prompt.submit({ text: 'Fix pagination' });
+  await $.turn.step({ turnId: 'demo', index: 0, messageCount: 1, model: state.selectedModel }).next();
+  await $.turn.complete({ answer: 'done', isAborted: false });
+  await clock.advance(2000);
+  expect(state.openedPanes).toBe(0);
+  expect(state.sessionId).toBe('');
+  expect(state.logs.join(' ')).not.toContain('/smart-router usage');
 });
 
 test('a failed helper lookup ends the automatic usage attempt', { options: liveDemo }, async ($, on) => {

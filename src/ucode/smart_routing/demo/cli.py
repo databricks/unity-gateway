@@ -268,6 +268,10 @@ def _check_target(client: WorkspaceGateway, workspace: str | None, profile: str 
         )
 
 
+def _is_tty() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def _choose_demo() -> str:
     console = _console()
     console.print("\n[bold]Smart Routing demo[/bold]")
@@ -357,9 +361,9 @@ def demo(
         for key in ctx.params
         if (origin := ctx.get_parameter_source(key)) is not None and origin.name == "COMMANDLINE"
     }
-    terminal = (interactive or not supplied) and sys.stdin.isatty() and sys.stdout.isatty()
+    show_menu = not supplied and _is_tty()
     mode = "live" if interactive else "compare"
-    if terminal and not supplied:
+    if show_menu:
         mode = _choose_demo()
     if mode == "live":
         unsupported = supplied - {"interactive", "profile", "workspace"}
@@ -367,7 +371,7 @@ def demo(
             raise typer.BadParameter(
                 "The live Claude Code demo accepts only --workspace and --profile with --interactive."
             )
-        if not terminal:
+        if interactive and not _is_tty():
             raise typer.BadParameter("--interactive needs an interactive terminal.")
     if open_browser is None:
         open_browser = sys.stdin.isatty() and not machine
