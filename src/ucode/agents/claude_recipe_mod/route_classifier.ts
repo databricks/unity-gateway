@@ -1,14 +1,25 @@
-import type {EngineInterface} from 'claude-code';
-import {boundedRouteRead} from './request_gate.ts';
+import {DEFAULT_MODEL_FIELD, RECIPE_FIELD} from './constants.ts';
 
 const FAMILY_ALIAS = /^(opus|sonnet|haiku|fable)(\[1m\])?$/;
 
-type RouteOptions = {
+type RouteInput = {
   flags: Record<string, unknown> | null;
   model?: string;
+  selected?: string;
+  settings?: Readonly<Record<string, unknown>>;
+  provider?: string;
+  aliasTarget?: string;
+  unreadable: boolean;
   legacyWire: boolean;
-  readSettings?: () => Promise<Readonly<Record<string, unknown>> | undefined>;
 };
+
+export function isFamilyAlias(model: unknown): model is string {
+  return typeof model === 'string' && FAMILY_ALIAS.test(model);
+}
+
+export function providerFromHeaders(headers: string | undefined): string | undefined {
+  return /^\s*databricks-model-provider-service\s*:\s*([^\r\n]+)$/im.exec(headers ?? '')?.[1].trim();
+}
 
 function isLegacyRoute(target: string): boolean {
   const parts = target.split('.', 3);
@@ -22,35 +33,30 @@ export function matchesCaptureModel(expected: string, actual: unknown): boolean 
   return !!family && actual.startsWith('claude-') && actual.split('-').includes(family);
 }
 
-export async function classifyRoute($: EngineInterface, {flags, model, legacyWire, readSettings}: RouteOptions) {
+export function captureMatcher(raw: string): ((item: {model: string; body: Record<string, unknown>}) => boolean) | undefined {
+  let body: Record<string, unknown>;
+  try { body = JSON.parse(raw); } catch { return undefined; }
+  if (body?.stream !== true) return undefined;
+  return item => matchesCaptureModel(item.model, body.model) &&
+    (RECIPE_FIELD in body) === (RECIPE_FIELD in item.body) && body[RECIPE_FIELD] === item.body[RECIPE_FIELD] &&
+    (!(DEFAULT_MODEL_FIELD in item.body) || body[DEFAULT_MODEL_FIELD] === item.body[DEFAULT_MODEL_FIELD]);
+}
+
+export function classifyRoute({flags, model, selected, settings, provider, aliasTarget, unreadable, legacyWire}: RouteInput) {
   let legacy: boolean | undefined, targetModel = model;
-  const alias = typeof model === 'string' && FAMILY_ALIAS.test(model);
-  const bounded = <T>(read: () => Promise<T>) => boundedRouteRead((ms, fire) => $.clock.after(ms, fire), read);
+  const alias = isFamilyAlias(model);
   if (!legacyWire && flags !== null) {
-    const headers = await $.env.get('ANTHROPIC_CUSTOM_HEADERS').catch(() => undefined);
-    const provider = /^\s*databricks-model-provider-service\s*:\s*([^\r\n]+)$/im.exec(headers ?? '')?.[1].trim();
     if (provider) legacy = isLegacyRoute(provider);
-    else {
-      const [selected, settings] = await Promise.all([
-        model === undefined ? bounded(() => $.session.model()) : Promise.resolve(model),
-        alias ? Promise.resolve({} as Readonly<Record<string, unknown>>) : readSettings ? readSettings() : bounded(() => $.settings.read()),
-      ]);
-      if (typeof selected === 'string' && settings && typeof settings === 'object' && !Array.isArray(settings)) {
-        const family = selected.replace(/\[1m\]$/, '');
-        if (FAMILY_ALIAS.test(selected)) {
-          const familyDefaults: Record<string, () => Promise<string | undefined>> = {
-            opus: () => $.env.get('ANTHROPIC_DEFAULT_OPUS_MODEL'), sonnet: () => $.env.get('ANTHROPIC_DEFAULT_SONNET_MODEL'),
-            haiku: () => $.env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL'), fable: () => $.env.get('ANTHROPIC_DEFAULT_FABLE_MODEL')};
-          let aliasTarget: string | undefined, unreadable = false;
-          try { aliasTarget = await familyDefaults[family](); } catch { unreadable = true; }
-          targetModel = aliasTarget || selected;
-          legacy = unreadable ? undefined : aliasTarget ? isLegacyRoute(aliasTarget) : true;
-        } else {
-          const overrides = settings.modelOverrides as Record<string, unknown> | undefined;
-          const override = overrides?.[selected] ?? overrides?.[family];
-          targetModel = typeof override === 'string' && override ? override : selected;
-          legacy = isLegacyRoute(targetModel);
-        }
+    else if (typeof selected === 'string' && settings && typeof settings === 'object' && !Array.isArray(settings)) {
+      const family = selected.replace(/\[1m\]$/, '');
+      if (isFamilyAlias(selected)) {
+        targetModel = aliasTarget || selected;
+        legacy = unreadable ? undefined : aliasTarget ? isLegacyRoute(aliasTarget) : true;
+      } else {
+        const overrides = settings.modelOverrides as Record<string, unknown> | undefined;
+        const override = overrides?.[selected] ?? overrides?.[family];
+        targetModel = typeof override === 'string' && override ? override : selected;
+        legacy = isLegacyRoute(targetModel);
       }
     }
   }
