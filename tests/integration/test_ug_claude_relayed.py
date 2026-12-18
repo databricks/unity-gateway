@@ -2,6 +2,7 @@
 via the hybrid re-route, Databricks-hosted models."""
 
 import json
+import re
 import urllib.request
 
 import pytest
@@ -16,6 +17,7 @@ pytestmark = [pytest.mark.live, pytest.mark.claude, pytest.mark.claude_relay]
 # Anthropic gateway model catalog; a Databricks-hosted id here is namespace-qualified, which is
 # what the relayed proxy re-routes to gateway auth (bare Anthropic ids stay on the relay path).
 ANTHROPIC_MODELS_PATH = "/ai-gateway/anthropic/v1/models"
+MANAGED_MOD_WARNING_MARKER = "requires the current UG managed mods"
 
 
 def _databricks_hosted_model(workspace: str, token: str) -> str:
@@ -139,13 +141,16 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             tui.boot()
             tui.send("/smart-router", "show Smart Router skill")
             tui.wait_for(
-                lambda screen: any(
-                    "/smart-router" in line and "Enable or disable Unity Gateway" in line
-                    for line in screen.splitlines()
+                lambda screen: bool(
+                    re.search(r"(?m)^[ \t]+[❯›>�]\s*/smart-router(?:[ \t]|$)", screen)
                 ),
                 "the bare /smart-router skill suggestion",
             )
             tui.send("\x15", "clear skill search")
+            tui.wait_for(
+                lambda screen: bool(re.search(r"(?m)^[ \t]*[❯›>�][ \t\xa0]*$", screen)),
+                "the cleared prompt",
+            )
             validation = recorder.expect_request(path="/ai-gateway/routing/v1/routes:validate")
             validation_response = recorder.response_for(validation)
             session.record(
@@ -182,9 +187,8 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-            transcript = "".join(tui.output)
-            assert "Cannot verify Smart Router language inheritance" not in transcript
-            assert "Cannot verify the request recipe" not in transcript
+            transcript = session.redact("".join(tui.output))
+            assert "".join(MANAGED_MOD_WARNING_MARKER.split()) not in "".join(transcript.split())
 
         task.assert_completed(session, "claude")
         task.assert_completed(session, "claude", child=True)

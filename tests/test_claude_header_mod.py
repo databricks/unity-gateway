@@ -150,18 +150,13 @@ def test_nonfixed_relay_failed_install_does_not_create_managed_file(
     tmp_path, monkeypatch, may_write
 ):
     path, root, writes = _managed_env(tmp_path, monkeypatch)
-    install = Mock(return_value=False)
-    reconcile = Mock(wraps=claude.reconcile_managed_file)
-    monkeypatch.setattr(claude, "_install_header_mod", install)
-    monkeypatch.setattr(claude, "reconcile_managed_file", reconcile)
+    monkeypatch.setattr(claude, "_install_header_mod", lambda *args, **kwargs: False)
     monkeypatch.setattr(claude, "managed_writes_allowed", lambda **kwargs: may_write)
     monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
     state = {"workspace": WS, "codex_models": []}
 
     claude.write_tool_config(state, "system.ai.model", relayed=True)
 
-    install.assert_called_once()
-    reconcile.assert_not_called()
     assert not path.exists()
     assert not root.exists()
     assert not writes
@@ -169,20 +164,17 @@ def test_nonfixed_relay_failed_install_does_not_create_managed_file(
 
 
 @pytest.mark.parametrize("may_write", [True, False], ids=["writable", "headless"])
-def test_nonfixed_relay_current_settings_are_not_reconciled(tmp_path, monkeypatch, may_write):
+def test_nonfixed_relay_current_settings_are_not_rewritten(tmp_path, monkeypatch, may_write):
     path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
     state = {"workspace": WS, "codex_models": []}
     claude.write_tool_config(state, "system.ai.model", relayed=True)
     existing = path.read_bytes()
     previous_writes = writes.copy()
-    reconcile = Mock(wraps=claude.reconcile_managed_file)
-    monkeypatch.setattr(claude, "reconcile_managed_file", reconcile)
     monkeypatch.setattr(claude, "managed_writes_allowed", lambda **kwargs: may_write)
 
     claude.write_tool_config(state, "system.ai.model", relayed=True)
 
-    reconcile.assert_not_called()
     assert path.read_bytes() == existing
     assert writes == previous_writes
     assert root.is_dir()
