@@ -3437,7 +3437,7 @@ def test_task_diagnostics_preserve_report_and_independent_errors(
     def native_ui(args, **kwargs):
         if Path(args[0]).name == "desktop-ui":
             raise OSError("Accessibility unavailable test-bearer")
-        return subprocess.CompletedProcess(args, 0)
+        return subprocess.CompletedProcess(args, 1 if Path(args[0]).name == "pgrep" else 0)
 
     def launch_native(*args, **kwargs):
         nonlocal task
@@ -3463,6 +3463,7 @@ def test_task_diagnostics_preserve_report_and_independent_errors(
     assert report["responseAsserted"] is False
     assert report["error"] == "Accessibility unavailable [REDACTED]"
     assert report["captureError"] == "Accessibility unavailable [REDACTED]"
+    assert "cleanupError" not in report
     if capture_failure:
         assert "native-session-0.jsonl" in report["sessionCaptureError"]
     else:

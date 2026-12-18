@@ -2208,7 +2208,14 @@ def _cached_routing_models(state: dict) -> list[str]:
     return routing_models(state)
 
 
-def _v2_hooks(state: dict, available_models: list[str]) -> dict:
+def _v2_hooks(
+    state: dict, available_models: list[str], *, managed_hooks: bool | None = None
+) -> dict:
+    from ucode.smart_routing import codex_admin
+
+    use_managed = managed_hooks if managed_hooks is not None else codex_admin.available()
+    if use_managed:
+        return {}
     # Codex combines hook sources itself; copying user hooks here would register them twice.
     doc = {
         "hooks": {
@@ -2308,6 +2315,44 @@ def _codex_config_model(tool_args: list[str]) -> str | None:
     return model
 
 
+class _ManagedCodexSessionUnavailable(Exception):
+    pass
+
+
+def _bind_managed_codex_session(controls: Path, state: dict, models: list[str], pid: int) -> bool:
+    from ucode.smart_routing import codex_admin
+
+    try:
+        codex_admin.write_session(controls, state, models, pid)
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+        print_warning(
+            "Could not write Codex's managed routing session; smart routing is off for this run."
+        )
+        return False
+    return True
+
+
+@contextmanager
+def _codex_routing_fallback(overlay: dict):
+    previous = {key: os.environ.get(key) for key in (*SMART_ROUTING_ENV_KEYS, SESSION_ENV_VAR)}
+    disabled = dict(overlay)
+    disabled["hooks"] = {}
+    disabled[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = ""
+    for key in SMART_ROUTING_ENV_KEYS:
+        os.environ[key] = "0"
+        disabled[f"shell_environment_policy.set.{key}"] = "0"
+    os.environ.pop(SESSION_ENV_VAR, None)
+    try:
+        yield disabled
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def launch_codex(
     state: dict,
     tool_args: list[str],
@@ -2342,6 +2387,9 @@ def launch_codex(
             "Run `ucode configure codex` to enable routing."
         )
     app_server_launch = is_codex_app_server_launch(tool_args)
+    from ucode.smart_routing import codex_admin
+
+    managed_hooks = codex_admin.available()
     if launch_config is None:
         custom_oauth = state.get("custom_oauth")
         overlay = render_overlay(
@@ -2356,7 +2404,7 @@ def launch_codex(
         overlay = dict(launch_config)
         if not app_server_launch:
             overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(state, available_models)
+    overlay["hooks"] = _v2_hooks(state, available_models, managed_hooks=managed_hooks)
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
     report_default_model(overlay, configured_model)
@@ -2498,7 +2546,22 @@ def launch_codex(
                 except (OSError, RuntimeError) as exc:
                     metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
                     print_warning("Could not record app-server cleanup ownership for this launch.")
-            exec_or_spawn([binary, *config_args, *tool_args])
+            if managed_hooks:
+
+                def bind(pid):
+                    if not _bind_managed_codex_session(
+                        session_env_path, state, available_models, pid
+                    ):
+                        raise _ManagedCodexSessionUnavailable
+
+                try:
+                    exec_or_spawn([binary, *config_args, *tool_args], on_spawn=bind)
+                except _ManagedCodexSessionUnavailable:
+                    with _codex_routing_fallback(overlay) as disabled:
+                        exec_or_spawn([binary, *codex_config_args(disabled), *tool_args])
+            else:
+                exec_or_spawn([binary, *config_args, *tool_args])
+            raise RuntimeError("Codex launch returned without handing off the process.")
         first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
         app_port = _free_port()
         app_server_url = _loopback_websocket_url(app_port)
@@ -2529,72 +2592,79 @@ def launch_codex(
             stderr=subprocess.DEVNULL,
         )
         stop_interposer = None
+        binding_failed = False
         try:
-            if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
-                raise RuntimeError(
-                    "Codex app-server did not become ready for smart routing; check workspace auth."
-                )
-            tui_port, stop_interposer = codex_interposer.start_interposer_thread(
-                LOOPBACK_HOST,
-                app_server_url,
-                available_models=available_models,
-                workspace=workspace if first_prompt else None,
-                token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
-                switch_message_fn=format_routing_notice,
-                log_path=CODEX_INTERPOSER_LOG,
-                session_controls=session_env_path,
-                **({"auto_picker": True} if auto_picker else {}),
-                startup_verdict=startup_verdict,
-                validate_model_list=(
-                    (
-                        lambda: codex_routing.validate_codex_model_list(
-                            workspace,
-                            launch_token(state, workspace),
-                            available_models,
-                            provider=state.get("_codex_launch_provider"),
-                        )
+            binding_failed = managed_hooks and not _bind_managed_codex_session(
+                session_env_path, state, available_models, app_server.pid
+            )
+            if not binding_failed:
+                if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
+                    raise RuntimeError(
+                        "Codex app-server did not become ready for smart routing; check workspace auth."
                     )
-                    if route_validation.is_route_validation_enabled(os.environ)
-                    else None
-                ),
-                **(
-                    {"provider": state["_codex_launch_provider"]}
-                    if state.get("_codex_launch_provider")
-                    else {}
-                ),
-                ws_token=interposer_token,
-            )
-            tui_url = _loopback_websocket_url(tui_port)
-            provider_args = []
-            if os.name == "nt":
-                # Windows has no machine-wide Codex config for the remote TUI to inherit.
-                provider_args = codex_config_args(
-                    {
-                        key: overlay[key]
-                        for key in ("model_provider", "model_providers")
-                        if key in overlay
-                    }
+                tui_port, stop_interposer = codex_interposer.start_interposer_thread(
+                    LOOPBACK_HOST,
+                    app_server_url,
+                    available_models=available_models,
+                    workspace=workspace if first_prompt else None,
+                    token_provider=(lambda: launch_token(state, workspace))
+                    if first_prompt
+                    else None,
+                    switch_message_fn=format_routing_notice,
+                    log_path=CODEX_INTERPOSER_LOG,
+                    session_controls=session_env_path,
+                    **({"auto_picker": True} if auto_picker else {}),
+                    startup_verdict=startup_verdict,
+                    validate_model_list=(
+                        (
+                            lambda: codex_routing.validate_codex_model_list(
+                                workspace,
+                                launch_token(state, workspace),
+                                available_models,
+                                provider=state.get("_codex_launch_provider"),
+                            )
+                        )
+                        if route_validation.is_route_validation_enabled(os.environ)
+                        else None
+                    ),
+                    **(
+                        {"provider": state["_codex_launch_provider"]}
+                        if state.get("_codex_launch_provider")
+                        else {}
+                    ),
+                    ws_token=interposer_token,
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
-            tui = subprocess_cross_os.popen(
-                [
-                    binary,
-                    *provider_args,
-                    *codex_config_args(codex_statusline.tui_config(overlay)),
-                    "--remote",
-                    tui_url,
-                    "--remote-auth-token-env",
-                    CODEX_INTERPOSER_TOKEN_ENV_VAR,
-                    *model_args,
-                    *tool_args,
-                ],
-                env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
-            )
-            try:
-                returncode = tui.wait()
-            except KeyboardInterrupt:
-                tui.send_signal(signal.SIGINT)
-                returncode = tui.wait()
+                tui_url = _loopback_websocket_url(tui_port)
+                provider_args = []
+                if os.name == "nt":
+                    # Windows has no machine-wide Codex config for the remote TUI to inherit.
+                    provider_args = codex_config_args(
+                        {
+                            key: overlay[key]
+                            for key in ("model_provider", "model_providers")
+                            if key in overlay
+                        }
+                    )
+                model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+                tui = subprocess_cross_os.popen(
+                    [
+                        binary,
+                        *provider_args,
+                        *codex_config_args(codex_statusline.tui_config(overlay)),
+                        "--remote",
+                        tui_url,
+                        "--remote-auth-token-env",
+                        CODEX_INTERPOSER_TOKEN_ENV_VAR,
+                        *model_args,
+                        *tool_args,
+                    ],
+                    env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
+                )
+                try:
+                    returncode = tui.wait()
+                except KeyboardInterrupt:
+                    tui.send_signal(signal.SIGINT)
+                    returncode = tui.wait()
         finally:
             if stop_interposer is not None:
                 stop_interposer()
@@ -2603,4 +2673,14 @@ def launch_codex(
                 app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
             except Exception:  # noqa: BLE001
                 app_server.kill()
+        if binding_failed:
+            with _codex_routing_fallback(overlay) as disabled:
+                tui = subprocess_cross_os.popen(
+                    [binary, *codex_config_args(disabled), *tool_args], env=os.environ.copy()
+                )
+                try:
+                    returncode = tui.wait()
+                except KeyboardInterrupt:
+                    tui.send_signal(signal.SIGINT)
+                    returncode = tui.wait()
         sys.exit(returncode)

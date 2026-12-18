@@ -5,12 +5,14 @@ from __future__ import annotations
 import os
 import signal
 import sys
+from collections.abc import Callable
+from subprocess import TimeoutExpired
 
 from ucode import metrics
 from ucode.os_compatibility import subprocess_cross_os
 
 
-def exec_or_spawn(argv: list[str]) -> None:
+def exec_or_spawn(argv: list[str], *, on_spawn: Callable[[int], None] | None = None) -> None:
     """Hand the terminal to ``argv``, then exit with its status.
 
     On POSIX we ``os.execvp`` — the agent process *replaces* ucode, inheriting
@@ -30,10 +32,23 @@ def exec_or_spawn(argv: list[str]) -> None:
 
     os.environ.pop(QUIET_STARTUP_ENV, None)
     if os.name != "nt":
+        if on_spawn is not None:
+            on_spawn(os.getpid())
         os.execvp(argv[0], argv)
         return  # unreachable on POSIX; keeps type-checkers happy
 
     proc = subprocess_cross_os.popen(argv)
+    if on_spawn is not None:
+        try:
+            on_spawn(proc.pid)
+        except BaseException:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise
     try:
         returncode = proc.wait()
     except KeyboardInterrupt:

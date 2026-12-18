@@ -11,6 +11,17 @@ Storage recovery and command availability have native component coverage. Live
 request validation must confirm that the diagnostic reply and reasoning budgets
 stay within 4,096 tokens.
 
+Administrator-managed Codex hook coverage is component/offline-native only:
+`../test_codex_admin_hooks.py` and `../../scripts/validate_codex_admin_hooks.py`.
+Published-rebuild rollback/retry and launch-session write failures have component coverage
+only, including routing-off fallback for stdio and TUI; no native fault-injection run is claimed.
+The native probe uses disposable Linux policy mounts and no workspace credentials.
+It verifies managed trust and prompt-hook execution, not a completed model task or
+full public configure workflow. Live routing and native macOS/Windows validation
+remain gaps. In particular, native macOS first-launch `ug configure --global` →
+`ug codex` with only UG hooks trusted has not run; see
+`../../docs/codex-managed-hooks.md`.
+
 Smart Router demo and doctor have [component coverage](../README.md) only.
 Live acceptance still requires real sign-in, recipe eligibility and model access,
 paired task outcomes, router selections and correlated worker and reviewer usage.
@@ -3318,3 +3329,9 @@ precedence have component regressions in `../test_cloud.py` and
 
 Router throttle retries and remaining-timeout accounting have component coverage in
 `../test_codex_routing.py`; these checks do not establish live gateway retry behavior.
+
+Managed Codex hook upgrade/revert and deferred disable/reapply have component coverage in
+`../test_codex_admin_hooks.py` and `../test_published_agent_config.py`, including the published
+revert caller and preservation of external hooks and trust restrictions. These checks use
+isolated files and controlled administrator checks; native regular-user first CLI launch on
+an MDM-provisioned, single-workspace Mac with a completed routed task remains unverified.

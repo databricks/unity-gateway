@@ -22,6 +22,7 @@ import ucode.published_agent_config as machine
 from ucode import ownership
 from ucode.agents import claude, codex
 from ucode.mcp import McpRevertResult
+from ucode.smart_routing import codex_admin
 
 WS = "https://example.cloud.databricks.com"
 UG = "/usr/local/bin/ug"
@@ -52,6 +53,10 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 @pytest.fixture(autouse=True)
 def _machine(monkeypatch, tmp_path):
     """Fixed binaries and versions, and machine-wide paths under tmp_path."""
+    monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        codex_admin, "policy_path", lambda: managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    )
     # `ug configure` sets these process-wide; restore them so later test files start clean.
     for module, name in (
         (config_io_mod, "_dry_run"),
@@ -2123,7 +2128,7 @@ class TestAfterPublishedAgentConfig:
         ]
         for path in (marker, saved, claude_path, *codex_paths):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n")
+            path.write_text("" if path.suffix == ".toml" else "{}\n")
         state = {
             "workspace": WS,
             "agents": {
@@ -3764,7 +3769,7 @@ class TestWindowsPublishedAgentConfig:
         codex_cfg = program_data / "OpenAI" / "Codex" / "config.toml"
         for path in (claude_file, codex_req, codex_cfg, policy):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("{}\n", encoding="utf-8")
+            path.write_text("" if path.suffix == ".toml" else "{}\n", encoding="utf-8")
         marker.write_text(
             json.dumps(
                 {
@@ -3793,3 +3798,164 @@ class TestWindowsPublishedAgentConfig:
         assert not any(
             path.exists() for path in (claude_file, codex_req, codex_cfg, policy, marker)
         )
+
+
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("feature_table", ["features", "feature_requirements"])
+def test_published_codex_policy_is_composed_before_write_and_survives_retry(
+    monkeypatch, writes, global_cli, failure, feature_table
+):
+    req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    req.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: req)
+    monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/ug/databricks"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(managed_files_mod, "_machine_wide_only", True)
+    monkeypatch.setattr(managed_files_mod, "managed_settings_skipped", lambda: False)
+    external = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    published = {"hooks": [{"type": "command", "command": "/opt/published/removed"}]}
+    prior_published = {
+        "hooks": {"SessionStart": [published]},
+        "allow_managed_hooks_only": True,
+        feature_table: {"hooks": False},
+    }
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: prior_published)
+    req.write_text(
+        tomlkit.dumps(
+            {**prior_published, "hooks": {"SessionStart": [published], "PreToolUse": [external]}}
+        )
+    )
+    codex_admin.provision()
+    previous = req.read_bytes()
+    previous_manifest = req.with_name(codex_admin.MANIFEST_NAME).read_bytes()
+    writer = machine.reconcile_privileged_files
+    observed = []
+
+    def fail_after_codex_write(files, *, display):
+        writer(files, display=display)
+        if req in files and not observed:
+            doc = tomllib.loads(req.read_text())
+            observed.append(doc)
+            assert external in doc["hooks"]["PreToolUse"]
+            assert all(
+                entry in doc["hooks"][event]
+                for event, groups in codex_admin.hook_groups("/opt/ug/python").items()
+                for entry in groups
+            )
+            raise failure("interrupted rebuild")
+
+    monkeypatch.setattr(machine, "reconcile_privileged_files", fail_after_codex_write)
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+    result = _configure("--agent", "codex")
+    assert result.exit_code == (130 if failure is KeyboardInterrupt else machine.EXIT_WRITE), (
+        result.output
+    )
+    assert observed
+    assert req.read_bytes() == previous
+    assert req.with_name(codex_admin.MANIFEST_NAME).read_bytes() == previous_manifest
+
+    monkeypatch.setattr(machine, "reconcile_privileged_files", writer)
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    doc = tomllib.loads(req.read_text())
+    assert external in doc["hooks"]["PreToolUse"]
+    assert published not in doc["hooks"].get("SessionStart", [])
+    assert "allow_managed_hooks_only" not in doc
+    assert "hooks" not in doc.get(feature_table, {})
+    assert all(
+        len(doc["hooks"][event]) == (2 if event == "PreToolUse" else 1)
+        for event in codex_admin._EVENTS
+    )
+
+
+def test_global_cli_stops_before_rebuild_when_prior_hook_policy_is_unreadable(
+    monkeypatch, writes, global_cli
+):
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+
+    def unreadable():
+        raise OSError("unreadable prior policy")
+
+    monkeypatch.setattr(codex_admin, "snapshot", unreadable)
+    result = _configure("--agent", "codex")
+    assert result.exit_code == machine.EXIT_WRITE
+    assert "Cannot preserve existing Codex hook policy" in result.output
+    assert writes == ({}, [])
+
+
+def test_published_disable_defers_hook_policy_and_journal_then_applies(
+    monkeypatch, writes, global_cli
+):
+    req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/ug/databricks"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
+
+    def read_marker():
+        path = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        return json.loads(path.read_text()) if path.exists() else None
+
+    monkeypatch.setattr(machine, "published_agent_config_marker", read_marker)
+    monkeypatch.setattr(managed_files_mod, "published_agent_config_marker", read_marker)
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    marker = req.with_name(codex_admin.MANIFEST_NAME)
+    original = req.read_bytes(), marker.read_bytes()
+    raw = _raw_config()
+    result = _configure("--agent", "codex", "--preserve-sessions")
+    assert result.exit_code == 0, result.output
+    assert (req.read_bytes(), marker.read_bytes()) == original
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    assert not marker.exists()
+    assert not req.exists() or not tomllib.loads(req.read_text()).get("hooks")
+
+
+@pytest.mark.parametrize("old_shape", [False, True])
+def test_published_revert_keeps_external_hook_policy(monkeypatch, writes, global_cli, old_shape):
+    req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: ("/opt/ug/python", "/opt/ug/databricks"))
+    monkeypatch.setattr(codex_admin.system_cross_os, "is_admin", lambda: True)
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
+    external = {
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "/opt/audit"}]}]},
+        "allow_managed_hooks_only": True,
+        "features": {"hooks": False},
+        "feature_requirements": {"hooks": False},
+    }
+    req.parent.mkdir(parents=True, exist_ok=True)
+    req.write_text(tomlkit.dumps(external))
+
+    def read_marker():
+        path = managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH
+        return json.loads(path.read_text()) if path.exists() else None
+
+    monkeypatch.setattr(machine, "published_agent_config_marker", read_marker)
+    monkeypatch.setattr(managed_files_mod, "published_agent_config_marker", read_marker)
+    raw = _raw_config(codex_config={})
+    monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+    current_groups = codex_admin.hook_groups
+    if old_shape:
+
+        def old_groups(python):
+            groups = current_groups(python)
+            groups["PreToolUse"][0]["matcher"] = "spawn_agent"
+            return groups
+
+        monkeypatch.setattr(codex_admin, "hook_groups", old_groups)
+    result = _configure("--agent", "codex")
+    assert result.exit_code == 0, result.output
+    monkeypatch.setattr(codex_admin, "hook_groups", current_groups)
+    monkeypatch.setattr(cli_mod, "_running_as_root", lambda: True)
+    monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+    result = cli_mod._revert_published_agent_config()
+    assert result is not None and result.startswith("removed (")
+    assert str(req) not in result
+    assert tomllib.loads(req.read_text()) == external
+    assert not req.with_name(codex_admin.MANIFEST_NAME).exists()
+    assert not managed_files_mod.PUBLISHED_AGENT_CONFIG_MARKER_PATH.exists()

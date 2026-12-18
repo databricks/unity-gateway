@@ -17,6 +17,20 @@ Storage-error cases keep the pending question without capture or inference, reta
 unread saved state, and recover through an explicit load retry. Command hints and
 usage include debug only when its preview and Isaac executable are available.
 
+`test_codex_admin_hooks.py` covers explicit administrator/global-only provisioning,
+foreign policy and trust preservation, unmanaged fallback, fixed isolated commands,
+idempotence, older hook-shape upgrade/revert and interrupted retry, published rebuild/removal,
+write-failure rollback and retry, unreadable-state refusal, deferred disable/reapply, published
+revert preserving external hooks and trust restrictions, launch-session write fallback for stdio
+and TUI, private bounded
+session data, process binding, session off, and cleanup. It uses temporary files and
+mocked administrator checks, never host policy. The offline native Codex 0.171.0 probe
+in `scripts/validate_codex_admin_hooks.py` verifies the requirements source and actual
+prompt-hook execution in disposable Linux mounts. It does not establish live gateway
+routing, a completed inference task, or native macOS/Windows support. Component tests model
+macOS's relative `/etc` → `private/etc` link and reject alternate links or unsafe targets;
+the native first-launch `ug configure --global` → `ug codex` journey remains unverified.
+
 Smart Router demo and doctor component tests (`test_smart_router_demo*.py`) cover
 workspace selection, recipe validation, paid-probe consent, paired agent execution,
 verification, usage accounting and reports. Gateway responses and agents are

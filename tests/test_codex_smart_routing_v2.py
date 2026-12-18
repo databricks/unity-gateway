@@ -835,6 +835,7 @@ class TestLaunchCodex:
         assert processes[0].terminated is True
 
     @pytest.mark.parametrize("platform_name", ["posix", "nt"])
+    @pytest.mark.parametrize("managed_hooks", [False, True])
     @pytest.mark.parametrize("managed_model", [None, "admin-model"])
     @pytest.mark.parametrize(
         "app_server_args",
@@ -845,11 +846,15 @@ class TestLaunchCodex:
         ids=["caller-model", "no-caller-model"],
     )
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
-        self, monkeypatch, managed_model, platform_name, app_server_args
+        self, monkeypatch, managed_model, platform_name, app_server_args, managed_hooks
     ):
+        from ucode.smart_routing import codex_admin
+
         monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
         launches = []
         validations = []
+        sessions = []
+        monkeypatch.setattr(codex_admin, "available", lambda: managed_hooks)
         # Windows waits on the spawned app-server, so only there does the background check survive.
         monkeypatch.setattr(v2, "os", SimpleNamespace(name=platform_name, environ=os.environ))
         monkeypatch.setattr(codex, "ug_version", lambda: "0.1.0")
@@ -862,9 +867,14 @@ class TestLaunchCodex:
             v2.route_validation, "start", lambda *args, **_kw: validations.append(args)
         )
 
-        def hand_off(argv):
+        def hand_off(argv, *, on_spawn=None):
             controls = Path(os.environ[session_env.SESSION_ENV_VAR])
             assert session_env.revision_record_path(controls).read_text() == "subagent_orch_v0"
+            if on_spawn is not None:
+                on_spawn(12345)
+                sessions.append(
+                    json.loads((controls.parent / codex_admin.SESSION_NAME).read_text())
+                )
             launches.append(argv)
             raise SystemExit(0)
 
@@ -893,9 +903,17 @@ class TestLaunchCodex:
         assert config.get("model") == managed_model
         assert config["model_provider"] == "Databricks"
         assert config["features"]["hooks"] is True
-        spawn_hook, wait_hook = config["hooks"]["PreToolUse"]
-        assert "codex-router-hook route-subagent" in spawn_hook["hooks"][0]["command"]
-        assert "codex-router-hook wait-agent" in wait_hook["hooks"][0]["command"]
+        if managed_hooks:
+            assert not config.get("hooks")
+            [session] = sessions
+            assert session["pid"] == 12345
+            assert session["host"] == WS
+            assert session["profile"] == "myprof"
+        else:
+            spawn_hook, wait_hook = config["hooks"]["PreToolUse"]
+            assert "codex-router-hook route-subagent" in spawn_hook["hooks"][0]["command"]
+            assert "codex-router-hook wait-agent" in wait_hook["hooks"][0]["command"]
+            assert not sessions
         assert config["responses_api_metadata"]["smart_router_recipe_name"] == (
             v2.routing.configured_router_name()
         )
