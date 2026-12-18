@@ -360,11 +360,14 @@ def test_macos_relative_private_etc_link_is_allowed_when_target_chain_is_protect
     private_etc = tmp_path / "private/etc"
     private_etc.mkdir(parents=True)
     etc = tmp_path / "etc"
-    etc.symlink_to("private/etc", target_is_directory=True)
+    etc.symlink_to(Path("private/etc"), target_is_directory=True)
     monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
     monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
     original_lstat = Path.lstat
+    monkeypatch.setattr(
+        codex_admin, "os", SimpleNamespace(readlink=lambda path: Path(os.readlink(path)).as_posix())
+    )
 
     def protected_lstat(path):
         info = original_lstat(path)
@@ -387,12 +390,15 @@ def test_macos_etc_link_rejects_non_apple_or_linked_target(tmp_path, monkeypatch
         etc.symlink_to("elsewhere", target_is_directory=True)
     else:
         (tmp_path / "real-etc").mkdir()
-        private_etc.symlink_to("../real-etc", target_is_directory=True)
-        etc.symlink_to("private/etc", target_is_directory=True)
+        private_etc.symlink_to(Path("../real-etc"), target_is_directory=True)
+        etc.symlink_to(Path("private/etc"), target_is_directory=True)
     monkeypatch.setattr(codex_admin, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(codex_admin, "_MACOS_ETC_PATH", etc)
     monkeypatch.setattr(codex_admin, "_MACOS_PRIVATE_ETC_PATH", private_etc)
     original_lstat = Path.lstat
+    monkeypatch.setattr(
+        codex_admin, "os", SimpleNamespace(readlink=lambda path: Path(os.readlink(path)).as_posix())
+    )
 
     def protected_lstat(path):
         info = original_lstat(path)
