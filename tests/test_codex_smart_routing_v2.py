@@ -3355,6 +3355,8 @@ def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
     from ucode.smart_routing import codex_statusline
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
+    clock = {"now": 0.0}
+    monkeypatch.setattr(codex_interposer.time, "time", lambda: clock["now"])
     controls = tmp_path / "controls.json"
     controls.write_text("{}")
     monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
@@ -3373,15 +3375,30 @@ def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
         },
     }
     session.on_engine_frame(json.dumps(start))
+    clock["now"] = 10.0
     session.on_engine_frame(
         json.dumps(
             {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn"}}}
         )
     )
-    assert "1 subagent: Scout" in json.dumps(codex_statusline.render(state))
+    clock["now"] = 40.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
     session.on_engine_frame(
         json.dumps(
             {"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "turn"}}}
         )
     )
-    assert "subagents:" not in json.dumps(codex_statusline.render(state))
+    assert "Scout" not in json.dumps(codex_statusline.render(state))
+    clock["now"] = 120.0
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn2"}}}
+        )
+    )
+    clock["now"] = 150.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
+    assert "2m" not in rendered

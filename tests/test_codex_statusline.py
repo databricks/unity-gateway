@@ -544,7 +544,7 @@ def test_running_subagents_show_elapsed_and_respect_model_visibility(
     assert "1 subagent: Scout" in labels
     assert "30s" in labels
     assert ("child-model" in labels) == (visible == "1")
-    assert "subagents" not in _labels(statusline.render({"thread": {"id": "other"}}))
+    assert "Scout" not in _labels(statusline.render({"thread": {"id": "other"}}))
 
 
 def test_launch_config_passes_existing_model_visibility_to_footer(tmp_path, monkeypatch):
