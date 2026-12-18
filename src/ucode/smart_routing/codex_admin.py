@@ -277,13 +277,13 @@ def published_configure(*, enabled: bool):
             EXIT_WRITE, f"Cannot preserve existing Codex hook policy: {exc}"
         ) from exc
 
-    def compose(text: str | None) -> str:
+    def compose(text: str | None) -> str | None:
         doc = tomlkit.parse(text) if text is not None else {}
         retained = copy.deepcopy(previous)
         if previous_published is not None:
             _remove_published_settings(retained, previous_published)
         _retain_hook_policy(doc, retained)
-        return tomlkit.dumps(doc)
+        return tomlkit.dumps(doc) if doc or text is not None else None
 
     yield compose
     if ("codex", str(policy_path())) not in managed_files.preserve_sessions_skips():

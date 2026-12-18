@@ -41,7 +41,13 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 def published_env(monkeypatch, tmp_path):
     """Isolated Linux environment for `ug configure --global --preserve-sessions` managed runs."""
     from ucode.agents.desktop import setup as desktop_setup
+    from ucode.smart_routing import codex_admin
 
+    monkeypatch.setattr(
+        codex_admin, "policy_path", lambda: managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+    )
+    monkeypatch.setattr(codex_admin, "_protected", lambda *a, **kw: None)
+    monkeypatch.setattr(codex_admin, "_previous_published_policy", lambda: None)
     for module, name in (
         (config_io_mod, "_dry_run"),
         (claude, "_explicit_configure"),
