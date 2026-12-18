@@ -34,6 +34,7 @@ from rich.markup import escape
 from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
+from ucode.agents import opencode_family
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
 from ucode.databricks import (
@@ -761,20 +762,38 @@ def compose_kilo_native(manifest: dict) -> ownership.Composed:
     the ``whitelist`` entries. Kilo applies this file over user config, so a developer's own
     Databricks models are filtered to the admin's list; ug sets nothing else under those providers.
     """
-    composed = ownership.compose(
+    allow_lists = kilo_provider_allow_lists(manifest)
+    # As ug_values, the ownership table vets the whitelist keys like every other value ug writes.
+    ug_values = (
+        {"provider": {pid: {"whitelist": models} for pid, models in allow_lists.items()}}
+        if allow_lists is not None
+        else {}
+    )
+    return ownership.compose(
         ownership.load_table("kilo").section("managed_config"),
         native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
-        ug_values={},
+        ug_values=ug_values,
         features=set(),
     )
-    allow_lists = kilo_provider_allow_lists(manifest)
-    if allow_lists is not None:
-        providers = composed.doc.get("provider")
-        if not isinstance(providers, dict):
-            providers = composed.doc["provider"] = {}
-        for provider_id, models in allow_lists.items():
-            providers.setdefault(provider_id, {})["whitelist"] = models
-    return composed
+
+
+def kilo_allow_list_installed() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` holds ug's per-provider allow-list.
+
+    Kilo applies that file whoever wrote it, so the file itself is the evidence. ug writes no
+    allow-list there under ``--user`` or ``UG_SKIP_OS_SETTINGS``, so the file holds none then.
+    """
+    path = managed_files.kilo_system_config_path()
+    try:
+        text = read_managed_file(path) if path is not None else None
+        doc = _parse_kilo_managed_config(text) if text is not None else {}
+    except RuntimeError:
+        return False
+    providers = doc.get("provider")
+    return isinstance(providers, dict) and any(
+        isinstance(providers.get(pid), dict) and "whitelist" in providers[pid]
+        for pid in opencode_family.PROVIDER_IDS
+    )
 
 
 def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:

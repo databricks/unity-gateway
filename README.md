@@ -115,10 +115,13 @@ for upgrade offers and automatic fallback when managed routing is unavailable.
 OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
 models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
 models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
-that list, and `default_model` is the starting model. Gemini CLI and Pi still read only the legacy
-`models` key, so they ignore a static list. A list that names only models Kilo can't serve (for
-example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because Kilo's
-machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own models.
+that list, and `default_model` is the starting model. The legacy `models` key is the fallback for
+OpenCode and Kilo when neither static key is set, and for Kilo it also writes the machine-wide
+allow-list. Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list.
+A list that names only models Kilo can't serve (for example gpt-oss) leaves Kilo with no Databricks
+models when ug installs that allow-list, and the launch says so. Under `--user` or
+`UG_SKIP_OS_SETTINGS` ug installs no allow-list, so Kilo keeps the developer's own models. OpenCode
+falls back to the developer's own models either way.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -303,8 +306,10 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 keeps its own providers and model out of that file. When the managed config lists models, ug also
 writes each `provider.databricks-*` entry's `whitelist` there (the listed models for that provider,
 or an empty list when none is listed; when the list names only models Kilo can't serve, every
-provider gets an empty list), so developers can't use other Databricks models through
-Kilo. ug removes these keys once the workspace stops enabling Kilo or drops the list. `ug configure --global` writes that file too. Reconfigure refreshes
+provider gets an empty list), so developers can't use other Databricks models through ug's Databricks
+providers in Kilo. A developer-defined provider with another id that points at the gateway isn't
+filtered. ug removes these keys once the workspace stops enabling Kilo or drops the list.
+`ug configure --global` writes that file too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
