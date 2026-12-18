@@ -1561,6 +1561,32 @@ def test_probe_reporting_no_live_terminal_warns_and_launches_without_tmux(fake, 
     assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] is None
 
 
+@pytest.mark.parametrize("explicit_resume", [False, True])
+def test_claude_without_live_terminal_only_falls_back_for_a_fresh_conversation(
+    fake, monkeypatch, explicit_resume
+):
+    interactive(monkeypatch)
+    fake.rows = [_persistent(stopped=False)]
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True)
+    fake.terminal_status = _ok("unconfirmed\n")
+    original = fake._probe
+
+    def script_only(command):
+        return _ok("UG_TERMINAL=script\n" + original(command).stdout)
+
+    monkeypatch.setattr(fake, "_probe", script_only)
+    args = ["--resume", str(uuid.uuid4())] if explicit_resume else []
+    result = invoke("--profile", "test", "--id", "existing", "claude", *args)
+    if explicit_resume:
+        assert result.exit_code != 0 and fake.session_argv is None
+        assert "may still be running" in plain(result.output)
+    else:
+        assert result.exit_code == 0, result.output
+        assert cloud.LIVE_RESUME_UNAVAILABLE in plain(result.output)
+        assert "new-session" not in fake.session_argv[-1]
+        assert "script" in fake.session_argv[-1]
+
+
 def test_a_reused_sandbox_that_never_started_the_agent_keeps_its_working_shortcut(
     fake, monkeypatch
 ):

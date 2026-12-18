@@ -2275,6 +2275,7 @@ def _run(
     sid: str | None = t.sandbox
     session: str | None = None
     terminal: str | None = None
+    fresh_session = False
     restarted = False  # This launch started a stopped Sandbox, so none of its processes survive.
     previous_shortcut: dict = {}
     shortcut_written = False
@@ -2322,6 +2323,7 @@ def _run(
                 # A new conversation gets a fixed ID so resume can point back at it. A resumed
                 # one keeps the saved ID: claude rejects --session-id with --resume/--continue.
                 session = str(uuid.uuid4())
+                fresh_session = True
                 args = ["--session-id", session, *args]
         destination = f"Sandbox {sid}" if sid else "a new Sandbox"
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
@@ -2548,6 +2550,10 @@ def _run(
         saved_pointer = picked or (resumed and bool(saved_local.get("saved")))
         exact_key = (t.selected or {}).get("key") or saved_local.get("key")
         for candidate in dict.fromkeys(c for c in (claim, terminal) if c):
+            # A newly generated conversation has no prior writer to verify when terminal
+            # prerequisites are absent. Existing conversations must still fail closed.
+            if fresh_session and not status.live_terminal and candidate == claim:
+                continue
             state = _terminal_state(t, endpoint, candidate, managed=managed)
             if state == "live":
                 terminal, attach = candidate, True
