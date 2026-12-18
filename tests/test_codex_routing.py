@@ -10,7 +10,8 @@ from decimal import Decimal
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
+from tests.conftest import metric_observations
+from ucode import cli, metrics
 from ucode.smart_routing import (
     codex_interposer,
     codex_routing,
@@ -843,7 +844,7 @@ def test_a_throttled_router_is_retried_and_routes_the_task(monkeypatch, code):
     assert len(calls) == 2 and len(sleeps) == 1
 
 
-def test_a_router_that_stays_throttled_fails_open_after_the_retries(monkeypatch):
+def test_a_router_that_stays_throttled_fails_open_after_the_retries(monkeypatch, metrics_recorder):
     calls, sleeps = _router(monkeypatch, [_throttled()])
 
     decision, error = codex_routing.request_routing_decision(
@@ -853,6 +854,22 @@ def test_a_router_that_stays_throttled_fails_open_after_the_retries(monkeypatch)
     assert decision is None and error.startswith("router returned HTTP 503")
     assert len(calls) == codex_routing.routing.ROUTE_MAX_RETRIES + 1
     assert len(sleeps) == codex_routing.routing.ROUTE_MAX_RETRIES
+    attempts = metric_observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
+    assert [labels["attempt"] for _, labels in attempts] == [1, 2, 3]
+    assert all(
+        labels["api_operation"] == "routes_select"
+        and labels["http_method"] == "POST"
+        and labels["http_status_code"] == 503
+        for _, labels in attempts
+    )
+    retries = metric_observations(metrics_recorder, metrics.HTTP_RETRY_COUNT)
+    assert len(retries) == 2
+    assert all(
+        value == 1
+        and labels["api_operation"] == "routes_select"
+        and labels["http_method"] == "POST"
+        for value, labels in retries
+    )
 
 
 @pytest.mark.parametrize("code", [400, 499, 500, 502, 504])
