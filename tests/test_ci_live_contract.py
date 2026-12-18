@@ -299,8 +299,6 @@ claude() { touch "$VERSION_CALLED"; printf 'claude 1.2.3\n'; }
 
 
 def test_checkouts_fetch_blobs_in_the_checkout_request_not_lazily():
-    # A blob:none partial clone checks out through a second promisor RPC for every blob;
-    # that RPC dropped mid-transfer and failed the quarantine-list job. The repo is small
-    # enough that a plain depth-limited fetch is one request, so no workflow may use the filter.
+    # Avoid blobless filters so checkout does not require lazy blob fetches.
     for path in sorted((CI.parents[2] / ".github/workflows").glob("*.yml")):
-        assert "filter: blob:none" not in path.read_text(), path.name
+        assert not re.search(r"filter:\s*['\"]?blob:none", path.read_text()), path.name
