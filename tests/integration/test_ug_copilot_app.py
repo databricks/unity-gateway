@@ -19,6 +19,7 @@ from utils.copilot_app import (
     pick_model,
     row_label,
     saved_turn,
+    search_term,
     send,
     wait_for_restart,
     wait_for_restart_hint,
@@ -220,7 +221,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
             rows = open_model_rows(
                 desktop,
                 f"^{re.escape(label)}(, .+)?$",
-                search=label.removesuffix(APP_LABEL_SUFFIX),
+                search=search_term(label.removesuffix(APP_LABEL_SUFFIX)),
             )
             desktop.key("Escape", "Escape")
             assert label in {row_label(row) for row in rows}, rows
@@ -250,7 +251,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
                 desktop,
                 r"^More models$|\(Databricks\)",
                 empty=True,
-                search=label.removesuffix(APP_LABEL_SUFFIX),
+                search=search_term(label.removesuffix(APP_LABEL_SUFFIX)),
             )
             desktop.key("Escape", "Escape")
             session.record(f"copilot-app-rows-after-revert-{index}.json", after)
