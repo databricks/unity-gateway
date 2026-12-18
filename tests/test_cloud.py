@@ -4053,7 +4053,7 @@ def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypat
         ),
     ],
 )
-def test_storage_notice_hint_selects_the_same_target(fake, monkeypatch, args, expected):
+def test_storage_notice_hint_selects_the_same_target(fake, local_ug, monkeypatch, args, expected):
     interactive(monkeypatch)
     monkeypatch.setenv(cloud_version.ENV_VAR, "auto")
     fake.probe = dict(MODERN_PAYLOAD, protocol=cloud_probe.CAC_PROTOCOL)
