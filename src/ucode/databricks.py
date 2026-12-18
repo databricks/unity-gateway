@@ -5102,6 +5102,41 @@ def bare_model_name(model: str) -> str:
     return match.group("name") if match else ""
 
 
+# Anthropic, Bedrock and Vertex Claude ids end in a release date — dashed on Anthropic and
+# Bedrock, `@`-dated on Vertex — and, on Bedrock, a version: `-20250929-v1:0`.
+_CLAUDE_RELEASE_SUFFIX_PATTERN = re.compile(r"(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?$")
+# `claude-<family>-<major>[-<minor>]` with an optional variant (`claude-sonnet-4-6-thinking`), and
+# the legacy `claude-<major>[-<minor>]-<family>` (`claude-3-7-sonnet`).
+_CLAUDE_VERSION_PATTERN = re.compile(r"^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-[a-z][\w-]*)?$")
+_LEGACY_CLAUDE_VERSION_PATTERN = re.compile(r"^claude-(\d+)(?:-(\d+))?-([a-z]+)(?:-[a-z][\w-]*)?$")
+
+
+def claude_model_name(model: str) -> str:
+    """A Claude model's own name, without its catalog/schema and release suffix:
+    ``us.anthropic.claude-sonnet-4-5-20250929-v1:0`` -> ``claude-sonnet-4-5``.
+
+    Other models keep their bare name."""
+    name = bare_model_name(model)
+    if not name.startswith("claude-"):
+        return name
+    return _CLAUDE_RELEASE_SUFFIX_PATTERN.sub("", name, count=1)
+
+
+def claude_version(model_id: str) -> tuple[str, tuple[int, int]] | None:
+    """``(family, (major, minor))`` of a Claude id, or None when it doesn't follow either scheme:
+    ``databricks-claude-3-7-sonnet`` -> ``("sonnet", (3, 7))``."""
+    name = claude_model_name(model_id).replace(".", "-")
+    match = _CLAUDE_VERSION_PATTERN.match(name)
+    if match:
+        family, major, minor = match.groups()
+    else:
+        match = _LEGACY_CLAUDE_VERSION_PATTERN.match(name)
+        if not match:
+            return None
+        major, minor, family = match.groups()
+    return family, (int(major), int(minor or 0))
+
+
 def model_version_sort_key(name: str) -> tuple:
     """Sort endpoint names so newer model versions come first.
 
