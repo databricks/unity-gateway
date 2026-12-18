@@ -98,6 +98,7 @@ from ucode.smart_routing import (
     codex_savings,
     codex_statusline,
     orchestrator,
+    prompt_route,
     route_validation,
     routing,
     session_log,
@@ -1302,12 +1303,21 @@ def _route_print_mode_prompt(
     model_name: Callable[[str], str],
 ) -> str | None:
     """Pick a model for a headless prompt; None keeps Claude's default if the router fails."""
+    deadline = time.monotonic() + prompt_route.CLAUDE_PROMPT_ROUTE_BUDGET_S
     try:
-        decision = _route_claude_prompt(state, token, prompt, catalog.model_ids)
+        decision = prompt_route.run_with_deadline(
+            lambda: _route_claude_prompt(
+                state, token, prompt, catalog.model_ids, deadline=deadline
+            ),
+            deadline,
+            message="Claude prompt routing timed out at its deadline",
+        )
     except RuntimeError as exc:
         logging.getLogger(__name__).debug(
             "Smart routing couldn't pick a model (%s); using Claude's default", exc
         )
+        return None
+    if decision is None:
         return None
     display = catalog.model_id_to_display_name.get(decision.model, decision.model)
     print_note(format_routing_notice(display, decision.rationale))
