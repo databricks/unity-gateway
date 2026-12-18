@@ -3249,8 +3249,10 @@ budget fallback before attributing a single hosted billing model. Direct endpoin
 price native Codex cache writes when every destination is a recognized hosted GPT, even when
 their identities differ; mixed, unknown and external targets remain unverified. Metadata and
 rates outages retain prior verification only until a conflicting metadata answer invalidates it.
-Claude's explicit cache TTL pricing remains independent of this native Responses check. A completed
-GPT/GLM task remains priceable when metadata arrives after the native usage events. External
+Claude's explicit cache TTL pricing remains independent of this native Responses check.
+`test_smart_routing_savings.py` also checks that Claude uses verified GPT base-write semantics
+for custom services with unsplit cache writes. A completed GPT/GLM task remains priceable when
+metadata arrives after the native usage events. External
 services and differing fallback models can use their direct rates, but cannot price native
 cache writes without verified semantics; custom namespaces remain distinct in the cache. Lookup failures retain previously
 verified prices only until their original expiry; confirmed unpriceable destinations remove old

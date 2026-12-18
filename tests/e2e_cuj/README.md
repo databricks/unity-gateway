@@ -136,7 +136,8 @@ For each Claude and Codex source, a separate savings-enabled TUI task checks
 successful inference on that source, then invokes `/smart-router usage` or
 `$smart-router usage`. The native pane or completed native tool result must not report
 that the estimate is unavailable. These cases do not require
-the router to select a different model or claim a particular amount saved.
+the router to select a different model or claim a particular amount saved. Claude saves its
+usage and price snapshots; Codex retains the startup routing validation request and response.
 
 The workspace directly publishes CodingAgentConfig
 `coding-agent-configs/d55f1e06-54bf-42cd-9b2c-19db77da968f`, created on 2026-11-16,

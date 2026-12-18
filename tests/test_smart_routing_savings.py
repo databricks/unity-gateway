@@ -164,6 +164,52 @@ def test_claude_custom_service_uses_explicit_cache_ttl_without_native_verificati
     assert Decimal(result["usage"]["actual"]) == Decimal("0.0006")
 
 
+@pytest.mark.parametrize(
+    "billing_model,verified",
+    [("system.ai.gpt-6-luna", False), (None, True)],
+)
+def test_claude_custom_gpt_uses_verified_base_cache_writes(tmp_path, billing_model, verified):
+    custom = "team.models.custom"
+    price_cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        price_cache,
+        {
+            custom: ModelPrice(
+                input=Decimal(1),
+                output=Decimal(1),
+                cache_write_5m=Decimal(1),
+                billing_model=billing_model,
+                native_responses_base_cache_writes=verified,
+            )
+        },
+    )
+    usage = write_usage(
+        tmp_path,
+        [
+            entry(
+                "main",
+                custom,
+                custom,
+                {
+                    "input_tokens": 3,
+                    "output_tokens": 57,
+                    "cache_creation_input_tokens": 12066,
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 0,
+                        "ephemeral_1h_input_tokens": 0,
+                    },
+                },
+            )
+        ],
+        start_model=custom,
+    )
+    result = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    assert Decimal(result["usage"]["actual"]) == Decimal("0.012126")
+    assert result["usage"]["models"][0]["tokens"]["cache_write_5m"] == 12066
+
+
 def test_request_log_uses_endpoint_rates_and_matches_grouped_totals(tmp_path, price_cache):
     glm = "system.ai.glm-5-3-flash"
     pricing.write_price_cache(

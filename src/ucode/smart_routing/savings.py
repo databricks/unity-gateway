@@ -218,10 +218,20 @@ def _price_usage_entry(
     native_responses = entry.get("native_responses", False)
     if type(native_responses) is not bool:
         return None
-    if native_responses and usage.get("cache_creation_input_tokens"):
-        priced_model = cached.get(model_key(served))
-        if priced_model is None or not (
+    priced_model = cached.get(model_key(served))
+    verified_base_writes = bool(
+        priced_model
+        and (
             priced_model[0].native_responses_base_cache_writes
+            or (
+                priced_model[0].billing_model
+                and uses_base_cache_writes(priced_model[0].billing_model, native_responses=True)
+            )
+        )
+    )
+    if native_responses and usage.get("cache_creation_input_tokens"):
+        if priced_model is None or not (
+            verified_base_writes
             or uses_base_cache_writes(
                 priced_model[0].billing_model or served, native_responses=True
             )
@@ -231,7 +241,10 @@ def _price_usage_entry(
             return None
     # Hosted GPT translations bill base cache writes. Preserve explicit TTL splits.
     tokens = TokenUsage.from_message_usage(
-        usage, uncovered_writes_1h=not (native_responses or uses_base_cache_writes(served))
+        usage,
+        uncovered_writes_1h=not (
+            native_responses or uses_base_cache_writes(served) or verified_base_writes
+        ),
     )
     routed = entry.get("routed")
     if agent != "main" and not isinstance(routed, bool):

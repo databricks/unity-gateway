@@ -470,6 +470,21 @@ class TestModelSources(BaseCujTest):
                 "Claude Smart Router usage for the completed source task",
                 stable_for=0.5,
             )
+            session.record(
+                f"sources-claude-accounting-{model}.json",
+                {
+                    "prices": [
+                        json.loads(path.read_text())
+                        for path in (session.home / ".ucode").glob(
+                            "claude-v2-*/model-prices-*.json"
+                        )
+                    ],
+                    "usage": [
+                        json.loads(path.read_text())
+                        for path in (session.home / ".ucode/claude-savings").glob("*/*.json")
+                    ],
+                },
+            )
             assert "not available" not in " ".join(tui.visible.lower().split()), tui.visible
             session.record(
                 "sources-claude-savings-ui.json",
@@ -512,6 +527,18 @@ class TestModelSources(BaseCujTest):
             tui.boot(timeout=150)
             tui.submit(task.prompt)
             tui.task(evidence, task)
+            validations = []
+            for request in recorder.requests_after(checkpoint):
+                if request.path.endswith("/routes:validate"):
+                    response = recorder.response_for(request)
+                    validations.append(
+                        {
+                            "request": request.payload,
+                            "status": response.status_code,
+                            "result": response.payload if response.status_code == 200 else None,
+                        }
+                    )
+            session.record(f"sources-codex-routing-validation-{model}.json", validations)
             usage_records = {
                 path: len(records) for path, records in agent_sessions(session, CODEX).items()
             }
