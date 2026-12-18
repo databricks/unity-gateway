@@ -43,7 +43,6 @@ from ucode.constants import (
     SMART_ROUTING_ENV_KEYS,
 )
 from ucode.databricks import AnthropicModelCatalog
-from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import (
     claude_hooks,
     config,
@@ -5968,8 +5967,7 @@ def test_prompt_launch_uses_its_own_revision_before_its_session_exists(
             v2.restore_smart_routing_env(previous)
 
 
-@pytest.mark.parametrize("log_held", [False, True])
-def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch, log_held):
+def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch):
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
     explanation = {
@@ -6002,31 +6000,18 @@ def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch, lo
             ).encode()
         ),
     )
-    log = session_log.session_log_path("claude", "s1")
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.touch()
-    with log.open("a") as held:
-        # A held decision log is skipped inside the budget: the pick is applied, not recorded.
-        if log_held:
-            acquire_exclusive_file_lock(held)
-        output = v2.route_claude_subagent(
-            {
-                "session_id": "s1",
-                "tool_use_id": "t1",
-                "tool_name": "Agent",
-                "tool_input": {"prompt": "Inspect the parser"},
-            },
-            workspace="https://example.com",
-            token="token",
-            available_models=["model-b"],
-            audit_decision=True,
-            deadline=time.monotonic() + 0.3 if log_held else None,
-        )
-    if log_held:
-        assert output["model"] == "model-b"
-        assert session_log.read_decisions("claude", "s1") == []
-        assert "decision_id" not in output
-        return
+    output = v2.route_claude_subagent(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "Inspect the parser"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=["model-b"],
+        audit_decision=True,
+    )
     record = json.loads(decisions.read_text())
     assert record["explanation"] == explanation
     assert output["explanation_summary"] == explanation["summary"]

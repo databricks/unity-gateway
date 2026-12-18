@@ -14,7 +14,6 @@ from typer.testing import CliRunner
 
 from tests.conftest import metric_observations
 from ucode import cli, metrics
-from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import (
     codex_interposer,
     codex_routing,
@@ -611,8 +610,7 @@ def test_late_pick_does_not_deny_the_spawn(monkeypatch):
     assert declined.wait(5)
 
 
-@pytest.mark.parametrize("log_held", [False, True])
-def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch, log_held):
+def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
     monkeypatch.setattr(
@@ -623,29 +621,19 @@ def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch, log_
             None,
         ),
     )
-    log = session_log.session_log_path("codex", "root-session")
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.touch()
-    with log.open("a") as held:
-        # A held decision log is skipped inside the budget: the pick is applied, not recorded.
-        if log_held:
-            acquire_exclusive_file_lock(held)
-        output = codex_routing.route_pre_tool_use(
-            {
-                "session_id": "root-session",
-                "tool_name": "collaborationspawn_agent",
-                "tool_input": {"task_name": "refactor", "message": "encrypted"},
-            },
-            workspace=WS,
-            token="token",
-            available_models=["system.ai.gpt-5-6-sol"],
-            audit_decision=True,
-            deadline=time.monotonic() + 0.3 if log_held else None,
-        )
-    if log_held:
-        assert output is not None
-        assert session_log.read_decisions("codex", "root-session") == []
-        return
+
+    codex_routing.route_pre_tool_use(
+        {
+            "session_id": "root-session",
+            "tool_name": "collaborationspawn_agent",
+            "tool_input": {"task_name": "refactor", "message": "encrypted"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+    )
+
     (record,) = session_log.read_decisions("codex", "root-session")
     assert record["harness"] == "codex"
     assert record["selected_model"] == "system.ai.gpt-5-6-sol"

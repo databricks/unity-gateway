@@ -8,7 +8,6 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar, copy_context
 from typing import Any
 
@@ -92,26 +91,15 @@ def commit[T](
     deadline: float | None,
     action: Callable[[], T],
     *,
-    lock: Callable[[float | None], AbstractContextManager[Any]] | None = None,
     record: Callable[[T, float | None], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> T | None:
-    """The only path to a visible effect of a bounded call.
-
-    Acceptance is decided first, inside the budget: the lock is taken, the deadline checked, the
-    result computed, and the deadline checked again. Only an accepted result is returned. The
-    ``record`` log writes then run with the budget left as their lock timeout, so a held log
-    skips its record and never delays the reply past the deadline.
-    """
-    timeout = None if deadline is None else max(0.0, deadline - clock())
-    try:
-        with lock(timeout) if lock is not None else nullcontext():
-            if deadline is not None and clock() >= deadline:
-                return None
-            result = action()
-            if deadline is not None and clock() >= deadline:
-                return None
-    except TimeoutError:
+    """The only path to a visible effect of a bounded call: accept inside the budget, then record
+    with the budget left as the log lock timeout, so a held log skips its record."""
+    if deadline is not None and clock() >= deadline:
+        return None
+    result = action()
+    if deadline is not None and clock() >= deadline:
         return None
     if record is not None:
         record(result, None if deadline is None else max(0.0, deadline - clock()))
@@ -125,7 +113,7 @@ def report_selection(
     clock: Callable[[], float] = time.monotonic,
     owner: MissOwner | None = None,
 ) -> None:
-    """Publish one routing observation: a duration only after a selection, a failure on fallback."""
+    """Publish one routing observation: a duration after a selection, a failure on fallback."""
     trigger = metrics.routing_trigger()
     if owner is not None and owner.selection_started:
         # A routing decision is timed from its selection, not from the spawn's attachment lookup.

@@ -267,8 +267,6 @@ def append_cowork_display(payload: dict[str, Any], lock_timeout: float | None = 
             record[key] = value
     try:
         _append(path, record, lock_timeout)
-    except TimeoutError:
-        logger.warning("Smart Router Cowork display is locked past the routing budget; skipped it")
     except (OSError, TypeError, ValueError):
         pass
 

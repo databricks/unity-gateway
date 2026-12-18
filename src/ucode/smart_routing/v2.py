@@ -1535,9 +1535,7 @@ def _route_claude_subagent(
     def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
         if not hook_output:
             note_mod_attempt(payload)
-        # A refusal is enforced even when it lands late, and an accepted pick is never dropped
-        # after its audit write. Any other outcome is a visible effect, so it leaves only while
-        # the budget holds.
+        # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
         return output if refusal or accepted else commit(deadline, lambda: output)
 
     request_cache: dict[str, str | None] = {}
@@ -1753,8 +1751,7 @@ def _route_claude_subagent(
         if decline:
             explanation, decision_id = audit(None)
         else:
-            # The pick is accepted inside the budget first. Its audit row then waits no longer than
-            # the budget left, and an accepted pick is returned even if that row is skipped.
+            # Accept inside the budget first; the audit row then waits no longer than the budget left.
             audited: list[tuple[dict[str, Any] | None, str | None]] = []
             if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
                 return complete(None)

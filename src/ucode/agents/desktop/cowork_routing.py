@@ -544,13 +544,6 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     display_model = (config.get("model_display_names") or {}).get(route.routed_model)
     display_model = display_model or routing.unwrap_anthropic_gateway_model(route.routed_model)
 
-    def applied() -> dict:
-        return {
-            "model": route.routed_model,
-            "display_model": display_model,
-            "rationale": route.decision.rationale,
-        }
-
     def record(_applied: dict, lock_timeout: float | None) -> None:
         session_log.append_decision(
             COWORK_HARNESS,
@@ -566,7 +559,15 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         session_log.append_cowork_display(payload, lock_timeout)
 
     # A late pick is neither applied nor recorded. The record waits no longer than the budget.
-    published = commit(deadline, applied, record=record)
+    published = commit(
+        deadline,
+        lambda: {
+            "model": route.routed_model,
+            "display_model": display_model,
+            "rationale": route.decision.rationale,
+        },
+        record=record,
+    )
     if published is None:
         return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
     return published

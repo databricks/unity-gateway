@@ -1,6 +1,5 @@
 """The routed effort gate: per-model levels, precedence, and router opt-in."""
 
-import contextlib
 import io
 import json
 import threading
@@ -520,23 +519,42 @@ def test_decision_duration_starts_at_the_selection(metrics_recorder):
     assert duration == 2000
 
 
-@pytest.mark.parametrize("crossed_by", ["selection", "lock", "action_blocks"])
-def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by):
-    """A wait that outlives the spawn's budget, in the selection or a lock, leaves no effect."""
-    from ucode.smart_routing import claude_routing
+@pytest.mark.parametrize("crossed_by", ["selection", "action_blocks", "slow_log"])
+def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_path, monkeypatch):
+    """A wait that outlives the spawn's budget, in the selection, an action or a held log, has no effect."""
+    from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
+    from ucode.smart_routing import claude_routing, session_log
     from ucode.smart_routing.deadline import commit
 
     deadline = time.monotonic() + 0.05
     visible: list[str] = []
 
-    if crossed_by == "lock":
-
-        @contextlib.contextmanager
-        def slow_lock(timeout):
-            time.sleep(0.1)
-            yield
-
-        assert commit(deadline, lambda: visible.append("write"), lock=slow_lock) is None
+    if crossed_by == "slow_log":
+        # A held decision log is skipped inside the budget: the accepted pick is returned, unrecorded.
+        monkeypatch.setattr(session_log, "LOG_DIR", tmp_path)
+        log = session_log.session_log_path("claude", "s1")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.touch()
+        with log.open("a") as held:
+            acquire_exclusive_file_lock(held)
+            started = time.monotonic()
+            result = commit(
+                deadline,
+                lambda: "applied",
+                record=lambda _r, t: session_log.append_decision(
+                    "claude",
+                    {"session_id": "s1", "tool_use_id": "t1"},
+                    "task",
+                    routing.RoutingDecision(model="model-a"),
+                    "model-a",
+                    routing_ms=1,
+                    lock_timeout=t,
+                ),
+            )
+        assert result == "applied"
+        assert time.monotonic() - started < 1.0
+        assert session_log.read_decisions("claude", "s1") == []
+        return
     elif crossed_by == "action_blocks":
 
         def blocking_write():

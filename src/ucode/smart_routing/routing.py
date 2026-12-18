@@ -1219,26 +1219,24 @@ def route_spawn_tool(
             ),
         )
 
-    def publish() -> dict[str, Any]:
-        updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
-        if route.decision.reasoning_effort:
-            updated_input["reasoning_effort"] = route.decision.reasoning_effort
-        output: dict[str, Any] = {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": updated_input,
-        }
-        result: dict[str, Any] = {"hookSpecificOutput": output}
-        if notice_config.show_message:
-            # Include the same routing notice in both hook response fields.
-            routing_message = notice_config.message(
-                route.decision,
-                route.routed_model,
-                route.tool_input,
-            )
-            output["permissionDecisionReason"] = routing_message
-            result["systemMessage"] = routing_message
-        return result
+    updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
+    if route.decision.reasoning_effort:
+        updated_input["reasoning_effort"] = route.decision.reasoning_effort
+    output: dict[str, Any] = {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "updatedInput": updated_input,
+    }
+    result: dict[str, Any] = {"hookSpecificOutput": output}
+    if notice_config.show_message:
+        # Include the same routing notice in both hook response fields.
+        routing_message = notice_config.message(
+            route.decision,
+            route.routed_model,
+            route.tool_input,
+        )
+        output["permissionDecisionReason"] = routing_message
+        result["systemMessage"] = routing_message
 
     def record(_result: dict[str, Any], lock_timeout: float | None) -> None:
         if record_decision is not None:
@@ -1246,7 +1244,7 @@ def route_spawn_tool(
 
     # The native caller discards a pick past the cutoff, so the hook records and prints nothing
     # for one that lands after its own deadline either.
-    return commit(deadline, publish, record=record)
+    return commit(deadline, lambda: result, record=record)
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

@@ -7,7 +7,6 @@ import json
 import os
 import shlex
 import sys
-import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,7 +28,6 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
-from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
@@ -2079,33 +2077,6 @@ def test_cowork_spawn_budget_is_ten_seconds(configured, monkeypatch, elapsed):
     else:
         assert not calls
         assert "timed out" in output["systemMessage"]
-
-
-@pytest.mark.parametrize("log_held", [False, True])
-def test_held_decision_log_skips_its_record_without_delaying_the_reply(
-    configured, monkeypatch, log_held
-):
-    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.3)
-    monkeypatch.setattr(cowork_routing, "_validated", lambda *args: True)
-    monkeypatch.setattr(
-        routing,
-        "select_route",
-        lambda *args, **kwargs: (routing.RoutingDecision(model="model-b"), None),
-    )
-    payload = spawn()
-    log = session_log.session_log_path("cowork", payload["session_id"])
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.touch()
-    with log.open("a") as held:
-        # A held decision log is skipped inside the budget: the pick is applied, not recorded.
-        if log_held:
-            acquire_exclusive_file_lock(held)
-        started = time.monotonic()
-        output = cowork_routing.hook_output(payload, configured)
-        elapsed = time.monotonic() - started
-    assert output.get("model") == "model-b"
-    assert elapsed < 1.0, elapsed
-    assert bool(session_log.read_decisions("cowork", payload["session_id"])) is not log_held
 
 
 @pytest.mark.parametrize(
