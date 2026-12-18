@@ -17,7 +17,7 @@ usage() {
   printf '%s\n' \
     'Usage: sudo macos-uninstall.sh [--dry-run] [--purge-agent-settings] [--skip-revert] [--remove-mdm-tools] [--user NAME ... | --all-users]' \
     'Default: revert selected users and machine settings, remove ug-owned files, and uninstall ug (pass --all-users for unattended MDM runs).' \
-    '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs.' \
+    '--purge-agent-settings deletes all listed agent settings on the device, including user-authored Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, .ucode backups, and machine-managed Claude/Codex configs. In Claude Desktop claude_desktop_config.json, it removes only ug entries and keeps your own servers and settings.' \
     '--skip-revert skips ug revert (preserving recovery state, shared managed files, and ug runtime unless --purge-agent-settings is also set; owned Desktop MDM policy is still cleaned up).' \
     '--remove-mdm-tools also removes MDM-installed companion tools (global npm @anthropic-ai/claude-code and @openai/codex under /usr/local, and symlinks into /usr/local/unity-gateway).'
 }
@@ -228,6 +228,60 @@ with os.fdopen(fd, "w", encoding="utf-8") as handle:
     handle.write(json.dumps(settings, indent=2) + "\n")
 os.chmod(tmp, 0o644)
 os.replace(tmp, settings_path)
+PY
+}
+
+strip_ug_claude_desktop_mcp() {
+  local path="$1/Library/Application Support/Claude/claude_desktop_config.json" preview=${2:-0} python
+  [ -e "$path" ] || [ -L "$path" ] || return 0
+  if [ -L "$path" ] || [ ! -f "$path" ]; then
+    printf 'WARNING: Leaving non-regular Claude Desktop configuration at %s.\n' "$path" >&2
+    return 0
+  fi
+  if ! python=$(command -v python3); then
+    printf 'WARNING: Cannot clean Claude Desktop MCP entries in %s without python3; leaving it untouched.\n' "$path" >&2
+    return 0
+  fi
+  "$python" -I - "$path" "$preview" <<'PY' || printf 'WARNING: Could not clean Claude Desktop MCP entries in %s.\n' "$path" >&2
+import json, ntpath, os, re, stat, sys, tempfile
+path, preview = sys.argv[1:]
+tmp = None
+try:
+    metadata = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("configuration is not a regular file")
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    if not isinstance(config, dict) or not isinstance(config.get("mcpServers", {}), dict):
+        raise ValueError("the root and mcpServers must be JSON objects")
+    servers = config.get("mcpServers", {})
+    owned = []
+    for name, entry in servers.items():
+        if not isinstance(entry, dict):
+            continue
+        command, args = entry.get("command"), entry.get("args")
+        if (isinstance(command, str) and isinstance(args, list) and args
+                and args[0] == "mcp-proxy"
+                and re.fullmatch(r"(?:ug|ucode)(?:\.(?:exe|cmd|bat))?", ntpath.basename(command), re.I)):
+            owned.append(name)
+    if not owned:
+        sys.exit(0)
+    if preview == "1":
+        print(f"[dry run] Would remove ug MCP entries from {path}: {', '.join(owned)}")
+        sys.exit(0)
+    for name in owned:
+        del servers[name]
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-desktop-ug-", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2)
+        handle.write("\n")
+    os.chmod(tmp, stat.S_IMODE(metadata.st_mode))
+    os.replace(tmp, path)
+except (OSError, ValueError) as exc:
+    print(f"WARNING: Could not clean Claude Desktop configuration at {path}: {exc}", file=sys.stderr)
+finally:
+    if tmp is not None and os.path.exists(tmp):
+        os.unlink(tmp)
 PY
 }
 
@@ -535,6 +589,14 @@ main() {
     user=${valid_users[$i]} home=${homes[$i]} uid=${uids[$i]}
     # The service is about to stop, so its URL can't stay behind, even with --skip-revert.
     strip_ug_copilot_inference_url "$home"
+    if [ "$purge" -eq 1 ]; then
+      if [ "$dry_run" -eq 1 ]; then
+        strip_ug_claude_desktop_mcp "$home" 1
+      else
+        user_command "$user" "$home" /bin/bash -c "$(declare -f strip_ug_claude_desktop_mcp); strip_ug_claude_desktop_mcp \"\$HOME\"" \
+          || warn "Could not clean Claude Desktop MCP entries for $user; continuing uninstall."
+      fi
+    fi
     for label in com.databricks.ug-background com.databricks.ug-login com.databricks.ug-codex-otel; do
       if launchctl print "gui/$uid/$label" >/dev/null 2>&1; then
         run launchctl bootout "gui/$uid/$label" || fail "Could not unload $label for $user."

@@ -267,6 +267,100 @@ def test_remove_blocks_linked_parent_and_records_failure_on_rm_error(tmp_path: P
     assert "continued failures=1" in res2.stdout
 
 
+def test_desktop_mcp_cleanup_preserves_other_servers_settings_and_mode(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    config = home / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    kept = {
+        "personal": {"command": "/opt/personal", "args": ["serve"]},
+        "handwritten": {"command": "/opt/python", "args": ["mcp-proxy"]},
+        "other-ug-command": {"command": "/opt/ug", "args": ["auth-token"]},
+        "wrong-args-type": {"command": "/opt/ug", "args": "mcp-proxy"},
+        "similar-name": {"command": "/opt/ug-helper", "args": ["mcp-proxy"]},
+    }
+    owned = {
+        f"managed-{index}": {"command": command, "args": ["mcp-proxy", "--url", "https://ws/mcp"]}
+        for index, command in enumerate(
+            ["/opt/ug", "/opt/ucode", "/opt/UG.EXE", r"C:\tools\UCODE.CMD", "ug.bat"]
+        )
+    }
+    preferences = {"theme": "dark", "folders": ["one"], "empty": []}
+    config.write_text(json.dumps({"mcpServers": {**kept, **owned}, "preferences": preferences}))
+    config.chmod(0o640)
+    before = config.stat()
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(home))}")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(config.read_text()) == {"mcpServers": kept, "preferences": preferences}
+    assert config.stat().st_mode == before.st_mode
+    assert config.stat().st_uid == before.st_uid
+    assert set(config.parent.iterdir()) == {config}
+    unchanged = config.read_bytes()
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(home))}")
+    assert result.returncode == 0, result.stderr
+    assert config.read_bytes() == unchanged
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ['{"mcpServers":', "[]", '[{"mcpServers": {}}]', '{"mcpServers": []}', '{"mcpServers": null}'],
+)
+def test_desktop_mcp_cleanup_keeps_invalid_config_and_continues(
+    tmp_path: Path, contents: str
+) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(contents)
+    result = _run_sourced(
+        f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}\n"
+        'printf "continued failures=%s" "$failures"'
+    )
+    assert result.returncode == 0
+    assert result.stderr
+    assert "continued failures=0" in result.stdout
+    assert config.read_bytes() == contents.encode()
+
+
+def test_desktop_mcp_cleanup_dry_run_keeps_config(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    contents = '{ "mcpServers": {"ug-proxy": {"command": "/opt/ug", "args": ["mcp-proxy"]}} }'
+    config.write_text(contents)
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))} 1")
+    assert result.returncode == 0, result.stderr
+    assert "ug-proxy" in result.stdout
+    assert config.read_bytes() == contents.encode()
+    assert set(config.parent.iterdir()) == {config}
+
+
+def test_desktop_mcp_cleanup_missing_file_is_noop(tmp_path: Path) -> None:
+    home = tmp_path / "missing-home"
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(home))}")
+    assert result.returncode == 0, result.stderr
+    assert not home.exists()
+
+
+def test_desktop_mcp_cleanup_without_python_warns_and_keeps_config(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    contents = '{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}}'
+    config.write_text(contents)
+    result = _run_sourced(
+        f"PATH=/no-python strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}"
+    )
+    assert result.returncode == 0
+    assert result.stderr
+    assert config.read_bytes() == contents.encode()
+
+
+def test_desktop_mcp_cleanup_keeps_empty_servers_object(tmp_path: Path) -> None:
+    config = tmp_path / "Library/Application Support/Claude/claude_desktop_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers": {"owned": {"command": "ug", "args": ["mcp-proxy"]}}}')
+    result = _run_sourced(f"strip_ug_claude_desktop_mcp {shlex.quote(str(tmp_path))}")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(config.read_text()) == {"mcpServers": {}}
+
+
 def test_remove_owned_desktop_plist_checks_ownership(tmp_path: Path) -> None:
     mocks = tmp_path / "mocks"
     mocks.mkdir()
@@ -481,6 +575,22 @@ def test_sandboxed_dry_run_and_purge_vscode_order(sandbox: dict[str, Path], tmp_
     (alice_home / ".ucode").mkdir(parents=True)
     (alice_home / ".codex").mkdir(parents=True)
     (alice_home / ".codex/config.toml").write_text("user")
+    desktop_config = alice_home / "Library/Application Support/Claude/claude_desktop_config.json"
+    desktop_config.parent.mkdir(parents=True)
+    desktop_kept = {
+        "mcpServers": {"personal": {"command": "/opt/personal"}},
+        "preferences": {"theme": "dark"},
+    }
+    desktop_before = json.dumps(
+        {
+            **desktop_kept,
+            "mcpServers": {
+                **desktop_kept["mcpServers"],
+                "ug-proxy": {"command": "/opt/ug", "args": ["mcp-proxy"]},
+            },
+        }
+    )
+    desktop_config.write_text(desktop_before)
     shared_claude = root / "Library/Application Support/ClaudeCode"
     shared_claude.mkdir(parents=True)
     managed_claude = shared_claude / "managed-settings.json"
@@ -534,6 +644,7 @@ main --dry-run --purge-agent-settings --user alice
         ["bash", "-euo", "pipefail", "-c", dry_snippet], capture_output=True, text=True
     )
     assert dry.returncode == 0, dry.stderr
+    assert desktop_config.read_text() == desktop_before
     assert (alice_home / ".codex/config.toml").exists()
     assert (shared_claude / "managed-settings.json").exists()
     assert ext_dir.exists()
@@ -567,6 +678,7 @@ main --purge-agent-settings --skip-revert --user alice
         ["bash", "-euo", "pipefail", "-c", purge_snippet], capture_output=True, text=True
     )
     assert purge.returncode == 0, purge.stderr
+    assert json.loads(desktop_config.read_text()) == desktop_kept
     assert marker.exists(), "code --uninstall-extension must run before extension dir sweep"
     assert not (alice_home / ".codex/config.toml").exists()
     assert not managed_claude.exists()
@@ -930,7 +1042,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
     from ucode.agents import genie as genie_agent
-    from ucode.agents.desktop import mdm_windows
+    from ucode.agents.desktop import claude_desktop_mcp, mdm_windows
 
     def _posix_path(p: Path) -> str:
         s = str(p)
@@ -978,7 +1090,21 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
         "cursor": _rel_home(cursor_agent.CURSOR_MCP_CONFIG_PATH),
         "genie": _rel_home(genie_agent.config_path()),
     }
-    uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - set(mcp_only_paths)
+    monkeypatch.delenv("APPDATA", raising=False)
+    desktop_mac = claude_desktop_mcp.config_path(home=Path.home(), platform="darwin")
+    desktop_win = claude_desktop_mcp.config_path(home=Path.home(), platform="win32")
+    mac_rel = desktop_mac.relative_to(Path.home()).as_posix()
+    win_rel = desktop_win.relative_to(Path.home()).as_posix().replace("/", "\\")
+    assert mac_rel in macos_src
+    assert win_rel in win_src
+    for delete_list in re.findall(r"for path in (.*?); do", macos_src, re.DOTALL):
+        assert mac_rel not in delete_list
+    for delete_list in re.findall(
+        r"\$script:User(?:Sidecar|Purge)Files = @\((.*?)\n\)", win_src, re.DOTALL
+    ):
+        assert win_rel not in delete_list
+    covered_mcp = set(mcp_only_paths) | {"claude-desktop"}
+    uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - covered_mcp
     assert not uncovered_mcp, (
         f"New MCP client(s) {sorted(uncovered_mcp)} are not covered by uninstall scripts; "
         "add their config paths to scripts/uninstall/{macos-uninstall.sh,windows-uninstall.ps1}"

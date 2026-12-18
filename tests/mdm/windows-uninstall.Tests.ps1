@@ -16,7 +16,7 @@ $helpers = @(
   'Test-TrustedWindowsPrincipal', 'Test-HasWriteRights', 'Update-MachinePathValue',
   'Warn', 'Failed', 'Has-LinkInPath', 'Has-LinkInAncestors', 'Test-TrustedElevatedBinary',
   'Remove-ItemSafely', 'Remove-TreeSafely', 'Strip-Profile', 'Remove-DesktopMdmPolicy',
-  'New-UserCleanupScriptBody', 'Invoke-UserContextCleanup'
+  'Remove-UgClaudeDesktopMcp', 'New-UserCleanupScriptBody', 'Invoke-UserContextCleanup'
 )
 foreach ($node in $ast.FindAll({ param($n)
   $n -is [System.Management.Automation.Language.FunctionDefinitionAst]
@@ -306,6 +306,55 @@ try {
   }
   Write-Output 'PASS: Test-TrustedElevatedBinary accepts trusted Users:RX binaries and rejects untrusted paths'
 
+  if ($env:OS -eq 'Windows_NT') {
+    $desktopHome = Join-Path $dir 'desktop-user'
+    $desktopPath = Join-Path $desktopHome 'AppData\Roaming\Claude\claude_desktop_config.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $desktopPath) | Out-Null
+    $desktopJson = '{"mcpServers":{"owned-ug":{"command":"C:\\Tools\\UG.EXE","args":["mcp-proxy"]},"owned-ucode":{"command":"ucode.cmd","args":["mcp-proxy"]},"owned-bat":{"command":"UG.BAT","args":["mcp-proxy"]},"personal":{"command":"custom.exe","args":["serve"]},"handwritten":{"command":"python.exe","args":["mcp-proxy"]},"other-ug-command":{"command":"ug.exe","args":["auth-token"]},"case-sensitive-keys":{"Command":"ug.exe","Args":["mcp-proxy"]}},"preferences":{"theme":"dark","folders":["one"],"empty":[]}}'
+    [IO.File]::WriteAllText($desktopPath, $desktopJson, (New-Object Text.UTF8Encoding($false)))
+    Assert-True (Test-UserProfileHasPurgeTargets $desktopHome) 'Desktop-only profile is a purge target'
+    Remove-UgClaudeDesktopMcp $desktopHome -Preview | Out-Null
+    Assert-Equal ([IO.File]::ReadAllText($desktopPath)) $desktopJson
+    $desktopAcl = (Get-Acl -LiteralPath $desktopPath).Sddl
+    Remove-UgClaudeDesktopMcp $desktopHome
+    $desktop = Get-Content -LiteralPath $desktopPath -Raw | ConvertFrom-Json
+    Assert-Equal @($desktop.mcpServers.PSObject.Properties).Count 4
+    Assert-Equal $desktop.mcpServers.personal.command 'custom.exe'
+    Assert-Equal $desktop.mcpServers.handwritten.command 'python.exe'
+    Assert-Equal $desktop.mcpServers.'other-ug-command'.args[0] 'auth-token'
+    Assert-Equal $desktop.preferences.theme 'dark'
+    Assert-True ($desktop.preferences.folders -is [array]) 'single-element arrays remain arrays'
+    Assert-Equal $desktop.preferences.folders.Count 1
+    Assert-True ($desktop.preferences.empty -is [array]) 'empty arrays remain arrays'
+    Assert-Equal $desktop.preferences.empty.Count 0
+    Assert-Equal ((Get-Acl -LiteralPath $desktopPath).Sddl) $desktopAcl
+    $desktopBytes = [IO.File]::ReadAllBytes($desktopPath)
+    Assert-False ($desktopBytes.Length -ge 3 -and $desktopBytes[0] -eq 239 -and $desktopBytes[1] -eq 187 -and $desktopBytes[2] -eq 191) 'Desktop JSON has no UTF-8 BOM'
+    $unchanged = [IO.File]::ReadAllText($desktopPath)
+    Remove-UgClaudeDesktopMcp $desktopHome
+    Assert-Equal ([IO.File]::ReadAllText($desktopPath)) $unchanged
+    [IO.File]::WriteAllText($desktopPath, '{"mcpServers":{"owned":{"command":"ucode","args":["mcp-proxy"]}}}')
+    Remove-UgClaudeDesktopMcp $desktopHome
+    $emptyDesktop = Get-Content -LiteralPath $desktopPath -Raw | ConvertFrom-Json
+    Assert-True ($emptyDesktop.mcpServers -is [pscustomobject]) 'empty mcpServers stays an object'
+    Assert-Equal @($emptyDesktop.mcpServers.PSObject.Properties).Count 0
+    foreach ($invalid in @('{"mcpServers":', '[]', '[{"mcpServers":{}}]', '{"mcpServers":[]}', '{"mcpServers":null}')) {
+      [IO.File]::WriteAllText($desktopPath, $invalid, (New-Object Text.UTF8Encoding($false)))
+      Remove-UgClaudeDesktopMcp $desktopHome
+      Assert-Equal ([IO.File]::ReadAllText($desktopPath)) $invalid
+    }
+    $deepPreference = '"value"'
+    foreach ($level in 1..40) { $deepPreference = '{"nested":' + $deepPreference + '}' }
+    $deepDesktop = '{"mcpServers":{"owned":{"command":"ug","args":["mcp-proxy"]}},"preferences":' + $deepPreference + '}'
+    [IO.File]::WriteAllText($desktopPath, $deepDesktop, (New-Object Text.UTF8Encoding($false)))
+    Remove-UgClaudeDesktopMcp $desktopHome
+    Assert-Equal ([IO.File]::ReadAllText($desktopPath)) $deepDesktop
+    $missingDesktopHome = Join-Path $dir 'missing-desktop'
+    Remove-UgClaudeDesktopMcp $missingDesktopHome
+    Assert-False (Test-Path -LiteralPath $missingDesktopHome) 'missing config creates no files'
+    Write-Output 'PASS: Desktop MCP cleanup preserves user data, arrays, ACLs, and UTF-8 encoding'
+  }
+
   # Execute generated user-context cleanup script body against an isolated temp USERPROFILE and isolated PATH/APPDATA
   if ($env:OS -eq 'Windows_NT') {
   $oldProfile = $env:USERPROFILE
@@ -341,6 +390,9 @@ try {
     $purgeHome = Join-Path $dir 'user-purge'
     New-Item -ItemType Directory -Path (Join-Path $purgeHome '.ucode'), (Join-Path $purgeHome '.claude'), (Join-Path $purgeHome '.codex') | Out-Null
     Set-Content -LiteralPath (Join-Path $purgeHome '.codex\config.toml') -Value 'user'
+    $purgeDesktopPath = Join-Path $purgeHome 'AppData\Roaming\Claude\claude_desktop_config.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $purgeDesktopPath) | Out-Null
+    [IO.File]::WriteAllText($purgeDesktopPath, $desktopJson, (New-Object Text.UTF8Encoding($false)))
     $extSkills = Join-Path $dir 'ext-skills'
     New-Item -ItemType Directory -Path $extSkills | Out-Null
     Set-Content -LiteralPath (Join-Path $extSkills 'keep.md') -Value 'keep'
@@ -354,7 +406,22 @@ try {
     Assert-True ($LASTEXITCODE -eq 0) 'purge user-context script with leaf junction exits 0'
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.ucode')) 'purge removed .ucode'
     Assert-False (Test-Path -LiteralPath (Join-Path $purgeHome '.codex\config.toml')) 'purge removed codex config'
+    $purgedDesktop = Get-Content -LiteralPath $purgeDesktopPath -Raw | ConvertFrom-Json
+    Assert-Equal @($purgedDesktop.mcpServers.PSObject.Properties).Count 4
+    Assert-Equal $purgedDesktop.preferences.theme 'dark'
+    Assert-Equal $purgedDesktop.mcpServers.personal.command 'custom.exe'
     Assert-True (Test-Path -LiteralPath (Join-Path $extSkills 'keep.md')) 'purge did not delete through skills junction'
+
+    $invalidHome = Join-Path $dir 'user-invalid-desktop'
+    $invalidDesktopPath = Join-Path $invalidHome 'AppData\Roaming\Claude\claude_desktop_config.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $invalidDesktopPath), (Join-Path $invalidHome '.codex') | Out-Null
+    [IO.File]::WriteAllText($invalidDesktopPath, '{"mcpServers":')
+    Set-Content -LiteralPath (Join-Path $invalidHome '.codex\config.toml') -Value 'user'
+    $env:USERPROFILE = $invalidHome
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $purgeBodyPath | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'invalid Desktop JSON does not fail purge'
+    Assert-Equal ([IO.File]::ReadAllText($invalidDesktopPath)) '{"mcpServers":'
+    Assert-False (Test-Path -LiteralPath (Join-Path $invalidHome '.codex\config.toml')) 'other purge cleanup continues'
 
     # Case 3b: linked ancestor directory (.agents) refuses external deletion AND exits 1 so caller retains runtime
     $linkedAncHome = Join-Path $dir 'user-linked-ancestor'

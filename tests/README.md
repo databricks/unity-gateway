@@ -1039,6 +1039,11 @@ explicit `claude-desktop` MCP add/remove, preservation of other servers/settings
 strict JSON validation, atomic locked updates, dry-run/no-op writes, platform paths,
 proxy PATH/profile/workspace selection, config-only status, and restart notes only
 for changed configurations. These component tests do not run native Desktop.
+`test_mdm_uninstall.py` also checks purge-only Desktop cleanup without ug/state,
+user-server/settings and file-mode preservation, malformed/missing configs, dry run,
+and exclusion from destructive delete lists. The native Windows uninstall script
+checks preservation, arrays, empty objects, ACLs, BOM-free UTF-8, and generated user
+cleanup in CI's Windows provisioning helpers job (PowerShell 5.1 and 7).
 
 `test_integration_contract.py` checks that isolated test sessions set Antigravity's
 `AGY_CLI_DISABLE_AUTO_UPDATE` to the required literal `true` and the desktop app's

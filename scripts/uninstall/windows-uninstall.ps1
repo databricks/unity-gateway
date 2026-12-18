@@ -1,4 +1,10 @@
-# Run as administrator or SYSTEM in 64-bit PowerShell.
+<#
+.SYNOPSIS
+Uninstall Unity Gateway as administrator or SYSTEM in 64-bit PowerShell.
+.PARAMETER PurgeAgentSettings
+Delete the listed agent settings. In Claude Desktop claude_desktop_config.json, remove
+only ug's entries and keep the user's own servers and settings.
+#>
 [CmdletBinding()]
 param(
   [switch]$DryRun,
@@ -142,6 +148,7 @@ function Test-UserProfileHasLocalUgInstall([string]$ProfilePath) {
 
 function Test-UserProfileHasPurgeTargets([string]$ProfilePath) {
   if (-not $ProfilePath -or -not (Test-Path -LiteralPath $ProfilePath)) { return $false }
+  if (Test-Path -LiteralPath (Join-Path $ProfilePath 'AppData\Roaming\Claude\claude_desktop_config.json')) { return $true }
   foreach ($name in $script:UserPurgeFiles) {
     if (Test-Path -LiteralPath (Join-Path $ProfilePath $name)) { return $true }
   }
@@ -487,6 +494,55 @@ function Remove-DesktopMdmPolicy(
   } finally { $baseKey.Dispose() }
 }
 
+function Remove-UgClaudeDesktopMcp {
+  param([string]$ProfilePath, [switch]$Preview)
+  $path = Join-Path $ProfilePath 'AppData\Roaming\Claude\claude_desktop_config.json'
+  if (-not (Test-Path -LiteralPath $path)) { return }
+  $temporary = $null
+  try {
+    $ancestor = $path
+    while ($ancestor) {
+      if ([IO.File]::GetAttributes($ancestor) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked configuration path' }
+      $parent = Split-Path -Parent $ancestor
+      if ($parent -eq $ancestor) { break }
+      $ancestor = $parent
+    }
+    $source = [IO.File]::ReadAllText($path)
+    if (-not $source.TrimStart().StartsWith('{')) { throw 'The configuration must be a JSON object' }
+    $config = ConvertFrom-Json -InputObject $source -ErrorAction Stop
+    if ($config -isnot [pscustomobject]) { throw 'The configuration must be a JSON object' }
+    if ($config.PSObject.Properties.Name -cnotcontains 'mcpServers') { return }
+    $servers = $config.mcpServers
+    if ($servers -isnot [pscustomobject]) { throw 'mcpServers must be a JSON object' }
+    $owned = @()
+    foreach ($property in @($servers.PSObject.Properties)) {
+      $entry = $property.Value
+      if ($entry -is [pscustomobject] -and $entry.PSObject.Properties.Name -ccontains 'command' -and
+          $entry.PSObject.Properties.Name -ccontains 'args' -and $entry.command -is [string] -and
+          $entry.args -is [array] -and $entry.args.Count -gt 0 -and $entry.args[0] -ceq 'mcp-proxy' -and
+          [IO.Path]::GetFileName($entry.command) -match '^(ug|ucode)(\.(exe|cmd|bat))?$') {
+        $owned += $property.Name
+      }
+    }
+    if (-not $owned.Count) { return }
+    if ($Preview) { Write-Output "[dry run] Would remove ug MCP entries from ${path}: $($owned -join ', ')"; return }
+    foreach ($name in $owned) { $servers.PSObject.Properties.Remove($name) }
+    $json = ConvertTo-Json -InputObject $config -Depth 32 -WarningAction Stop
+    # PowerShell 5.1 silently stringifies deeper values; never truncate unrelated settings.
+    if ($json -cne (ConvertTo-Json -InputObject $config -Depth 100 -WarningAction Stop)) { throw 'Configuration exceeds supported JSON depth' }
+    $temporary = Join-Path (Split-Path -Parent $path) ([IO.Path]::GetRandomFileName())
+    [IO.File]::WriteAllText($temporary, $json, (New-Object System.Text.UTF8Encoding $false))
+    [IO.File]::Replace($temporary, $path, $null)
+  } catch {
+    Write-Warning "Could not clean Claude Desktop configuration at ${path}: $_" -WarningAction Continue
+  } finally {
+    if ($temporary -and [IO.File]::Exists($temporary)) {
+      try { [IO.File]::Delete($temporary) }
+      catch { Write-Warning "Could not remove temporary Desktop configuration ${temporary}: $_" -WarningAction Continue }
+    }
+  }
+}
+
 function New-UserCleanupScriptBody(
   [string]$UgPath,
   [switch]$Purge,
@@ -516,9 +572,13 @@ exit 0
   $sidecarLiteral = ($script:UserSidecarFiles | ForEach-Object { "'$_'" }) -join ', '
   $stateLiteral = ($script:UserStatePaths | ForEach-Object { "'$_'" }) -join ', '
   $purgeLiteral = ($script:UserPurgeFiles | ForEach-Object { "'$_'" }) -join ', '
+  $desktopMcpCleanup = ${function:Remove-UgClaudeDesktopMcp}.ToString()
   return @"
 `$ErrorActionPreference = 'Continue'
 `$deleteFailures = 0
+function Remove-UgClaudeDesktopMcp {
+$desktopMcpCleanup
+}
 function Remove-UserPathSafely([string]`$Target) {
   if (-not (Test-Path -LiteralPath `$Target)) { return }
   # Never delete through a linked ancestor directory (e.g. a symlinked .claude folder); count skip as failure.
@@ -586,6 +646,7 @@ if (-not `$skip) {
     `$revertOk = `$true
   }
 }
+if (`$purge) { Remove-UgClaudeDesktopMcp `$env:USERPROFILE }
 if (`$revertOk -or `$purge) {
   Remove-UserPathSafely (Join-Path `$env:USERPROFILE '.ucode')
   foreach (`$name in @($sidecarLiteral)) {
@@ -643,6 +704,7 @@ function Invoke-UserContextCleanup(
 ) {
   if ($DryRun) {
     Write-Host "[dry run] Run per-user revert and cleanup under limited user token ($LogonType) for $UserHome ($Sid)"
+    if ($Purge -and -not $UserUvOnly) { Remove-UgClaudeDesktopMcp $UserHome -Preview | Out-Host }
     return $true
   }
   $taskName = "UnityGateway-UserCleanup-$([guid]::NewGuid().ToString('N'))"
@@ -981,6 +1043,7 @@ foreach ($userProfile in $selected) {
   foreach ($name in $script:UserStatePaths) {
     if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $elevatedHasAnyState = $true; break }
   }
+  if ($PurgeAgentSettings) { Remove-UgClaudeDesktopMcp $userHome -Preview:$DryRun }
   if ($elevatedRevertOk -or $PurgeAgentSettings) {
     Remove-Owned (Join-Path $userHome '.ucode')
     foreach ($name in $script:UserSidecarFiles) {

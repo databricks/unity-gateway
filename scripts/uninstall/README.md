@@ -60,7 +60,7 @@ back to ownership-aware direct cleanup:
 | `--dry-run` | `-DryRun` | Preview without executing changes. |
 | `--user NAME` (repeatable) | `-User NAME[,NAME...]` | Select user profiles. |
 | `--all-users` | `-AllUsers` | Select all real local user profiles. |
-| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed user-authored agent settings (Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension) and any **fully UG-owned** machine-managed Claude/Codex policy files (mixed policies with non-UG admin keys are preserved and reported as failures so the runtime stays intact). |
+| `--purge-agent-settings` | `-PurgeAgentSettings` | Delete all listed user-authored agent settings (Claude/Codex/Copilot/Gemini/Cursor configs, skills, Claude-3p profiles, `.ucode` backups, VS Code extension) and any **fully UG-owned** machine-managed Claude/Codex policy files (mixed policies with non-UG admin keys are preserved and reported as failures so the runtime stays intact). In Claude Desktop's `claude_desktop_config.json`, remove only ug's entries and keep the user's own servers and settings. |
 | `--skip-revert` | `-SkipRevert` | Do not run `ug revert`. |
 | `--remove-mdm-tools` | `-RemoveMdmTools` | Also remove MDM companion tools (on macOS, symlinks into `/usr/local/unity-gateway` and global npm `@anthropic-ai/claude-code`/`@openai/codex` under `/usr/local`; on Windows, requires a ug deployment marker inside `-Prefix`). |
 | `--help`, `-h` | — | Show macOS usage. |
@@ -72,6 +72,11 @@ or all real local profiles when running as `SYSTEM`. `--user` and `--all-users` 
 counterparts) are mutually exclusive. Jamf passes its three standard arguments before any macOS
 script options; unlike provisioning, the uninstall script needs no credentials or workspace
 parameters.
+
+Desktop MCP cleanup also works when ug or its saved state is missing, or revert is skipped.
+It recognizes entries whose `command` filename is `ug` or `ucode` (including Windows wrappers)
+and whose first argument is `mcp-proxy`. Other entries and top-level settings stay intact;
+malformed Desktop configs are left untouched with a warning. The shared file is never deleted.
 
 `--purge-agent-settings` / `-PurgeAgentSettings` does not remove other agent applications or foreign
 Claude Desktop MDM policies owned by another deployment. `--remove-mdm-tools` on macOS leaves
