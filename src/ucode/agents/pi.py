@@ -50,11 +50,13 @@ from ucode.databricks import (
     build_auth_token_argv,
     build_pi_base_urls,
     classify_model_family,
+    claude_version,
     get_databricks_token,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import mark_tool_managed, save_state
 from ucode.telemetry import agent_version, ucode_user_agent, ug_version
+from ucode.ui import print_warning
 from ucode.workspace import workspace_headers
 
 from .args import LaunchOptions
@@ -87,6 +89,17 @@ PROVIDER_KEYS: list[list[str]] = [["providers", name] for name in PROVIDER_NAMES
 # users don't end up with stale entries pointing at routes that 400.
 LEGACY_PROVIDER_NAMES = ("databricks-anthropic", "databricks-codex", "databricks-oss")
 
+# Claude older than 4.5 (e.g. Opus 4.1) rejects Pi's Anthropic request shape:
+# `cache_control.ephemeral.ttl` and `thinking.enabled.display` are "Extra inputs are not
+# permitted" (HTTP 400), and it refuses tool calls even without them. Other agents still list it.
+_MIN_CLAUDE_VERSION = (4, 5)
+
+
+def _serves_claude_model(model_id: str) -> bool:
+    # A Claude id without a version (a custom endpoint name) is assumed current.
+    parsed = claude_version(model_id)
+    return parsed is None or parsed[1] >= _MIN_CLAUDE_VERSION
+
 
 def _resolve_model_selector(
     model: str,
@@ -118,7 +131,11 @@ def render_overlay(
     """Return (overlay, managed_key_paths) for Pi's private agent config.
 
     ``api_key`` is a pi config value, not necessarily a literal bearer: see
-    ``build_pi_api_key`` for the `!command` form every provider gets."""
+    ``build_pi_api_key`` for the `!command` form every provider gets.
+
+    Claude older than 4.5, which Pi can't serve, is dropped from the provider lists first.
+    ``model`` is used as given; ``write_tool_config`` replaces an excluded one before calling here."""
+    claude_models = {f: m for f, m in claude_models.items() if _serves_claude_model(m)}
     providers: dict = {}
     keys: list[list[str]] = [["model"]]
     # Pi expands header values that match an env var name. Our UA contains
@@ -198,21 +215,37 @@ def build_pi_api_key(state: dict) -> str:
     return "!" + shlex.join(argv)
 
 
+def _usable_model(state: dict, model: str) -> str:
+    """``model``, or the default model with a warning when Pi leaves ``model`` out.
+
+    An admin's managed default or a budget recommendation can name a Claude model older than
+    4.5. Pi would start on a model no provider lists, so it starts on its default instead, as
+    Copilot does for a recommended model it can't serve.
+    """
+    if not _excluded_model(model):
+        return model
+    reason = "Claude models older than 4.5 reject Pi's requests"
+    fallback = default_model(state)
+    if fallback is None:
+        raise RuntimeError(
+            f"Pi can't use {model}: {reason}, and no other Pi model is available on this "
+            "workspace. Choose a Claude 4.5 or newer, GPT or Gemini model."
+        )
+    print_warning(f"Pi can't use {model}: {reason}. Starting on {fallback} instead.")
+    return fallback
+
+
 def write_tool_config(
     state: dict,
     model: str,
     token: str | None = None,
 ) -> tuple[dict, str]:
+    model = _usable_model(state, model)
     backup_existing_file(PI_CONFIG_PATH, PI_BACKUP_PATH)
     if token is None:
         token = get_databricks_token(state["workspace"], state_cli_profile(state))
     pi_base_urls = state.get("base_urls", {}).get("pi") or build_pi_base_urls(state["workspace"])
-    managed_families = _managed_model_families(state)
-    claude_models, codex_models, gemini_models = managed_families or (
-        state.get("claude_models") or {},
-        state.get("codex_models") or [],
-        state.get("gemini_models") or [],
-    )
+    claude_models, codex_models, gemini_models = _effective_model_families(state)
     overlay, managed_keys = render_overlay(
         model,
         build_pi_api_key(state),
@@ -265,7 +298,8 @@ def _managed_model_families(state: dict) -> tuple[dict[str, str], list[str], lis
             continue
         family = classify_model_family(model)
         if family in ANTHROPIC_FAMILIES:
-            claude.setdefault(family, model)
+            if _serves_claude_model(model):
+                claude.setdefault(family, model)
         elif family == "codex":
             codex.append(model)
         elif family == "gemini":
@@ -275,26 +309,62 @@ def _managed_model_families(state: dict) -> tuple[dict[str, str], list[str], lis
     return claude, codex, gemini
 
 
+def _effective_model_families(state: dict) -> tuple[dict[str, str], list[str], list[str]]:
+    """The per-family model inputs ``write_tool_config`` renders: the managed ``pi_models`` split,
+    or workspace-wide discovery when the managed config yields no family Pi serves."""
+    return _managed_model_families(state) or (
+        state.get("claude_models") or {},
+        state.get("codex_models") or [],
+        state.get("gemini_models") or [],
+    )
+
+
+def serves_pi_model(model_id: str) -> bool:
+    """Whether Pi has a provider for ``model_id``: Claude 4.5 or newer, GPT or Gemini."""
+    # The legacy `claude-3-7-sonnet` scheme has no family `classify_model_family` recognizes.
+    parsed = claude_version(model_id)
+    if parsed is not None:
+        return parsed[1] >= _MIN_CLAUDE_VERSION
+    family = classify_model_family(model_id)
+    if family in ANTHROPIC_FAMILIES:
+        return _serves_claude_model(model_id)
+    return family in ("codex", "gemini")
+
+
+def _excluded_model(model: str) -> bool:
+    """Whether ``model`` is a Claude model Pi leaves out (older than 4.5)."""
+    parsed = claude_version(model)
+    return parsed is not None and parsed[1] < _MIN_CLAUDE_VERSION
+
+
 def default_model(state: dict) -> str | None:
     """Prefer Claude opus → sonnet → haiku; fall back to codex, gemini.
 
-    A managed config's ``pi_default_model`` and ``pi_models`` both win outright: the former is
-    the admin's chosen session start, the latter their allowlist. Workspace-wide discovery falls back.
+    A managed config's ``pi_default_model`` and ``pi_models`` win over discovery: the former is
+    the admin's chosen session start, the latter their allowlist (its first model Pi serves).
+    A model Pi leaves out never becomes the default. When the allowlist has none Pi serves, the
+    config falls back to workspace-wide discovery (see ``_managed_model_families``), and so does
+    the default.
     """
-    if isinstance(state.get("pi_default_model"), str):
-        return state.get("pi_default_model")
+    managed_default = state.get("pi_default_model")
+    if isinstance(managed_default, str) and not _excluded_model(managed_default):
+        return managed_default
     managed = state.get("pi_models")
-    if isinstance(managed, list) and managed:
-        return managed[0]
+    if isinstance(managed, list):
+        served = next((m for m in managed if isinstance(m, str) and serves_pi_model(m)), None)
+        if served is not None:
+            return served
     claude_models = state.get("claude_models") or {}
     for family in ("opus", "sonnet", "haiku"):
-        if claude_models.get(family):
+        if claude_models.get(family) and _serves_claude_model(claude_models[family]):
             return claude_models[family]
     codex_models = state.get("codex_models") or []
     if codex_models:
         return codex_models[0]
     gemini_models = state.get("gemini_models") or []
-    return gemini_models[0] if gemini_models else next(iter(claude_models.values()), None)
+    if gemini_models:
+        return gemini_models[0]
+    return next((m for m in claude_models.values() if _serves_claude_model(m)), None)
 
 
 def _configure_launch(state: dict) -> str:

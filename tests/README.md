@@ -2265,6 +2265,12 @@ Pi's token-command tests in `test_agent_pi.py` exercise Windows executable paths
 through POSIX parsing, including spaces, apostrophes, profile names, and PAT mode.
 They do not launch Pi or Git Bash on Windows.
 
+Pi's model-exclusion tests in `test_agent_pi.py` pin that Claude older than 4.5 is left out of
+the providers, the default model and managed `pi_models` (legacy `claude-3-7-sonnet` names
+included), and that an excluded selected model falls back to the default with a warning.
+`test_databricks.py` covers Claude version parsing. These render `models.json` only; they do
+not establish that the gateway rejects those models.
+
 Shared native transcript parsing is checked by `test_integration_agent_helpers.py` and
 `test_integration_evidence.py`. These component checks protect existing journey evidence;
 they do not establish live agent coverage.

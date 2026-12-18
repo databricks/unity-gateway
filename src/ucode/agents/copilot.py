@@ -80,6 +80,7 @@ from ucode.databricks import (
     bare_model_name,
     build_copilot_base_url,
     build_tool_base_url,
+    claude_model_name,
     get_model_service,
     is_copilot_seat_relay,
     list_anthropic_model_catalog,
@@ -169,9 +170,6 @@ _GATEWAY_ALIAS_PREFIX = "anthropic-aigw-"
 SYSTEM_AI_PREFIX = "system.ai."
 _GPT_MODEL_MAJOR_PATTERN = re.compile(r"^gpt-(\d+)o?(?=$|[.-])")
 _CLAUDE_DASHED_VERSION_PATTERN = re.compile(r"-(\d+)-(\d+)$")
-# Anthropic, Bedrock and Vertex Claude ids end in a release date — dashed on Anthropic and
-# Bedrock, `@`-dated on Vertex — and, on Bedrock, a version: `-20250929-v1:0`.
-_CLAUDE_RELEASE_SUFFIX_PATTERN = re.compile(r"(?:-\d{8}|@\d{8})?(?:-v\d+(?::\d+)?)?$")
 _CLAUDE_HAIKU_MAJOR_PATTERN = re.compile(r"^claude-haiku-(\d+)")
 # Model Provider Service ids write versions with dots (`gpt-5.6`) or no separator (`o3`); the
 # version sort reads dash-separated digits.
@@ -273,17 +271,6 @@ def is_open_model(model: str) -> bool:
 def uses_responses_api(model: str) -> bool:
     """Whether Copilot calls ``model`` through the Responses API: GPT 5+ and o-series models."""
     return _wire_from_name(bare_model_name(model)) == WIRE_RESPONSES
-
-
-def claude_model_name(model: str) -> str:
-    """A Claude model's own name, without its catalog/schema and release suffix:
-    ``us.anthropic.claude-sonnet-4-5-20250929-v1:0`` -> ``claude-sonnet-4-5``.
-
-    Other models keep their bare name."""
-    name = bare_model_name(model)
-    if not name.startswith("claude-"):
-        return name
-    return _CLAUDE_RELEASE_SUFFIX_PATTERN.sub("", name, count=1)
 
 
 def _versioned_claude_name(entity: str) -> str | None:

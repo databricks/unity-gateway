@@ -4243,6 +4243,27 @@ class TestStatus:
         assert "https://example.databricks.com/ai-gateway/anthropic" not in result.output
         assert "https://example.databricks.com/ai-gateway/gemini" not in result.output
 
+    @pytest.mark.parametrize(
+        ("state", "expected"),
+        [
+            # A saved default Pi can't serve (Claude older than 4.5) with nothing else to start on.
+            ({"pi_default_model": "system.ai.claude-opus-4-1"}, None),
+            (
+                {
+                    "pi_default_model": "system.ai.claude-opus-4-1",
+                    "pi_models": ["system.ai.claude-opus-4-1", "system.ai.gpt-5"],
+                },
+                "system.ai.gpt-5",
+            ),
+            ({"codex_models": ["gpt-5"]}, "gpt-5"),
+        ],
+    )
+    def test_status_reports_the_model_pi_starts_on(self, state, expected):
+        models = cli_mod._status_models("pi", state)
+
+        assert cli_mod._status_default_model("pi", state, models) == expected
+        assert agents.default_model_for_tool("pi", state) == expected
+
     def test_status_shows_effective_managed_models_and_tracing(self, monkeypatch):
         managed = {
             "enabled_agents": {
