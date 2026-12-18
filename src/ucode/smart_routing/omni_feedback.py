@@ -28,7 +28,7 @@ def main() -> int:
         changed = False
         if session_routing_enabled(session_env_path()):
             confirm = queue_routing_off_observation(os.environ)
-            changed = disable_session_routing()
+            changed = disable_session_routing(env=os.environ)
             if changed and confirm is not None:
                 confirm()
     except (OSError, RuntimeError, ValueError) as exc:

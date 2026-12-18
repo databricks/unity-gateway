@@ -134,7 +134,10 @@ def test_omni_switch_does_not_commit_a_failed_transition(inline_feedback, monkey
     monkeypatch.setattr(session_env, "atomic_write_json", denied)
     assert omni_feedback.main() == 1
     assert session_env.session_routing_enabled(controls)
-    assert "Permission denied" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Permission denied" in error
+    assert "launcher" in error
+    assert "native command approval" not in error
     assert [json.loads(kwargs["input"])["stage"] for _, kwargs in calls] == ["prepare"]
 
 
@@ -507,8 +510,21 @@ def test_native_usage_does_not_block_routing_changes(native_router, inline_feedb
         popen.assert_not_called()
 
 
-def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inline_feedback):
+@pytest.mark.parametrize("entry", ["native", "omni"])
+def test_native_off_handoffs_freeze_evidence_before_disabling(
+    native_router, inline_feedback, monkeypatch, capsys, entry
+):
     controls, run, popen, calls = inline_feedback
+    if entry == "omni":
+        monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+        monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+
+    def turn_off():
+        if entry == "omni":
+            assert omni_feedback.main() == 0
+            return capsys.readouterr().out
+        return native_call(native_router, "off")["message"]
+
     routing_context = {
         key: "router-policies-v1" if key == "ROUTER_POLICIES_VERSION" else "1"
         for key in SMART_ROUTING_CONFIG_KEYS
@@ -523,7 +539,7 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
         return start(args, **kwargs)
 
     popen.side_effect = before_disable
-    result = native_call(native_router, "off")
+    result = turn_off()
     args, options = calls[-1]
     assert args == ["/installed isaac", "feedback", "--automatic-observation"]
     event = json.loads(options["input"])
@@ -531,8 +547,8 @@ def test_native_off_handoffs_freeze_evidence_before_disabling(native_router, inl
     assert event["run_id"] is None
     assert "turn_id" not in event
     assert not session_env.session_routing_enabled(controls)
-    assert "is off" in result["message"]
-    assert "already off" in native_call(native_router, "off")["message"]
+    assert "is off" in result
+    assert "already off" in turn_off()
     run.assert_not_called()
     assert popen.call_count == 2
     events = [json.loads(options["input"]) for _, options in calls]

@@ -943,8 +943,11 @@ Live acceptance requires an approved session running the matching UG and Isaac
 changes. Trigger off, open its feedback ID on the receiving side, and verify the
 native trace, surrounding context, empty manual text and analysis eligibility.
 In Omnigent, verify that its already-collected marker prevents an additional report.
-Also verify that switching off without a saved reason creates one automatic report,
-using the matching Omnigent server and runner release.
+For Omnigent's Codex switch, use server and runner builds containing
+the [capture-support change](https://3.gitspoke.cloud.databricks.com/databricks-eng-ghes/universe/pull/30037773)
+and record both build SHAs. Until that change is released, validate with builds from
+that PR. Switching off without a saved reason must create one automatic report with
+the routing context from before off; repeating off must not create another report.
 Component tests and synthetic signed-upload fixtures do not establish this result.
 
 The live skill-toggle and metadata journeys require completed native results,
