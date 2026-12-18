@@ -1,4 +1,4 @@
-"""Shared terminal helpers for the cloud launcher and lightweight agent hooks."""
+"""Shared terminal helpers for the cloud launcher and terminal bookmarks."""
 
 import re
 from pathlib import Path

@@ -234,12 +234,6 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
-    def test_cloud_session_hook_requires_a_workspace_specific_host(self, selected, monkeypatch):
-        from ucode import cloud_saved
-
-        monkeypatch.setenv(cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
-        assert cloud_saved.hooks() == {}
-
     @pytest.mark.parametrize("harness", ["claude", "codex"])
     def test_demo_preflight_probe_carries_selected_workspace(self, monkeypatch, harness):
         from ucode.smart_routing.demo.preflight import WorkspaceGateway

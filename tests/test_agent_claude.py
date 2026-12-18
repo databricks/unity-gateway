@@ -4866,25 +4866,6 @@ class TestResolveLaunchBinary:
 
 
 class TestClaudeLaunch:
-    def test_bookmarks_survive_routing_setup_fallback(self, monkeypatch):
-        marker = "a" * 32 + "/" + "b" * 32
-        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, marker)
-        monkeypatch.setattr(claude, "get_databricks_token", lambda *_args: "token")
-        calls = []
-        monkeypatch.setattr(claude, "exec_or_spawn", lambda argv: calls.append(argv))
-
-        def fail_after_composing(*args, **kwargs):
-            settings, _ = kwargs["compose_settings"]([])
-            assert "Stop" in settings["hooks"]
-            raise v2.ClaudeRoutingSetupError("setup failed")
-
-        monkeypatch.setattr(v2, "launch_claude", fail_after_composing)
-        claude.launch({"workspace": WS}, [], options=LaunchOptions(launch_smart_routing=True))
-        settings = json.loads(calls[0][calls[0].index("--settings") + 1])
-        assert {"Stop", "UserPromptSubmit"} <= settings["hooks"].keys()
-        assert os.environ[claude.cloud_saved.RECORD_ENV] == "hook:" + marker
-        assert claude.cloud_saved.hooks() == {}
-
     @pytest.fixture(autouse=True)
     def _isolated_launch_settings(self, monkeypatch, tmp_path):
         # Cache I/O is exercised separately by TestGatewayModelsCache.
@@ -6334,46 +6315,6 @@ class TestBuildClaudeArgv:
         merged = json.loads(argv[2])
         assert merged["permissions"]["deny"] == ["WebSearch"]
         assert merged["permissions"].get("allow") == permissions.get("allow")
-
-    @pytest.mark.parametrize("routed", [False, True], ids=["plain", "v2"])
-    def test_cloud_bookmark_hooks_merge_with_claude_settings(self, monkeypatch, tmp_path, routed):
-        path = tmp_path / "settings.json"
-        original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "existing"}]}]}}
-        path.write_text(json.dumps(original))
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", path)
-        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, "a" * 32 + "/" + "b" * 32)
-        if routed:
-            settings, args = claude._compose_v2_settings(["hello"])
-            assert args == ["hello"]
-        else:
-            argv = claude._build_claude_argv("claude", ["hello"])
-            settings = json.loads(argv[argv.index("--settings") + 1])
-        assert settings["hooks"]["Stop"][0] == original["hooks"]["Stop"][0]
-        for event in ("Stop", "UserPromptSubmit"):
-            command = settings["hooks"][event][-1]["hooks"][0]["command"]
-            assert shlex.split(command) == [sys.executable, "-I", "-m", "ucode.cloud_saved"]
-        assert json.loads(path.read_text()) == original
-
-    def test_effective_settings_do_not_consume_cloud_launch_marker(self, monkeypatch, tmp_path):
-        marker = "a" * 32 + "/" + "b" * 32
-        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, marker)
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
-        claude.effective_launch_settings()
-        assert os.environ[claude.cloud_saved.RECORD_ENV] == marker
-        argv = claude._build_claude_argv("claude", [])
-        assert "Stop" in json.loads(argv[argv.index("--settings") + 1])["hooks"]
-
-    def test_settings_inspection_keeps_inherited_marker_consumed(self, monkeypatch, tmp_path):
-        marker = "hook:" + "a" * 32 + "/" + "b" * 32
-        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, marker)
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
-        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
-        claude.effective_launch_settings()
-        assert os.environ[claude.cloud_saved.RECORD_ENV] == marker
-        assert claude.cloud_saved.hooks() == {}
 
     def test_no_caller_settings_uses_ucode_file(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})

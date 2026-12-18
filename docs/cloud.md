@@ -158,19 +158,20 @@ agent keeps its original options. Omit additional agent arguments when reconnect
 
 ### What gets saved
 
-For interactive launches with `tmux`, `python3` and a persistent home, UG uses prompt and stop hooks
-to save the agent name, conversation ID, project directory and available session title.
-Codex may ask you to review the hooks. If you skip them, live reconnect still works, but
-a new conversation won't appear as saved after the terminal exits. UG doesn't add the hooks
-again when it reopens a saved Codex conversation, so its saved title stops updating; the
-existing record stays. The picker shows the Sandbox ID when a title isn't available. A saved
-title can lag behind a rename and keeps its last value when the agent has no title yet.
-The hook writes with the Sandbox's own workspace and mounted credential, never with whatever
-Databricks variables or profiles happen to be set in that shell.
+For interactive launches with a persistent home, UG's terminal wrapper saves the agent name,
+conversation ID when known, project directory and an empty title when the agent starts. When the
+agent exits, it updates the native conversation ID and title. For a fresh Codex session, UG
+matches the conversation by directory and start time and skips the match if it is ambiguous.
+Titles appear only after exit; a crash or inactivity stop can lose that final update. Titles come from the agent's generated title
+and can contain conversation text. The picker shows the Sandbox ID when no title is available.
+The wrapper uses the Sandbox's own workspace and mounted credential, never ambient Databricks
+variables or profiles. Bookmark failures do not delay the agent. Saved sessions need live-terminal
+support in the image (tmux and the other prerequisites); launches without it cannot be listed
+after a stop.
 
 The record lives in your Databricks workspace home under
 `.ug-cloud-<sandbox-hash>/<terminal-id>.json` and requires workspace file access.
-Workspace permissions apply. Prompts, replies and credentials are excluded. The conversation
+Workspace permissions apply. Full prompts, replies and credentials are not uploaded, but titles may contain conversation text. The conversation
 history stays in the Sandbox home. After deleting a Sandbox, `ug cloud delete ID` also
 removes its saved session records and the empty folder. If you delete the Sandbox outside
 UG or workspace cleanup fails, those records may remain. A new Sandbox with the same

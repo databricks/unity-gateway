@@ -3473,7 +3473,7 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
 `tests/test_cloud_saved.py` covers `ucode.cloud_saved` on its own: the in-Sandbox bookmark
-hook, what it saves, and its workspace client's use of the mounted credential.
+writer, its native-title handling, and its workspace client's use of the mounted credential.
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
@@ -3503,9 +3503,7 @@ while failed saved-shortcut lookups preserve the underlying error.
 Saved session coverage includes cancellation without starting compute, restarting a selected
 Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,
 title redaction, workspace access errors, concurrent exports, cleanup after confirmed deletion,
-live session deduplication and capability detection. Agent launch tests exercise the plain
-and routed Claude Code and Codex settings and guard against a nested agent overwriting the
-outer conversation.
+live session deduplication and capability detection. Terminal wrapper checks cover start and exit writes without changing agent hooks.
 It checks that new interactive sessions request persistent homes by default, that
 `--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
 ephemeral storage, and that custom images preserve the same storage policy and idle timeout.

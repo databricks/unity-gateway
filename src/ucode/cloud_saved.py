@@ -6,16 +6,12 @@ import hashlib
 import json
 import os
 import re
-import shlex
-import sys
-import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
-from ucode.cloud_terminal import agent_title, tmux_argv
-from ucode.os_compatibility.subprocess_cross_os import run
+from ucode.cloud_terminal import agent_title
 
-RECORD_ENV = "_UG_CLOUD_BOOKMARK"
 ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -57,33 +53,6 @@ def folder(user: str, key: str) -> str:
     ):
         raise ValueError("Invalid cloud bookmark location.")
     return f"/Users/{user}/.ug-cloud-{key}"
-
-
-def hooks() -> dict:
-    """Only merge into this launch. The command stays stable across Codex approvals."""
-    if not re.fullmatch(r"[0-9a-f]{32}/[0-9a-f]{32}", os.environ.get(RECORD_ENV, "")):
-        return {}
-    # As in cloud.target(), shared-host routing is not available in the preview.
-    from ucode.workspace import workspace_headers
-
-    if workspace_headers():
-        return {}
-    # Consume the launch marker once. The hook needs the record location, but a
-    # nested ug launched by the agent must not install a writer for the same terminal.
-    os.environ[RECORD_ENV] = "hook:" + os.environ[RECORD_ENV]
-    command = shlex.join([sys.executable, "-I", "-m", "ucode.cloud_saved"])
-    return {
-        event: [{"hooks": [{"type": "command", "command": command, "timeout": 10}]}]
-        for event in ("UserPromptSubmit", "Stop")
-    }
-
-
-def add_codex_hooks(config: dict) -> None:
-    bookmarks = hooks()
-    if bookmarks:
-        config["features.hooks"] = True
-    for event, groups in bookmarks.items():
-        config.setdefault("hooks", {}).setdefault(event, []).extend(groups)
 
 
 def _title(agent: str, session: str) -> str:
@@ -155,57 +124,73 @@ def _workspace_client():
     )
 
 
-def _save(payload: dict) -> None:
-    # A hook may run without the launching shell's environment; the terminal's socket lives
-    # in the private directory the launcher chose.
-    tmux_env = {**os.environ}
-    tmux_env.setdefault("TMUX_TMPDIR", str(Path.home() / ".ug-cloud"))
-    marker = os.environ[RECORD_ENV]
-    if not marker.startswith("hook:"):
-        return
-    key, terminal = marker.removeprefix("hook:").split("/")
-    if not ID.fullmatch(key) or not ID.fullmatch(terminal) or payload.get("agent_id"):
-        return
-    session = str(uuid.UUID(payload["session_id"]))
-    tmux = tmux_argv(terminal)
-    pane = run(
-        [
-            *tmux,
-            "display-message",
-            "-p",
-            "-t",
-            "=agent:",
-            "#{@ug_cloud}:#{@ug_saved_digest}:#{@ug_saved_title}",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=2,
-        env=tmux_env,
-    )
-    metadata, _, rest = pane.stdout.rstrip("\n").partition(":")
-    previous, _, last_title = rest.partition(":")
-    agent, directory, expected = json.loads(bytes.fromhex(metadata))
-    if expected and session != expected:
-        return
-    record = {"agent": agent, "directory": directory, "session": session}
-    try:
-        title = _title(agent, session)
-        # Title generation may finish just after the first reply. Never fall
-        # back to the pane's temporary preview of the user's message.
-        if not previous and not title and payload.get("hook_event_name") == "Stop":
-            for _ in range(8):
-                time.sleep(0.25)
-                if title := _title(agent, session):
-                    break
-    except OSError:
-        title = ""
-    # No title entry yet is not a rename to nothing: keep the last one this terminal saved.
-    record["title"] = (agent_title(record, title) if isinstance(title, str) else "") or last_title
+def _discover_codex_session(directory: str, started: Path) -> str | None:
+    """Use only an unambiguous rollout created for this launch's directory and time."""
+    root = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    since = started.stat().st_mtime - 1
+    matches: set[str] = set()
+    for path in root.rglob("rollout-*.jsonl"):
+        try:
+            if path.is_symlink() or path.stat().st_mtime < since:
+                continue
+            with path.open("rb") as stream:
+                entry = json.loads(stream.readline(65536))
+            if not isinstance(entry, dict) or entry.get("type") != "session_meta":
+                continue
+            payload = entry.get("payload")
+            if not isinstance(payload, dict) or payload.get("cwd") != directory:
+                continue
+            timestamp = entry.get("timestamp") or payload.get("timestamp")
+            if not isinstance(timestamp, str):
+                continue
+            created = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
+            if created < since:
+                continue
+            matches.add(str(uuid.UUID(payload["id"])))
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            continue
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def save(key: str, terminal: str, agent: str, directory: str, session: str, phase: str) -> None:
+    """Write the wrapper's minimal bookmark; its caller isolates failures and timeouts."""
+    if not ID.fullmatch(key) or not ID.fullmatch(terminal):
+        raise ValueError("Invalid cloud bookmark.")
+    if (
+        agent not in {"claude", "codex"}
+        or not directory.startswith("/")
+        or not directory.isprintable()
+    ):
+        raise ValueError("Invalid cloud bookmark.")
+    if phase not in {"start", "exit"}:
+        raise ValueError("Invalid cloud bookmark.")
+    if session:
+        session = str(uuid.UUID(session))
+    elif phase == "exit" and agent == "codex":
+        session = (
+            _discover_codex_session(directory, Path.home() / ".ug-cloud" / f"{terminal}.started")
+            or ""
+        )
+    title = ""
+    if phase == "exit" and session:
+        try:
+            value = _title(agent, session)
+            title = (
+                agent_title({"agent": agent, "directory": directory}, value)
+                if isinstance(value, str)
+                else ""
+            )
+        except OSError:
+            pass
+    record = {"agent": agent, "directory": directory, "session": session or None, "title": title}
     data = json.dumps(record).encode()
     digest = hashlib.sha256(data).hexdigest()
-    if previous == digest:
-        return
+    cache = Path.home() / ".ug-cloud" / f"{terminal}.saved-digest"
+    try:
+        if cache.read_text() == digest:
+            return
+    except OSError:
+        pass
 
     from databricks.sdk.service.workspace import ImportFormat
 
@@ -213,31 +198,9 @@ def _save(payload: dict) -> None:
     root = folder(client.current_user.me().user_name or "", key)
     client.workspace.mkdirs(root)
     client.workspace.upload(
-        f"{root}/{terminal}.json",
-        data,
-        format=ImportFormat.RAW,
-        overwrite=True,
+        f"{root}/{terminal}.json", data, format=ImportFormat.RAW, overwrite=True
     )
-    for option, value in (("@ug_saved_title", record["title"]), ("@ug_saved_digest", digest)):
-        run(
-            [*tmux, "set-option", "-t", "=agent:", option, value],
-            check=True,
-            capture_output=True,
-            timeout=2,
-            env=tmux_env,
-        )
-
-
-def main() -> None:
-    # Bookmark failures cannot veto a prompt. Never echo payloads, paths or SDK diagnostics.
     try:
-        from ucode import tls
-
-        tls.apply()
-        _save(json.load(sys.stdin))
-    except Exception:
-        print("ug could not save this cloud session for another computer.", file=sys.stderr)
-
-
-if __name__ == "__main__":
-    main()
+        cache.write_text(digest)
+    except OSError:
+        pass

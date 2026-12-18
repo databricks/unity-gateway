@@ -1,15 +1,11 @@
-"""Tests for ucode.cloud_saved: the in-Sandbox bookmark hook and its workspace client."""
+"""Tests for in-Sandbox terminal bookmarks and their bound workspace client."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import shlex
-import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -17,91 +13,75 @@ import pytest
 from ucode import cloud_saved
 
 
-def _ok(stdout: str = "", returncode: int = 0, stderr: str = ""):
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
-def test_bookmark_hooks_are_scoped_to_a_persistent_cloud_terminal(monkeypatch):
-    config = {"hooks": {"Stop": [{"hooks": [{"command": "existing"}]}]}}
-    monkeypatch.delenv(cloud_saved.RECORD_ENV, raising=False)
-    cloud_saved.add_codex_hooks(config)
-    assert list(config["hooks"]) == ["Stop"] and len(config["hooks"]["Stop"]) == 1
-    marker = uuid.uuid4().hex + "/" + uuid.uuid4().hex
-    monkeypatch.setenv(cloud_saved.RECORD_ENV, marker)
-    config["features.hooks"] = False
-    cloud_saved.add_codex_hooks(config)
-    assert config["features.hooks"] is True
-    assert os.environ[cloud_saved.RECORD_ENV] == "hook:" + marker
-    assert not cloud_saved.hooks()  # A nested ug inherits no launch marker.
-    assert config["hooks"]["Stop"][0]["hooks"][0]["command"] == "existing"
-    for event in ("Stop", "UserPromptSubmit"):
-        command = config["hooks"][event][-1]["hooks"][0]["command"]
-        assert shlex.split(command) == [sys.executable, "-I", "-m", "ucode.cloud_saved"]
-
-
 @pytest.mark.parametrize("agent", ["claude", "codex"])
-def test_bookmark_only_saves_exact_session_metadata(monkeypatch, tmp_path, agent):
-    key, terminal, session = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
-    monkeypatch.setenv(cloud_saved.RECORD_ENV, f"hook:{key}/{terminal}")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    metadata = json.dumps([agent, "/src/app", None]).encode().hex()
-    pane = Mock(return_value=_ok(metadata + ":\n"))
-    monkeypatch.setattr(cloud_saved, "run", pane)
+@pytest.mark.parametrize("resumed", [False, True])
+def test_start_and_exit_bookmarks(monkeypatch, tmp_path, agent, resumed):
+    home = tmp_path / "home"
+    state = home / ".ug-cloud"
+    state.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("CODEX_HOME", str(home / "codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "claude"))
+    key, terminal, native = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
+    session = native if agent == "claude" or resumed else ""
+    started = state / f"{terminal}.started"
+    started.touch()
     client = Mock()
     client.current_user.me.return_value.user_name = "test@example.org"
     monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
-    payload = {
-        "session_id": session,
-        "prompt": "private prompt",
-        "hook_event_name": "UserPromptSubmit",
-    }
-    cloud_saved._save(payload | {"agent_id": "child"})
-    client.workspace.upload.assert_not_called()
-    cloud_saved._save(payload)
+    cloud_saved.save(key, terminal, agent, "/src/app", session, "start")
     path, data = client.workspace.upload.call_args.args
     assert path == f"/Users/test@example.org/.ug-cloud-{key}/{terminal}.json"
-    record = {"session": session, "agent": agent, "directory": "/src/app", "title": ""}
-    assert json.loads(data) == record
-    pane.return_value = _ok(f"{metadata}:{hashlib.sha256(data).hexdigest()}\n")
-    sleep = Mock()
-    monkeypatch.setattr(cloud_saved.time, "sleep", sleep)
-    cloud_saved._save(payload | {"hook_event_name": "Stop"})
-    sleep.assert_not_called()
-    assert client.workspace.upload.call_count == 1
-    title = "Retry policy token=private"
-    if agent == "claude":
-        index = tmp_path / "projects" / "app" / f"{session}.jsonl"
-        index.parent.mkdir(parents=True)
-        rows = [
-            {"type": "ai-title", "aiTitle": title, "sessionId": session},
-            {"type": "user", "message": "private prompt", "sessionId": session},
-        ]
+    assert json.loads(data) == {
+        "agent": agent,
+        "directory": "/src/app",
+        "session": session or None,
+        "title": "",
+    }
+    if agent == "codex":
+        index = home / "codex" / "session_index.jsonl"
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text(json.dumps({"id": native, "thread_name": "Retry token=private"}))
+        if not resumed:
+            rollout = home / "codex" / "sessions" / "2026" / "rollout-test.jsonl"
+            rollout.parent.mkdir(parents=True)
+            rollout.write_text(
+                json.dumps(
+                    {
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "type": "session_meta",
+                        "payload": {"id": native, "cwd": "/src/app"},
+                    }
+                )
+            )
     else:
-        index = tmp_path / "session_index.jsonl"
-        rows = [
-            {"id": session, "thread_name": title},
-            {"id": str(uuid.uuid4()), "thread_name": "Other task"},
-        ]
-    index.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
-    cloud_saved._save(payload | {"hook_event_name": "Stop"})
-    _, updated = client.workspace.upload.call_args.args
-    assert json.loads(updated) == record | {"title": "Retry policy token=<redacted>"}
-    digest = hashlib.sha256(updated).hexdigest()
-    pane.return_value = _ok(f"{metadata}:{digest}\n")
+        index = home / "claude" / "projects" / "app" / f"{native}.jsonl"
+        index.parent.mkdir(parents=True)
+        index.write_text(
+            json.dumps({"type": "ai-title", "sessionId": native, "aiTitle": "Retry token=private"})
+        )
+    cloud_saved.save(key, terminal, agent, "/src/app", session, "exit")
+    assert json.loads(client.workspace.upload.call_args.args[1]) == {
+        "agent": agent,
+        "directory": "/src/app",
+        "session": native,
+        "title": "Retry token=<redacted>",
+    }
     client.workspace.upload.reset_mock()
-    cloud_saved._save(payload)
+    cloud_saved.save(key, terminal, agent, "/src/app", session, "exit")
     client.workspace.upload.assert_not_called()
 
 
-def test_bookmark_failure_cannot_leak_hook_input_or_credentials(monkeypatch, capsys):
-    import io
-
-    monkeypatch.setattr(sys, "stdin", io.StringIO('{"prompt":"private prompt"}'))
-    monkeypatch.setattr(cloud_saved, "_save", Mock(side_effect=RuntimeError("private token")))
-    cloud_saved.main()
-    out, err = capsys.readouterr()
-    assert out == "" and "could not save" in err and "private" not in err
+def test_missing_title_source_is_safe(monkeypatch, tmp_path):
+    (tmp_path / ".ug-cloud").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "missing"))
+    client = Mock()
+    client.current_user.me.return_value.user_name = "test@example.org"
+    monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
+    session = str(uuid.uuid4())
+    cloud_saved.save(uuid.uuid4().hex, uuid.uuid4().hex, "claude", "/src/app", session, "exit")
+    assert json.loads(client.workspace.upload.call_args.args[1])["title"] == ""
 
 
 def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment(
@@ -143,18 +123,3 @@ def test_bookmark_client_uses_the_mounted_credential_not_the_ambient_environment
     )
     with pytest.raises(RuntimeError):
         cloud_saved._workspace_client()
-
-
-def test_a_title_missing_from_the_index_keeps_the_last_saved_one(monkeypatch, tmp_path):
-    key, terminal, session = uuid.uuid4().hex, uuid.uuid4().hex, str(uuid.uuid4())
-    monkeypatch.setenv(cloud_saved.RECORD_ENV, f"hook:{key}/{terminal}")
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    metadata = json.dumps(["codex", "/src/app", None]).encode().hex()
-    pane = Mock(return_value=_ok(f"{metadata}:olddigest:Retry policy\n"))
-    monkeypatch.setattr(cloud_saved, "run", pane)
-    client = Mock()
-    client.current_user.me.return_value.user_name = "test@example.org"
-    monkeypatch.setattr(cloud_saved, "_workspace_client", lambda: client)
-    cloud_saved._save({"session_id": session, "hook_event_name": "UserPromptSubmit"})
-    _, data = client.workspace.upload.call_args.args
-    assert json.loads(data)["title"] == "Retry policy"

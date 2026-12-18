@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 from rich.markup import escape
 
-from ucode import cloud_saved, managed_resolve, metrics
+from ucode import managed_resolve, metrics
 from ucode.config_io import (
     APP_DIR,
     ToolSpec,
@@ -3435,8 +3435,6 @@ def _compose_v2_settings(
     for value in caller_values:
         settings = _merge_claude_settings(settings, _load_caller_settings(value))
     settings = _merge_claude_settings(settings, read_json_safe(CLAUDE_SETTINGS_PATH))
-    if bookmarks := cloud_saved.hooks():
-        settings = _merge_claude_settings(settings, {"hooks": bookmarks})
     if server_side_web_search:
         _enable_server_side_web_search(settings)
     return settings, remaining
@@ -3461,21 +3459,10 @@ def _resolve_auto_alias_target(model: str, managed: dict) -> str | None:
     return None
 
 
-def _restore_cloud_bookmark_marker(marker: str | None) -> None:
-    # Do not re-enable a marker inherited from an already-running agent.
-    if marker and os.environ.get(cloud_saved.RECORD_ENV) == f"hook:{marker}":
-        os.environ[cloud_saved.RECORD_ENV] = marker
-
-
 def effective_launch_settings(cwd: Path | None = None) -> dict:
     """Layer UG launch settings between native user/project and managed policy settings."""
 
-    # Inspection must not consume the one-shot marker needed by the eventual launch.
-    marker = os.environ.get(cloud_saved.RECORD_ENV)
-    try:
-        settings, _ = _compose_v2_settings([])
-    finally:
-        _restore_cloud_bookmark_marker(marker)
+    settings, _ = _compose_v2_settings([])
     managed = _managed_settings_path()
     paths = native_settings_paths(cwd=cwd)
 
@@ -3691,8 +3678,6 @@ def _build_claude_argv(
     :func:`_relayed_mcp_config_args`).
     """
     caller_values, remaining = _extract_caller_settings(tool_args)
-    if bookmarks := cloud_saved.hooks():
-        settings_override = _merge_claude_settings(settings_override or {}, {"hooks": bookmarks})
     if (
         not caller_values
         and settings_override is None
@@ -4211,7 +4196,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 f"Cannot verify {' and '.join(unverifiable)}: it requires the current UG "
                 f"managed mods. {remedy} Routing continues."
             )
-        bookmark_marker = os.environ.get(cloud_saved.RECORD_ENV)
         try:
             smart_routing_v2.launch_claude(
                 state,
@@ -4234,8 +4218,6 @@ def _launch_configured_claude(state: dict, tool_args: list[str], *, options: Lau
                 discovery_catalog=discovery_catalog,
             )
         except smart_routing_v2.ClaudeRoutingSetupError as exc:
-            # The fallback still needs a marker consumed during failed routing setup.
-            _restore_cloud_bookmark_marker(bookmark_marker)
             _debug("Claude smart-routing setup failed; launching normally", traceback.format_exc())
             print_warning(f"{exc}; starting Claude Code without Smart Routing.")
             routing_setup_failed = True

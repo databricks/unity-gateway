@@ -55,6 +55,7 @@ MODERN_PAYLOAD = {
     "protocol": 1,
     "version": "0.2.1",
     "executable": "/usr/local/bin/ug",
+    "python_executable": sys.executable,
     "quiet_startup": True,
     "credential_available": True,
     "configured": True,
@@ -339,6 +340,7 @@ class FakeCloud:
                 self.probe,
                 protocol=2,
                 saved_sessions=True,
+                wrapper_saved_sessions=True,
                 version=self.managed["version"],
                 executable="/home/sandbox-agent/.local/bin/ug",
             )
@@ -1210,6 +1212,55 @@ def test_terminal_launch_never_runs_when_project_setup_fails(tmp_path, fail_cd):
 
 
 @_POSIX_ONLY
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_bookmark_uploads_do_not_hold_terminal_exit(tmp_path, agent, resumed):
+    state = tmp_path / "state"
+    state.mkdir()
+    calls = tmp_path / "calls"
+    helper = tmp_path / "helper"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "with open(os.environ['CALLS'], 'a') as out: out.write(sys.argv[-1] + '\\n')\n"
+        "if sys.argv[-1] == 'start': time.sleep(2)\n"
+        "raise SystemExit(1)\n"
+    )
+    helper.chmod(0o755)
+    tmux = tmp_path / "tmux"
+    tmux.write_text("#!/bin/sh\nexit 0\n")
+    tmux.chmod(0o755)
+    terminal = uuid.uuid4().hex
+    session = str(uuid.uuid4()) if resumed or agent == "claude" else None
+    watcher = cloud._bookmark_watcher(
+        sys.executable, str(helper), uuid.uuid4().hex, terminal, agent, "/src/app", session
+    )
+    argv = cloud._terminal_client(terminal, "sh -c 'exit 23'", False, "", watcher)
+    pane = argv[argv.index("new-session") + 3]
+    begin = time.monotonic()
+    result = subprocess.run(
+        shlex.split(pane),
+        env={
+            **os.environ,
+            "TMUX_TMPDIR": str(state),
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "CALLS": str(calls),
+        },
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 23
+    assert time.monotonic() - begin < 1.5
+    assert (state / f"{terminal}.exit").read_text().strip() == "23"
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline and (
+        not calls.exists() or len(calls.read_text().splitlines()) < 2
+    ):
+        time.sleep(0.1)
+    assert calls.read_text().splitlines() == ["start", "exit"]
+
+
+@_POSIX_ONLY
 def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
     """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
     script = tmp_path / "client.py"
@@ -1577,7 +1628,7 @@ def test_claude_without_live_terminal_only_falls_back_for_a_fresh_conversation(
 ):
     interactive(monkeypatch)
     fake.rows = [_persistent(stopped=False)]
-    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True)
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True, wrapper_saved_sessions=True)
     fake.terminal_status = _ok("unconfirmed\n")
     original = fake._probe
 
@@ -2167,7 +2218,7 @@ def _persistent(*, stopped=True):
 def test_fresh_interactive_session_uses_created_sandbox_identity(fake, monkeypatch, brief_create):
     interactive(monkeypatch)
     row = _persistent(stopped=False) | {"name": "sandboxes/test-sbx"}
-    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True)
+    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=True, wrapper_saved_sessions=True)
 
     def create(t, name, *, persistent):
         assert persistent
@@ -2181,7 +2232,8 @@ def test_fresh_interactive_session_uses_created_sandbox_identity(fake, monkeypat
     assert result.exit_code == 0, result.output
     saved = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))
     key = cloud_saved.namespace(row)
-    assert f"{cloud_saved.RECORD_ENV}={key}/{saved['terminal']}" in fake.session_argv[-1]
+    assert key in fake.session_argv[-1] and saved["terminal"] in fake.session_argv[-1]
+    assert "cloud-bookmark" in fake.session_argv[-1]
 
 
 @pytest.mark.parametrize("supported", [True, False])
@@ -2189,7 +2241,9 @@ def test_auto_matches_remote_ug_only_when_saved_session_support_is_missing(
     fake, local_ug, monkeypatch, supported
 ):
     interactive(monkeypatch)
-    fake.probe = dict(MODERN_PAYLOAD, protocol=2, saved_sessions=supported)
+    fake.probe = dict(
+        MODERN_PAYLOAD, protocol=2, saved_sessions=True, wrapper_saved_sessions=supported
+    )
     local_ug.direct_url = {
         "url": OFFICIAL,
         "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
@@ -2198,7 +2252,7 @@ def test_auto_matches_remote_ug_only_when_saved_session_support_is_missing(
     result = invoke("--profile", "test", "--id", "existing", "codex")
     assert result.exit_code == 0, result.output
     assert bool(fake.install_commands) is not supported
-    assert cloud_saved.RECORD_ENV in fake.session_argv[-1]
+    assert "cloud-bookmark" in fake.session_argv[-1]
     assert ("cannot save cloud sessions" in result.output) is not supported
 
 
@@ -2254,8 +2308,6 @@ def test_saved_picker_restarts_only_the_selected_conversation(fake, monkeypatch,
     assert expected in command and claim in command and other not in command
     assert "cd -- /src/retry" in command and "/src/timezones" not in command
     assert "--last" not in command and "--continue" not in command
-    if agent == "codex":
-        assert cloud_saved.RECORD_ENV not in command
 
 
 def test_failed_sandbox_start_never_launches_saved_agent(fake, monkeypatch):
@@ -2616,17 +2668,18 @@ def test_exact_codex_resume_keeps_its_native_id_for_the_printed_shortcut(fake, m
     assert f"resume {session}" in fake.session_argv[-1] and "--last" not in fake.session_argv[-1]
 
 
-def test_saved_codex_shortcut_reopens_without_hooks_and_keeps_its_claim(fake, monkeypatch):
+def test_saved_codex_shortcut_reopens_and_keeps_its_claim(fake, monkeypatch):
     interactive(monkeypatch)
     row, bookmark, session, claim = _saved_codex(fake, stopped=False)
+    fake.probe["wrapper_saved_sessions"] = True
     fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
     _picker(monkeypatch, bookmark)
     assert invoke("--profile", "test", "resume").exit_code == 0
-    assert cloud_saved.RECORD_ENV not in fake.session_argv[-1]
+    assert "cloud-bookmark" in fake.session_argv[-1]
     fake.session_argv = None
     result = invoke("--profile", "test", "resume", "codex")
     assert result.exit_code == 0, result.output
-    assert cloud_saved.RECORD_ENV not in fake.session_argv[-1]
+    assert "cloud-bookmark" in fake.session_argv[-1]
     assert claim in fake.session_argv[-1] and f"resume {session}" in fake.session_argv[-1]
 
 
@@ -2800,8 +2853,9 @@ def test_live_session_wins_even_if_bookmark_storage_fails(fake, monkeypatch, den
     interactive(monkeypatch)
     row = _persistent(stopped=False)
     fake.rows = [row]
+    fake.probe["wrapper_saved_sessions"] = True
     terminal = _open_session(fake, "codex")
-    assert cloud_saved.RECORD_ENV in fake.session_argv[-1]
+    assert "cloud-bookmark" in fake.session_argv[-1]
     _bookmark(fake, row, "codex", "Stale title", terminal=terminal)
     other, _ = _bookmark(fake, row, "claude", "Migration")
     if denied:

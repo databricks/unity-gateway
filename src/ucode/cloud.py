@@ -1140,7 +1140,58 @@ raise SystemExit(code)
 """
 
 
-def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) -> list[str]:
+# The watcher serializes start and exit uploads outside the terminal's critical path.
+_BOOKMARK_WATCHER = """
+import os, subprocess, sys, time
+
+command, exit_record, parent = sys.argv[1:-2], sys.argv[-2], int(sys.argv[-1])
+def save(phase):
+    try:
+        subprocess.run([*command, phase], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+save("start")
+while not os.path.exists(exit_record):
+    try:
+        os.kill(parent, 0)
+    except OSError:
+        sys.exit(0)
+    time.sleep(0.25)
+save("exit")
+"""
+
+
+def _bookmark_watcher(
+    python: str,
+    executable: str,
+    key: str,
+    terminal: str,
+    agent: str,
+    directory: str,
+    session: str | None,
+) -> str:
+    command = shlex.join(
+        [
+            python,
+            "-I",
+            "-c",
+            _BOOKMARK_WATCHER,
+            executable,
+            "cloud-bookmark",
+            key,
+            terminal,
+            agent,
+            directory,
+            session or "",
+        ]
+    )
+    return f'{command} {_terminal_record(terminal, "exit")} "$$" </dev/null >/dev/null 2>&1 &'
+
+
+def _terminal_client(
+    terminal: str, launch: str, attach: bool, metadata: str, watcher: str = ""
+) -> list[str]:
     tmux = tmux_argv(terminal)
     if attach:
         return [*tmux, "attach-session", "-d", "-t", "=agent"]
@@ -1150,7 +1201,7 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
     started = _terminal_record(terminal, "started")
     record = _terminal_record(terminal, "exit")
     script = (
-        f"rm -f {record}; : > {started}; {launch}; rc=$?; "
+        f"rm -f {record}; : > {started}; {watcher} {launch}; rc=$?; "
         f'echo "$rc" > {record}.tmp && mv -f {record}.tmp {record}; '
         f'tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
     )
@@ -1235,6 +1286,8 @@ def remote_command(
     agent: str | None = None,
     session: str | None = None,
     require_directory: bool = False,
+    bookmark_executable: str | None = None,
+    bookmark_python: str | None = None,
 ) -> str:
     """The single remote command: enter the directory, run ``prelude`` if any, then exec the launch.
 
@@ -1274,12 +1327,18 @@ def remote_command(
             # This option lives and dies with the terminal. Hex keeps arbitrary paths out
             # of tmux format syntax. Never include launch arguments, prompts or credentials.
             metadata = json.dumps([agent, t.directory, session]).encode().hex()
-            pane_launch = launch
-            if t.bookmark_key and not attach:
-                pane_launch = shlex.join(
-                    ["env", f"{cloud_saved.RECORD_ENV}={t.bookmark_key}/{terminal}", *launch_argv]
+            watcher = ""
+            if t.bookmark_key and bookmark_executable and bookmark_python and agent and not attach:
+                watcher = _bookmark_watcher(
+                    bookmark_python,
+                    bookmark_executable,
+                    t.bookmark_key,
+                    terminal,
+                    agent,
+                    t.directory,
+                    session,
                 )
-            client = _terminal_client(terminal, pane_launch, attach, metadata)
+            client = _terminal_client(terminal, launch, attach, metadata, watcher)
             cmd = shlex.join(
                 [
                     *env,
@@ -1306,9 +1365,11 @@ def remote_command(
             # The probe passed, so this fallback is a launch-time surprise. Leave the start
             # record, best effort, so a failed run is not mistaken for one that never started.
             steps.append(
-                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")}); }}'
+                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && {{ [ ! -e {_terminal_record(terminal, "exit")} ] || rm -f {_terminal_record(terminal, "exit")}; }} && : > {_terminal_record(terminal, "started")}); }}'
                 " 2>/dev/null || true; }"
             )
+            if watcher:
+                steps.append(f"{{ {watcher} }}")
             # The fallback agent ends with its SSH session, so the shell's own exit, including a
             # hangup, is the exit record that keeps a later resume from failing closed.
             exit_record = _terminal_record(terminal, "exit")
@@ -1650,6 +1711,8 @@ class RemoteStatus:
     # The ug version the Sandbox reports; None when its ug predates reporting one.
     version: str | None = None
     saved_sessions: bool = False
+    wrapper_saved_sessions: bool = False
+    python_executable: str | None = None
     live_terminal: bool = True
 
 
@@ -1757,6 +1820,7 @@ def _status(
     cac = payload.get("cac")
     cac_error = payload.get("cac_error")
     ug_version = payload.get("version")
+    python_executable = payload.get("python_executable")
     return RemoteStatus(
         live_terminal=live_terminal,
         protocol=protocol if isinstance(protocol, int) else default_protocol,
@@ -1771,6 +1835,14 @@ def _status(
         cac_error=cac_error if isinstance(cac_error, str) and cac_error else None,
         version=ug_version if isinstance(ug_version, str) and ug_version else None,
         saved_sessions=payload.get("saved_sessions") is True,
+        wrapper_saved_sessions=(
+            payload.get("wrapper_saved_sessions") is True
+            and isinstance(python_executable, str)
+            and python_executable.startswith("/")
+            and isinstance(executable, str)
+            and executable.startswith("/")
+        ),
+        python_executable=python_executable if isinstance(python_executable, str) else None,
     )
 
 
@@ -2410,9 +2482,6 @@ def _run(
                 )
             if not t.bookmark_key:
                 t.bookmark_key = cloud_saved.namespace(row)
-            # A saved Codex conversation already has a bookmark; avoid hook approval on reopen.
-            if agent == "codex" and (picked or (resumed and saved_local.get("saved"))):
-                t.bookmark_key = None
             if _sandbox_state(row) == SANDBOX_STOPPED_STATE and cloud_saved.namespace(row):
                 _start_stopped_sandbox(t, sid)
                 restarted = True
@@ -2463,7 +2532,7 @@ def _run(
             if (
                 image_status is not None
                 and image_status.protocol >= cloud_probe.CAC_PROTOCOL
-                and (not t.bookmark_key or image_status.saved_sessions)
+                and (not t.bookmark_key or image_status.wrapper_saved_sessions)
             ):
                 status = image_status
             else:
@@ -2521,7 +2590,7 @@ def _run(
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
-        if t.bookmark_key and not status.saved_sessions:
+        if t.bookmark_key and not status.wrapper_saved_sessions:
             ui.print_warning_err(
                 "This Sandbox ug cannot save new sessions across computers. "
                 "Use --ug-version local when starting a new session."
@@ -2674,6 +2743,8 @@ def _run(
                 agent=agent,
                 session=session,
                 require_directory=resumed,
+                bookmark_executable=status.executable if status.wrapper_saved_sessions else None,
+                bookmark_python=status.python_executable if status.wrapper_saved_sessions else None,
             )
         else:
             remote = remote_command(
