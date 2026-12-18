@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 
-from tests.integration.utils.evidence import FileTask, read_jsonl
+from tests.integration.utils.agents.codex import completed_smart_router_results
+from tests.integration.utils.evidence import (
+    FileTask,
+    agent_sessions,
+    assistant_answers,
+    is_child_session,
+    read_jsonl,
+)
 from tests.integration.utils.model_discovery import claude_discovery_model_id
 from tests.integration.utils.provider_catalog import MODEL_SERVICE_PARENT_SCHEMA_HEADER
 from tests.integration.utils.request_recorder import (
@@ -18,6 +26,81 @@ from tests.integration.utils.request_recorder import (
 )
 
 from .constants import CLAUDE, CODEX, INFERENCE_PATHS, NATIVE_MODEL_ALIASES
+
+ROUTING_PATH = "/ai-gateway/routing/v1/routes:select"
+
+
+def completed_codex_usage_reports(session, previous_records):
+    """Require new native tool results and the completed answer that displays them."""
+    reports = []
+    for path, records in agent_sessions(session, CODEX).items():
+        if is_child_session(CODEX, path, records):
+            continue
+        new_records = records[previous_records.get(path, 0) :]
+        turns = {}
+        for record in new_records:
+            if turn := record.get("payload", {}).get("turn_id"):
+                turns.setdefault(turn, []).append(record)
+        for turn_records in turns.values():
+            results = completed_smart_router_results(turn_records, "usage")
+            if not results:
+                continue
+            answers = assistant_answers(CODEX, turn_records)
+            if not answers:
+                return []
+            new_reports = [result.get("report") for result in results]
+            assert all(isinstance(report, str) and report.strip() for report in new_reports), (
+                results
+            )
+            # Native Markdown may trim invisible table padding at line ends.
+            # Preserve every visible value, line break, and column indentation.
+            answer_lines = [line.rstrip() for line in answers[-1].strip().splitlines()]
+            report_lines = [line.rstrip() for line in new_reports[-1].splitlines()]
+            assert answer_lines == ["```text", *report_lines, "```"], answers[-1]
+            reports.extend(new_reports)
+    return reports
+
+
+def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):
+    """Preserve real prices and usage before assertions and native launch cleanup."""
+    exchanges = []
+    for request in recorder.requests_after(checkpoint):
+        if request.path.startswith("/api/2.1/unity-catalog/model-services/") or request.path in (
+            "/api/ai-gateway/v2/endpoint-rates:batchGet",
+            "/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
+        ):
+            response = recorder.recorded_response(request)
+            if response is None:
+                continue
+            try:
+                payload = response.payload
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = response.body.decode("utf-8", errors="replace")
+            exchanges.append(
+                {
+                    "path": request.path,
+                    "request": request.payload if request.body else None,
+                    "status": response.status_code,
+                    "response": payload,
+                }
+            )
+    session.record(
+        "custom-main-savings-accounting.json"
+        if reports
+        else "custom-main-savings-accounting-before-usage.json",
+        {
+            "reports": reports,
+            "exchanges": exchanges,
+            "usage": {
+                str(path.relative_to(session.home)): json.loads(path.read_text())
+                for path in (session.home / ".ucode/codex-savings").glob("*/*.json")
+            },
+            "prices": {
+                str(path.relative_to(launch_tmp)): json.loads(path.read_text())
+                for path in launch_tmp.glob("ug-session-env-*/model-prices-*.json")
+            },
+        },
+    )
 
 
 def canonical_model(value):
@@ -412,3 +495,42 @@ def task_inference_request(requests, agent, prompt, *, after=0):
             ):
                 return request
     raise AssertionError("No tool-capable inference request contained the exact task prompt")
+
+
+def assert_subagent_routing_evidence(recorder, requests, agent, decisions):
+    """Correlate every decision with its routing responses and served child requests."""
+    assert agent in {CLAUDE, CODEX}, agent
+    matched = []
+    for decision in decisions:
+        routes = []
+        for request in requests:
+            if request.path != ROUTING_PATH:
+                continue
+            task = request.payload.get("task")
+            prompt = task.get("prompt") if isinstance(task, dict) else None
+            if not isinstance(prompt, str):
+                continue
+            key = hashlib.sha256(prompt.encode()).hexdigest() if agent == CODEX else prompt
+            if key == decision["task_sha256" if agent == CODEX else "task_name"]:
+                routes.append(request)
+        assert routes, decision
+        assert canonical_model(decision["requested_model"]) == canonical_model(
+            decision["router_model"]
+        ), decision
+        for route in routes:
+            prompt = route.payload["task"]["prompt"]
+            assert prompt.strip(), route.payload
+            response = recorder.response_for(route)
+            assert response.status_code == 200
+            selections = response.payload["route_selection"]
+            assert len(selections) == 1, selections
+            selection = selections[0]["route_option"]
+            assert selection in route.payload["route_options"], selections
+            assert selection["model"] == decision["router_model"], decision
+            inference = task_inference_request(requests, agent, prompt, after=route.sequence)
+            inference = served_inference_request(recorder, requests, inference, agent)
+            assert canonical_model(inference.payload["model"]) == canonical_model(
+                selection["model"]
+            )
+            matched.append((decision, route, inference))
+    return matched

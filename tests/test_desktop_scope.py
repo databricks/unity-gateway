@@ -98,6 +98,30 @@ def test_desktop_scope_selects_profile_sources_and_registration(
 
 
 @pytest.mark.parametrize("flags", [[], ["--user"]], ids=["default", "user"])
+def test_user_configure_scopes_retain_desktop_preferences(desktop_configuration, device, flags):
+    first = _configure(*flags)
+    assert first.exit_code == 0, first.output
+    profile_path = claude.claude_desktop_directory() / f"{claude.PROFILE_ID}.json"
+    profile = json.loads(profile_path.read_bytes())
+    preferences = {
+        "coworkEgressAllowedHosts": [],
+        "allowedWorkspaceFolders": [{"path": "~/Projects", "mode": "ro"}],
+        "disabledBuiltinTools": ["WebSearch"],
+        "builtinBrowserAllowedDomains": ["docs.example.com"],
+        "egressProxyUrl": "https://proxy.example.com",
+    }
+    profile.update(preferences)
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+
+    refreshed = _configure(*flags)
+
+    assert refreshed.exit_code == 0, refreshed.output
+    updated = json.loads(profile_path.read_bytes())
+    assert {key: updated[key] for key in preferences} == preferences
+    assert updated["inferenceGatewayBaseUrl"] == f"{WORKSPACE}/ai-gateway/anthropic"
+
+
+@pytest.mark.parametrize("flags", [[], ["--user"]], ids=["default", "user"])
 def test_ordinary_configure_preserves_existing_mdm_deployment(desktop_configuration, device, flags):
     result = _configure("--global")
     assert result.exit_code == 0, result.output

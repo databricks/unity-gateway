@@ -919,7 +919,7 @@ main
     assert not (root / "usr/local/unity-gateway/tools").exists()
 
 
-def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
+def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> None:
     """Verify TOOL_SPECS, MCP_CLIENTS, skill roots, managed paths, and Desktop POLICY_NAMES stay aligned."""
     repo_root = Path(__file__).parent.parent
     macos_src = SCRIPT.read_text()
@@ -929,6 +929,7 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
     from ucode.agents import TOOL_SPECS
     from ucode.agents import codex as codex_agent
     from ucode.agents import cursor as cursor_agent
+    from ucode.agents import genie as genie_agent
     from ucode.agents.desktop import mdm_windows
 
     def _posix_path(p: Path) -> str:
@@ -972,8 +973,10 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants() -> None:
         )
 
     # Every MCP-only client outside TOOL_SPECS must also be covered by both uninstall scripts.
+    monkeypatch.delenv("GENIE_HOME", raising=False)
     mcp_only_paths = {
         "cursor": _rel_home(cursor_agent.CURSOR_MCP_CONFIG_PATH),
+        "genie": _rel_home(genie_agent.config_path()),
     }
     uncovered_mcp = set(mcp.MCP_CLIENTS) - set(TOOL_SPECS) - set(mcp_only_paths)
     assert not uncovered_mcp, (

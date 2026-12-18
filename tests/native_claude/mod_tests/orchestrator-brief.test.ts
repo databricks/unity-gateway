@@ -1,10 +1,10 @@
 import { expect, mock, test as nativeTest } from 'claude-code/testing';
-import { isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt as rememberLegacyPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
+import { BRIEF_NOT_ATTACHED_DENY, isRoutedTaskNotification, noteSpawnedToolUse, registerSubagentRouting, rememberSessionUserPrompt as rememberLegacyPrompt, routeAgentStream, servingRootModel } from '../hooks/subagent-routing.ts';
 import { carriesInspectionText } from '../hooks/background-wait.ts';
 import { register } from '../hooks/register.ts';
 import { canReviewRewrittenSpawn, hasReviewGate } from '../hooks/routing-state.ts';
 
-const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'Explore', model: 'sonnet' };
+const originalInput = { prompt: 'inspect the parser', description: 'Inspect parser', subagent_type: 'worker', model: 'sonnet' };
 let fixtureTask: string | undefined;
 let fixtureQueue: (string | undefined)[] = [];
 let fixtureActive = false;
@@ -77,19 +77,42 @@ async function reviewedStreamInput(engine: any, input: Record<string, unknown>, 
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
 }
 
-async function registeredStreamInput($: any, turnId: string): Promise<any> {
+async function registeredStepChunks($: any, turnId: string, index = 0): Promise<any[]> {
   if (!fixtureActive || fixtureTurn !== turnId) {
     fixtureActive = true;
     fixtureTurn = turnId;
     const next = fixtureQueue.shift();
     if (next !== undefined) fixtureTask = next;
   }
-  const stream = $.turn.step({ turnId, index: 0, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
+  const stream = $.turn.step({ turnId, index, model: 'claude-opus-4-8', messageCount: 1, agentId: undefined });
   const chunks: any[] = [];
   let step = await stream.next();
   while (!step.done) { chunks.push(step.value); step = await stream.next(); }
   for (const chunk of chunks) if (chunk.kind === 'tool' && chunk.id) fixtureSpawns.add(chunk.id);
+  return chunks;
+}
+
+async function registeredStreamInput($: any, turnId: string): Promise<any> {
+  const chunks = await registeredStepChunks($, turnId);
   return JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json);
+}
+
+// One model step's Agent calls, streamed as the model writes them.
+function spawnStep(spawns: [string, Record<string, unknown>][]): any[] {
+  const chunks: any[] = [];
+  spawns.forEach(([id, input], index) => {
+    chunks.push({ kind: 'tool', index, id, name: 'Agent' }, { kind: 'input', index, json: JSON.stringify(input) });
+  });
+  chunks.push({ kind: 'stop', stopReason: 'tool_use', usage: null });
+  return chunks;
+}
+
+// Each Agent call of a step as the reviewed stream released it, with its tool_use_id.
+function releasedSpawns(chunks: any[]): [string, Record<string, any>][] {
+  return chunks.filter((chunk) => chunk.kind === 'tool').map((tool) => [
+    tool.id,
+    JSON.parse(chunks.find((chunk) => chunk.kind === 'input' && chunk.index === tool.index).json),
+  ]);
 }
 
 test('an incomplete or absent review guard fails closed and opt-outs normalize', () => {
@@ -1669,4 +1692,283 @@ test('a dropped notice mid-turn queues no slot', {
   await $.turn.complete({ answer: '', isAborted: false });
   const next = await registeredStreamInput($, 'two');
   expect(next.prompt).toBe('write the docs\n\nParent note: inspect the parser');
+});
+
+test('after a refusal every later owner spawn of the turn carries the retry, and the next turn starts fresh', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = 'Request: fix the parser\n\ninspect the parser';
+  const retryFlags: boolean[] = [];
+  // The hook composes only when the mod did not send the retry flag, as the real hook does. The
+  // review gate sees the composed candidate ask, so a held brief is refused; the call itself is allowed.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags.push(request._brief_retry === true);
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['batch-a', originalInput], ['batch-b', originalInput]]),
+    spawnStep([['retry', { ...originalInput, prompt: paraphrase }]]),
+    spawnStep([['later-bare', originalInput]]),
+    spawnStep([['next-turn', originalInput]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const denials = [];
+  for (const [id, input] of releasedSpawns(await registeredStepChunks($, 'turn', 0))) {
+    denials.push([id, (await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny]);
+  }
+  expect(denials).toEqual([['batch-a', BRIEF_NOT_ATTACHED_DENY], ['batch-b', BRIEF_NOT_ATTACHED_DENY]]);
+  expect(retryFlags).toEqual([false, false]);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 1));
+  const retry = await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput });
+  expect(retry.deny).toBeUndefined();
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'retry', prompt: paraphrase });
+  expect(retryFlags.at(-1)).toBe(true);
+  // The turn stays on the retry: a later step's bare spawn is forwarded as written, never refused.
+  const [[laterId, laterInput]] = releasedSpawns(await registeredStepChunks($, 'turn', 2));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: laterId, ...laterInput })).deny).toBeUndefined();
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'later-bare', prompt: originalInput.prompt });
+  expect(retryFlags.at(-1)).toBe(true);
+  // The retry state ends with its turn: the next turn's first brief-less spawn is composed and refused.
+  await $.turn.complete({ answer: '', isAborted: false });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  expect(retryFlags.at(-1)).toBe(false);
+});
+
+test('every owner call of a retry batch is forwarded with the retry, explorers included', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = (note: string) => `Request: fix the parser\n\n${note}`;
+  const explorer = { description: 'scout', prompt: 'look around', subagent_type: 'Explore' };
+  const routed: { tool_use_id: string; retry: boolean }[] = [];
+  // The hook composes only for an owner call without the retry flag, as the real hook does.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    const retry = request._brief_retry === true;
+    routed.push({ tool_use_id: request.tool_use_id, retry });
+    const explorerCall = request.tool_input.subagent_type === 'Explore';
+    const prompt = retry || explorerCall ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['refused-a', originalInput]]),
+    spawnStep([['retry-a', { ...originalInput, prompt: paraphrase('inspect one') }], ['retry-b', { ...originalInput, prompt: paraphrase('inspect two') }]]),
+    spawnStep([['refused-c', originalInput]]),
+    spawnStep([['scout', explorer], ['retry-c', { ...originalInput, prompt: paraphrase('inspect three') }], ['retry-d', { ...originalInput, prompt: paraphrase('inspect four') }]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  const runBatch = async (turn: string, index: number) => {
+    const results: [string, unknown][] = [];
+    for (const [id, input] of releasedSpawns(await registeredStepChunks($, turn, index))) {
+      results.push([id, (await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny]);
+    }
+    return results;
+  };
+  // Two owner calls, both retried.
+  await $.prompt.submit({ text: 'fix the parser' });
+  expect(await runBatch('two-owner', 0)).toEqual([['refused-a', BRIEF_NOT_ATTACHED_DENY]]);
+  expect(await runBatch('two-owner', 1)).toEqual([['retry-a', undefined], ['retry-b', undefined]]);
+  expect(routed.filter((r) => ['retry-a', 'retry-b'].includes(r.tool_use_id)).every((r) => r.retry)).toBe(true);
+  expect(calls.map((c) => c.tool_use_id)).toEqual(['retry-a', 'retry-b']);
+  await $.turn.complete({ answer: '', isAborted: false });
+  // An explorer in the same batch neither takes the retry nor is refused, and the owner calls keep theirs.
+  await $.prompt.submit({ text: 'fix the parser' });
+  expect(await runBatch('with-explorer', 2)).toEqual([['refused-c', BRIEF_NOT_ATTACHED_DENY]]);
+  expect(await runBatch('with-explorer', 3)).toEqual([['scout', undefined], ['retry-c', undefined], ['retry-d', undefined]]);
+  const flags = Object.fromEntries(routed.map((r) => [r.tool_use_id, r.retry]));
+  expect(flags).toMatchObject({ 'retry-c': true, 'retry-d': true, scout: false });
+  expect(calls.map((c) => c.tool_use_id).slice(-3)).toEqual(['scout', 'retry-c', 'retry-d']);
+});
+
+test('sequential tool.call siblings are both refused, and the retry starts at the next step', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const paraphrase = 'Request: fix the parser\n\ninspect the parser';
+  const retryFlags: Record<string, boolean> = {};
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags[request.tool_use_id] = request._brief_retry === true;
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const steps = [
+    spawnStep([['seq-a', originalInput]]),
+    spawnStep([['seq-retry', { ...originalInput, prompt: paraphrase }]]),
+    spawnStep([['next-turn', originalInput]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  // The host dispatches the two siblings of one step one after another at tool.call.
+  await $.prompt.submit({ text: 'fix the parser' });
+  await registeredStepChunks($, 'seq', 0);
+  const first = await $.tool.call({ tool: 'Agent', tool_use_id: 'seq-a', ...originalInput });
+  const second = await $.tool.call({ tool: 'Agent', tool_use_id: 'seq-b', ...originalInput });
+  expect([first.deny, second.deny]).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  expect(calls).toEqual([]);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'seq', 1));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput })).deny).toBeUndefined();
+  expect(retryFlags['seq-retry']).toBe(true);
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'seq-retry', prompt: paraphrase });
+  // The next turn starts fresh: its first brief-less spawn is composed and refused.
+  await $.turn.complete({ answer: '', isAborted: false });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[nextId, nextInput]] = releasedSpawns(await registeredStepChunks($, 'next-turn'));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: nextId, ...nextInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  expect(retryFlags['next-turn']).toBe(false);
+});
+
+test('a spawn naming a worker role and an explorer role is an owner and gets the retry', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' },
+}, async ($, on) => {
+  mock.clock(on);
+  const composed = 'fix the parser\n\nParent note: inspect the parser';
+  const retryFlags: Record<string, boolean> = {};
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id || JSON.stringify(e.input ?? {}).includes('Parent note') ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', (_$, e) => {
+    const request = JSON.parse(e.init.stdin);
+    retryFlags[request.tool_use_id] = request._brief_retry === true;
+    const prompt = request._brief_retry === true ? undefined : composed;
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task', ...(prompt ? { prompt } : {}),
+    }) } };
+  });
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.complete', () => ({ text: '' }));
+  const mixed = { prompt: 'Request: fix the parser\n\ninspect', description: 'Mixed', subagent_type: 'worker', agent_type: 'explore' };
+  const steps = [
+    spawnStep([['mixed-refused', originalInput]]),
+    spawnStep([['mixed-retry', mixed]]),
+  ];
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of steps.shift() ?? []) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const [[refusedId, refusedInput]] = releasedSpawns(await registeredStepChunks($, 'mixed', 0));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: refusedId, ...refusedInput })).deny).toBe(BRIEF_NOT_ATTACHED_DENY);
+  const [[retryId, retryInput]] = releasedSpawns(await registeredStepChunks($, 'mixed', 1));
+  expect((await $.tool.call({ tool: 'Agent', tool_use_id: retryId, ...retryInput })).deny).toBeUndefined();
+  expect(retryFlags['mixed-retry']).toBe(true);
+  expect(calls.at(-1)).toMatchObject({ tool_use_id: 'mixed-retry' });
+});
+
+test('a hidden main TUI never forwards a composed brief bare', {
+  options: { ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '0' },
+}, async ($, on) => {
+  mock.clock(on);
+  // The hook withholds the attach while the main TUI hides subagent models, but a composed brief
+  // that still reaches the router is refused at the spawn rather than run as a bare note.
+  on('tool.check', (_$, e) => ({ decision: e.tool_use_id ? 'allow' : 'ask' }));
+  on('session.id', () => ({ value: 'session-1' }));
+  on('env.get', () => ({ value: undefined }));
+  on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
+    model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+    prompt: 'fix the parser\n\nParent note: inspect the parser',
+  }) } }));
+  on('ui.log', () => ({ value: undefined }));
+  on('fs.write', () => ({ value: undefined }));
+  const calls: any[] = [];
+  on('tool.call', ($, e) => { calls.push(e); return { result: 'ok' }; });
+  on('prompt.submit', (_$, e) => ({ text: e.text }));
+  on('turn.step', async function* (_$, e) {
+    for (const chunk of spawnStep([['hidden-a', originalInput], ['hidden-b', originalInput]])) yield chunk;
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: null };
+  });
+  await $.prompt.submit({ text: 'fix the parser' });
+  const results = [];
+  for (const [id, input] of releasedSpawns(await registeredStepChunks($, 'hidden-turn'))) {
+    results.push((await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input })).deny);
+  }
+  expect(results).toEqual([BRIEF_NOT_ATTACHED_DENY, BRIEF_NOT_ATTACHED_DENY]);
+  expect(calls).toEqual([]);
+});
+
+test('a held brief with no review rewrite API is refused at the spawn, not run as a bare note', async () => {
+  const handlers: Record<string, any> = {};
+  const capture = ((event: string, ...args: any[]) => {
+    if (event === 'tool.call') handlers[event] = args.at(-1);
+  }) as any;
+  registerSubagentRouting(capture, { routeCommand: ['/bin/ug'], ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: '1' } as any);
+  rememberSessionUserPrompt('fix the parser');
+  const engine = {
+    session: { id: async () => 'session-1', model: async () => 'root' },
+    env: { get: async () => undefined },
+    process: { run: async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({
+      model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      prompt: 'fix the parser\n\nParent note: inspect the parser',
+    }) }) },
+    clock: { now: () => 0, every: () => ({ cancel() {} }) },
+    ui: { invalidate() {}, log() {} },
+  };
+  // The stream has no reviewableRewrite, so the composed brief cannot be checked or applied.
+  async function* source() {
+    yield { kind: 'tool', index: 0, id: 'no-review-api', name: 'Agent' };
+    yield { kind: 'input', index: 0, json: JSON.stringify(originalInput) };
+    yield { kind: 'stop' };
+  }
+  const routing = { ...engine, readTask: async () => fixtureTask, reviewableSpawn: async () => true, routingEnabled: async () => true };
+  const chunks: any[] = [];
+  for await (const chunk of routeAgentStream(routing, {}, source())) chunks.push(chunk);
+  expect(JSON.parse(chunks.find((chunk) => chunk.kind === 'input').json).prompt).toBe(originalInput.prompt);
+  const result = await handlers['tool.call'](engine,
+    { tool: 'Agent', tool_use_id: 'no-review-api', ...originalInput },
+    async () => ({ result: 'ok' }));
+  expect(result.deny).toBe(BRIEF_NOT_ATTACHED_DENY);
 });

@@ -1,0 +1,112 @@
+[
+  {
+    "model_service": "system.ai.model-a",
+    "costs": [
+      {
+        "unit": "DBU",
+        "token_costs": [
+          {
+            "token_type": "TOKEN_TYPE_INPUT",
+            "cost": 10
+          },
+          {
+            "token_type": "TOKEN_TYPE_OUTPUT",
+            "cost": 50
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION",
+            "cost": 12.5
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION_1H",
+            "cost": 20
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_READ",
+            "cost": 1
+          }
+        ]
+      },
+      {
+        "unit": "USD",
+        "token_costs": [
+          {
+            "token_type": "TOKEN_TYPE_INPUT",
+            "cost": 2
+          },
+          {
+            "token_type": "TOKEN_TYPE_OUTPUT",
+            "cost": 10
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION",
+            "cost": 2.5
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION_1H",
+            "cost": 4
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_READ",
+            "cost": 0.2
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "model_service": "system.ai.model-b",
+    "costs": [
+      {
+        "unit": "DBU",
+        "token_costs": [
+          {
+            "token_type": "TOKEN_TYPE_INPUT",
+            "cost": 10
+          },
+          {
+            "token_type": "TOKEN_TYPE_OUTPUT",
+            "cost": 50
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION",
+            "cost": 12.5
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION_1H",
+            "cost": 20
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_READ",
+            "cost": 1
+          }
+        ]
+      },
+      {
+        "unit": "USD",
+        "token_costs": [
+          {
+            "token_type": "TOKEN_TYPE_INPUT",
+            "cost": 5
+          },
+          {
+            "token_type": "TOKEN_TYPE_OUTPUT",
+            "cost": 25
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION",
+            "cost": 6.25
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_CREATION_1H",
+            "cost": 10
+          },
+          {
+            "token_type": "TOKEN_TYPE_CACHE_READ",
+            "cost": 0.5
+          }
+        ]
+      }
+    ]
+  }
+]

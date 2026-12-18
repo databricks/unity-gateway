@@ -79,11 +79,30 @@ ug copilot
 ug pi
 ug antigravity   # Google Antigravity CLI; `ug agy` is an alias
 ug cursor   # Cursor Agent, MCP-only
+ug genie    # Genie Code CLI
 ```
 
 On first launch of a model-backed agent, `ug` prompts for a Databricks
 workspace, authenticates, and writes local agent config. Later launches reuse
 the saved workspace and credentials.
+
+`ug genie` starts [Genie Code CLI](https://docs.databricks.com/aws/en/genie-code/genie-code-cli)
+and forwards its arguments, for example `ug genie resume --last`. If Genie is missing,
+UG offers its official installer. Run `ug configure --agents genie --profile <oauth-profile>`
+to register workspace MCP servers. UG also makes its
+downloaded home skills available in Genie's skills directory, preserving existing
+same-name skills. Project skills use `.agents/skills`. Genie uses its own
+Databricks-provided models and Genie billing. UG's model selection, smart routing and
+managed agent model settings do not configure Genie. Genie independently selects its model
+workspace and requires OAuth user login. UG cannot set or verify that workspace. Its MCP
+servers use UG's selected workspace, so check both selections when switching workspaces.
+`ug --workspace … genie` is unsupported. `--global` skips Genie because its configuration
+is user-scoped. Use `ug genie -- --help` for its options.
+
+UG excludes `system.ai.genie_one_mcp` from Genie's managed MCP registrations to avoid
+duplicating Genie's native Genie One integration. Other agents still receive that service.
+Genie Code CLI v0.5.1 predates the native integration, so this setup does not provide
+Genie One to that version; use a Genie release with native Genie One support when available.
 
 When Claude Code or Codex is older than the minimum version `ug` supports, `ug`
 asks before upgrading it in place. Set `UG_AUTO_UPGRADE_AGENT=1` to upgrade
@@ -210,6 +229,18 @@ UG warns and keeps generic defaults if destinations are unreadable or do not exp
 Lookups share a five-second budget. Offline `--from-file` previews keep generic metadata
 without signing in; authentication failures also warn and retain generic metadata.
 
+`UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.
+The build's model-service lookups and `codex debug models` subprocesses are skipped; relay
+checks still run. The variable is ignored for `ug configure --global`, a Model Provider
+Service, or a saved model location.
+
+When the skip applies, ug stops naming its own catalog in its profile layer, so Codex uses
+the `model_catalog_json` from `~/.codex/config.toml` or the machine-wide config. After a
+workspace switch or a change to the managed list, a catalog ug built earlier keeps listing
+the old models until a run without the variable rebuilds it. When no catalog is configured
+anywhere, smart-routed launches also skip the session routing catalog, so plaintext task
+routing is off and subagent assignments stay encrypted.
+
 Codex loads the catalog at app-server startup. When ug reports a catalog change,
 finish active tasks, restart the app server on the **connected host**, then reconnect.
 Use `codex app-server daemon restart` for a standalone managed daemon; otherwise
@@ -260,7 +291,12 @@ writes native defaults to `/etc/codex/config.toml` and native requirements to
 `/etc/codex/requirements.toml` using the same ownership rules as `--global` (omitting the provider
 lock for relayed and tracing setups). On Windows, Codex writes native requirements to
 `C:\ProgramData\OpenAI\Codex\requirements.toml` and merges native defaults into
-`~/.codex/config.toml` without overwriting keys the user already configured. Reconfigure refreshes
+`~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
+`agent_native_config.kilo.managed_config` into its machine-wide managed config
+(`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
+`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config; ug
+keeps its own providers and model out of that file, and removes its keys once the workspace stops
+enabling Kilo. `ug configure --global` writes that file too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -268,7 +304,7 @@ an administrator updates those machines with `--global`.
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
 machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
-Desktop MDM provisioning.
+Desktop MDM provisioning. Kilo Code gets only the admin keys in its machine-wide `kilo.json`.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
@@ -280,13 +316,29 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence) or for a workspace that publishes a managed config (which must be
-installed machine-wide: run `ug configure` without `--user`, or ask your administrator to run
-`ug configure --global`). Later launches use whatever files are present. `UG_SKIP_OS_SETTINGS=1`
-neither writes nor checks the OS-managed files: ug trusts whatever is there and the agents apply
-their native precedence.
+settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
+provider counts). When the workspace publishes a managed config, a `--user` run that
+registers its MCP servers and skills also fails while a managed file exists for any agent that
+config enables, even if `--agents` names only others.
+On such a workspace `--user` applies that config best effort to your user settings — the
+enabled agents' model choices, MCP servers and skills. Machine-wide-only keys, such as admin native settings, are skipped with a
+warning; an administrator installs them with `ug configure --global`. Later launches use whatever
+files are present. `UG_SKIP_OS_SETTINGS=1` neither writes nor checks the OS-managed files: ug trusts
+whatever is there and the agents apply their native precedence.
 The choice is saved for launches after a successful configure; `ug configure` without `--user`
 and `ug revert` return to the default, which writes both.
+
+`ug configure --preserve-sessions` skips writing files (and in-place binary upgrades/downgrades)
+that break or disrupt running agent sessions, warning only when pending changes were not written
+and exiting `0`:
+
+- **Codex**: `/etc/codex/requirements.toml` (Windows:
+  `%ProgramData%\OpenAI\Codex\requirements.toml`), `/etc/codex/managed_config.toml` (Linux/macOS),
+  and in-place Codex binary upgrades/downgrades.
+- **Claude Code**: `managed-settings.json` (`/etc/claude-code/`,
+  `/Library/Application Support/ClaudeCode/`, `%ProgramFiles%\ClaudeCode\`), `ucode-plugins/` (the
+  managed mod files beside `managed-settings.json`), `~/.claude/settings.json`, `~/.claude.json`,
+  `~/.claude/skills/`, and in-place Claude binary upgrades/downgrades.
 
 For Claude Desktop, default `ug configure` and `--user` both write only the user's
 3P JSON profile, generated marketplace, and native Cowork registration/cache. They leave
@@ -786,6 +838,10 @@ Routing requests offer at most 128 models; oversized catalogs prioritize current
 targets or numbered GPT targets for Codex before filling the remaining positions.
 Like any version, the preset overrides individually set routing env vars.
 `--disable-smart-routing` turns routing off for the launch, including over a workspace config.
+On orchestrated delegation turns, the price gate can decline a routed role whose model costs
+at least as much as the session's root model, when both prices are known. It applies only to
+models selected by Unity Gateway; an explicit `model` in a subagent spawn remains the caller's
+choice.
 
 In the Auto flow, an explicit ordinary `--model` starts with routing off. In other
 smart-routing launches, an explicit `--model`, from `ug claude --model` or a launcher
@@ -929,33 +985,43 @@ For validation and upgrade behavior, see
 ### Smart Router Orchestrator
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
-Each version defines separate Claude Code and Codex flag mappings. The Claude-only
+Each version defines separate Claude Code and Codex flag mappings. The Replaces column
+names the predecessor a new revision succeeds; the managed default stays
+`subagent_orch_savings_v1_blind_subagent_model`. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route | Attachment context |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` |  | Claude, Codex | On | On | Off | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v1` | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On | On | On |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | On | Off | Off |
+| `subagent_only_v0` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v1` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v2` | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | On | Off | On |
+| `subagent_orch_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v3` | `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v2` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_claude_only` |  | Claude | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` |  | Claude | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` |  | Claude | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v1_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v2_blind_subagent_model` | `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
+| `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -973,7 +1039,8 @@ flags with `ENABLE_SMART_ROUTER_ORCHESTRATOR=1`, so the main agent starts on the
 from the first prompt with the orchestrator workflow. A routed `ug codex app-server` gets its
 subagent routing and orchestrator but, as with any preset, no first-prompt routing.
 `first_prompt_and_subagent_orch_v0_claude_only` keeps those flags for Claude and turns all
-routing flags off for Codex. Every other version routes subagents only;
+routing flags off for Codex. The first-prompt policy and routed-effort revisions
+also route the first prompt; other versions route subagents only.
 `subagent_only_v1` and `subagent_orch_v1` route the same way as their `_v0` versions.
 
 `subagent_orch_v2` is an alias of `subagent_orch_v1`: it keeps those routing flags for
@@ -1025,29 +1092,50 @@ Where a level applies:
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
-`--enable-smart-routing` or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
-Every preset other than the two `routed_effort` revisions turns the effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
+launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
+`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
+or managed routing selects the default preset. With the revision
+selected, the version owns the flag, so a raw `ENABLE_SMART_ROUTING_EFFORT=0` has no
+effect — but a session's explicit `0` override, applied after the version, still turns
+effort off.
+`first_prompt_and_subagent_orch_v0_routed_effort_v0` and
+`subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
+otherwise preserving their respective base versions. Routed effort follows the
+table's Routed effort column; a preset with the column Off turns effort off,
+overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
-`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
-per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
-cheaper owner, or run it natively. A native turn still honors an explicit request for a
-subagent, a named agent or a named model. A route that gets no router verdict falls
-back to the standing orchestrator workflow; a route whose pick cannot be published runs
-the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
-instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
-turns the route on for orchestrated sessions. Launch with
+The orchestrator uses the selected revision's Per-prompt route. A prompt-time
+verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
+to that turn only; on a revision with the per-prompt route it still honors an explicit
+request for a subagent, a named agent, or a named model, while a session routed only by
+the first-prompt hold — a first-prompt-routing preset without the per-prompt route, or a
+no-selector V2 session without the legacy `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in — keeps
+the no-spawning instruction. A route that produces no verdict — a failed or refused router
+call, or a missing root model or rate — returns to the standing orchestration workflow; a
+verdict that cannot be published — the pick or delegate marker cannot be written, or the
+skill cannot be read — runs the turn natively instead. Existing V2 first-prompt routing
+keeps its launch hold; routing and orchestration switches still gate all prompt-time
+decisions.
+
+The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
+other per-prompt-route revisions carry the route with their selection. Existing no-selector
+orchestrated sessions — an unknown selector is a no-op — retain
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement. A session's explicit
+`0` override turns the route off wherever the first-prompt hold does not already own the
+prompt; on a first-prompt-routing preset the hold keeps routing, and the override only
+keeps the native verdict's no-spawning instruction. Select a revision without the
+per-prompt route to keep the standing workflow. Managed routing still selects savings
+v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
-version preset sets it to `0`, so with a version selected it is turned on through the session
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Presets
+with the Attachment context column On set the flag to `1`; presets with the column Off set it
+to `0`, so with one of those selected it is turned on through the session
 controls (session overrides apply after the version); with no version selector an inherited
 `1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
 `ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
@@ -1078,9 +1166,9 @@ Saving totals removes other snapshots and interrupted-write files in that worksp
 that have not been written for 30 days; resuming an expired snapshot starts fresh accounting.
 Codex keeps separate workspace/session totals and uses exact native response events.
 Cold Codex resume hides the estimate because those events cannot be enabled on that
-API in Codex 0.171.0. Interrupted turns, native errors and automatic compaction also
-leave usage incomplete, so the estimate stays hidden for that conversation. Start
-a new conversation for a fresh estimate. See
+API in Codex 0.171.0. Interrupted turns and native errors also leave usage incomplete,
+so the estimate stays hidden for that conversation. Compaction tokens are excluded from
+Codex costs and savings. Start a new conversation for a fresh estimate. See
 [Codex savings and limits](docs/codex-smart-router-statusline.md#savings-estimate).
 
 ```bash
@@ -1099,7 +1187,8 @@ prompt. Explicit routing requests still require a supported version and direct p
 
 Smart-routed Claude and Codex sessions install `smart-router`. The `subagent_auto_savings_v0`, `subagent_auto_v0`, `subagent_orch_v0`,
 `subagent_orch_v1`, `subagent_orch_v2`, `subagent_orch_v0_blind_subagent_model`,
-`subagent_orch_v0_router_policies_v1`,
+`first_prompt_and_subagent_orch_v0` and its routed-effort revision,
+`subagent_orch_v0_router_policies_v1` and its routed-effort revision,
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`,
 `first_prompt_and_subagent_orch_v0_router_policies_v1`, and
 `subagent_orch_savings_v0_blind_subagent_model` and `subagent_orch_savings_v1_blind_subagent_model`
@@ -1116,7 +1205,7 @@ Spawns that name a model are no longer routed: a subagent spawn that names a mod
 tool input (for example `model: "opus"`) keeps that model. Blank values and `inherit` still
 route.
 
-The `subagent_orch_v0_router_policies_v1`,
+The `subagent_orch_v0_router_policies_v1` (including its routed-effort revision),
 `subagent_orch_v0_blind_subagent_model_router_policies_v1`, and
 `first_prompt_and_subagent_orch_v0_router_policies_v1` versions additionally attach the
 server's `router-policies-v1` routing policy layer to `routes:select` requests — subagent
@@ -1188,6 +1277,91 @@ project trust. Smart routing selects subagent models; separate role-model
 preferences are ignored and their files are left untouched. See the bundled
 [Smart Router Orchestrator documentation](skills/smart-router-orchestrator/README.md) for details.
 
+### Smart Router demo and doctor
+
+Run a side-by-side comparison in your configured Unity Gateway workspace.
+Use Claude Code by default or add `--codex`. Both require a configured, supported
+agent with Databricks-hosted models. Use `--profile NAME` or `--workspace URL`
+to require a specific installed target. A mismatch stops before sign-in. Use
+`ug configure` to switch workspaces.
+
+```sh
+ug smart-router doctor --all-harnesses
+ug smart-router demo
+ug smart-router demo --codex
+ug smart-router demo tasks
+ug smart-router demo --tasks t2,t3
+ug smart-router demo --all
+```
+
+**Doctor** uses the installed agent's actual launch options and the current
+recipe's `routes:validate` verdict. It makes no inference or pricing requests.
+Use `--verbose` for model names, `--codex` for Codex alone or `--json` for
+machine-readable results. When the gateway returns alternatives, they are
+options for meeting recipe requirements. The recipe can accept a subset.
+Eligibility alone cannot establish model invocation permissions.
+
+**Demo preflight** discovers the worker pool independently of the installed
+picker. It checks visible `system.ai` services with `routes:validate` in batches
+of up to 50 and keeps the recipe's eligible options for the selected agent.
+There is no provider allowlist. It snapshots USD rates and sends tiny **billable**
+access probes only for the eligible models. It lists exclusions for models whose
+API explicitly rejects the agent's protocol, then validates the exact remaining
+pool. Missing rates, unsupported recipes and failed access checks block the demo.
+`--skip-missing` permits excluding failed non-main probes only if the final pool
+still validates. Run `ug smart-router demo preflight --verbose` (optionally
+`--codex`) to check access without launching coding sessions. Above 25 probes,
+confirm the count interactively or pass `--yes`.
+
+**What runs** · The quick comparison traces a setting, tests coupon boundaries,
+repairs pagination and adds an export preview. `--all` runs all ten
+[Tinyledger tickets](demo/smart-router/README.md#tasks). Each side starts with
+a separate copy of the same project per ticket. The demo explicitly delegates
+one worker per ticket. With routing off the main model does the work. With
+routing on the Gateway's `routes:select` chooses from the validated pool.
+On both sides the same main model reviews the result and can correct it.
+This measures a controlled workflow. It does not measure how often an agent
+would decide to delegate in an ordinary interactive session.
+
+The [demo manifest](demo/smart-router/manifest.toml) sets the default main model for each agent.
+Override both sides with `--model system.ai.MODEL` from the recipe.
+The run uses three concurrent tickets per side by default (`--concurrency`).
+Agents and verifiers execute local code with your permissions. The sample
+project is isolated in fresh working directories, which are not a security
+sandbox. `--yes` confirms execution and probe costs for unattended runs.
+The demo reuses the installed configuration. Interactive sign-in may save
+or refresh authentication credentials.
+
+**Follow a run** · Interactive demos open a local browser view that refreshes
+during execution and becomes an offline summary. Use `--no-open` for the terminal
+only. JSON and noninteractive runs open the browser only with `--open`. Expand any ticket to see the
+router's rationale, worker and review costs and verification results.
+In a second terminal, watch a task or reopen a completed report.
+
+```sh
+ug smart-router demo watch --arm on --task t2
+ug smart-router demo report --open
+ug smart-router demo report RUN_ID --json
+```
+
+Runs live under `~/.ucode/smart-router/demo/<run-id>/`. Keep raw transcripts,
+working copies and JSON diagnostics private. The standalone `report.html`
+includes task names, model selections, router rationales and measurements.
+Development checkouts use the local contents of `demo/smart-router/`.
+Installed releases fetch the matching release tag and defer fetching verifiers
+until agents stop. Agents never receive the reference solutions.
+
+**Interpreting cost** · Both sides use the same Gateway rate snapshot and
+observed token counts, including review. Claude reports per-model usage.
+Codex reports turn usage, attributed to the explicitly requested model when
+the event omits its identity. The default observed limit is $5 per side
+(`--max-cost-per-arm`). In-flight work can exceed the limit, particularly
+when Codex only reports usage at turn completion. Probe costs are separate.
+Incomplete sessions, missing routing evidence and partial accounting suppress
+the delta. Positive ON minus OFF means a cost increase. Check task outcomes
+alongside cost because a cheaper run can fail checks. One comparison describes
+this sample workload and can vary across runs.
+
 ## Managed Files
 
 `ug` backs up files before overwriting them. `ug revert` restores backups.
@@ -1198,7 +1372,7 @@ preferences are ignored and their files are left untouched. See the bundled
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
 | OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
-| Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js` |
+| Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js`, admin keys merged into `/etc/kilo/kilo.json` (Linux), `/Library/Application Support/kilo/kilo.json` (macOS), or `C:\ProgramData\kilo\kilo.json` (Windows, written only from an elevated terminal) |
 | GitHub Copilot CLI | `~/.copilot/ucode.env`, `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) |
 | Pi | `~/.ucode/pi-home/.pi/agent/models.json`, `~/.ucode/pi-home/.pi/agent/settings.json` |
 | Antigravity CLI | `~/.gemini/config/skills.json` (adds `~/.agents/skills`), `~/.gemini/config/mcp_config.json` (ug's MCP servers only); the gateway is set per launch through `AGY_LLM_GATEWAY_*` variables |

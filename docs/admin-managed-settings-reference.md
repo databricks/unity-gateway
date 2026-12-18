@@ -93,7 +93,7 @@ written as given, including `null` for Claude Code. Codex drops `null` values, b
 ## Command
 
 ```bash
-ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json]
+ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json] [--preserve-sessions]
 ```
 
 | Option | Effect |
@@ -104,6 +104,7 @@ ug configure --global --workspace https://<workspace> [--agents claude,codex] [-
 | `--group` | With `--global`, resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
 | `--dry-run` | Lists each file the run would create, replace, or remove, prints the new contents and the report, and writes nothing |
 | `--from-file` | With `--dry-run`, reads a draft agent configuration in the format that `ug export` writes |
+| `--preserve-sessions` | Skips writing files that break or disrupt running agent sessions (Codex `requirements.toml` and legacy `managed_config.toml`; Claude Code `managed-settings.json` and `ucode-plugins/`), exiting 0 and warning only when pending changes were not written |
 
 `--principal` and `--group` require `--global` (they resolve the machine-wide policy for another
 principal), so they exit 2 with `--user` or a bare `ug configure`.
@@ -129,7 +130,7 @@ machine-wide files when the workspace publishes no agent configuration.
 | Exit | Meaning | Files |
 | --- | --- | --- |
 | 0 | Written, already current, or removed | Updated |
-| 2 | Usage or setup error, such as a `ug` installation that other users can't run, or a model provider service that relays a subscription | Unchanged |
+| 2 | Usage or setup error, such as a `ug` installation that other users can't run | Unchanged |
 | 3 | Not root, `sudo -n` fails, and no terminal can approve a sudo prompt (or not elevated on Windows) | Unchanged |
 | 4 | The agent configuration or its MCP servers couldn't be read, including an unsupported `spec_version`. Before the first managed run, a transient read failure warns and merges instead; an unsupported spec fails | Unchanged |
 | 5 | No agent configuration is published, or coding agent configs are off, on a machine with the marker file | Unchanged |
@@ -185,8 +186,8 @@ Check the tables for the `ug` version that your fleet runs.
 
 | Key | Class | Feature | Written by Unity Gateway | Value | Note |
 | --- | --- | --- | --- | --- | --- |
-| `apiKeyHelper` | Reserved |  | Yes |  | Runs `ug auth-token`, which signs in as the developer. |
-| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint. |
+| `apiKeyHelper` | Reserved |  | Yes |  | Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay. |
+| `env.ANTHROPIC_BASE_URL` | Reserved |  | Yes |  | The AI Gateway endpoint, or the fixed loopback endpoint shared by overlapping managed `ug claude` subscription sessions. The on-demand helper stops after the last launcher disconnects. |
 | `env.ANTHROPIC_CUSTOM_HEADERS` | Reserved |  | Yes |  | Use `http_headers` in the agent configuration. |
 | `env.CLAUDE_CODE_USE_GATEWAY` | Reserved |  | Yes |  | Routes Claude Code through the gateway. |
 | `env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS` | Reserved |  | Yes |  | It matches the token lifetime. |
@@ -250,5 +251,15 @@ Check the tables for the `ug` version that your fleet runs.
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
+
+### Kilo Code: `kilo.managed_config`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

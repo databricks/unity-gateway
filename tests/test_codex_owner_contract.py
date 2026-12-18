@@ -247,10 +247,12 @@ def test_shipped_skill_carries_at_most_one_intact_owner_contract():
         assert "<!-- DELEGATED_OWNER_CONTRACT_END -->" not in SHIPPED_SKILL
 
 
-def test_shipped_codex_skill_closes_only_running_children():
+def test_shipped_codex_skill_closes_running_and_unneeded_returned_children():
     normalized = " ".join(SHIPPED_SKILL.split())
-    assert "Close only a child that is still running and must be stopped" in normalized
-    assert "a child whose result has returned needs no close call" in normalized
+    assert "still running" in normalized
+    assert "returned child you will not follow up with" in normalized
+    assert "spawn another agent" in normalized
+    assert "needs no close call" in normalized
 
 
 def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
@@ -281,7 +283,7 @@ def test_hook_main_fails_open_on_a_malformed_payload(monkeypatch, capsys):
 
 
 def _feature_on(monkeypatch) -> None:
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V3)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
 
@@ -348,7 +350,7 @@ def test_codex_lifecycle_removes_only_its_session_state(monkeypatch, tmp_path, e
 
 def _prompt_routing_on(monkeypatch) -> None:
     """A V2 launch with prompt routing and the orchestrator enabled."""
-    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
 
 
@@ -366,11 +368,22 @@ def _routing_launch(agent: str) -> dict:
 
 
 def _assert_standing(output, payload, *, agent):
-    """The output is the standing answer: real, equal to main's, and not a route verdict."""
+    """The output is the standing answer: real, equal to main's, not a route verdict.
+
+    A Claude root answers exactly what the hook says with no routing context,
+    carrying its delivery id. A Codex root whose route failed keeps the plain
+    standing guidance — the unrouted forced-delegation instruction belongs to
+    the unrouted paths, whose own tests assert it.
+    """
     assert output is not None
+    # Both agents answer exactly the standing hook: a wrong Codex fallback
+    # fails here, not only on a missing marker.
     assert output == orchestrator.hook_output(payload, agent=agent)
+    if agent == AGENT_CLAUDE:
+        assert orchestrator.CONTEXT_ID_PREFIX in output["hookSpecificOutput"]["additionalContext"]
     additional = output["hookSpecificOutput"]["additionalContext"]
     assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
+    assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE not in additional
     # The standing marker: Claude's delivery id, Codex's condensed root guidance.
     marker = (
         orchestrator.CONTEXT_ID_PREFIX
@@ -409,6 +422,7 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         "session_id": "s1",
         "turn_id": "turn1",
         "prompt": "fix the parser",
+        "permission_mode": "auto",
     }
     output = orchestrator.hook_output(payload, agent=agent, launch=launch)
     assert calls == [("fix the parser", launch["models"])]
@@ -426,6 +440,14 @@ def test_prompt_routed_through_the_module_hook(monkeypatch, agent):
         else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
     )
     assert instruction in additional
+    # The routed delivery carries only the narrow easy-task escape, never the broad
+    # inline guidance that would let the root re-judge the router's pick.
+    assert orchestrator.ROUTED_EASY_TASK_ESCAPE in additional
+    assert orchestrator.INLINE_TASK_GUIDANCE not in additional
+    assert "follows the router's pick" in additional
+    # The routed owner return carries the acceptance check, not bare file existence.
+    assert "inspect edit diffs and cited evidence" in additional
+    assert "confirm any required output file exists" not in additional
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == _routed_pick(agent)
     assert orchestrator._delegation_marker(payload).is_file()
@@ -500,9 +522,8 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     # is chosen at spawn time, never "already picked" like the routed one.
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-    # The easy-task escape still lets the root answer a trivial prompt directly.
-    for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
-        assert case in additional
+    # With no route verdict, the root may still handle a bounded task inline.
+    assert orchestrator.INLINE_TASK_GUIDANCE in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional
     # No route ran for this prompt, so the turn claims and pins nothing.
@@ -933,7 +954,7 @@ def test_prompt_without_turn_identity_clears_the_last_turn(monkeypatch):
     Without a claim identity the prompt can never carry this turn's own route, so a
     stale pick surviving it could pin a later spawn to the previous turn's model.
     """
-    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V2)
+    _enable_orchestration(monkeypatch, version=config.SUBAGENT_ORCH_V3)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
     payload = {
         "hook_event_name": "UserPromptSubmit",
@@ -1412,7 +1433,48 @@ def test_expensive_pick_runs_the_turn_native(monkeypatch, agent):
         "prompt": "fix the parser",
     }
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
-    assert orchestrator.NATIVE_TURN_INSTRUCTION in output["hookSpecificOutput"]["additionalContext"]
+    assert (
+        orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE
+        in output["hookSpecificOutput"]["additionalContext"]
+    )
+    assert not orchestrator._session_file(payload, "pick").exists()
+    assert not orchestrator._delegation_marker(payload).exists()
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+@pytest.mark.parametrize(
+    ("version", "instruction"),
+    [
+        (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, "plain"),
+        (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1, "prompt_route"),
+    ],
+    ids=["first-prompt-hold-only", "prompt-route-revision"],
+)
+def test_native_instruction_follows_the_prompt_route_revision(
+    monkeypatch, agent, version, instruction
+):
+    """The native verdict's instruction keys on the revision's prompt route.
+
+    A session routed by the first-prompt hold alone — a _v0 preset — keeps
+    the no-spawning instruction main ships; only a revision carrying the
+    per-prompt route honors an explicit spawn request in its native verdict.
+    """
+    _enable_orchestration(monkeypatch, version=version)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, agent)
+    # The root's own model as the pick: never cheaper than half of itself.
+    pick = "databricks-claude-opus-5-5" if agent == AGENT_CLAUDE else "system.ai.gpt-6-2-sol"
+    calls = _stub_router(monkeypatch, agent, pick)
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert calls == ["fix the parser"]
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    if instruction == "prompt_route":
+        assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE in additional
+        assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
+    else:
+        assert orchestrator.NATIVE_TURN_INSTRUCTION in additional
+        assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE not in additional
     assert not orchestrator._session_file(payload, "pick").exists()
     assert not orchestrator._delegation_marker(payload).exists()
 
@@ -1488,7 +1550,327 @@ def _prompt_event() -> dict:
         "session_id": "s1",
         "turn_id": "turn1",
         "prompt": "fix the parser",
+        "permission_mode": "auto",
     }
+
+
+@pytest.mark.parametrize(
+    ("main_tui", "permission_mode", "attaches"),
+    [
+        # The revision inherits ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI=0, which the mod never rewrites.
+        ("0", "auto", False),
+        ("0", "plan", False),
+        # A session control turns the main TUI on, as a toggle does for a live session.
+        ("1", "auto", True),
+        ("1", "plan", True),
+        ("1", "default", False),
+        ("1", "acceptEdits", False),
+        ("1", "dontAsk", False),
+        ("1", "bypassPermissions", False),
+        ("1", "somethingNew", False),
+        ("1", None, False),
+    ],
+)
+def test_claude_attach_promise_follows_the_permission_mode(
+    monkeypatch, main_tui, permission_mode, attaches
+):
+    """The root is told UG attaches the request only where the mod's review gate can.
+
+    Claude Code 2.1.325 answers Agent permission checks with "ask" only in auto and plan
+    mode; elsewhere the mod cannot attach, so the root must write the full brief. The mod
+    also never rewrites while the main TUI hides subagent models, and an unknown or missing
+    mode fails safe to the full brief.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    if main_tui == "1":
+        session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    if permission_mode is None:
+        del payload["permission_mode"]
+    else:
+        payload["permission_mode"] = permission_mode
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    delegate = orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+    full_brief = orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE]
+    assert (delegate in additional) is attaches
+    assert (full_brief in additional) is not attaches
+    assert (
+        orchestrator.brief_attachment_available(
+            agent=AGENT_CLAUDE,
+            permission_mode=permission_mode,
+            environment=session_env.effective_environment(agent=AGENT_CLAUDE, strict=True),
+        )
+        is attaches
+    )
+    # The owner spawn composes the request only on a turn that promised the attach;
+    # elsewhere it runs exactly as the root wrote it, so the mod has nothing to refuse.
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."},
+    }
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    brief = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+    expected = (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+        if attaches
+        else "Do the task."
+    )
+    assert brief == expected
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        # The shape a refused spawn is told to re-spawn with: the request, then the note.
+        "fix the parser\n\nmy note",
+        # The request embedded as its own line in the middle of the note.
+        "Context first.\nfix the parser\nthen stop.",
+    ],
+)
+def test_spawn_note_already_carrying_the_request_runs_as_written(monkeypatch, note):
+    """A re-spawn that writes the request into its prompt is never recomposed.
+
+    Composing it again would hand the mod a brief it must refuse, so the loop ends here: the
+    spawn runs exactly as the root wrote it.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    orchestrator.hook_output(payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE))
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": note},
+    }
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    assert (
+        orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == note
+    )
+
+
+def _composing_spawn(monkeypatch, tmp_path, *, task: str, note: str) -> dict:
+    """The owner spawn that composes against this turn's task, with its promise recorded."""
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker", "prompt": note}}
+    orchestrator._session_file(payload, "task").write_text(task)
+    orchestrator.promise_brief_attachment(payload)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("task", "note"),
+    [
+        ("fix the parser", "fix the parser\n\nmy note"),
+        ("fix the parser", "fix the parser\r\n\r\nmy note"),
+        ("fix the parser", "  fix   the   parser  \n\nmy note"),
+        ("fix the parser\n\nwith details", "fix the parser\n\n\nwith   details\n\nmy note"),
+        ("fix the parser", "Context first.\nfix the parser\nthen stop."),
+    ],
+)
+def test_respawn_carrying_the_request_runs_as_written(monkeypatch, tmp_path, task, note):
+    """A re-spawn whose note already writes the request in order runs as written.
+
+    Line endings, inner spacing and blank lines do not change what the note carries, so none
+    of these spawns is composed again: a composed brief would only be refused once more.
+    """
+    payload = _composing_spawn(monkeypatch, tmp_path, task=task, note=note)
+    assert (
+        orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+        == note
+    )
+
+
+def test_codex_keeps_the_exact_request_check(monkeypatch, tmp_path):
+    """Codex runs a re-spawn as written only when it is the exact request or request-prefixed."""
+    prefixed = "fix the parser\n\nParent note: inspect"
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=prefixed)
+    assert (
+        orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"]
+        == prefixed
+    )
+    crlf = "fix the parser\r\n\r\nmy note"
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=crlf)
+    assert orchestrator.with_verbatim_brief(payload, agent=AGENT_CODEX)["tool_input"]["prompt"] == (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} fix the parser\r\n\r\nmy note"
+    )
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_retry_flag_skips_composition_for_claude(monkeypatch, tmp_path, retry):
+    """After a mod refusal the retry routes as written; without the flag the same note composes."""
+    note = "Request: fix the parser\n\nmy note"
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix the parser", note=note)
+    payload["_brief_retry"] = retry
+    prompt = orchestrator.with_verbatim_brief(payload, agent=AGENT_CLAUDE)["tool_input"]["prompt"]
+    assert prompt == (
+        note if retry else f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
+    )
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_note_quoting_part_of_the_request_is_still_composed(monkeypatch, tmp_path, agent):
+    """A note that only quotes part of the request inside a longer line is composed."""
+    note = "Explain how to fix it later"
+    payload = _composing_spawn(monkeypatch, tmp_path, task="fix it", note=note)
+    composed = orchestrator.with_verbatim_brief(payload, agent=agent)["tool_input"]["prompt"]
+    assert composed == f"fix it\n\n{orchestrator.VERBATIM_BRIEF_NOTE} {note}"
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("ENABLE_SMART_ROUTER_AUTO_MODE", "1"),
+        ("CLAUDE_CODE_AUTO_MODE_SERVER", "1"),
+        ("DISABLE_TELEMETRY", "1"),
+        ("DO_NOT_TRACK", "yes"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ],
+)
+def test_claude_attach_promise_is_withheld_by_auto_models_and_review_opt_outs(
+    monkeypatch, setting, value
+):
+    """Auto models and the review opt-outs never attach, even in a permission mode that would.
+
+    The mod never rewrites such a spawn, so the root writes the full brief itself. The
+    main TUI is on here, so the withholding comes from the setting under test alone.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    if setting == "ENABLE_SMART_ROUTER_AUTO_MODE":
+        session_env.set_session_environment(
+            {setting: value, "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"}
+        )
+    else:
+        session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+        monkeypatch.setenv(setting, value)
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    payload["permission_mode"] = "auto"
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE] in additional
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."},
+    }
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == (
+        "Do the task."
+    )
+
+
+def test_unreadable_controls_close_the_route_gate(monkeypatch):
+    """Unreadable controls close the route gate, as they close the orchestrator: no route runs."""
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    Path(os.environ[session_env.SESSION_ENV_VAR]).write_text("{not json", encoding="utf-8")
+    payload = {**_prompt_event(), "permission_mode": "auto"}
+    assert (
+        orchestrator.routed_prompt_output(
+            payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+        )
+        is None
+    )
+
+
+def test_unreadable_controls_give_the_full_brief_not_an_exception(monkeypatch):
+    """A controls file that stops parsing mid-session attaches nothing and raises nothing.
+
+    The main TUI is turned on through the controls first, so the first turn really attaches.
+    Once the file breaks, the owner spawn of the next turn must run uncomposed, with the
+    request left to the root.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
+    monkeypatch.setattr(orchestrator, "_claude_request_matches", lambda *_a, **_k: True)
+    spawn_input = {"subagent_type": "ug-smart-router:worker", "prompt": "Do the task."}
+    payload = {**_prompt_event(), "permission_mode": "auto"}
+    intact = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    assert (
+        orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE]
+        in intact["hookSpecificOutput"]["additionalContext"]
+    )
+    spawn = {
+        **payload,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": spawn_input,
+    }
+    assert orchestrator.with_verbatim_brief(spawn, agent=AGENT_CLAUDE)["tool_input"]["prompt"] == (
+        f"fix the parser\n\n{orchestrator.VERBATIM_BRIEF_NOTE} Do the task."
+    )
+
+    Path(os.environ[session_env.SESSION_ENV_VAR]).write_text("{not json", encoding="utf-8")
+    broken = {**_prompt_event(), "permission_mode": "auto", "turn_id": "turn2"}
+    output = orchestrator.hook_output(
+        broken, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert additional.strip()
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+    broken_spawn = {
+        **broken,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": spawn_input,
+    }
+    assert (
+        orchestrator.with_verbatim_brief(broken_spawn, agent=AGENT_CLAUDE)["tool_input"]
+        == spawn_input
+    )
+
+
+def test_failed_promise_write_gives_the_full_brief(monkeypatch):
+    """A promise that cannot be recorded never leaves the turn with the delegate instruction."""
+    _prompt_route_revision_on(monkeypatch)
+    session_env.set_session_environment({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "1"})
+    _priced_root(monkeypatch, AGENT_CLAUDE)
+    _stub_router(monkeypatch, AGENT_CLAUDE, "system.ai.gpt-6-luna")
+    monkeypatch.setattr(orchestrator, "promise_brief_attachment", lambda _payload: False)
+    payload = {**_prompt_event(), "permission_mode": "auto"}
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CLAUDE, launch=_routing_launch(AGENT_CLAUDE)
+    )
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CLAUDE] in additional
+    assert orchestrator.PROMPT_DELEGATE_CONTEXT[AGENT_CLAUDE] not in additional
+
+
+def test_mod_explorer_roles_match_the_python_hook():
+    """The Claude mod's explorer roles stay equal to the hook's, so retries never diverge."""
+    import re
+
+    mod = (
+        Path(__file__).resolve().parents[1] / "src/ucode/agents/claude_mods/subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    found = re.search(r"EXPLORER_SPAWN_ROLES: readonly string\[\] = \[([^\]]*)\]", mod)
+    assert found, "the mod declares EXPLORER_SPAWN_ROLES"
+    roles = tuple(re.findall(r"'([^']+)'", found.group(1)))
+    assert roles == orchestrator.EXPLORER_SPAWN_ROLES
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -1506,12 +1888,9 @@ def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
     output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     assert calls == ["fix the parser"]
     additional = output["hookSpecificOutput"]["additionalContext"]
-    instruction = (
-        orchestrator.PROMPT_DELEGATE_CONTEXT[agent]
-        if agent == AGENT_CLAUDE
-        else orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent]
-    )
-    assert instruction in additional
+    # The revision inherits a main TUI that hides subagent models, so no Claude spawn
+    # attaches the request and the root writes the full brief itself.
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent] in additional
     assert orchestrator._prompt_route_claimed(payload)
     pick = json.loads(orchestrator._session_file(payload, "pick").read_text("utf-8"))
     assert pick["model"] == "system.ai.gpt-6-luna"
@@ -1529,20 +1908,31 @@ def test_prompt_route_revision_routes_the_root(monkeypatch, agent):
         (AGENT_CODEX, "system.ai.gpt-6-1-terra"),  # 0.4175, half of Sol's 0.835.
     ],
 )
-def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_model):
+@pytest.mark.parametrize("legacy", [False, True], ids=["revision", "legacy-opt-in"])
+def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_model, legacy):
     """A revision pick at or above half the root's blended rate runs native.
 
     The native instruction keeps an explicit user request for a subagent, a named
     agent or a named model honored, and nothing is pinned for the turn.
     """
-    _prompt_route_revision_on(monkeypatch)
+    if legacy:
+        _enable_orchestration(monkeypatch, version="")
+        for name in (
+            "ENABLE_SMART_ROUTING_SUBAGENT_ONLY",
+            "ENABLE_SMART_ROUTER_ORCHESTRATOR",
+            "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
+        ):
+            monkeypatch.setenv(name, "1")
+    else:
+        _prompt_route_revision_on(monkeypatch)
     _priced_root(monkeypatch, agent)
     calls = _stub_router(monkeypatch, agent, pick_model)
     payload = _prompt_event()
-    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    with config.version_scope():
+        output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
     assert calls == ["fix the parser"]
     additional = output["hookSpecificOutput"]["additionalContext"]
-    # The revision's native verdict; the unrouted forced instruction never rides along.
+    # The native verdict; the unrouted forced instruction never rides along.
     assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE in additional
     assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
     assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
@@ -1613,7 +2003,8 @@ def test_prompt_route_revision_off_toggles_make_no_router_calls(monkeypatch, age
         monkeypatch.setenv("ENABLE_SUBAGENT_ROUTING", "1")
     else:
         # Drop the selector so the consumed preset cannot expand back over the
-        # toggle: the session keeps its prompt-route flag with routing off.
+        # toggle: the session's routing itself is off, while its prompt-route
+        # flag stays on so the routing-off gate is the only barrier left.
         monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
         monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "0")
@@ -1637,6 +2028,48 @@ def test_prompt_route_revision_off_toggles_make_no_router_calls(monkeypatch, age
         assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in additional
 
 
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_v0_first_prompt_preset_keeps_main_prompt_routing(monkeypatch, agent):
+    """first_prompt_and_subagent_orch_v0 keeps its origin/main prompt routing.
+
+    V2 routing owns the root's prompt on this _v0 preset, exactly as before
+    the revision sets existed: its prompts route with no set entry, and the
+    launch hold's shape is preserved.
+    """
+    _enable_orchestration(monkeypatch, version=config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0)
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, agent)
+    calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert calls == ["fix the parser"]
+    assert orchestrator._prompt_route_claimed(payload)
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_legacy_no_selector_v2_orchestrator_session_routes_prompts(monkeypatch, agent):
+    """A no-selector V2+orchestrator session keeps its origin/main prompt routing.
+
+    Raw routing flags with no version selector have no revision record and no
+    prompt-route revision; the first-prompt hold's condition still routes the
+    prompt, exactly as on main.
+    """
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    controls: dict[str, str] = {}
+    session_env.start_session(controls)
+    for key, value in controls.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, agent)
+    calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert calls == ["fix the parser"]
+    assert orchestrator._prompt_route_claimed(payload)
+
+
 @pytest.mark.parametrize(
     "version",
     [
@@ -1646,14 +2079,85 @@ def test_prompt_route_revision_off_toggles_make_no_router_calls(monkeypatch, age
     ],
 )
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_existing_versions_never_route_the_prompt(monkeypatch, version, agent):
-    """Every existing version keeps its prompt unrouted, exactly as before.
+def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, agent, version):
+    """These pre-revision versions keep their prompts unrouted, exactly as before.
 
-    A Codex session still gets #2399's forced delegation instruction for the
-    unrouted prompt; a Claude session keeps its standing delivery.
+    With a routing launch and the orchestrator on, these revisions still make
+    no routes:select — the per-prompt route is revision-scoped, and these
+    names predate the revisions that carry it.
     """
     _enable_orchestration(monkeypatch, version=version)
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    _priced_root(monkeypatch, agent)
+    calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert output is not None
+    assert calls == []
+    assert not orchestrator._prompt_route_claimed(payload)
+    assert not orchestrator._session_file(payload, "pick").exists()
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE not in additional
+    assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[agent] not in additional
+    if agent == AGENT_CODEX:
+        # The Codex root still gets the forced delegation instruction an
+        # unrouted prompt delivers, exactly as before the revisions: the
+        # owner's model is chosen at spawn time, the unrouted text keeps the
+        # standing workflow's broad inline guidance (the narrow easy-task
+        # escape is the routed texts' alone), and the instruction rides over
+        # the standing workflow.
+        assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
+        assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
+        assert orchestrator.INLINE_TASK_GUIDANCE in additional
+        assert "Smart Router Orchestrator is on for this session" in additional
+    else:
+        # And the Claude root keeps its standing delivery context, with none of
+        # the Codex forced-delegation text leaking across agents.
+        assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
+        assert orchestrator.CONTEXT_ID_PREFIX in additional
+        assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in additional
+        assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
+
+
+def test_routing_off_codex_prompt_gets_no_unrouted_instruction(monkeypatch):
+    """A session whose routing is off entirely never activates the instruction.
+
+    The instruction follows the standing context's own gate, so routing off
+    entirely — flag or not — never activates the delegation workflow, and the
+    standing answer covers the prompt.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    # Drop the selector so the preset cannot expand back over the routing-off flags.
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    _priced_root(monkeypatch, AGENT_CODEX)
+    calls = _stub_router(monkeypatch, AGENT_CODEX, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    output = orchestrator.hook_output(
+        payload, agent=AGENT_CODEX, launch=_routing_launch(AGENT_CODEX)
+    )
+    assert calls == []
+    additional = output["hookSpecificOutput"]["additionalContext"]
+    assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_a_session_prompt_route_off_beats_a_capable_revision(monkeypatch, agent):
+    """A session override applies after the version: an explicit 0 turns the route off.
+
+    The launch gate still requires the flag on, so the hook must agree: a
+    capable revision with the session's prompt-route override off makes no
+    router call, claims nothing and pins no pick.
+    """
+    _prompt_route_revision_on(monkeypatch)
+    # The session's own controls carry the explicit off, applied after the
+    # version resolution like every other routing override.
+    with open(os.environ["UCODE_SESSION_ENV_FILE"]) as handle:
+        controls = json.load(handle)
+    controls["ENABLE_SMART_ROUTER_PROMPT_ROUTE"] = "0"
+    with open(os.environ["UCODE_SESSION_ENV_FILE"], "w") as handle:
+        json.dump(controls, handle)
     _priced_root(monkeypatch, agent)
     calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
     payload = _prompt_event()
@@ -1663,20 +2167,46 @@ def test_existing_versions_never_route_the_prompt(monkeypatch, version, agent):
     assert not orchestrator._session_file(payload, "pick").exists()
     additional = output["hookSpecificOutput"]["additionalContext"]
     if agent == AGENT_CODEX:
+        # The session still orchestrates, so the root keeps the forced
+        # delegation instruction an unrouted Codex prompt gets.
         assert orchestrator.UNROUTED_DELEGATE_CONTEXT in additional
-        assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
     else:
-        assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
         assert orchestrator.CONTEXT_ID_PREFIX in additional
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_an_unknown_selector_keeps_the_legacy_prompt_route_flag(monkeypatch, agent):
+    """An unknown selector is a no-op, so the inherited prompt-route flag still routes.
+
+    A subagent-only session with the flag on would silently lose its prompt
+    route if the unknown selector were read as a revision: like a launch
+    without one, the legacy flag decides.
+    """
+    monkeypatch.delenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    controls: dict[str, str] = {}
+    session_env.start_session(controls)
+    for key, value in controls.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "unknown_v99")
+    _priced_root(monkeypatch, agent)
+    calls = _stub_router(monkeypatch, agent, "system.ai.gpt-6-luna")
+    payload = _prompt_event()
+    orchestrator.hook_output(payload, agent=agent, launch=_routing_launch(agent))
+    assert calls == ["fix the parser"]
+    assert orchestrator._prompt_route_claimed(payload)
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_prompt_route_revision_off_controls_make_no_router_calls(monkeypatch, agent):
     """A revision session whose controls were turned off routes no prompt.
 
-    Unlike the raw-flag routing-off case, the revision selector stays set and
+    Unlike the raw-flag routing-off case, the version selector stays set and
     the off state arrives through the session controls file — exactly main's
-    eight-key clear — so the gate closes through the controls read, not the
+    wholesale key clear — so the gate closes through the controls read, not the
     inherited environment: no router call, no claim, no pick.
     """
     _prompt_route_revision_on(monkeypatch)

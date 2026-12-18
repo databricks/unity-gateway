@@ -1368,6 +1368,16 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
         "matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || "
         "inputs.codex_version || '0.156.0' }}"
     ) in job
+    for secret in (
+        "MDM_E2E_PROVISION_CLIENT_ID",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_ID",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
+    ):
+        gated = f"{secret}: ${{{{ matrix.test == 'test_cuj10_overrides.py' && secrets.{secret} || '' }}}}"
+        assert gated in job
+        assert gated in _workflow("scheduled-flaky-tests.yml")
+        assert secret not in _workflow("harness-latest.yml")
 
 
 def test_latest_harness_is_scheduled_and_opt_in():
@@ -4884,6 +4894,8 @@ def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
         "GOOGLE_API_KEY",
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
         "UG_BENCH_CLIENT_SECRET",
         "SLACK_WEBHOOK",
         "UG_COWORK_PAT",
@@ -5024,6 +5036,14 @@ def test_staging_cowork_onboards_each_leg_without_repeating_inference():
     onboarding, full_inference = branches.split("} else {", 1)
     assert "Write your prompt to Claude" in onboarding
     assert "$report.onboardingCompleted = $true" in onboarding
+    # The functional task must not be the one that cold-boots the VM: Desktop's native
+    # startup recovery quits and discards whichever task triggered the boot.
+    assert onboarding.index("$report.onboardingCompleted = $true") < onboarding.index(
+        "Invoke-CoworkVmWarmup"
+    )
+    warmup = inference.split("function Invoke-CoworkVmWarmup {", 1)[1].split("\n}\n", 1)[0]
+    assert "Test-CoworkVmStartupFailed" in warmup
+    assert "if ($attempt -ge 2) { throw" in warmup
     full_inference = full_inference.split("\n} catch {", 1)[0]
     assert "Test-CoworkVmReady" in full_inference
     assert "if ($report.responseAsserted -and $report.vmReady) { break }" in full_inference

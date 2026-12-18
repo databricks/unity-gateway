@@ -26,12 +26,12 @@ native_config = "claude_code"
 [[managed_settings]]
 path = "apiKeyHelper"
 class = "reserved"
-note = "Runs `ug auth-token`, which signs in as the developer."
+note = "Runs `ug auth-token` for Databricks sign-in; omitted for a Claude subscription relay."
 
 [[managed_settings]]
 path = "env.ANTHROPIC_BASE_URL"
 class = "reserved"
-note = "The AI Gateway endpoint."
+note = "The AI Gateway endpoint, or the fixed loopback endpoint shared by overlapping managed `ug claude` subscription sessions. The on-demand helper stops after the last launcher disconnects."
 
 [[managed_settings]]
 path = "env.ANTHROPIC_CUSTOM_HEADERS"

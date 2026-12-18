@@ -16,10 +16,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from contextlib import redirect_stdout, suppress
+from contextvars import copy_context
 
-from ucode import custom_oauth, tls
+from ucode import custom_oauth, metrics, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
@@ -35,10 +38,14 @@ from ucode.workspace_key import workspace_key
 TOKEN_REFRESH_SUBPROCESS_S = 15.0
 # The UserPromptSubmit hook's registered timeout, with the same 2 s emission margin.
 PROMPT_HOOK_TIMEOUT_S = 35.0
-# One selection cap for both agents: a prompt route never hands the router more than
-# the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
-# hook's deadline — a slow routes:select blocks the turn for that long and no longer.
+# The selection cap for Codex prompt routes (Claude's shorter budget below applies on
+# top of it): a route never hands the router more than the launch's own 20 s selection
+# budget, whatever the refresh left of the hook's deadline.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
+# Claude prompt routing shares this budget across auth, attachments, and selection;
+# the PTY hook (cli.claude_router_hook_cmd) waits on the same value, and print mode
+# (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
+CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
 # The least time the routing request keeps when the attachment resolver runs first.
 MIN_ROUTE_REQUEST_S = 5.0
 # The grace a killed refresh child gets between terminate and kill.
@@ -168,12 +175,19 @@ def _refresh_token_child(
     return token if isinstance(token, str) and token else None
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_before: float):
+def _router_hook_token(
+    host: str,
+    profile: str | None,
+    use_pat: bool,
+    refresh_before: float,
+    *,
+    allow_short_refresh: bool = False,
+):
     """The routing call's token, or None when no token can be had in time.
 
     The launch-time OAUTH_TOKEN is never refreshed, so a long session must not
-    reuse it expired. A refresh that cannot even fit its first token subprocess
-    before ``refresh_before`` fails open to native instead of starting.
+    reuse it expired. By default a refresh starts only when its first token subprocess
+    fits; a short hook budget may instead start it with a hard child deadline.
     """
     if use_pat and not ensure_pat_bearer(profile):
         return None
@@ -184,7 +198,7 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_be
     if _oauth_token_is_fresh(oauth_token):
         return oauth_token
     remaining = refresh_before - time.monotonic()
-    if remaining < TOKEN_REFRESH_SUBPROCESS_S:
+    if remaining <= 0 or (not allow_short_refresh and remaining < TOKEN_REFRESH_SUBPROCESS_S):
         # Not even the first token subprocess fits: the hook fails open to native.
         return None
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
@@ -193,20 +207,73 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_be
     )
 
 
+def run_with_deadline[T](
+    call: Callable[[], T],
+    deadline: float | None,
+    *,
+    message: str,
+    clock: Callable[[], float] = time.monotonic,
+) -> T | None:
+    """Discard late results, preserving metric context in the worker."""
+    if deadline is None:
+        return call()
+    if deadline <= clock():
+        return None
+    done = threading.Event()
+    result: list[T] = []
+    errors: list[Exception] = []
+    context = copy_context()
+
+    def run() -> None:
+        try:
+            result.append(context.run(call))
+        except Exception as error:  # propagate completed worker failures to the hook
+            errors.append(error)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
+    if not done.wait(max(0.0, deadline - clock())) or clock() >= deadline:
+        metrics.failure(metrics.ROUTING_DECISION_OPERATION, message, continued_with_fallback=True)
+        return None
+    if errors:
+        raise errors[0]
+    return result[0]
+
+
 def prompt_route_decision(
     payload, agent, host, profile, use_pat, models, provider, started_at=None
 ):
-    """The router's pick for this prompt, or None when no pick can be made.
+    """Bound the Claude prompt route even if a dependency ignores its timeout."""
+    start = started_at if started_at is not None else time.monotonic()
+    deadline = _routing_deadline(start)
+    if agent != AGENT_CLAUDE:
+        return _prompt_route_decision(
+            payload, agent, host, profile, use_pat, models, provider, deadline
+        )
+    deadline = min(deadline, start + CLAUDE_PROMPT_ROUTE_BUDGET_S)
+    return run_with_deadline(
+        lambda: _prompt_route_decision(
+            payload, agent, host, profile, use_pat, models, provider, deadline
+        ),
+        deadline,
+        message="Claude prompt routing timed out at its deadline",
+    )
 
-    Authentication and routing share one absolute deadline, measured from the hook's
-    own start: the request gets only the budget the refresh left, and a deadline the
-    refresh already exhausted emits the turn's native outcome without a request at
-    all. The request itself never outlives ``ROUTE_SELECTION_TIMEOUT_S`` on either
-    agent.
-    """
+
+def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider, deadline):
+    """Resolve a decision before the supplied absolute deadline."""
     prompt = payload.get("prompt")
-    deadline = _routing_deadline(started_at if started_at is not None else time.monotonic())
-    token = _router_hook_token(host, profile, use_pat, deadline) if host else None
+    if agent == AGENT_CLAUDE:
+        token = (
+            _router_hook_token(
+                host, profile, use_pat, deadline - KILL_RESERVE_S, allow_short_refresh=True
+            )
+            if host
+            else None
+        )
+    else:
+        token = _router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None
     remaining = deadline - time.monotonic()
@@ -243,7 +310,7 @@ def prompt_route_decision(
             attachment_context=attachments,
             timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
-        return decision
+        return decision if time.monotonic() < deadline else None
     from ucode.smart_routing.codex_routing import request_routing_decision
 
     decision, _ = request_routing_decision(

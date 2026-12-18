@@ -105,6 +105,15 @@ version**: releases ship daily and the script installs as SYSTEM — pass `-UgVe
 rather than a PyPI release, pass `-UgRef <ref>` and package the script from that ref; the ref must
 include `windows-provision.ps1`.
 
+For an Anthropic subscription relay, MDM pins Claude's base URL to
+`http://127.0.0.1:24863/claude-subscription-relay`. Launch with `ug claude` or the installed
+`claude` alias. It prompts for subscription sign-in when needed. Overlapping launches by the
+same user, workspace and provider share one on-demand relay. Closing or killing the first
+launcher leaves other sessions running; the last launcher disconnect stops the relay and
+frees the port. Each request keeps its own subscription credentials and request tags.
+UG verifies the helper before joining; an unrelated port owner causes a safe launch error.
+Close existing sessions before switching workspace, profile or provider.
+
 For **Uninstall command**, use:
 
 ```text

@@ -13,7 +13,7 @@ import {
   warnUnsupportedModelList,
   warnValidationFailed,
 } from './smart-routing-status.ts';
-import { endSubagentRoutingTurn, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
+import { endSubagentRoutingTurn, promoteBriefRetry, readSessionUserTask, registerSubagentRouting, routeAgentStream, routedDisplays, routedModels, savedRoutedDisplay, servingRootModel } from './subagent-routing.ts';
 import {
   CLI_AGENT,
   MODEL_SET_PREFIX,
@@ -33,6 +33,7 @@ import {
 } from './constants.ts';
 import { createIsaacFeedbackState, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
+import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
   AUTO_RETRY_HINT,
   LOGS_COMMAND_TIMEOUT_MS,
@@ -963,6 +964,7 @@ export function register(on: On, options: PluginOptions): void {
 
   // Claude permits one unmatched turn.step handler, so orchestration and savings share it.
   on('turn.step', async function* ($, e, forward) {
+    promoteBriefRetry(e.agentId);
     if (auto && !e.agentId) routingSync.turnActive = true;
     if (auto && !e.agentId && !switchingAuto && !manualOffRequest) await syncAutoRouting($, options, auto, routingSync);
     let current: Environment | undefined;
@@ -1021,16 +1023,42 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       let forwarded = false;
+      const stepTiming: { ended?: Promise<number | undefined>; at?: number } = {};
       async function* modelStep() {
         forwarded = true;
-        return yield* forward(request);
+        const started = await savingsNow($);
+        let finished = false;
+        try {
+          const result = yield* forward(request);
+          finished = true;
+          return result;
+        } finally {
+          const report = (ended?: number) => {
+            const durationMs = started !== undefined && ended !== undefined && ended >= started
+              ? ended - started : undefined;
+            if (finished && durationMs === undefined) return;
+            try {
+              $.ui.log(JSON.stringify({
+                event: 'smart_router_step_timing', turn_id: request.turnId,
+                agent_id: request.agentId ?? 'main', step_index: request.index,
+                duration_ms: finished ? durationMs : undefined,
+                outcome: finished ? 'completed' : 'incomplete',
+              }), { to: 'debug' });
+            } catch {}
+          };
+          if (finished) {
+            let timer: { cancel: () => void } | undefined;
+            const deadline = new Promise<undefined>(resolve => { timer = $.clock.after(REQUEST_CLOCK_TIMEOUT_MS, () => resolve(undefined)); });
+            stepTiming.ended = Promise.race([savingsNow($), deadline]).catch(() => undefined).finally(() => { try { timer?.cancel(); } catch {} });
+            void stepTiming.ended.then(ended => { stepTiming.at = ended; report(ended); });
+          } else report();
+        }
       }
       try {
         const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
         completed = true;
         // A bounded inspection can end before any request reaches the provider.
         if (!forwarded) return result;
-        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -1043,15 +1071,29 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
-                state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
+                const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
+                if (stepTiming.ended) {
+                  pendingRequestTimes.add(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+                }
+                state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
-                  // The pricer sorts every displayed history; this sort chooses eviction.
-                  // Async control reads can append responses out of completion order.
-                  state.requests.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+                  // Keep pending rows until their timestamps identify their eviction order.
+                  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
+                  state.requests.sort((a, b) => { const x = at(a), y = at(b); return x === y ? 0 : x < y ? -1 : 1; });
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
                 state.dirty = true;
+                void stepTiming.ended?.then(ended => {
+                  pendingRequestTimes.delete(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 1) - 1);
+                  if (ended !== undefined && state.requests.includes(row)) {
+                    row.at = ended / 1000;
+                    state.dirty = true;
+                  }
+                  if (state.turnCompleted || state !== sessionUsage || !savingsSessionActive) void flush($);
+                });
               }
             }
           }
@@ -1407,7 +1449,7 @@ export function register(on: On, options: PluginOptions): void {
       return result;
     });
     on('command.describe', { command: ['auto', 'smart-router', 'smart-router-orchestrator'] }, ($, e, next) =>
-      next({ ...e, isHidden: true }));
+      next({ ...e, isHidden: !(e.command === 'smart-router' && options.debugChatEnabled === '1' && Boolean(options.isaacExecutable)) }));
     on('skill.prompt', { skill: ['smart-router', 'smart-router-orchestrator'] }, () =>
       ({ text: 'Routing is controlled only by the user selecting Auto in /model. Do not change routing controls through a skill.' }));
     // The native confirmation also fires when Auto was already selected. A model
@@ -1637,13 +1679,15 @@ export function register(on: On, options: PluginOptions): void {
     return next({...e, description: `${instructions}\n\n## Usage notes\n\n${notes}\n\n${guidance}`});
   });
 
-  // The installed smart-router skill already supplies the slash command.
+  // The debug preview supplies a native command even when the skill is absent.
+  registerSmartRouterDebug(on, options, auto, feedback);
   registerRoutingLogs(on, options, launchedEnabled, Boolean(auto && (options.validateCommand as string[] | undefined)?.length));
   // Omnigent matches the "smart-router" command name exactly; update Omnigent if it changes.
   on('command.run', {command: 'smart-router'}, async ($, e, next) => {
     const command = parseSmartRouterCommand(e.args);
     if (auto) return { text: 'Choose Auto in /model to enable Smart Routing, or choose a model to turn it off. Use /model auto to customize the main agent model.' };
-    if (!command) return {text: 'Usage: /smart-router on|off|logs|usage'};
+    if (!command) return {text: options.debugChatEnabled === '1' && options.isaacExecutable
+      ? 'Usage: /smart-router on|off|logs|usage|debug [question]' : 'Usage: /smart-router on|off|logs|usage'};
     if (!launchedEnabled) return {text: 'Smart Router was not enabled for this session.'};
     if (command.action === 'off') {
       feedback.readRoutingEnabled = async () => {
@@ -1725,6 +1769,7 @@ const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
+const REQUEST_CLOCK_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
   'input_tokens',
   'output_tokens',
@@ -1820,6 +1865,8 @@ type SessionUsage = {
 };
 let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
+const pendingRequestTimes = new WeakSet<UsageRequest>();
+const pendingSessionClocks = new WeakMap<SessionUsage, number>();
 let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;
@@ -2302,7 +2349,8 @@ function flush($: EngineInterface): Promise<void> {
           continue;
         }
         if (state.dirty) await writeUsage($, state);
-        if (!state.dirty && state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
+        if (!state.dirty && state.pendingSteps === 0 && !pendingSessionClocks.get(state)
+          && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
       }
     } while (rerun);
   })();

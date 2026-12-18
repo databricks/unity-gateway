@@ -21,6 +21,7 @@ from ucode.constants import (
     ISAAC_OMNI_LAUNCH_MODE,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR,
+    UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR,
 )
 from ucode.smart_routing import (
     codex_first_prompt_util,
@@ -199,6 +200,13 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+def test_only_the_root_hint_tells_it_to_close_returned_children():
+    # Completed children hold a concurrency slot, so the root must close them before respawning;
+    # a child's tool set and slot budget are its own, so its hint must not mention closing.
+    assert "close_agent" in v2.CODEX_V2_ROOT_SLOT_GUIDANCE
+    assert "close_agent" not in v2.CODEX_V2_COLLABORATION_GUIDANCE
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
@@ -302,6 +310,9 @@ class TestLaunchCodex:
                     "start_model": "gpt-start",
                     "configured_model": "gpt-start",
                     "render_overlay": codex._render_launch_overlay,
+                    "launch_config": None,
+                    "available_models": None,
+                    "configured_catalog_path": None,
                 },
             )
         ]
@@ -455,6 +466,30 @@ class TestLaunchCodex:
 
         assert calls[0]["start_model"] == "gpt-5.6-luna"
 
+    def test_configured_catalog_reaches_routing_with_its_candidates(self, tmp_path, monkeypatch):
+        source = tmp_path / "external.json"
+        calls = []
+        monkeypatch.setattr(codex, "agent_version", lambda _: "0.171.0")
+        monkeypatch.setattr(codex, "settings_default_model", lambda _state: None)
+        monkeypatch.setattr(codex, "clear_model_preferences", lambda _state: False)
+        monkeypatch.setattr(agents, "ensure_minimum_version", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(v2, "launch_codex", lambda *args, **kwargs: calls.append(kwargs))
+
+        codex.launch(
+            {"workspace": WS},
+            ["app-server"],
+            options=LaunchOptions(
+                launch_smart_routing=True,
+                codex_config_catalog=codex.CodexConfigCatalog(
+                    source, ["external-model", "second-model"]
+                ),
+            ),
+        )
+
+        assert calls[0]["configured_catalog_path"] == source
+        assert calls[0]["available_models"] == ["external-model", "second-model"]
+        assert calls[0]["start_model"] == "external-model"
+
     @pytest.mark.parametrize("custom_home", [False, True])
     @pytest.mark.parametrize(
         "managed,profile,user,expected",
@@ -509,7 +544,12 @@ class TestLaunchCodex:
     @pytest.mark.parametrize("first_prompt", [False, True])
     @pytest.mark.parametrize(
         "model_args",
-        [[], ["--model", "gpt-caller"], ["--model=gpt-caller"], ["-m", "gpt-caller"]],
+        [
+            [],
+            ["--model", "team.models.custom"],
+            ["--model=team.models.custom"],
+            ["-m", "team.models.custom"],
+        ],
         ids=["default-model", "split-model", "equals-model", "short-model"],
     )
     def test_owns_app_server_interposer_and_tui_lifecycle(
@@ -523,6 +563,23 @@ class TestLaunchCodex:
         validation_starts = []
         startup_check_sent = threading.Event()
         start_validation = v2.route_validation.start
+        price_refreshes = []
+        catalog_models = []
+        prepare_catalog = codex_catalog.prepare_codex_catalog
+
+        def catalog(binary, models, **kwargs):
+            catalog_models.extend(models)
+            return prepare_catalog(binary, models, **kwargs)
+
+        monkeypatch.setattr(codex_catalog, "prepare_codex_catalog", catalog)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
+        monkeypatch.setattr(
+            v2,
+            "_start_savings_price_refresh",
+            lambda _workspace, _token, models, _cache, **_kwargs: price_refreshes.append(
+                set(models)
+            ),
+        )
 
         def track_validation_start(*args, **kwargs):
             validation_starts.append(True)
@@ -611,6 +668,11 @@ class TestLaunchCodex:
             )
 
         assert exc.value.code == 7
+        expected_prices = {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2"}
+        if model_args:
+            expected_prices.add("team.models.custom")
+        assert price_refreshes == [expected_prices]
+        assert set(catalog_models) == {"system.ai.gpt-5-6-sol", "system.ai.glm-5-2", "gpt-start"}
         if omnigent:
             assert validation_starts == []
             assert not startup_check_sent.is_set()
@@ -669,6 +731,8 @@ class TestLaunchCodex:
             )
             assert hint.startswith(role)
             assert v2.CODEX_V2_COLLABORATION_GUIDANCE in hint
+            assert (v2.CODEX_V2_ROOT_SLOT_GUIDANCE in hint) == (key == "root_agent_usage_hint_text")
+            assert ("close_agent" in hint) == (key == "root_agent_usage_hint_text")
             assert native_overrides[key] == hint
         assert user_config.read_bytes() == saved_config
         assert (
@@ -791,6 +855,7 @@ class TestLaunchCodex:
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
         self, monkeypatch, managed_model, platform_name, app_server_args
     ):
+        monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
         launches = []
         validations = []
         # Windows waits on the spawned app-server, so only there does the background check survive.
@@ -806,6 +871,8 @@ class TestLaunchCodex:
         )
 
         def hand_off(argv):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert session_env.revision_record_path(controls).read_text() == "subagent_orch_v0"
             launches.append(argv)
             raise SystemExit(0)
 
@@ -1293,9 +1360,9 @@ class TestLaunchCodex:
         for directory in (blocked, removable):
             directory.mkdir()
             (directory / ".codex-app-server.pid").write_text("424242")
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
         remove = session_env.shutil.rmtree
 
         def remove_session(path):
@@ -1317,20 +1384,20 @@ class TestLaunchCodex:
 
     def test_process_alive_maps_kill_signals_to_liveness(self, monkeypatch):
         monkeypatch.setattr(session_env.os, "kill", lambda *_args: None)
-        assert session_env._process_alive(424242) is True
+        assert session_env.process_alive(424242) is True
 
         def exited(_pid, _signal):
             raise ProcessLookupError
 
         monkeypatch.setattr(session_env.os, "kill", exited)
-        assert session_env._process_alive(424242) is False
+        assert session_env.process_alive(424242) is False
 
         def unsignalable(_pid, _signal):
             # A live process owned by another user; os.kill's PermissionError is not death.
             raise PermissionError
 
         monkeypatch.setattr(session_env.os, "kill", unsignalable)
-        assert session_env._process_alive(424242) is True
+        assert session_env.process_alive(424242) is True
 
     def test_pruning_preserves_a_session_with_a_live_foreign_process(self, tmp_path, monkeypatch):
         root = tmp_path / "sessions"
@@ -1339,9 +1406,9 @@ class TestLaunchCodex:
         session.mkdir()
         (session / ".codex-app-server.pid").write_text("424242")
         (session / "orchestrator-task-example").write_text("private prompt")
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: True)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: True)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1364,9 +1431,9 @@ class TestLaunchCodex:
         planted = root / "planted-pid"
         planted.write_text("424242")
         (aliased / ".codex-app-server.pid").symlink_to(planted)
-        monkeypatch.setattr(session_env, "_codex_app_server_root", lambda **_kwargs: root)
+        monkeypatch.setattr(session_env, "codex_app_server_root", lambda **_kwargs: root)
         monkeypatch.setattr(session_env.os, "getuid", lambda: root.stat().st_uid, raising=False)
-        monkeypatch.setattr(session_env, "_process_alive", lambda _pid: False)
+        monkeypatch.setattr(session_env, "process_alive", lambda _pid: False)
 
         session_env.prune_stale_codex_app_server_sessions()
 
@@ -1492,7 +1559,7 @@ class TestLaunchCodex:
             # launch's own live session, counts as alive.
             return pid != 424242
 
-        monkeypatch.setattr(session_env, "_process_alive", check_process)
+        monkeypatch.setattr(session_env, "process_alive", check_process)
         monkeypatch.setattr(v2, "os", SimpleNamespace(name="posix", environ=os.environ))
         result = self._run_app_server_launch_case(
             tmp_path,
@@ -3178,3 +3245,160 @@ def test_codex_session_routing_under_default_and_auto_versions(
     # Routing is never switched off for the session; subagent routing and orchestration stay on.
     assert session_updates == []
     assert os.environ.get("ENABLE_SMART_ROUTING_SUBAGENT_ONLY") != "0"
+
+
+def test_config_catalog_is_enriched_for_routing_without_changing_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    source = tmp_path / "catalog.json"
+    original = json.dumps(
+        {
+            "models": [
+                {
+                    "slug": "configured-model",
+                    "multi_agent_tools_in_code_mode": False,
+                    "source": "external-config",
+                }
+            ]
+        }
+    )
+    source.write_text(original)
+    received = []
+
+    def hand_off(argv):
+        override = next(arg for arg in argv if arg.startswith("model_catalog_json="))
+        path = json.loads(override.split("=", 1)[1])
+        received.append(json.loads(Path(path).read_text()))
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {"workspace": WS},
+            ["app-server"],
+            binary="codex",
+            start_model="configured-model",
+            render_overlay=codex.render_overlay,
+            available_models=["configured-model"],
+            configured_catalog_path=source,
+        )
+
+    assert received[0]["models"][0]["multi_agent_tools_in_code_mode"] is True
+    assert received[0]["models"][0]["source"] == "external-config"
+    assert source.read_text() == original
+
+
+@pytest.mark.parametrize(
+    ("skip", "launch_state", "builds"),
+    [
+        (False, {}, True),
+        (True, {}, True),
+        (True, {"codex_static_models": ["start-model"]}, False),
+        (
+            True,
+            {"codex_static_models": ["start-model"], "_codex_launch_provider": "main.p.gpt"},
+            True,
+        ),
+        (
+            True,
+            {"codex_static_models": ["start-model"], "model_locations": {"codex": "main.team"}},
+            True,
+        ),
+    ],
+    ids=["no-var", "no-static-list", "static-skip", "provider", "location"],
+)
+@pytest.mark.parametrize("custom", [False, True])
+def test_skip_env_var_gates_the_routing_catalog_fallback(
+    monkeypatch, tmp_path, skip, launch_state, builds, custom
+):
+    """`UG_SKIP_CODEX_CATALOG_BUILD` stops the fallback catalog build only under the same
+    rule write_tool_config applies: a static list with no provider or model location. A
+    catalog the user configured still reaches the routing reader."""
+    monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, "python")
+    custom_catalog = tmp_path / "custom.json"
+    monkeypatch.setattr(v2, "custom_catalog_path", lambda: custom_catalog if custom else None)
+    if custom:
+        custom_catalog.write_text(json.dumps({"models": [{"slug": "custom-model"}]}))
+    calls: list = []
+    monkeypatch.setattr(
+        v2,
+        "_codex_routing_catalog",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or str(tmp_path / "c.json"),
+    )
+
+    def hand_off(command):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(v2, "exec_or_spawn", hand_off)
+    if skip:
+        monkeypatch.setenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+    else:
+        monkeypatch.delenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, raising=False)
+
+    with pytest.raises(SystemExit):
+        v2.launch_codex(
+            {**launch_state, "workspace": WS},
+            ["app-server"],
+            binary="codex",
+            start_model="start-model",
+            render_overlay=lambda *_args, **_kwargs: {},
+            available_models=["start-model"],
+        )
+
+    assert bool(calls) is (custom or builds)
+    if calls:
+        assert calls[0][0][1] == (custom_catalog if custom else None)
+
+
+def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
+    from ucode.smart_routing import codex_statusline
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(codex_interposer.time, "time", lambda: clock["now"])
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    session = codex_interposer._Session(target_model=None, log=lambda _: None)
+    session.session_controls = controls
+    state = {"thread": {"id": "root"}}
+    start = {
+        "method": "thread/started",
+        "params": {
+            "thread": {
+                "id": "child",
+                "parentThreadId": "root",
+                "agentNickname": "Scout",
+                "model": "child-model",
+            }
+        },
+    }
+    session.on_engine_frame(json.dumps(start))
+    clock["now"] = 10.0
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    clock["now"] = 40.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    assert "Scout" not in json.dumps(codex_statusline.render(state))
+    clock["now"] = 120.0
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn2"}}}
+        )
+    )
+    clock["now"] = 150.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
+    assert "2m" not in rendered
