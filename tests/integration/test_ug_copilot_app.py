@@ -48,12 +48,32 @@ def _ug_status(session) -> str:
     return session.run("status", timeout=120).stdout
 
 
+_SHOWN_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "anthropic-beta",
+    "anthropic-version",
+    "content-type",
+    "expect",
+    "transfer-encoding",
+    "user-agent",
+}
+
+
 def _request_summary(session, recorder, request) -> dict:
     try:
         model = request.payload.get("model")
     except (ValueError, AttributeError):
         model = None
-    summary = {"path": request.path, "model": model}
+    summary = {
+        "path": request.path,
+        "model": model,
+        "body_bytes": len(request.body),
+        "headers": {
+            name: session.redact(value) if name in _SHOWN_HEADERS else f"<{len(value)} chars>"
+            for name, value in sorted(request.headers.items())
+        },
+    }
     response = recorder.recorded_response(request, timeout=5)
     if response is not None:
         summary["status"] = response.status_code
