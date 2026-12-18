@@ -916,4 +916,5 @@ def test_gate_time_comes_out_of_the_join_budget(monkeypatch, tmp_path):
         attachment_context, "_routing_payload", lambda *args: joined.append(args[3]) or None
     )
     attachment_context.routing_payload("task", agent=AGENT_CODEX, budget=1.0)
-    assert joined[0] <= 0.7
+    # Windows clocks tick coarsely, so the charged time can read a little under the sleep.
+    assert joined[0] < 0.75
