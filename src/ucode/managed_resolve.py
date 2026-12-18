@@ -309,9 +309,8 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     model_config = _agent_model_config(managed or {}, tool)
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
         return True
-    if tool in PROVIDER_BUCKET_TOOLS and _bucket_by_provider(
-        _manifest_models(managed or {}, tool) or []
-    ):
+    listed = _manifest_models(managed or {}, tool) if tool in PROVIDER_BUCKET_TOOLS else None
+    if isinstance(listed, list) and _bucket_by_provider(listed):
         # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     models = model_config.get("models")
