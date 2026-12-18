@@ -113,7 +113,12 @@ workspaces. See the [compatibility and upgrade note](#codex-smart-routing-compat
 for upgrade offers and automatic fallback when managed routing is unavailable.
 
 OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
-models that `ug configure` discovers, except gpt-oss.
+models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
+models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
+that list, and `default_model` is the starting model. Gemini CLI and Pi still read only the legacy
+`models` key, so they ignore a static list. A list that names only models Kilo can't serve (for
+example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because Kilo's
+machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own models.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -294,9 +299,12 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 `~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
 `agent_native_config.kilo.managed_config` into its machine-wide managed config
 (`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
-`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config; ug
-keeps its own providers and model out of that file, and removes its keys once the workspace stops
-enabling Kilo. `ug configure --global` writes that file too. Reconfigure refreshes
+`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config. ug
+keeps its own providers and model out of that file. When the managed config lists models, ug also
+writes each `provider.databricks-*` entry's `whitelist` there (the listed models for that provider,
+or an empty list when none is listed; when the list names only models Kilo can't serve, every
+provider gets an empty list), so developers can't use other Databricks models through
+Kilo. ug removes these keys once the workspace stops enabling Kilo or drops the list. `ug configure --global` writes that file too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -304,7 +312,8 @@ an administrator updates those machines with `--global`.
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
 machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
-Desktop MDM provisioning. Kilo Code gets only the admin keys in its machine-wide `kilo.json`.
+Desktop MDM provisioning. Kilo Code gets the admin keys and the model allow-list in its machine-wide
+`kilo.json`.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
@@ -317,7 +326,7 @@ user's first launch writes their per-user settings as usual.
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
 settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
-provider counts). When the workspace publishes a managed config, a `--user` run that
+provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
 registers its MCP servers and skills also fails while a managed file exists for any agent that
 config enables, even if `--agents` names only others.
 On such a workspace `--user` applies that config best effort to your user settings — the
@@ -979,35 +988,43 @@ For validation and upgrade behavior, see
 ### Smart Router Orchestrator
 
 Use `SMART_ROUTER_CONFIG_VERSION` at launch to select a smart-routing configuration.
-Each version defines separate Claude Code and Codex flag mappings. The Claude-only
+Each version defines separate Claude Code and Codex flag mappings. The Replaces column
+names the predecessor a new revision succeeds; the managed default stays
+`subagent_orch_savings_v1_blind_subagent_model`. The Claude-only
 versions disable routing for Codex:
 
-| Version | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `first_prompt_and_subagent_no_orch_v0` | Claude, Codex | On | On | Off | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `first_prompt_and_subagent_orch_v0_routed_effort_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On |
-| `subagent_only_v0` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | Off |
-| `subagent_orch_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_router_policies_v1_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Shown | Off | On |
-| `subagent_orch_v0_blind_subagent_model_router_policies_v1` | Claude, Codex | On | Off | On | Off | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_router_policies_v1` | Claude, Codex | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_claude_only` | Claude | On | Off | On | Off | Shown | Off | Off |
-| `subagent_orch_v0_blind_subagent_model_claude_only` | Claude | On | Off | On | Off | Hidden | Off | Off |
-| `subagent_auto_v0_claude_only` | Claude | On | Off | On | On | Hidden | Off | Off |
-| `subagent_auto_v0` | Claude, Codex | On | Off | On | On | Hidden | Off | Off |
-| `first_prompt_and_subagent_orch_v0_claude_only` | Claude | On | On | On | Off | Shown | Off | Off |
-| `subagent_orch_savings_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | Off |
-| `subagent_auto_savings_v0` | Claude, Codex | On | Off | On | On | Hidden | On | Off |
-| `subagent_auto_savings_v0_claude_only` | Claude | On | Off | On | On | Hidden | On | Off |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
-| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` | Claude, Codex | On | Off | On | Off | Hidden | On | On |
+| Version | Replaces | Routed agents | Subagent routing | First-prompt routing | Orchestrator | Auto picker | Subagent model details | Savings | Routed effort | Per-prompt route | Attachment context |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `first_prompt_and_subagent_no_orch_v0` |  | Claude, Codex | On | On | Off | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v1` | `first_prompt_and_subagent_orch_v0` | Claude, Codex | On | On | On | Off | Shown | Off | On | On | On |
+| `first_prompt_and_subagent_orch_v0_routed_effort_v0` |  | Claude, Codex | On | On | On | Off | Shown | Off | On | Off | Off |
+| `subagent_only_v0` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v1` |  | Claude, Codex | On | Off | Off | Off | Shown | Off | Off | Off | Off |
+| `subagent_only_v2` | `subagent_only_v1` | Claude, Codex | On | Off | Off | Off | Shown | Off | On | Off | On |
+| `subagent_orch_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v2` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v3` | `subagent_orch_v1`, `subagent_orch_v2` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_orch_v1_blind_subagent_model` | `subagent_orch_v0_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_router_policies_v2` | `subagent_orch_v0_router_policies_v1` | Claude, Codex | On | Off | On | Off | Shown | Off | On | On | On |
+| `subagent_orch_v0_router_policies_v1_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Shown | Off | On | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_router_policies_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_router_policies_v1` |  | Claude, Codex | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_claude_only` |  | Claude | On | Off | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_v0_blind_subagent_model_claude_only` |  | Claude | On | Off | On | Off | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `subagent_auto_v0` |  | Claude, Codex | On | Off | On | On | Hidden | Off | Off | Off | Off |
+| `first_prompt_and_subagent_orch_v0_claude_only` |  | Claude | On | On | On | Off | Shown | Off | Off | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v1_blind_subagent_model` |  | Claude, Codex | On | Off | On | Off | Hidden | On | Off | Off | Off |
+| `subagent_orch_savings_v2_blind_subagent_model` | `subagent_orch_savings_v1_blind_subagent_model` | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v0` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | Off | Off |
+| `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` |  | Claude, Codex | On | Off | On | Off | Hidden | On | On | On | Off |
+| `subagent_auto_savings_v0` |  | Claude, Codex | On | Off | On | On | Hidden | On | Off | Off | Off |
+| `subagent_auto_savings_v0_claude_only` |  | Claude | On | Off | On | On | Hidden | On | Off | Off | Off |
 
 For Codex Auto with savings, launch with
 `SMART_ROUTER_CONFIG_VERSION=subagent_auto_savings_v0 ug codex`.
@@ -1072,46 +1089,87 @@ Where a level applies:
 - The router currently proposes only `high` or `max`; other values leave native effort unchanged.
 - Codex spawns send the level only for hosted models listed in the catalog.
 - Claude's legacy hook records `high` without applying it. The native mod applies
-  the routed level when the call sets no effort of its own and the spawn runs the
-  selected model; a routed `max` arrives as `high` on the Claude route.
+  the routed level when the call sets no effort of its own, whatever model the
+  session or the launch ends up running; a routed `max` arrives as `high` on the
+  Claude route.
 - Cowork never applies the routed effort.
+
+The routed level shows wherever the routed model does: on Claude's routing card,
+which names the proposed level beside the selected model and the launched level
+beside the launched model, in Codex's routed-subagent notice, and in
+`/smart-router logs`, which lists the level the router requested beside the
+selected model for every harness.
 
 A preset owns the flag at launch, so opting back out means launching the preset
 without the revision — `subagent_orch_savings_v0_blind_subagent_model`. With no
-version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on unless
-`--enable-smart-routing` or managed routing selects the default preset. With the revision
-selected, the version owns the flag, so `ENABLE_SMART_ROUTING_EFFORT=0` has no effect.
+version selector, `ENABLE_SMART_ROUTING_EFFORT=1` turns effort on only for a
+launch whose routing is already on — `ENABLE_SMART_ROUTING_V2` or
+`ENABLE_SMART_ROUTING_SUBAGENT_ONLY` at `1` — unless `--enable-smart-routing`
+or managed routing selects the default preset. With the revision
+selected, the version owns the flag, so a raw `ENABLE_SMART_ROUTING_EFFORT=0` has no
+effect — but a session's explicit `0` override, applied after the version, still turns
+effort off.
 `first_prompt_and_subagent_orch_v0_routed_effort_v0` and
 `subagent_orch_v0_router_policies_v1_routed_effort_v0` enable routed effort while
-otherwise preserving their respective base versions. Every preset without
-`routed_effort` in its name turns effort off, overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
+otherwise preserving their respective base versions. Routed effort follows the
+table's Routed effort column; a preset with the column Off turns effort off,
+overriding `ENABLE_SMART_ROUTING_EFFORT=1`.
 
-The revision `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` is
-`..._routed_effort_v0` plus `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`, the orchestrator's
-per-prompt route. Each prompt gets one `routes:select` decision: delegate the turn to a
-cheaper owner, or run it natively. A native turn still honors an explicit request for a
-subagent, a named agent or a named model. A route that gets no router verdict falls
-back to the standing orchestrator workflow; a route whose pick cannot be published runs
-the turn natively. The root model is never rerouted, and the first-prompt routing column
-stays Off. Other presets set the flag to `0`; to opt out, launch `..._routed_effort_v0`
-instead. With no version selector, an inherited `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1`
-turns the route on for orchestrated sessions. Launch with
+The orchestrator uses the selected revision's Per-prompt route. A prompt-time
+verdict delegates the turn to a cheaper owner or runs it natively. A native verdict applies
+to that turn only; on a revision with the per-prompt route it still honors an explicit
+request for a subagent, a named agent, or a named model, while a session routed only by
+the first-prompt hold — a first-prompt-routing preset without the per-prompt route, or a
+no-selector V2 session without the legacy `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` opt-in — keeps
+the no-spawning instruction. A route that produces no verdict — a failed or refused router
+call, or a missing root model or rate — returns to the standing orchestration workflow; a
+verdict that cannot be published — the pick or delegate marker cannot be written, or the
+skill cannot be read — runs the turn natively instead. Existing V2 first-prompt routing
+keeps its launch hold; routing and orchestration switches still gate all prompt-time
+decisions.
+
+The shipped `subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1` opt-in and the
+other per-prompt-route revisions carry the route with their selection. Existing no-selector
+orchestrated sessions — an unknown selector is a no-op — retain
+`ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` until that flag's retirement. A session's explicit
+`0` override turns the route off wherever the first-prompt hold does not already own the
+prompt; on a first-prompt-routing preset the hold keeps routing, and the override only
+keeps the native verdict's no-spawning instruction. Select a revision without the
+per-prompt route to keep the standing workflow. Managed routing still selects savings
+v1 by default. Launch the shipped opt-in with
 `SMART_ROUTER_CONFIG_VERSION=subagent_orch_savings_v0_blind_subagent_model_routed_effort_v1 ug codex`
 or `ug claude`.
+
+A pinned or headless launch drops the per-prompt route and its prompt-price wait for
+revisions without a first-prompt hold (for example the opt-in above and `subagent_orch_v3`).
+A hold revision (any `first_prompt_and_subagent_orch_*` preset) keeps routing every prompt on
+pinned and headless launches as before, and `first_prompt_and_subagent_orch_v1`, whose revision
+also carries the per-prompt route, waits for prices. The hook still supplies the standing workflow.
+
+- Pinned: an explicit root model (`--model`, `-m`), a Codex `-c model=...` or `-c profile=...`
+  override, or a Codex `-p`/`--profile`.
+- Headless: Claude `-p`/`--print`, or Codex `exec`, `e` or `review`.
+- Codex app-server: its `-c model=...`, `--model` and `-p/--profile` name only its default
+  root or the machine's own config, so its client threads keep the per-prompt route.
+- `ENABLE_SMART_ROUTER_PROMPT_ROUTE=1` applies only to a launch with no revision selector, and
+  never to a pinned or headless one.
 
 `subagent_orch_savings_v1_blind_subagent_model` is the same with the `router-policies-v1`
 policy layer on subagent selects, and it is the default.
 
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT=1` opts into the attachment-context resolver. Every
-version preset sets it to `0`, so with a version selected it is turned on through the session
-controls (session overrides apply after the version); with no version selector an inherited
-`1` turns it on. With the flag on and a resolver at `~/.local/share/attachment-context/resolver.py` (or in
-`ATTACHMENT_CONTEXT_DIR`), each first-prompt and subagent `routes:select` call carries the
-resolver's metadata for the prompt's links and files as
-`route_selector.config.smart_router.attachment_context`. The resolver runs inside ug's
-routing hooks and receives the prompt text, so only install one you trust. It gets at
-most 2.5 s per call, taken out of the routing request's own timeout; a slow, failing or
-silent resolver just leaves the field out. Without the flag, no resolver code runs.
+Attachment context follows the selected revision's Attachment context column above. A capable
+revision sends metadata from an installed resolver at `~/.local/share/attachment-context/resolver.py`
+(or in `ATTACHMENT_CONTEXT_DIR`) with first-prompt and subagent `routes:select` calls as
+`route_selector.config.smart_router.attachment_context`. The resolver receives prompt text,
+so install only one you trust. Its 2.5-second budget comes out of the routing request's own
+timeout; a missing, failing or slow resolver leaves the field out. The retired
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no known selector
+and routing on; an exported off value, or an off value stored in the session controls, always opts the process out. Remove the resolver or select a revision without attachment
+context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
+Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
+refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
+opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a
+revision send no attachment context; reconfigure to select the new behavior.
 
 For Auto with savings
 on both agents, use `subagent_auto_savings_v0`. For Claude Auto only, use
@@ -1471,4 +1529,4 @@ Use `@main` for automatic updates or pin a reviewed commit for reproducible runs
 
 ### Cloud Agents (preview)
 
-Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Use `ug cloud resume claude` or `ug cloud resume codex` to return to the last conversation without a picker. See [commands, lifecycle and limits](docs/cloud.md).
+Run `ug cloud` (Claude by default), `ug cloud claude` or `ug cloud codex` to run the agent in a new Databricks Sandbox while you use your local terminal. Requires Databricks CLI 1.29.0 or newer and OpenSSH; Linux and macOS only. Run `ug cloud resume` to choose a running or saved Claude Code or Codex session from any computer signed in to your Databricks workspace with your account; type part of its title to filter the list. When there is no running or saved session, bare `ug cloud resume` falls back to the latest local conversation. A saved session in a persistent Sandbox can restart it and reopen the conversation. Bookmarks are written when the session ID is known and at exit; new or changed titles appear after exit, and a crash or inactivity stop can lose the final update. Agent-generated titles can contain conversation text. Ask the agent to continue interrupted work. `ug cloud resume claude` or `ug cloud resume codex` skips the picker. See [commands, lifecycle and limits](docs/cloud.md).

@@ -53,7 +53,7 @@ PROVIDER_KEYS: list[list[str]] = opencode_family.provider_keys()
 
 _SETTINGS = opencode_family.FamilySettings(
     display="Kilo",
-    default_model_state_key=None,
+    default_model_state_key="kilo_default_model",
     empty_models_hint=(
         "Run `ug configure --agent kilo` to discover models, then choose a "
         "discovered model id or pass a provider/model selector."

@@ -28,6 +28,7 @@ Tests live in `tests/`.
 - Do not add local gateway proxies, relays, or forwarding listeners in front of AI Gateway unless no other option exists. They make ug much heavier, harder to debug and work with, and harder for customers to onboard. Prefer existing proxy-free mechanisms such as agent base URL and header configuration, hooks, launch-time route selection, and gateway-side features. If a proxy is unavoidable, explain in the PR why every proxy-free option fails and obtain explicit maintainer sign-off.
 - Every always-on background process ug needs is a listener of ug's one per-user background service (`ucode/background_service.py`, `ug background-service`): register it with `background_service.enable(Listener(...))` (its path prefix on the service's one loopback port, and an entry point that builds its request server) and remove it with `background_service.disable(name)`. Never install another systemd unit, LaunchAgent or scheduled task; `tests/test_background_service.py` fails when code outside `background_service.py` drives a service manager.
 - Use `ucode.os_compatibility.subprocess_cross_os.run` / `ucode.os_compatibility.subprocess_cross_os.popen` for subprocesses; they resolve Windows npm wrappers automatically and default text streams to UTF-8 with replacement for invalid bytes. Keep commands as argument lists. Do not repeat these encoding defaults at callsites; explicit encoding/error overrides and binary mode remain supported. Ruff rejects direct `subprocess.run` / `subprocess.Popen` calls outside `os_compatibility/subprocess_cross_os.py` and tests.
+- Code that replaces ug's own installation (`ug upgrade`, any `uv tool install` of ug) runs on top of files the install deletes. Import, and load lazily cached data, before the install starts, never after: a module imported afterwards comes from the new release or is missing. rich loads its character-width table (`rich._unicode_data.unicode*`) on the first non-ASCII character it prints, so `upgrade_cmd` measures `✔` with `cell_len` before installing.
 - Use `acquire_exclusive_file_lock` / `release_file_lock` from `ucode.os_compatibility.file_lock_cross_os` instead of calling `fcntl.flock`, `fcntl.lockf`, or `msvcrt.locking` directly. Ruff enforces this outside the compatibility module and tests.
 - Use `is_admin`, `windows_program_files_dir`, `windows_program_data_dir`, and `windows_system32_dir` from `ucode.os_compatibility.system_cross_os` instead of calling `IsUserAnAdmin` or reading `ProgramFiles`/`ProgramData`/`SystemRoot` directly.
 - Resolve a workspace URL from the user (`--workspace`, `UG_WORKSPACE`, a `--profile`'s host, the interactive picker) with `workspace.resolve_workspace` before using it as a `state.json` key or comparing it with saved state. It keeps the workspace id on a host that serves several workspaces and returns the key earlier versions saved on any other host. Build a key with `workspace_key` (or `state_workspace_key` from a loaded state) and split one with `split_workspace_key`; never concatenate `?w=` by hand.
@@ -168,7 +169,9 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 HTTP helpers annotate the enclosing operation with its final response status. Pass
 `http_status_code=None` after a network failure with no response to clear an earlier
 attempt's status. Use `http_attempt()` to number retries managed by an outer API helper;
-`http_result` reports only the final failure at that boundary.
+`http_result` reports only the final failure at that boundary. Use
+`http_failure_reported_by_caller()` when only the caller knows whether a fallback recovered a
+failed request: `http_result` skips it, and the caller reports it with `failure()`.
 
 Usage and routing instrumentation uses these constants (all in `metrics`):
 
@@ -336,6 +339,14 @@ a launch never installs or rewrites machine-wide configuration.
 `SMART_ROUTING_CONFIG_KEYS` extends the key set with revision-scoped flags that version
 tables, session overrides, restoration, and the native mod's setters must carry, while the
 routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
+
+The retired attachment-context flag is not a preset or session-control key. An inherited
+off value remains a process privacy opt-out; do not overwrite it when expanding a preset.
+Attachment payloads follow the selected revision, and Cowork uses its saved revision. Cowork keeps its opt-out in `~/.ucode/cowork-attachment-opt-out.json`, which a routing-off configure
+keeps and `ug revert` removes; an exported true value clears it, and `ug cowork-smart-routing
+status` reports it. A launch
+with no selector keeps the legacy opt-in (flag true, routing on), like routed effort.
+Unreadable session controls send no payload.
 
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.

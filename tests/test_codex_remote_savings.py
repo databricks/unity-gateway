@@ -62,6 +62,7 @@ def remote_session(tmp_path, monkeypatch, request):
             "token",
             ["system.ai.gpt-6-sol"],
             interactive=False,
+            prompt_route_launch=False,
             file_writes=writes,
         ):
             response = {"result": {"config": codex_statusline.launch_config(controls)}}

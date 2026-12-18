@@ -24,6 +24,42 @@ class ToolSpec(TypedDict):
 
 APP_DIR = Path.home() / ".ucode"
 
+
+def warn_once_marker_file(name: str) -> Path:
+    """The state-dir marker recording that a one-time notice was already shown.
+
+    Notices fire from routing hook subprocesses — one fresh process per hook
+    event — so a process-local flag would repeat on every spawn. The marker is
+    keyed by the notice name; its presence (not its contents) is the record.
+    """
+    return APP_DIR / "notices" / name
+
+
+def warn_once_marker_shown(name: str) -> bool:
+    """Whether the notice ``name`` already recorded its marker.
+
+    OSError-guarded like every marker access: an unreadable notices directory
+    drops only the notice, never the routing it accompanies.
+    """
+    try:
+        return warn_once_marker_file(name).is_file()
+    except OSError:
+        return False
+
+
+def record_warn_once_marker(name: str) -> None:
+    """Record the notice ``name``'s marker, best-effort.
+
+    An unwritable state dir simply repeats the notice later; that is safe.
+    """
+    try:
+        marker = warn_once_marker_file(name)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("", encoding="utf-8")
+    except OSError:
+        pass
+
+
 _dry_run = False
 
 
@@ -44,23 +80,36 @@ def ensure_parent_dir(path: Path) -> None:
 
 
 def atomic_write_json(path: Path, payload: object, *, create_parent: bool = True) -> None:
-    """Write ``payload`` as indented JSON to ``path`` with a closed temp file + atomic rename.
+    """Write ``payload`` as indented JSON to ``path`` atomically; raises RuntimeError.
 
-    The temp file is created in the destination directory and renamed into place, so a crash, a
-    full disk, or a concurrent reader never sees a half-written file. This is a raw writer: unlike
-    ``write_json_file`` it does not honor dry-run, so callers that should be skipped under dry-run
-    must guard the call themselves.
+    A closed temp file in the destination directory is renamed into place, so a
+    crash, a full disk, or a concurrent reader never sees a half-written file.
+    A raw writer: unlike ``write_json_file`` it does not honor dry-run, so
+    callers that should be skipped under dry-run must guard the call themselves.
     """
     if create_parent:
         ensure_parent_dir(path)
+    try:
+        atomic_write_text(path, json.dumps(payload, indent=2))
+    except OSError as exc:
+        raise RuntimeError(f"Failed to write file: {path}") from exc
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically; raises OSError.
+
+    A closed temp file in the destination directory is renamed into place, so a
+    concurrent reader never sees a half-written value — the launch's session
+    records may already be read by a hook process.
+    """
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2))
+            handle.write(text)
         replace_file(tmp_name, path)
-    except OSError as exc:
+    except OSError:
         Path(tmp_name).unlink(missing_ok=True)
-        raise RuntimeError(f"Failed to write file: {path}") from exc
+        raise
 
 
 def backup_existing_file(config_path: Path, backup_path: Path) -> bool:

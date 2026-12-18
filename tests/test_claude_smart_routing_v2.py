@@ -167,7 +167,8 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
         available_models=[selected, "system.ai.alternative"],
         audit_decision=True,
     )
-    assert result == {"model": selected, "rationale": "Selected by router."}
+    assert result["model"] == selected
+    assert result["rationale"] == "Selected by router."
     assert payload["tool_input"] == original
     assert len(calls) == 1
     assert calls[0]["task"] == {"prompt": "inspect parser"}
@@ -180,10 +181,15 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     if retained:
         expected = json.loads(explanation) if isinstance(explanation, str) else explanation
         assert record["explanation"] == session_record["explanation"] == expected
+        assert result["explanation_summary"] == expected["summary"]
+        assert result["decision_id"] == session_record["decision_id"]
         assert session_record["prompt"]["preview"] == "inspect parser"
     else:
         assert "explanation" not in record
         assert "explanation" not in session_record
+        # The discarded explanation drops the summary, never the pointer.
+        assert "explanation_summary" not in result
+        assert result["decision_id"] == session_record["decision_id"]
     assert ("Discarded routing explanation" in caplog.text) == (
         explanation is not None and not retained
     )
@@ -455,7 +461,12 @@ def test_explanation_roundtrip_rejects_stale_identity_before_audit(
         audit_decision=True,
     )
 
-    assert result == {"model": selected, "rationale": "Selected by router."}
+    assert result["model"] == selected
+    assert result["rationale"] == "Selected by router."
+    # The stale identity discards the explanation, not the pointer to the record
+    # of the pick that was still made and logged.
+    assert "explanation_summary" not in result
+    assert "decision_id" in result and "decision_file" not in result
     record = json.loads((tmp_path / "decisions.jsonl").read_text())
     assert record["session_id"] == "s1" and record["tool_use_id"] == "t1"
     assert record["router_model"] == selected
@@ -676,10 +687,13 @@ def test_gateway_wrappers_and_context_hint_preserve_valid_explanation(
         audit_decision=True,
     )
 
-    assert result == {"model": execution_model, "rationale": "Selected by router."}
+    assert result["model"] == execution_model
+    assert result["rationale"] == "Selected by router."
     records = session_log.read_decisions("claude", "wrapped-session")
     assert len(records) == 1
     assert records[0]["explanation"] == explanation
+    assert result["explanation_summary"] == explanation["summary"]
+    assert result["decision_id"] == records[0]["decision_id"]
 
 
 @pytest.mark.parametrize(
@@ -790,7 +804,9 @@ def test_custom_twenty_model_menu_keeps_preselector_filtered_rows(tmp_path, monk
         audit_decision=True,
     )
 
-    assert result == {"model": selected_model, "rationale": "Selected from the custom catalog."}
+    assert result["model"] == selected_model
+    assert result["rationale"] == "Selected from the custom catalog."
+    assert result["explanation_summary"] == explanation["summary"]
     assert len(calls) == 1
     assert calls[0]["route_options"] == [
         {"model": model_id, "harness": "claude"} for model_id in offered_models
@@ -930,7 +946,7 @@ class TestFirstPromptHook:
             monkeypatch.setenv(key, value)
         monkeypatch.setenv(
             v2.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
-            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
         )
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
         from ucode.smart_routing import prompt_route as prompt_route_module
@@ -1512,22 +1528,23 @@ class TestV2Launch:
     def test_prompt_route_launch_waits_for_its_first_turns_prices(self, tmp_path, monkeypatch):
         """A launch whose prompts route waits for its first turn's rates.
 
-        Only the wait is asserted here: the revision resolves the flag on, so
-        the launch passes the app-server refresh bound for its missing rates
-        and warms the workspace's persistent cache, while the sibling restore
-        test holds the full launch shape for every other launch.
+        Only the wait is asserted here: the unpinned launch passes the
+        app-server refresh bound for its missing rates and warms the
+        workspace's persistent cache, while the sibling restore test holds the
+        full launch shape for every other launch and the pinned counterpart
+        waits for nothing (`test_pinned_and_headless_launches_wait_for_no_prompt_route_rates`).
         """
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
         user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
-        # The PTY harness below drives the full-V2 launch path; under the
-        # revision's subagent-only selector that path exits 1 on its --print
-        # probe, so the raw flag combination stands in for the same resolved
-        # environment the revision produces.
+        # A per-prompt-route revision whose V2 routing keeps the PTY harness running.
+        monkeypatch.setenv(
+            config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+            config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+        )
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
         monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "1")
         refresh_prices = Mock()
         monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
         state = {"workspace": "https://example.com", "workspace_id": "111"}
@@ -1563,6 +1580,11 @@ class TestV2Launch:
         )
 
         def fake_run(argv, **kwargs):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert (
+                session_env.revision_record_path(controls).read_text()
+                == "first_prompt_and_subagent_orch_v1"
+            )
             return 0
 
         monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
@@ -1572,7 +1594,7 @@ class TestV2Launch:
                 ["--debug"],
                 binary="claude",
                 user_settings_path=user_settings,
-                launch_model="opus",
+                launch_model=None,
                 compose_settings=claude._compose_v2_settings,
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
@@ -2369,6 +2391,145 @@ class TestV2Launch:
         assert argv[argv.index("--model") + 1] == model
         assert captured["settings"]["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
         assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in captured["settings"]["env"]
+
+    @requires_pty
+    @pytest.mark.parametrize(
+        ("tool_args", "launch_model"),
+        [(["--model", "opus"], None), ([], "opus"), (["-p", "do it"], None)],
+        ids=["forwarded-model", "launch-model", "print"],
+    )
+    def test_pinned_and_print_launches_keep_the_prompt_hook_unrouted(
+        self, tmp_path, monkeypatch, tool_args, launch_model
+    ):
+        """A pinned or headless print launch registers the prompt hook without route options.
+
+        The hook still runs and delivers the standing context, but without the
+        launch's routing options it can make no routes:select, and the launch
+        waits for none of the prompt route's rates (`route_options` and
+        `rate_wait` are both false).
+        """
+        ucode_settings = tmp_path / "ucode-settings.json"
+        user_settings = tmp_path / "settings.json"
+        ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
+        user_settings.write_text(json.dumps({"model": "opus", "theme": "dark"}))
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
+        # A per-prompt-route subagent-only revision, so only the pin or print shape
+        # closes the gate (a V2 first-prompt revision keeps the hold's options
+        # on pin, which test_pinned_launches_preserve_shipped_revision_behavior
+        # covers).
+        monkeypatch.setenv(
+            config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+            config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        )
+        refresh_prices = Mock()
+        monkeypatch.setattr(v2, "_start_savings_price_refresh", refresh_prices)
+        state = {"workspace": "https://example.com", "workspace_id": "111"}
+        workspace.activate_state(state)
+        monkeypatch.setattr(claude, "APP_DIR", tmp_path)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_settings)
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+        monkeypatch.setattr("ucode.databricks.ug_binary", lambda: "/bin/ug")
+        monkeypatch.setattr(
+            v2,
+            "list_anthropic_model_catalog",
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                model_id_to_display_name={"system.ai.claude-sonnet-5": "Claude Sonnet 5"},
+            ),
+        )
+        hook_commands = []
+
+        def fake_run(argv, **kwargs):
+            generated = Path(argv[argv.index("--settings") + 1])
+            settings = json.loads(generated.read_text())
+            hook_commands.append(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+            return 0
+
+        monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
+        # A print launch hands Claude to the answer-delivery runner instead of the PTY.
+        monkeypatch.setattr(v2.claude_answer_delivery, "run", fake_run)
+
+        # And the pinned subagent-only cases of this matrix skip the PTY router
+        # and spawn Claude directly: stub the child so no claude binary is
+        # needed and the exit code is pinned.
+        def fake_popen(argv, **kwargs):
+            generated = Path(argv[argv.index("--settings") + 1])
+            settings = json.loads(generated.read_text())
+            hook_commands.append(settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+            return Mock(wait=lambda: 0, pid=1)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", fake_popen)
+        monkeypatch.setattr(
+            v2,
+            "_route_claude_prompt",
+            lambda *_args, **_kwargs: v2.routing.RoutingDecision(
+                model="system.ai.claude-sonnet-5",
+                rationale="Selected for the parser task.",
+            ),
+        )
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                state,
+                tool_args,
+                binary="claude",
+                user_settings_path=user_settings,
+                launch_model=launch_model,
+                compose_settings=claude._compose_v2_settings,
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+            )
+        assert exc.value.code == 0
+        # The hook is registered (it delivers the standing context) but with no
+        # routing options, so it can make no routes:select.
+        assert hook_commands and all("--host" not in command for command in hook_commands)
+        refresh_prices.assert_called_once()
+        assert refresh_prices.call_args.kwargs["join_timeout"] is None
+        assert refresh_prices.call_args.kwargs["persistent_cache"] is None
+
+    @pytest.mark.parametrize(
+        ("version", "pins_keep_route"),
+        [
+            (config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0, True),
+            (None, True),
+            (config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL, False),
+        ],
+        ids=["v0-first-prompt", "no-selector-v2", "per-prompt-route-default"],
+    )
+    def test_pinned_launches_preserve_shipped_revision_behavior(
+        self, monkeypatch, version, pins_keep_route
+    ):
+        """A pinned or headless launch keeps the per-prompt route off, and only it.
+
+        The launch hold's first-prompt routing — the pre-revision behavior of
+        every V2 first-prompt name and a no-selector session — keeps its hook
+        route options on pin and print with its existing behavior; the revision-scoped
+        per-prompt route is what a pin turns off.
+        """
+        monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+        if version:
+            monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
+        else:
+            monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+        for tool_args, launch_model in (
+            (["--model", "opus"], None),
+            ([], "opus"),
+            (["-p", "do it"], None),
+        ):
+            assert (
+                v2._launch_prompt_route("claude", tool_args, launch_model).route_options
+                is pins_keep_route
+            )
+        # Unpinned, the per-prompt-route default routes; the shipped names route via the
+        # hold either way.
+        assert v2._launch_prompt_route("claude", [], None).route_options is True
 
 
 class TestSavingsModelServices:
@@ -4278,40 +4439,6 @@ class TestInstalledSkillYield:
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
 
 
-@pytest.mark.parametrize(("override", "expected"), [("0", None), ("1", "high")])
-def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, override, expected):
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
-    controls = tmp_path / "env.json"
-    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": override}))
-    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
-
-    def respond(request, timeout):
-        option = json.loads(request.data)["route_options"][0]
-        return io.BytesIO(
-            json.dumps(
-                {
-                    "route_selection": [
-                        {"route_option": option, "params": {"reasoning_effort": "high"}}
-                    ]
-                }
-            ).encode()
-        )
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
-    result = v2.route_claude_subagent(
-        {"tool_name": "Task", "tool_input": {"prompt": "task"}},
-        workspace="https://example.com",
-        token="token",
-        available_models=["system.ai.claude-sonnet-5"],
-    )
-    assert result.get("effort") == expected
-    first, error = v2.request_claude_routing_decision(
-        "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
-    )
-    assert error is None
-    assert first.reasoning_effort is None
-
-
 @pytest.mark.parametrize("auto_mode", [False, True])
 @pytest.mark.parametrize(
     ("managed_model", "expected"),
@@ -5143,21 +5270,28 @@ def _measured_prices() -> dict:
     }
 
 
-def _launch_wait(agent, services):
-    """The bounded wait a fresh launch of workspace.example plans."""
+def _launch_wait(agent, services, tool_args=(), launch_model=None):
+    """The bounded wait a fresh launch of workspace.example plans for this shape."""
     with TemporaryDirectory() as launch:
         plan = v2._prepare_launch_price_refresh(
-            agent, "workspace.example", services, Path(launch) / "prices.json"
+            agent,
+            "workspace.example",
+            services,
+            Path(launch) / "prices.json",
+            prompt_route_launch=v2._launch_prompt_route(
+                agent, list(tool_args), launch_model
+            ).rate_wait,
         )
     return plan.join_timeout
 
 
 def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, tmp_path):
-    """Every existing version and a bare prompt-route flag never wait for rates.
+    """Only a revision carrying the per-prompt route waits for rates; the hold never does.
 
-    The wait belongs to the revision alone: without its selector (or with the
-    flag merely set over routing that is off), the launch keeps the
-    non-blocking refresh.
+    The wait belongs to the per-prompt route alone: a first-prompt hold — every
+    _v0 first-prompt preset and a no-selector V2 session — keeps the
+    non-blocking refresh its launch always had, free or pinned, while the
+    orchestrator-off and routing-off launches never wait either.
     """
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
 
@@ -5165,12 +5299,34 @@ def test_price_refresh_join_timeout_follows_the_prompt_route_gate(monkeypatch, t
         monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, version)
         return _launch_wait(config.AGENT_CLAUDE, services)
 
+    # The managed default is subagent-only: no prompt route, no wait. The
+    # stem's new revision and the main-branch opt-in carry the per-prompt route, so
+    # their cold launches wait for rates.
     assert join_timeout(config.DEFAULT_ENABLED_VERSION) is None
+    assert join_timeout(config.SUBAGENT_ORCH_V3) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    assert (
+        join_timeout(config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V1)
+        == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS
+    )
+    # A V2 first-prompt name keeps its hold's existing behavior: its launch
+    # prices no per-prompt-routed turn, so it never waits — free or pinned.
+    assert join_timeout(config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0) is None
+    assert _launch_wait(config.AGENT_CLAUDE, services, tool_args=["--model", "opus"]) is None
+    # Other _v0 names keep their existing behavior: no prompt route, no wait,
+    # even with the orchestrator on. A non-orchestrating revision never prices
+    # a turn.
     assert join_timeout(config.SUBAGENT_ORCH_V0) is None
-    # A bare flag with the selector cleared exercises the legacy path itself:
-    # routing off means no wait, whatever the flag says.
+    assert join_timeout(config.SUBAGENT_ONLY_V2) is None
+    assert join_timeout(config.SUBAGENT_ONLY_V1) is None
+    # A no-selector V2 session keeps the same hold-only behavior, free or pinned.
     monkeypatch.delenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, raising=False)
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
     monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ORCHESTRATOR", "1")
+    assert _launch_wait(config.AGENT_CLAUDE, services) is None
+    assert _launch_wait(config.AGENT_CLAUDE, services, tool_args=["--model", "opus"]) is None
+    # A bare flag cannot force a wait over routing that is off, whatever it says.
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "0")
     monkeypatch.setenv("ENABLE_SMART_ROUTER_PROMPT_ROUTE", "1")
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
 
@@ -5286,6 +5442,7 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
         services,
         interactive=True,
         file_writes=session_env.SessionFileWrites(),
+        prompt_route_launch=True,
     ):
         pass
 
@@ -5307,8 +5464,13 @@ def test_recent_refresh_failure_skips_the_wait(monkeypatch, tmp_path):
     services = ["system.ai.claude-opus-5-5"]
     persistent = pricing.price_cache_path(v2.APP_DIR / "price-cache", "workspace.example")
     persistent.parent.mkdir(parents=True, exist_ok=True)
-    # The cache is cold (no rates) but a recent failure is stamped.
-    persistent.with_suffix(".refresh-failed").touch()
+    # The cache is cold (no rates) but a recent failure is stamped: the mtime
+    # is pinned a second in the past so no touch/time clock race can leave it
+    # in the future, which the recency check rejects.
+    stamp = persistent.with_suffix(".refresh-failed")
+    stamp.touch()
+    recent = time.time() - 1
+    os.utime(stamp, (recent, recent))
     assert _launch_wait(config.AGENT_CLAUDE, services) is None
     # Ten minutes later the stamp is stale and the wait returns.
 
@@ -5449,14 +5611,17 @@ def test_answered_refresh_with_a_slow_session_write_does_not_write_the_stamp(mon
 def test_launch_waits_until_the_seed_covers_every_service(monkeypatch, tmp_path, seeded, waits):
     """A launch waits for rates unless the seeded cache already covers every service."""
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-    monkeypatch.setattr(v2, "_prompt_route_launch", lambda _agent: True)
     services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
     persistent = pricing.price_cache_path(tmp_path / "price-cache", "workspace.example")
     price = pricing.ModelPrice(input="1", output="2")
     pricing.write_price_cache(persistent, dict.fromkeys(seeded, price))
 
     plan = v2._prepare_launch_price_refresh(
-        config.AGENT_CLAUDE, "workspace.example", services, tmp_path / "launch.json"
+        config.AGENT_CLAUDE,
+        "workspace.example",
+        services,
+        tmp_path / "launch.json",
+        prompt_route_launch=True,
     )
     assert plan.join_timeout == (v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS if waits else None)
 
@@ -5640,3 +5805,245 @@ def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
         assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
     else:
         assert output["model"] == "prompt-pick"
+
+
+def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkeypatch):
+    """A UC-named root reaches the rates API through its destination's alias.
+
+    The delegate gate prices the root by its catalog-qualified key, so the
+    refresh must resolve the custom service, fetch the destination's rates under
+    the alias-stripped spelling the API carries, and cache the price under the
+    service's own name.
+    """
+    root = "catalog.schema.claude-opus-5-5"
+    destination = "system.ai.databricks-claude-opus-5-5"
+    rates_service = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried: list[list[str]] = []
+
+    def service(_name, _workspace, _token, *, timeout):
+        return (
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {"pay_per_token_config": {"model": f"models/{destination}"}}
+                        ],
+                        # The live service keeps an older model as a disabled,
+                        # zero-traffic fallback; it never serves and must not veto
+                        # the billing resolution.
+                        "fallback": {
+                            "destinations": [
+                                {
+                                    "pay_per_token_config": {
+                                        "model": "models/system.ai.databricks-claude-opus-4-8"
+                                    },
+                                    "traffic_percentage": 0,
+                                }
+                            ]
+                        },
+                    }
+                }
+            },
+            None,
+        )
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.append(sorted(names))
+        # The rates API carries the hosted model only under the alias-stripped
+        # spelling; the destination spelling returns no entry.
+        return (
+            [
+                {
+                    "model_service": rates_service,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": token_type, "cost": cost}
+                                for token_type, cost in zip(
+                                    (
+                                        "TOKEN_TYPE_INPUT",
+                                        "TOKEN_TYPE_OUTPUT",
+                                        "TOKEN_TYPE_CACHE_READ",
+                                    ),
+                                    ("4", "20", "0.2"),
+                                    strict=True,
+                                )
+                            ],
+                        }
+                    ],
+                }
+            ],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "get_model_service", service)
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+
+    result = v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+
+    assert result == v2.RefreshResult.WROTE
+    assert queried == [sorted([root, rates_service, destination])]
+    prices = pricing.read_price_cache(path) or {}
+    price = prices[pricing.model_key(root)]
+    assert price == pricing.ModelPrice(
+        input=Decimal("4"),
+        output=Decimal("20"),
+        cache_read=Decimal("0.2"),
+        billing_model=destination,
+    )
+
+
+def test_savings_refresh_prices_direct_hosted_alias(tmp_path, monkeypatch):
+    root = "system.ai.databricks-claude-opus-5-5"
+    canonical = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried = []
+    monkeypatch.setattr(v2, "savings_billing_models", lambda *_args, **_kwargs: ({}, set()))
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.extend(names)
+        return (
+            [
+                {
+                    "model_service": canonical,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": "TOKEN_TYPE_INPUT", "cost": "4"},
+                                {"token_type": "TOKEN_TYPE_OUTPUT", "cost": "20"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+            if canonical in names
+            else [],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    assert (
+        v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+        == v2.RefreshResult.WROTE
+    )
+    assert canonical in queried
+    assert pricing.read_price_cache(path)[pricing.model_key(root)].input == Decimal("4")
+
+
+@pytest.mark.parametrize("parent_off", [False, True])
+def test_prompt_launch_uses_its_own_revision_before_its_session_exists(
+    monkeypatch, tmp_path, parent_off
+):
+    controls = tmp_path / "parent-controls.json"
+    controls.write_text(
+        json.dumps(dict.fromkeys(config.SMART_ROUTING_ENV_KEYS, "0") if parent_off else {})
+    )
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    session_env.record_session_revision("subagent_orch_v0")
+    monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v3")
+    with config.version_scope():
+        previous = config.apply_config(agent="claude")
+        try:
+            assert v2._launch_prompt_route("claude", [], None).route_options is True
+        finally:
+            v2.restore_smart_routing_env(previous)
+
+
+def test_mod_route_carries_explanation_and_decision_id(tmp_path, monkeypatch):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(v2.claude_routing, "DECISIONS_PATH", decisions)
+    explanation = {
+        "selected_model": "model-b",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "model-b",
+                "name": "Model B",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: io.BytesIO(
+            json.dumps(
+                {
+                    "route_selection": [
+                        {
+                            "route_option": {"model": "model-b"},
+                            "params": {"routing_explanation": explanation},
+                        }
+                    ]
+                }
+            ).encode()
+        ),
+    )
+    output = v2.route_claude_subagent(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "Inspect the parser"},
+        },
+        workspace="https://example.com",
+        token="token",
+        available_models=["model-b"],
+        audit_decision=True,
+    )
+    record = json.loads(decisions.read_text())
+    assert record["explanation"] == explanation
+    assert output["explanation_summary"] == explanation["summary"]
+    (logged,) = session_log.read_decisions("claude", "s1")
+    assert output["decision_id"] == logged["decision_id"]
+    assert "decision_file" not in output
+
+
+@pytest.mark.parametrize(
+    ("agent", "tool_args", "launch_model"),
+    [
+        (config.AGENT_CLAUDE, ["--model", "opus"], None),
+        (config.AGENT_CLAUDE, [], "opus"),
+        (config.AGENT_CLAUDE, ["-p", "do it"], None),
+        (config.AGENT_CODEX, ["--model", "glm-5-3"], None),
+        (config.AGENT_CODEX, ["exec", "do it"], None),
+        (config.AGENT_CODEX, ["-c", "model=gpt-6-luna"], None),
+        (config.AGENT_CODEX, ["--config", "model=gpt-6-luna"], None),
+        (config.AGENT_CODEX, ["-p", "team"], None),
+    ],
+    ids=[
+        "claude-forwarded-model",
+        "claude-launch-model",
+        "claude-print",
+        "codex-model",
+        "codex-exec",
+        "codex-config-model",
+        "codex-config-model-long",
+        "codex-profile",
+    ],
+)
+def test_pinned_and_headless_launches_wait_for_no_prompt_route_rates(
+    monkeypatch, tmp_path, agent, tool_args, launch_model
+):
+    """A pinned or headless launch neither prompt-routes nor waits for its rates.
+
+    The prompt route replaces the session's own model choice, so a pinned root
+    model (ug's ``--model`` or a forwarded flag) keeps it off; a headless run
+    (Claude ``--print``, Codex ``exec``) has no turn to hand a delegated answer
+    back through. Neither waits for the rates only a prompt route prices its
+    first turn with, while the unpinned interactive launch still does.
+    """
+    monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+    monkeypatch.setenv(
+        config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+    )
+    services = ["system.ai.claude-opus-5-5", "system.ai.claude-sonnet-5-5"]
+    assert _launch_wait(agent, services, tool_args=tool_args, launch_model=launch_model) is None
+    assert _launch_wait(agent, services) == v2.APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS

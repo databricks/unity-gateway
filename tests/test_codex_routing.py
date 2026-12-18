@@ -929,3 +929,146 @@ def test_retry_timeout_excludes_the_first_attempt_and_backoff(monkeypatch):
 
     assert error is None and decision.model == "system.ai.gpt-5-6-sol"
     assert calls == [10.0, 5.0]
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch, write_fails):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    if write_fails:
+        # A failed record write keeps the summary but never claims a pointer.
+        monkeypatch.setattr(
+            session_log, "_append", lambda *_a: (_ for _ in ()).throw(OSError("disk full"))
+        )
+    explanation = {
+        "selected_model": "gpt-5-6-sol",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "gpt-5-6-sol",
+                "name": "Sol",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        codex_routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _Response(
+            {
+                "route_selection": [
+                    {
+                        "route_option": {"model": "system.ai.gpt-5-6-sol"},
+                        "params": {"routing_explanation": explanation},
+                    }
+                ],
+            }
+        ),
+    )
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        show_notice=False,
+    )
+    record = json.loads(decisions.read_text())
+    assert "explanation" not in record
+    context = output["hookSpecificOutput"]["additionalContext"]
+    # The receipt is the only JSON object in the context; comparing the parsed
+    # object keeps the file path exact on Windows, where json.dumps escapes
+    # the backslashes a substring match would miss.
+    receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
+    if write_fails:
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+        }
+    else:
+        (logged,) = session_log.read_decisions("codex", "s1")
+        assert logged["explanation"] == explanation
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+            "decision_id": logged["decision_id"],
+        }
+    assert "Best fit." not in context
+    assert "systemMessage" not in output
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "other_input"),
+    [("multi_agent_v1__wait_agent", {"targets": ["child"]}), ("wait_agent", {})],
+)
+def test_wait_hook_clamps_one_hour_without_routing(tmp_path, monkeypatch, tool_name, other_input):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_: pytest.fail("wait requested a token"))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps(
+            {"tool_name": tool_name, "tool_input": {**other_input, "timeout_ms": 3600000}}
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        **other_input,
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS,
+    }
+
+
+@pytest.mark.parametrize("controls_text", [None, "{not json"], ids=["missing", "corrupt"])
+def test_wait_hook_clamps_when_controls_are_unreadable(tmp_path, monkeypatch, controls_text):
+    controls = tmp_path / "controls.json"
+    if controls_text is not None:
+        controls.write_text(controls_text)
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": 3600000}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS
+    }
+
+
+def test_wait_hook_matcher_covers_wait_agent():
+    import re
+
+    from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks
+
+    groups = merge_pre_tool_use_hooks([], {}, available_models=[])
+    assert any(re.search(group["matcher"], "wait_agent") for group in groups)
+    assert any(re.search(group["matcher"], "multi_agent_v1__wait_agent") for group in groups)
+    # Foreign tools whose names merely end in wait_agent must not be clamped.
+    assert not any(re.search(group["matcher"], "custom_wait_agent") for group in groups)
+    assert not any(re.search(group["matcher"], "mcp__jobs__wait_agent") for group in groups)
+
+
+@pytest.mark.parametrize("timeout_ms", [cli.CODEX_MAX_WAIT_MS, 1, None])
+def test_wait_hook_preserves_short_and_default_waits(tmp_path, monkeypatch, timeout_ms):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": timeout_ms}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""

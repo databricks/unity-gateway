@@ -2492,7 +2492,11 @@ class TestSubcommandRouting:
                 ),
             ),
             patch("ucode.smart_routing.routing.write_decision_record"),
-            patch("ucode.smart_routing.session_log.append_decision"),
+            # The receipt serializes the decision id the record write returns.
+            patch(
+                "ucode.smart_routing.session_log.append_decision",
+                return_value="0123456789abcdef0123456789abcdef",
+            ),
         ):
             result = runner.invoke(
                 app,
@@ -2517,6 +2521,8 @@ class TestSubcommandRouting:
         assert hook["updatedInput"]["model"] == "gpt-5.6-luna"
         assert ("systemMessage" in output) is show_notice
         assert ("permissionDecisionReason" in hook) is show_notice
+        # The receipt's decision id rides along at every notice visibility.
+        assert "0123456789abcdef0123456789abcdef" in hook["additionalContext"]
 
     @pytest.mark.parametrize(("version", "show_notice"), _NOTICE_VISIBILITY_CASES)
     @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -9984,7 +9990,10 @@ class TestConfigureSharedStateUsePat:
                 "not enabled",
             ),
             (
-                [(None, "HTTP 403 Forbidden: Missing Unity Catalog grants")],
+                [
+                    (None, "HTTP 403 Forbidden: Missing Unity Catalog grants"),
+                    (None, "HTTP 403 Forbidden"),
+                ],
                 "model service access could not be verified",
             ),
             ([(None, "HTTP 401 Unauthorized")], "rejected the access token"),
@@ -10015,6 +10024,32 @@ class TestConfigureSharedStateUsePat:
         message = str(excinfo.value)
         assert "v2" not in message.lower()
         assert "v3" not in message.lower()
+
+    def test_gateway_scoped_token_connects_through_gateway_model_listing(self, monkeypatch, capsys):
+        cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(
+            cli_mod, "probe_unity_gateway_capabilities", db_mod.probe_unity_gateway_capabilities
+        )
+
+        cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
+
+        output = " ".join(_strip_ansi(capsys.readouterr().out).split())
+        assert "Unity Gateway connected" in output
+        assert "Model service:" not in output
+        assert "listed through Unity Gateway" in output
+
+        cli_mod.configure_shared_state(self.WS, profile="DEFAULT")
+
+        repeat = " ".join(_strip_ansi(capsys.readouterr().out).split())
+        assert "Unity Gateway connected" in repeat
+        assert "listed through Unity Gateway" not in repeat
 
     def test_second_configure_in_process_does_not_reprobe_the_gateway(self, monkeypatch):
         cli_mod, *_ = self._stub_deps(monkeypatch, pat_token="dapi-pat")
@@ -11448,7 +11483,9 @@ class TestConfigureSharedStateCopilotCatalog:
             cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest_block}}
         )
         if listed is not None:
-            db_mod._MODEL_SERVICES_CACHE[self.WS] = [db_mod.ModelServiceEntry(m) for m in listed]
+            db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
+                db_mod.ModelServiceEntry(m) for m in listed
+            ]
         reason = None if listed else "HTTP 503"
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
@@ -11461,6 +11498,50 @@ class TestConfigureSharedStateCopilotCatalog:
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, reason))
         monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], reason))
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
+
+    @pytest.mark.parametrize("view", ["configure", "status"])
+    @pytest.mark.parametrize("first_token", ["scoped", "full"])
+    def test_copilot_catalog_uses_the_current_credential_listing(
+        self, monkeypatch, view, first_token
+    ):
+        TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: {})
+        monkeypatch.setattr(cli_mod, "load_full_state", lambda: {})
+        token = [first_token]
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: token[0])
+        monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
+        monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
+        monkeypatch.setattr(cli_mod, "discover_codex_models", lambda w, t: ([], None))
+
+        def model_services_page(url, credential):
+            if credential == "scoped":
+                return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+            return {"model_services": [{"name": "system.ai.deepseek-v3"}]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", model_services_page)
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, credential, **kwargs: (
+                {"data": [{"query_name": "system.ai.glm-5-2"}]},
+                None,
+            ),
+        )
+
+        def catalog():
+            if view == "configure":
+                state = cli_mod.configure_shared_state(self.WS, tools=["copilot"])
+            else:
+                state, freshness = cli_mod._live_status_model_state(
+                    {"workspace": self.WS, "profile": "DEFAULT"}, {"copilot"}
+                )
+                assert freshness == "live"
+            return state["copilot_catalog"]["models"]
+
+        expected = {"scoped": ["system.ai.glm-5-2"], "full": ["system.ai.deepseek-v3"]}
+        assert catalog() == expected[first_token]
+        token[0] = "full" if first_token == "scoped" else "scoped"
+        assert catalog() == expected[token[0]]
 
     def test_saves_the_classified_catalog(self, monkeypatch):
         state = self._configure(

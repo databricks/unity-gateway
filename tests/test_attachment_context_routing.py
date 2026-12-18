@@ -12,6 +12,7 @@ degrading, and never logged.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 
@@ -22,15 +23,22 @@ from ucode.agents.desktop import cowork_routing
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
 )
-from ucode.smart_routing import attachment_context, codex_routing, prompt_route, routing, v2
+from ucode.smart_routing import (
+    attachment_context,
+    codex_routing,
+    prompt_route,
+    routing,
+    session_env,
+    v2,
+)
 
 WS = "https://example.databricks.com"
 CLAUDE_MODELS = ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
 CODEX_MODELS = ["system.ai.gpt-5-6-luna", "system.ai.gpt-5-6-sol"]
 COWORK_MODEL = "system.ai.claude-sonnet-4-6"
 COWORK_CONFIG = {
+    "attachment_revision": "subagent_orch_v3",
     "version": 1,
     "workspace": WS,
     "workspace_id": None,
@@ -77,7 +85,16 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
-    monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
+
+
+@pytest.fixture(autouse=True)
+def _capable_revision(monkeypatch):
+    """A revision that sends attachment context; nothing else changes.
+
+    The explicit full-capability revision is used, not the default: the
+    default carries no attachment capability.
+    """
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
 
 
 CALL_RECORDING_RESOLVER = f"""
@@ -335,40 +352,97 @@ def claude_first_prompt(monkeypatch):
     return captured[0]
 
 
-class TestPayloadDegradation:
-    def test_installed_resolver_stays_off_without_the_opt_in(self, monkeypatch, tmp_path):
-        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        monkeypatch.delenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR)
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
+class TestPtyFirstPrompt:
+    def test_first_prompt_thread_keeps_the_consumed_selector(self, monkeypatch, tmp_path):
+        """The PTY's first-prompt thread still sees the revision after the selector is consumed.
 
+        The launch consumes the environment's selector and keeps it in a scoped
+        context; the serving thread runs in that context, so the capable
+        revision still sends the payload with no session record yet.
+        """
+        from ucode.smart_routing import claude_pty, config
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured = capture_select(monkeypatch, "claude")
+        monkeypatch.setattr(v2, "list_anthropic_models", lambda *a, **k: (CLAUDE_MODELS, None))
+
+        def route(prompt, session_id, deadline):
+            decision = v2._route_claude_prompt(
+                {"workspace": WS},
+                "token",
+                prompt,
+                CLAUDE_MODELS,
+                session_id=session_id,
+                deadline=deadline,
+            )
+            return claude_pty.FirstPromptRoute(
+                model=decision.model, display_model=decision.model, rationale=""
+            )
+
+        socket_path = tmp_path / "first.sock"
+        stop, ready = threading.Event(), threading.Event()
+        with config.version_scope():
+            monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
+            thread = claude_pty.serve_first_prompt_socket(
+                socket_path,
+                route,
+                lambda *_args: None,
+                stop,
+                log=lambda message: ready.set() if message.startswith("[READY]") else None,
+            )
+        try:
+            assert ready.wait(5)
+            response = claude_pty.request_first_prompt_route(
+                socket_path, {"session_id": "s1", "prompt": "review https://example.com/pr/1"}
+            )
+        finally:
+            stop.set()
+            thread.join(5)
+
+        assert response["action"] == "block"
+        assert smart_router_config(captured[0]).get("attachment_context") == PAYLOAD
+
+
+class TestPayloadDegradation:
+    def test_a_revision_without_attachment_context_sends_nothing(self, monkeypatch, tmp_path):
+        """A session whose revision does not enable attachment context sends no payload.
+
+        The capability is revision-scoped: every _v0 preset and the default keep
+        their behavior, and their routing requests carry no attachment payload
+        even with a resolver installed.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
         body = claude_first_prompt(monkeypatch)
 
-        assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+        assert "attachment_context" not in smart_router_config(body)
         assert recorded_calls(tmp_path) == []
-
-    def test_version_presets_keep_it_off_and_a_session_override_turns_it_on(
-        self, monkeypatch, tmp_path
-    ):
-        from ucode.smart_routing import config, session_env
-
-        monkeypatch.setenv(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "1")
-        assert attachment_context.enabled(AGENT_CLAUDE)
-
-        # A version preset owns the flag, so an inherited value no longer applies.
-        monkeypatch.setenv(config.SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V0)
-        assert not attachment_context.enabled(AGENT_CLAUDE)
-
-        # Session overrides apply after the version, so a session can opt in.
-        controls: dict[str, str] = {}
-        session_env.start_session(controls, directory=tmp_path)
-        for key, value in controls.items():
-            monkeypatch.setenv(key, value)
-        session_env.set_session_environment({ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1"})
-        assert attachment_context.enabled(AGENT_CLAUDE)
 
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
 
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
+
+    @pytest.mark.parametrize("routing_on", ["0", "1"], ids=["off", "on"])
+    def test_routing_off_runs_no_resolver(self, monkeypatch, tmp_path, routing_on):
+        """Routing off keeps the resolver away; the same launch with routing on runs it.
+
+        No selector is set, so no preset expansion turns routing back on, and the
+        retired true flag would admit the resolver exactly when routing is on.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
+        for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
+            monkeypatch.setenv(flag, routing_on)
+
+        captured, _ = _spawn(AGENT_CLAUDE, monkeypatch)
+
+        sent = routing_on == "1"
+        assert ("attachment_context" in smart_router_config(captured[0])) is sent
+        assert (recorded_calls(tmp_path) != []) is sent
+        assert (recorded_calls(tmp_path) != []) is sent
 
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
@@ -397,9 +471,9 @@ class TestPayloadDegradation:
         install_resolver(monkeypatch, tmp_path, resolver)
         monkeypatch.setattr(attachment_context, "RESOLVER_JOIN_S", 0.1)
 
-        assert attachment_context.routing_payload("first", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("second", agent=AGENT_CLAUDE) is None
-        assert attachment_context.routing_payload("third", agent=AGENT_CLAUDE) is None
+        assert attachment_context.routing_payload("first", agent=AGENT_CODEX) is None
+        assert attachment_context.routing_payload("second", agent=AGENT_CODEX) is None
+        assert attachment_context.routing_payload("third", agent=AGENT_CODEX) is None
 
         alive = [t for t in threading.enumerate() if t.name == "attachment-context-resolver"]
         assert len(alive) == 1
@@ -516,7 +590,9 @@ class TestSpawnTimeouts:
 
         assert len(captured) == 1
         assert "attachment_context" not in smart_router_config(captured[0])
-        assert captured.timeouts[0] <= base - 0.2
+        # Slack for Windows' ~15.6 ms clock tick: the 0.2 s sleep can measure ~0.188 s,
+        # while an unsubtracted timeout would sit at base and still fail this bound.
+        assert captured.timeouts[0] <= base - 0.15
 
 
 class TestFirstPromptTimeouts:
@@ -555,7 +631,9 @@ class TestFirstPromptTimeouts:
 
         assert len(captured) == 1
         assert "attachment_context" not in smart_router_config(captured[0])
-        assert captured.timeouts[0] <= base - 0.2
+        # Slack for Windows' ~15.6 ms clock tick: the 0.2 s sleep can measure ~0.188 s,
+        # while an unsubtracted timeout would sit at base and still fail this bound.
+        assert captured.timeouts[0] <= base - 0.15
 
 
 class TestResolverModule:
@@ -658,7 +736,109 @@ class TestFirstPromptEntryPoints:
         assert recorded_calls(tmp_path) == [("review https://example.com/pr/1", None, None)]
 
 
+def _spawn(agent, monkeypatch):
+    """Route one Claude or Codex spawn and return the captured selects and the hook output."""
+    captured = capture_select(monkeypatch, "claude" if agent == AGENT_CLAUDE else "codex")
+    if agent == AGENT_CLAUDE:
+        output = v2.route_claude_subagent(
+            {
+                "session_id": "parent-sess",
+                "tool_name": "Agent",
+                "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect the parser"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CLAUDE_MODELS,
+        )
+    else:
+        output = codex_routing.route_pre_tool_use(
+            {
+                "session_id": "codex-sess",
+                "tool_name": "spawn_agent",
+                "tool_input": {"task_name": "worker", "message": "do the thing"},
+            },
+            workspace=WS,
+            token="token",
+            available_models=CODEX_MODELS,
+        )
+    return captured, output
+
+
 class TestPayloadPrivacy:
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+    @pytest.mark.parametrize("opt_out", ["0", "off"])
+    def test_exported_opt_out_runs_no_resolver(self, monkeypatch, tmp_path, agent, opt_out):
+        """The exported off value keeps an installed resolver off a capable revision.
+
+        The tombstone is read before any capability, so the user-owned resolver
+        never sees the spawn prompt and the request carries no payload.
+        """
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", opt_out)
+        captured, output = _spawn(agent, monkeypatch)
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+    def test_session_control_opt_out_never_runs_the_resolver(self, monkeypatch, tmp_path, agent):
+        """A stored off value in the session controls opts out, like an exported one.
+
+        The gate reads the effective session environment, so a session that
+        turned the resolver off through its controls keeps the resolver off a
+        capable revision.
+        """
+        controls = tmp_path / "env.json"
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "0"}))
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured, output = _spawn(agent, monkeypatch)
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+    def test_session_on_never_overrides_an_exported_opt_out(self, monkeypatch, tmp_path, agent):
+        """A stored true value cannot hide the exported off value."""
+        controls = tmp_path / "env.json"
+        controls.write_text(json.dumps({"ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "1"}))
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured, output = _spawn(agent, monkeypatch)
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    def test_unreadable_session_controls_fail_closed(self, monkeypatch, tmp_path):
+        """Controls that cannot be read may hold the opt-out, so no prompt reaches the resolver."""
+        controls = tmp_path / "env.json"
+        controls.write_text("{not json")
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        captured, output = _spawn(AGENT_CLAUDE, monkeypatch)
+
+        assert output is not None
+        assert "attachment_context" not in smart_router_config(captured[0])
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        ("flag", "sent"), [("1", True), ("", False)], ids=["legacy-opt-in", "no-opt-in"]
+    )
+    def test_no_selector_keeps_the_legacy_opt_in(self, monkeypatch, tmp_path, flag, sent):
+        """With no selector and routing on, the retired flag's true value still opts in."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", flag)
+
+        captured, _ = _spawn(AGENT_CLAUDE, monkeypatch)
+
+        assert ("attachment_context" in smart_router_config(captured[0])) is sent
+
     def test_no_log_record_contains_the_payload(self, monkeypatch, tmp_path, caplog):
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.delenv("SMART_ROUTER_NAME", raising=False)
@@ -709,3 +889,48 @@ class TestPayloadPrivacy:
         out, err = capfd.readouterr()
         for text in [out, err, *(record.getMessage() for record in caplog.records)]:
             assert MARKER not in text
+
+
+def test_declining_gate_time_still_comes_out_of_the_request_timeout(monkeypatch, tmp_path):
+    """A slow gate that declines resolution still charges its time to the request."""
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
+    (tmp_path / "resolver.py").write_text("", encoding="utf-8")
+
+    def slow_declining_gate(*args):
+        time.sleep(0.3)
+        return False
+
+    monkeypatch.setattr(attachment_context, "_resolver_enabled", slow_declining_gate)
+    payload, remaining = attachment_context.routing_payload_within(5.0, "task", agent=AGENT_CODEX)
+    assert payload is None
+    assert remaining < 4.8
+
+
+def test_exhausted_budget_skips_the_gate(monkeypatch, tmp_path):
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
+    (tmp_path / "resolver.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        attachment_context,
+        "_resolver_enabled",
+        lambda *args: pytest.fail("the gate's reads ran with no budget left"),
+    )
+    assert attachment_context.routing_payload("task", agent=AGENT_CODEX, budget=0) is None
+
+
+def test_gate_time_comes_out_of_the_join_budget(monkeypatch, tmp_path):
+    """The retrying reads before the join are charged to the caller's budget."""
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(tmp_path))
+    (tmp_path / "resolver.py").write_text("", encoding="utf-8")
+
+    def slow_gate(*args):
+        time.sleep(0.3)
+        return True
+
+    joined = []
+    monkeypatch.setattr(attachment_context, "_resolver_enabled", slow_gate)
+    monkeypatch.setattr(
+        attachment_context, "_routing_payload", lambda *args: joined.append(args[3]) or None
+    )
+    attachment_context.routing_payload("task", agent=AGENT_CODEX, budget=1.0)
+    # Windows clocks tick coarsely, so the charged time can read a little under the sleep.
+    assert joined[0] < 0.75

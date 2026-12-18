@@ -261,9 +261,9 @@ No live unsupported or classifier journey is claimed.
 
 The Codex footer has offline protocol, process-isolation, and launcher coverage in
 `../test_codex_statusline.py` and `../test_codex_smart_routing_v2.py`. Those component
-checks cover green ON/gray OFF badges, nullable snapshots, Python's `-P` provider
-launch flag, and terminal config isolation. Native checks must verify badge colors
-and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
+checks cover green ON/gray OFF badges, nullable snapshots, selected Git branches,
+Python's `-P` provider launch flag, and terminal config isolation. Native checks must
+verify badge colors and ON/OFF text; OFF stays visible, matching Claude's persistent hint. See the
 [footer validation steps](../../docs/codex-smart-router-statusline.md). A native
 footer or resource read alone does not establish gateway inference or routed-child
 coverage. The TUI harness recognizes both the older prompt layout and Codex 0.174.0's
@@ -519,7 +519,7 @@ The managed Codex MCP journey checks its OS-managed native HTTP entry, exact
 service/resource URL, pinned Codex OAuth client, and absence of a user-scope copy.
 It replaces the obsolete stdio-only expectation; this checks configuration, not live login.
 
-Native mod component tests in `../native_claude/test_mod.py` cover 100 distinct animal names
+Native mod component tests in `../native_claude/test_mod.py` cover 102 distinct animal names
 before numbered reuse, stable names during routing and in parallel cards, and unchanged
 execution inputs and row controls. They cover a lone call's decision under its Agent row,
 and parallel calls as cards above the parent's next reply in call order.

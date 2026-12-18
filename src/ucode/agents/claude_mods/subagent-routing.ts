@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  sessionId?: string; effort?: string
+  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
@@ -301,9 +301,9 @@ export const routedModels = {
 // Names that read as human first names or common surnames are excluded: they sit
 // next to real collaborators in a transcript and read as people, not labels.
 export const ANIMALS: readonly string[] = [
-  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
+  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Bufo', 'Camel',
   'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
-  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Frog', 'Gazelle',
   'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
   'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
   'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',
@@ -418,13 +418,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
-  // Show an effort only after it was passed to a successful spawn.
-  if (record.spawned?.effort) {
+  // Effort mirrors the model pair: the proposal sits beside the selected model until the
+  // launch, whose receipt level then replaces it beside the launched model. The level
+  // attached to the spawn is the one the record carried, so the two never differ here.
+  if (record.effort && !record.spawned) {
     lines.push(Box({
       paddingLeft: reasonPadding,
       children: [Text({ children: [
-        Text({ dimColor: true, children: ['Effort: '] }),
-        record.spawned.effort,
+        Text({ dimColor: true, children: ['Selected Effort: '] }),
+        record.effort,
       ] })],
     }))
   }
@@ -434,6 +436,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
       children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
+    if (record.spawned.effort) {
+      lines.push(Box({
+        paddingLeft: reasonPadding,
+        children: [Text({ children: [
+          Text({ dimColor: true, children: ['Launched Effort: '] }),
+          record.spawned.effort,
+        ] })],
+      }))
+    }
   }
   if (record.rationale) {
     lines.push(Box({
@@ -685,6 +696,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
+        ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
+        ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
         seconds,
         sessionId,
         ...(effort ? { effort } : {}),
@@ -834,10 +847,13 @@ export const registerSubagentRouting = (
       agent_id: record.spawned.agentId,
       selected_model: record.model,
       launched_model: record.spawned.model ?? null,
+      ...(record.explanationSummary ? { explanation_summary: record.explanationSummary } : {}),
+      ...(record.decisionId ? { decision_id: record.decisionId } : {}),
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `
-      + 'this child. Report only that model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.',
+      + 'this child. Report only the launched_model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.'
+      + (record.explanationSummary ? ' The explanation_summary describes why selected_model was chosen.' : ''),
     ] }
   })
 
@@ -849,9 +865,9 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // The routed level is added when the spawn carries no effort of its own and
     // replaces an inherited one; an agent definition that pins a level still wins,
-    // because Claude Code applies it over the spawn input.
-    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    // because Claude Code applies it over the spawn input. The gate already clamped
+    // the level to the selected model's levels, and this spawn runs that model.
+    const routedEffort = route?.effort
     const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {

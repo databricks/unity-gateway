@@ -696,10 +696,10 @@ def catalog_from_listings(
     """The Copilot catalog from this run's model listings.
 
     ``gateway`` is Unity Gateway's Anthropic-route listing, which also reports the models' limits; it
-    wins whenever it lists a Claude or GPT model Copilot can use. Otherwise ``entries`` is the UC
-    model-services listing (None when it failed) and ``fallback`` holds the ids the per-family
-    gateway listings found instead. Open models come only from ``entries``, which leaves out the
-    ones this caller can't call; the Anthropic route doesn't list every open model (not DeepSeek).
+    wins whenever it lists a Claude or GPT model Copilot can use. ``entries`` is the UC
+    model-services listing, or the caller's gateway model listing if UC refused it; ``fallback``
+    holds ids found by the per-family listings. Open models come only from ``entries`` because the
+    Anthropic route doesn't list every open model (not DeepSeek).
     None when none answered, so the caller keeps the saved catalog; an empty catalog when they
     answered with nothing Copilot can use."""
     listed = list(entries or ())

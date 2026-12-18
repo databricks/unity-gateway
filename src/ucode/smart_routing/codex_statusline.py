@@ -5,16 +5,22 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
+from ucode.constants import AGENT_CODEX, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR
+from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import codex_savings
+from ucode.smart_routing.config import subagent_model_visible
 from ucode.smart_routing.session_env import (
     AUTO_MODEL,
     SESSION_ENV_VAR,
     auto_state_path,
+    effective_environment,
     read_validation_result,
     session_routing_enabled,
     validation_dismissed_path,
@@ -42,6 +48,11 @@ TOOL = {
 
 
 def launch_config(controls: Path) -> dict:
+    env = {SESSION_ENV_VAR: str(controls)}
+    if ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR in os.environ:
+        env[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] = os.environ[
+            ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR
+        ]
     return {
         "features.tui_extensions_statusline": True,
         "tui.status_line_provider": {"server": SERVER_NAME, "tool": TOOL_NAME},
@@ -49,7 +60,7 @@ def launch_config(controls: Path) -> dict:
             SERVER_NAME: {
                 "command": sys.executable,
                 "args": ["-P", "-X", "utf8", "-m", __name__],
-                "env": {SESSION_ENV_VAR: str(controls)},
+                "env": env,
                 "enabled": True,
             }
         },
@@ -155,6 +166,51 @@ def _savings_indicator(controls: Path, thread_id: object) -> dict | None:
         return None
 
 
+def _subagents_indicator(controls: Path, thread_id: object) -> dict | None:
+    if not isinstance(thread_id, str) or not thread_id:
+        return None
+    try:
+        records = json.loads(controls.with_suffix(".subagents.json").read_text(encoding="utf-8"))
+        if not isinstance(records, dict):
+            return None
+        rows = []
+        for child in records.values():
+            if (
+                not isinstance(child, dict)
+                or child.get("parent") != thread_id
+                or child.get("running") is not True
+            ):
+                continue
+            name, model, started = child.get("name"), child.get("model"), child.get("started")
+            if (
+                not isinstance(name, str)
+                or not isinstance(started, (int, float))
+                or not math.isfinite(started)
+            ):
+                continue
+            elapsed = max(0, int(time.time() - started))
+            rows.append(
+                (
+                    " ".join(name.split())[:24],
+                    " ".join(model.split())[:80] if isinstance(model, str) and model else "",
+                    f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m",
+                )
+            )
+        if rows:
+            visible = subagent_model_visible(
+                effective_environment(agent=AGENT_CODEX, strict=True, retry=False)
+            )
+            entries = [
+                " ".join(filter(None, (name, model if visible else "", elapsed)))
+                for name, model, elapsed in rows
+            ]
+            noun = "subagent" if len(entries) == 1 else "subagents"
+            return _text(f"{len(entries)} {noun}: {', '.join(entries)}", "primary")
+    except (OSError, UnicodeError, ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
 def render(state: dict[str, Any]) -> dict:
     controls = os.environ.get(SESSION_ENV_VAR)
     enabled = False
@@ -190,6 +246,10 @@ def render(state: dict[str, Any]) -> dict:
         estimate = _savings_indicator(Path(controls), thread.get("id"))
         if estimate is not None:
             children.insert(1, estimate)
+    if controls:
+        subagents = _subagents_indicator(Path(controls), thread.get("id"))
+        if subagents is not None:
+            children.append(subagents)
     cwd = _object(thread.get("workspace")).get("cwd")
     if cwd:
         path = PureWindowsPath(cwd) if "\\" in cwd else PurePosixPath(cwd)
@@ -198,6 +258,37 @@ def render(state: dict[str, Any]) -> dict:
     if isinstance(used, (int, float)) and not isinstance(used, bool):
         remaining = max(0, min(100, round(100 - used)))
         children.append(_text(f"{remaining}% context left", "status-usage"))
+    items = _object(_object(state).get("config")).get("statusline_items")
+    if isinstance(items, list) and "git-branch" in items and isinstance(cwd, str) and cwd:
+        try:
+            git = shutil.which("git")
+            if git:
+                env = os.environ.copy()
+                for key in (
+                    "GIT_DIR",
+                    "GIT_WORK_TREE",
+                    "GIT_INDEX_FILE",
+                    "GIT_COMMON_DIR",
+                    "GIT_NAMESPACE",
+                    "GIT_CEILING_DIRECTORIES",
+                    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                ):
+                    env.pop(key, None)
+                result = subprocess_cross_os.run(
+                    [git, "rev-parse", "--abbrev-ref", "HEAD"],
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=0.5,
+                    check=True,
+                )
+                branch = result.stdout.strip()
+                if branch and branch != "HEAD":
+                    children.append(_text(branch, "status-path"))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     separated: list = []
     for child in children:
         if separated:
