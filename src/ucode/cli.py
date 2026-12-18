@@ -20,6 +20,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Annotated, Any
 
+import rich.cells
 import typer
 from rich.markup import escape
 from rich.panel import Panel
@@ -7702,6 +7703,9 @@ def upgrade_cmd(
     # ug/ucode shims; a plain upgrade of an already-current install can't break them.
     legacy_removed = False
 
+    # rich imports its character-width table on first non-ASCII output; load it now, because
+    # the install below replaces rich on disk and the table module may not exist afterwards.
+    rich.cells.cell_len("✔")
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)
