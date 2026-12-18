@@ -335,12 +335,28 @@ def test_smart_routing_claude_route_subagent_hook(
     assert isinstance(output["rationale"], str), output
     if SMART_ROUTER_CONFIG_VERSION.endswith("_routed_effort_v0"):
         assert output.get("effort") in (None, "high"), output
-        assert set(output) <= {"model", "rationale", "effort", "decision_id"}, output
+        assert set(output) <= {
+            "model",
+            "rationale",
+            "effort",
+            "decision_id",
+            "explanation_summary",
+        }, output
     else:
         # The pointer to the written decision record rides along even when the
-        # journey's route kept no explanation summary.
+        # journey's route kept no explanation summary, and a live router that
+        # returns a valid explanation adds the summary beside it.
         assert output.get("decision_id"), output
-        assert set(output) == {"model", "rationale", "decision_id"}, output
+        assert (
+            {"model", "rationale", "decision_id"}
+            <= set(output)
+            <= {
+                "model",
+                "rationale",
+                "decision_id",
+                "explanation_summary",
+            }
+        ), output
 
     decisions_path = session.home / ".ucode" / "claude-smart-routing-decisions.jsonl"
     assert decisions_path.is_file(), f"hook wrote no routing decision record: {decisions_path}"

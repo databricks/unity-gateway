@@ -3860,20 +3860,50 @@ def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
         )
     )
     assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
-    # A stored dict is returned cleaned: the summary is sanitized and a models
-    # list that is not entirely well-formed entries is dropped, so neither the
-    # control characters nor the unvalidated models reach any surface.
+    # A stored dict comes back allowlisted: unknown fields never reach the
+    # receipt or the session log, the summary is sanitized, a models list that
+    # is not entirely well-formed entries is dropped, and an invalid name is
+    # dropped rather than stored as None.
     pick.write_text(
         json.dumps(
             {
                 "model": "owner-model",
                 "explanation": {
+                    "selected_model": "model-b",
                     "summary": "Chosen \x1b[31mby\x07 a refinement rule.",
-                    "models": [{"id": "model-b", "reason": "Best \x1b[31mfit."}, "not-a-dict"],
+                    "task_understanding": ["\x1b[31munderstanding"],
+                    "formula": {"score": "junk"},
+                    "evidence": {"session_id": "s1"},
+                    "models": [
+                        {
+                            "id": "model-b",
+                            "name": "\x1b[31m",
+                            "reason": "Best fit.",
+                            "selected": True,
+                            "formula": "leak",
+                        },
+                        "not-a-dict",
+                    ],
                 },
             }
         )
     )
     assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == {
-        "summary": "Chosen by a refinement rule."
+        "selected_model": "model-b",
+        "summary": "Chosen by a refinement rule.",
+    }
+    pick.write_text(
+        json.dumps(
+            {
+                "model": "owner-model",
+                "explanation": {
+                    "summary": "Chosen by a refinement rule.",
+                    "models": [{"id": "model-b", "name": "Model \x1b[31mB", "selected": True}],
+                },
+            }
+        )
+    )
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == {
+        "summary": "Chosen by a refinement rule.",
+        "models": [{"id": "model-b", "name": "Model B", "selected": True}],
     }

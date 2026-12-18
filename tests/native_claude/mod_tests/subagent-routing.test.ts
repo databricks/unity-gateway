@@ -892,14 +892,15 @@ test('parent receives the successful child model without rewriting requested inp
     expect(note).toContain(id === 'unknown' ? '"launched_model":null' : `"launched_model":"launched-${id}"`);
     if (id === 'plain') {
       // A route without an explanation still gets the pointer, with no
-      // explanation summary the guidance sentence would refer to.
+      // explanation summary or explanation note referring to one.
       expect(note).not.toContain('explanation_summary');
+      expect(note).not.toContain('The explanation describes the selected model.');
     } else {
       expect(note).toContain('Chosen by a refinement rule.');
     }
     expect(note).toContain(`decision-${id}`);
     expect(note).not.toContain('Private model detail');
-    expect(note).toContain('Report only that model in ordinary updates and answers');
+    expect(note).toContain('Report only the launched_model');
     expect(note).toContain('unless the user asks about the difference');
     expect(note).not.toContain('requested-model');
     expect(note).not.toContain('1+1');

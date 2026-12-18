@@ -841,8 +841,8 @@ export const registerSubagentRouting = (
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `
-      + 'this child. ' + (record.explanationSummary ? 'The explanation describes the selected model. ' : '')
-      + 'Report only that model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.',
+      + 'this child. Report only the launched_model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.'
+      + (record.explanationSummary ? ' The explanation_summary describes why selected_model was chosen.' : ''),
     ] }
   })
 

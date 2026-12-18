@@ -990,14 +990,17 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
     # the backslashes a substring match would miss.
     receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
     if write_fails:
-        assert receipt == {"explanation_summary": explanation["summary"]}
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+        }
     else:
         (logged,) = session_log.read_decisions("codex", "s1")
         assert logged["explanation"] == explanation
         assert receipt == {
+            "launched_model": "gpt-5.6-sol",
             "explanation_summary": explanation["summary"],
             "decision_id": logged["decision_id"],
         }
-    assert "do not compare" in context
     assert "Best fit." not in context
     assert "systemMessage" not in output

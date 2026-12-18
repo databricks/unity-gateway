@@ -271,8 +271,15 @@ def route_pre_tool_use(
     if decline:
         return orchestrator.deny_output(decline)
     if output is not None:
-        receipt = session_log.receipt_fields(explanation, decision_id)
-        if receipt:
+        fields = session_log.receipt_fields(explanation, decision_id)
+        if fields:
+            # Like the Claude receipt, this names the model the rewrite
+            # launched, so "report only that model" stays unambiguous when the
+            # launched and requested models differ.
+            receipt = {
+                "launched_model": output["hookSpecificOutput"]["updatedInput"].get("model"),
+                **fields,
+            }
             output["hookSpecificOutput"]["additionalContext"] = (
                 f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "
                 "ordinary updates and answers; do not compare it with the requested model unless "

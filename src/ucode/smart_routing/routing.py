@@ -670,30 +670,37 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
 def stored_explanation(value: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
     """Re-validate a persisted pick's explanation for the reading request.
 
-    The returned dict is the cleaned copy every surface uses: the summary is
-    sanitized, and a models list that is not entirely well-formed entries is
-    dropped, so nothing unvalidated reaches the receipt or the session log."""
+    The returned dict is built from an explicit allowlist — summary,
+    selected_model and well-formed models entries — so a pick file's unknown
+    fields never reach the receipt or the session log, and an invalid name or
+    reason is dropped rather than stored as None."""
     if not isinstance(value, dict):
         return None
     summary = _safe_explanation_text(value.get("summary"), 2000)
     if not summary or not _explanation_matches_request_ids(value, payload):
         return None
-    cleaned = {**value, "summary": summary}
+    cleaned: dict[str, Any] = {"summary": summary}
+    selected_model = _safe_explanation_text(value.get("selected_model"), 128)
+    if selected_model:
+        cleaned["selected_model"] = selected_model
     models = value.get("models")
     sanitized_models = []
     for model in models if isinstance(models, list) else ():
-        if not isinstance(model, dict) or not _safe_explanation_text(model.get("id"), 128):
+        model_id = _safe_explanation_text(model.get("id"), 128) if isinstance(model, dict) else None
+        if not model_id:
             sanitized_models = None
             break
-        entry = {**model, "id": _safe_explanation_text(model.get("id"), 128)}
+        entry: dict[str, Any] = {"id": model_id}
         for field, limit in (("name", 128), ("reason", 1200)):
-            if field in model:
-                entry[field] = _safe_explanation_text(model.get(field), limit)
+            text = _safe_explanation_text(model.get(field), limit) if field in model else None
+            if text:
+                entry[field] = text
+        for flag in ("selected", "considered"):
+            if isinstance(model.get(flag), bool):
+                entry[flag] = model[flag]
         sanitized_models.append(entry)
     if sanitized_models:
         cleaned["models"] = sanitized_models
-    else:
-        cleaned.pop("models", None)
     return cleaned
 
 
