@@ -179,6 +179,8 @@ def _shared_metadata(name: str, model: dict, destinations: list[dict]) -> dict:
             item.get(field) or item.get("context_window") or _DEFAULT_CONTEXT_WINDOW
             for item in destinations
         )
+    if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
+        model["auto_compact_token_limit"] = model["context_window"]
     model["effective_context_window_percent"] = min(
         item.get("effective_context_window_percent") or 95 for item in destinations
     )

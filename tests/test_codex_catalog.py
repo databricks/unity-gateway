@@ -884,11 +884,21 @@ def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name)
     assert model["default_reasoning_level"] == "medium"
 
 
-@pytest.mark.parametrize("name", ["main.team.custom", "system.ai.kimi-k3"])
+@pytest.mark.parametrize(
+    "name,targets",
+    [
+        ("main.team.custom", None),
+        ("system.ai.kimi-k3", None),
+        ("main.team.opaque", ["gpt-6-astra", "eu/unknown-deployment"]),
+    ],
+)
 @pytest.mark.parametrize("baseline_limit", [2_000_000, 250_000])
-def test_fallback_caps_inherited_compaction_limit_at_its_window(bundled, name, baseline_limit):
+def test_fallback_caps_inherited_compaction_limit_at_its_window(
+    bundled, name, targets, baseline_limit
+):
     bundled[0]["auto_compact_token_limit"] = baseline_limit
-    model = catalog.build_codex_catalog(bundled, [name])["models"][0]
+    model_ids = {name: targets} if targets else None
+    model = catalog.build_codex_catalog(bundled, [name], model_ids=model_ids)["models"][0]
     assert model["auto_compact_token_limit"] == min(baseline_limit, model["context_window"])
 
 

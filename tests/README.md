@@ -463,10 +463,11 @@ offers `low`/`medium`/`high` reasoning with `medium` as the default (pre-reasoni
 models keep `none` only), and clears the baseline's `comp_hash`, which is intended to keep
 switches between native GPT and fallback models from triggering `CompHashChanged`
 auto-compaction (component checks cover the cleared hash, not a live model switch). Fallback
-and known hosted models cap an inherited baseline `auto_compact_token_limit` at their final
-window; smaller limits are kept. The 1M window and `medium` default are assumptions: custom
-services with smaller real windows, or backends that reject `reasoning.effort`, can fail at the
-provider; those provider-error cases are not live-tested.
+and known hosted models, including mixed-destination services, cap an inherited baseline
+`auto_compact_token_limit` at their final window; smaller limits are kept. The 1M window and
+`medium` default are assumptions: custom services with smaller real windows, or backends that
+reject `reasoning.effort`, can fail at the provider; those provider-error cases are not
+live-tested.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
