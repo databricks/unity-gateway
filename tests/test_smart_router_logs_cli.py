@@ -23,8 +23,10 @@ def log_dir(tmp_path, monkeypatch):
     return directory
 
 
-def decision(model="selected"):
-    return routing.RoutingDecision(model, "reason", ((model, "claude"), ("other", None)), "stable")
+def decision(model="selected", effort=None):
+    return routing.RoutingDecision(
+        model, "reason", ((model, "claude"), ("other", None)), "stable", reasoning_effort=effort
+    )
 
 
 def write(payload, task="inspect parser"):
@@ -281,9 +283,21 @@ def lines_of(output):
     return lines
 
 
-def write_codex(session_id="c1", task="inspect parser", model="system.ai.databricks-gpt-5-6-sol"):
+def cells_of(line):
+    """Table cells split on the fixed two-space column gap."""
+    return [cell.strip() for cell in line.split("  ") if cell.strip()]
+
+
+def write_codex(
+    session_id="c1", task="inspect parser", model="system.ai.databricks-gpt-5-6-sol", effort=None
+):
     session_log.append_decision(
-        "codex", payload(session_id), task, decision(model), "requested", routing_ms=1234
+        "codex",
+        payload(session_id),
+        task,
+        decision(model, effort=effort),
+        "requested",
+        routing_ms=1234,
     )
 
 
@@ -313,13 +327,23 @@ def test_table_shows_header_and_row_with_stripped_model_prefix(log_dir):
     lines = lines_of(result.output)
     assert lines[0] == "1 routed subagents this session (showing last 1)"
     assert lines[1] == ""
-    assert lines[2].split() == ["ID", "WHEN", "TASK", "MODEL", "ROUTING"]
+    assert lines[2].split() == ["ID", "WHEN", "TASK", "MODEL", "EFFORT", "ROUTING"]
     assert lines[-1] == "Show one: $smart-router logs --id <ID>"
     assert lines[3].split(maxsplit=3)[1:3] == ["just", "now"]
     assert "inspect parser" in lines[3]
     assert "gpt-5-6-sol" in lines[3]
     assert "system.ai" not in lines[3]
     assert "1234 ms" in lines[3]
+
+
+def test_table_shows_the_recorded_routed_effort(log_dir):
+    write_codex(effort="high")
+    result = table()
+    assert result.exit_code == 0
+    lines = lines_of(result.output)
+    header = cells_of(lines[2])
+    row = cells_of(lines[3])
+    assert row[header.index("EFFORT")] == "high"
 
 
 def test_codex_table_and_detail_show_numeric_desktop_aliases_readably(log_dir):
@@ -579,7 +603,7 @@ def test_markdown_list_and_detail_preserve_recorded_text_as_literal_content(log_
     args = ["smart-router-logs", "--harness", "cowork", "--session", "s1", "--format", "markdown"]
     listed = runner.invoke(cli.app, args)
     assert listed.exit_code == 0, listed.output
-    assert "| ID | WHEN | TASK | MODEL | ROUTING |" in listed.output
+    assert "| ID | WHEN | TASK | MODEL | EFFORT | ROUTING |" in listed.output
     preview = r"Read [plan](https://example.test) | <note> `x` and \path"
     assert preview in html.unescape(listed.output)
     assert "m|_special_" in html.unescape(listed.output)
@@ -899,9 +923,15 @@ def test_codex_validation_rows_list_in_the_table(log_dir, check, task):
         cli.app, ["smart-router-logs", "--session", "s1", "--harness", "codex", "--format", "table"]
     )
     assert result.exit_code == 0, result.output
-    [row] = [line for line in result.output.splitlines() if task in line]
-    cells = [cell.strip() for cell in row.strip("│").split("  ") if cell.strip()]
-    assert cells[-3:] == [task, "—", f"{check['validation_ms']} ms"]
+    # The task column truncates the fixed text, so a prefix identifies the row without
+    # pinning the column widths.
+    lines = lines_of(result.output)
+    header = cells_of(lines[2])
+    [row] = [cells_of(line) for line in lines[3:] if task[:11] in line]
+    assert row[header.index("TASK")].startswith(task[:11])
+    assert row[header.index("MODEL")] == "—"
+    assert row[header.index("EFFORT")] == "—"
+    assert row[header.index("ROUTING")] == f"{check['validation_ms']} ms"
 
 
 @pytest.mark.parametrize(
