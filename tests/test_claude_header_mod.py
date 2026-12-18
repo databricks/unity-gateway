@@ -122,6 +122,16 @@ def test_nonfixed_relay_configure_installs_only_managed_mods(tmp_path, monkeypat
     claude.write_tool_config(state, "system.ai.model", relayed=True)
     assert len(writes) == count
 
+    settings["env"]["ADMIN_SETTING"] = "changed"
+    settings["prependPlugins"].append("new@admin")
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    claude.revert_managed_settings()
+    restored = json.loads(path.read_text())
+    assert restored["env"] == {"ADMIN_SETTING": "changed"}
+    assert restored["enabledPlugins"] == original["enabledPlugins"]
+    assert restored["prependPlugins"] == ["sec-default@builtin", "new@admin"]
+    assert not root.exists()
+
 
 def test_nonfixed_relay_failed_install_does_not_enable_mods(tmp_path, monkeypatch):
     original = {"enabledPlugins": {"other@admin": True}}

@@ -182,7 +182,9 @@ def test_ug_claude_relayed_picker_and_smart_routing(live_session, workspace, cla
             )
             tui.wait_for_background_tasks()
             tui.exit_normally()
-            assert "Cannot verify Smart Router language inheritance" not in "".join(tui.output)
+            transcript = "".join(tui.output)
+            assert "Cannot verify Smart Router language inheritance" not in transcript
+            assert "Cannot verify the request recipe" not in transcript
 
         task.assert_completed(session, "claude")
         task.assert_completed(session, "claude", child=True)
