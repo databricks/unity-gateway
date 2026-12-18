@@ -1,6 +1,7 @@
 """Unit checks for the integration harness's virtual terminal screen."""
 
 import json
+import os
 import sys
 import time
 from contextlib import nullcontext
@@ -565,6 +566,7 @@ finally:
 """
 
 
+@pytest.mark.skipif(os.name == "nt", reason="emulator uses POSIX termios raw mode")
 def test_boot_answers_claude_2_1_353_folder_trust_instead_of_the_default(tmp_path):
     root = tmp_path / "session"
     root.mkdir()
