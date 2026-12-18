@@ -199,7 +199,10 @@ and closes Desktop as required by the setup command. Reopening loads the command
 catalog with the plugin present; all functional tasks then share that process and VM.
 The off check
 enables then disables routing before its task; the on check additionally checks
-off/on toggles within the same task. Their evidence is separate.
+off/on toggles within the same task, and verifies that `/smart-router usage` after
+the routed follow-up task replies with a recognized usage report — the priced
+report, or the documented no-completed-requests or not-available message —
+never an error or command help. Their evidence is separate.
 
 Every macOS Desktop launch must record current-launch `[VM:start] Startup complete`
 before an actual test prompt is submitted. Onboarding, model selection and a small

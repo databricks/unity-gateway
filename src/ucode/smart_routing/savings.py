@@ -75,6 +75,9 @@ def _write_usage(path: Path, document: dict) -> None:
             release_file_lock(lock)
 
 
+write_usage = _write_usage
+
+
 def _valid_token_usage(usage: object) -> bool:
     if not isinstance(usage, dict):
         return False
@@ -150,6 +153,9 @@ def _snapshot_fields(document: object) -> tuple[list, int | None]:
         raise ValueError("unsupported savings usage snapshot")
     pending = document.get("pending_steps", 0)
     return document["entries"], pending if type(pending) is int and pending >= 0 else None
+
+
+snapshot_fields = _snapshot_fields
 
 
 def usage_savings(

@@ -4182,6 +4182,50 @@ def smart_router_logs_cmd(
     )
 
 
+@app.command("smart-router-usage", hidden=True)
+def smart_router_usage_cmd(
+    config_path: Annotated[Path, typer.Option("--config")],
+    session: Annotated[str, typer.Option("--session")],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+    load: Annotated[bool, typer.Option("--load")] = False,
+    save_only: Annotated[bool, typer.Option("--save")] = False,
+) -> None:
+    """Load, persist, or price a Cowork Smart Routing usage snapshot."""
+    from ucode.agents.desktop import cowork_routing
+    from ucode.smart_routing.codex_savings import USAGE_UNAVAILABLE
+
+    def emit(text: str) -> None:
+        # Cowork renders native command output as conversation text.
+        sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or config.get("version") != 1:
+            raise ValueError("unsupported Cowork routing config")
+        configured_id = config.get("workspace_id")
+        if workspace_id and configured_id and workspace_id != configured_id:
+            raise ValueError("workspace selection does not match Cowork config")
+        if selected_id := workspace_id or configured_id:
+            pin(config["workspace"], selected_id)
+        if load:
+            document = cowork_routing.read_usage(config, session)
+            if document is not None:
+                emit(json.dumps(document))
+            return
+        snapshot = json.loads(sys.stdin.buffer.read() or b"{}")
+        if not isinstance(snapshot, dict):
+            raise ValueError("unsupported savings usage snapshot")
+        if save_only:
+            cowork_routing.save_usage(config, session, snapshot)
+            return
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        if save_only or load:
+            raise typer.Exit(1) from None
+        emit(USAGE_UNAVAILABLE)
+        return
+    emit(cowork_routing.usage_report(config, session, snapshot))
+
+
 @app.command("claude-router-hook", hidden=True)
 def claude_router_hook_cmd(
     event: str,

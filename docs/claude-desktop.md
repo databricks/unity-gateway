@@ -458,6 +458,19 @@ truncated to 160 characters, plus the assignment's hash and length. List and det
 views use that preview. Creating a new session log removes other session logs last
 modified more than 30 days ago.
 
+`/smart-router usage` displays this task's estimated token costs and Smart Routing
+savings in the conversation, with Markdown tables for per-request rows and per-model
+totals, like the routing log. The display module records each native response's
+usage — routed children price against the main model at launch; unrouted work prices
+at its own rate in both totals — and persists the snapshot after every parent turn
+under `~/.ucode/cowork-savings/`, so a restarted task restores its accounting. A failed
+restore leaves the saved snapshot untouched and the estimate unavailable. Reports need
+complete usage and current prices: interrupted or missing response usage hides the
+estimate, and rates refresh on demand through the workspace price cache the routed
+Claude and Codex launches share. The report says
+when nothing has completed yet, or when prices are unavailable. It makes no model
+request.
+
 Anthropic also documents [interactive connectors (MCP Apps)](https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude)
 for Cowork, including side-panel and fullscreen views. This plugin's local commands
 do not open an MCP App. A connector-backed log viewer would need a separate integration
