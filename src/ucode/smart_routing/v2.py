@@ -110,7 +110,11 @@ from ucode.smart_routing.claude_hooks import (
     sync_first_prompt_hook,
     sync_smart_routing_hooks,
 )
-from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks, routing_models
+from ucode.smart_routing.codex_hooks import (
+    merge_pre_tool_use_hooks,
+    routing_models,
+    subagent_audit_hooks,
+)
 from ucode.smart_routing.config import (
     CODEX_AUTO_VERSIONS,
     apply_config,
@@ -120,6 +124,7 @@ from ucode.smart_routing.config import (
     resolve_environment,
     routed_effort_accepted,
     selected_version,
+    smart_routing_enabled,
 )
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
@@ -276,20 +281,6 @@ def model_picker_catalog(*, include_user: bool = True) -> AnthropicModelCatalog 
             else "No permitted models remain in Claude's configured picker",
         )
     return None
-
-
-def smart_routing_enabled(
-    env: MutableMapping[str, str] | None, *, default: bool, agent: str
-) -> bool:
-    source = resolve_environment(env, agent=agent)
-    values = [
-        source.get(var) for var in (ENABLE_SMART_ROUTING_ENV_VAR, ENABLE_SUBAGENT_ROUTING_ENV_VAR)
-    ]
-    if "1" in values:
-        return True
-    if "0" in values:
-        return False
-    return default
 
 
 @dataclass(frozen=True)
@@ -2213,6 +2204,7 @@ def _v2_hooks(state: dict, available_models: list[str]) -> dict:
     doc = {
         "hooks": {
             "PreToolUse": merge_pre_tool_use_hooks([], state, available_models=available_models),
+            **subagent_audit_hooks(state),
         }
     }
     orchestrator.sync_hooks(

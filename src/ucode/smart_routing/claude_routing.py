@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +19,7 @@ from ucode.config_io import APP_DIR
 from ucode.smart_routing import routing, session_log
 
 # Claude Code's subagent-spawn tool (renamed Task -> Agent); match both.
-SPAWN_AGENT_TOOL_NAMES = ("agent", "task")
+SPAWN_AGENT_TOOL_NAMES = ("Agent", "Task")
 CANARY_PATH = APP_DIR / "claude-smart-routing-canary.json"
 AUDIT_PATH = APP_DIR / "claude-smart-routing-audit.jsonl"
 DECISIONS_PATH = APP_DIR / "claude-smart-routing-decisions.jsonl"
@@ -72,7 +74,7 @@ def is_spawn_agent_tool(tool_name: Any) -> bool:
     """Return whether a hook payload names Claude Code's subagent spawn tool."""
     if not isinstance(tool_name, str):
         return False
-    return tool_name.strip().lower() in SPAWN_AGENT_TOOL_NAMES
+    return tool_name.strip().lower() in (name.lower() for name in SPAWN_AGENT_TOOL_NAMES)
 
 
 # Hooks run on every spawn and transcripts grow unbounded, so only the tail is read.
@@ -255,7 +257,60 @@ def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
     return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
+def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_spawn_agent_tool(payload.get("tool_name")):
+        return None
+    return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
+
+
+def record_subagent_hook_output(
+    event: str, payload: dict[str, Any], environment: Mapping[str, str]
+) -> dict[str, str] | None:
+    from ucode.smart_routing.config import subagent_model_visible
+
+    record = (
+        record_subagent_start(payload)
+        if event == "record-subagent"
+        else record_subagent_result(payload)
+    )
+    return routing.subagent_hook_output(
+        record, agent_name="Claude Code", show_model=subagent_model_visible(environment)
+    )
+
+
+def main(argv: list[str]) -> None:
+    """Record a result without loading the CLI or launch-time routing code.
+
+    This hook only reads local controls and writes the audit; it makes no network
+    requests and does not initialize TLS.
+    """
+    if not argv or argv[-1] != "record-subagent-result":
+        return
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return
+    if not isinstance(payload, dict) or not is_spawn_agent_tool(payload.get("tool_name")):
+        return
+    from ucode.constants import AGENT_CLAUDE
+    from ucode.smart_routing.config import smart_routing_enabled
+    from ucode.smart_routing.session_env import effective_environment
+
+    environment = effective_environment(agent=AGENT_CLAUDE)
+    if not smart_routing_enabled(environment, default=False, agent=AGENT_CLAUDE):
+        return
+    output = record_subagent_hook_output(argv[-1], payload, environment)
+    if output is not None:
+        sys.stdout.write(json.dumps(output))
+
+
 def clear_routing_artifacts() -> None:
-    """Remove ucode-owned routing canary, audit, decision, and session log files."""
-    routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
+    """Remove ucode-owned routing canary, audit, lock, decision, and session log files."""
+    routing.clear_artifacts(
+        (CANARY_PATH, AUDIT_PATH, routing.audit_lock_path(AUDIT_PATH), DECISIONS_PATH)
+    )
     session_log.clear_logs()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

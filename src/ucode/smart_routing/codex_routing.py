@@ -301,14 +301,24 @@ def record_session_start(payload: dict[str, Any]) -> None:
     routing.record_session_start(CANARY_PATH, payload)
 
 
-def record_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
+def record_subagent_start(payload: dict[str, Any], *, claim_notice: bool = True) -> dict[str, Any]:
     """Append the model Codex actually selected for a routed subagent."""
-    return routing.record_subagent_start(DECISIONS_PATH, AUDIT_PATH, payload)
+    return routing.record_subagent_start(
+        DECISIONS_PATH, AUDIT_PATH, payload, claim_notice=claim_notice
+    )
+
+
+def record_subagent_result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_spawn_agent_tool(payload.get("tool_name")):
+        return None
+    return routing.record_subagent_result(DECISIONS_PATH, AUDIT_PATH, payload)
 
 
 def clear_routing_artifacts() -> None:
-    """Remove ucode-owned routing canary and audit files."""
-    routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
+    """Remove ucode-owned routing canary, audit, lock, and decision files."""
+    routing.clear_artifacts(
+        (CANARY_PATH, AUDIT_PATH, routing.audit_lock_path(AUDIT_PATH), DECISIONS_PATH)
+    )
 
 
 def codex_model_id(model: str) -> str:

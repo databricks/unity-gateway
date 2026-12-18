@@ -10,6 +10,7 @@ from ucode.databricks import build_auth_token_argv
 from ucode.smart_routing import hooks
 
 ROUTING_HOOK_COMMAND_MARKER = "codex-router-hook"
+SPAWN_TOOL_MATCHER = "Agent|.*spawn_agent$"
 
 
 def routing_models(state: dict) -> list[str]:
@@ -35,7 +36,6 @@ def remove_smart_routing_hooks(doc: dict) -> bool:
 
 def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
     session_argv = _routing_hook_argv(state, "session-start")
-    subagent_argv = _routing_hook_argv(state, "record-subagent")
     return {
         "PreToolUse": [_pre_tool_use_hook_group(state), _wait_hook_group(state)],
         "SessionStart": [
@@ -44,9 +44,24 @@ def _routing_hook_groups(state: dict) -> dict[str, list[dict]]:
                 "hooks": [_routing_command_hook(session_argv)],
             }
         ],
+        **subagent_audit_hooks(state),
+    }
+
+
+def subagent_audit_hooks(state: dict) -> dict[str, list[dict]]:
+    """Pair parent spawn results with child starts in launch-only configuration."""
+    subagent_argv = _routing_hook_argv(state, "record-subagent")
+    result_argv = _routing_hook_argv(state, "record-subagent-result")
+    return {
         "SubagentStart": [
             {
                 "hooks": [_routing_command_hook(subagent_argv)],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": SPAWN_TOOL_MATCHER,
+                "hooks": [_routing_command_hook(result_argv)],
             }
         ],
     }
@@ -77,7 +92,7 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
         available_models=available_models,
     )
     return {
-        "matcher": "Agent|.*spawn_agent$",
+        "matcher": SPAWN_TOOL_MATCHER,
         "hooks": [_routing_command_hook(route_argv, status="Routing subagent model")],
     }
 

@@ -35,11 +35,13 @@ from ucode.constants import (
     has_non_version_dot,
     match_codex_hosted_model,
 )
+from ucode.os_compatibility.file_lock_cross_os import (
+    acquire_exclusive_file_lock,
+    release_file_lock,
+)
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
-from ucode.telemetry import ucode_user_agent, ug_version
 from ucode.ug_headers import parse_header_line, ug_headers
-from ucode.workspace import workspace_headers
 
 ROUTER_NAME = "stable"
 ROUTER_NAME_ENV_VAR = "SMART_ROUTER_NAME"
@@ -822,6 +824,8 @@ def attribution_headers(
     without a User-Agent there, it names ucode. Session and agent IDs come from the hook payload.
     Absent or unsendable values are omitted, never sent empty.
     """
+    from ucode.telemetry import ucode_user_agent, ug_version
+
     session_name, agent_name = _SESSION_HEADER_NAMES[harness]
     ids = {session_name: session_id, agent_name: agent_id}
     headers: dict[str, tuple[str, str]] = {}
@@ -900,6 +904,9 @@ def select_route(
     pick that was not offered is rejected. Returns ``(decision, error)``; a
     failed call yields ``(None, reason)`` so callers can fail open.
     """
+    # Local audit hooks also import this module; workspace UI belongs to network calls.
+    from ucode.workspace import workspace_headers
+
     metrics.annotate(routing_trigger=metrics.routing_trigger())
     offered_routes = tuple(route_options)
     body = {
@@ -1158,40 +1165,179 @@ def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:
 
 
 def record_subagent_start(
-    decisions_path: Path, audit_path: Path, payload: dict[str, Any]
+    decisions_path: Path,
+    audit_path: Path,
+    payload: dict[str, Any],
+    *,
+    claim_notice: bool = True,
 ) -> dict[str, Any]:
-    """Append the model the harness actually selected for a routed subagent.
-
-    Reconciles against the pending routing decision for the session (if any) so
-    the audit row records whether the launched model matched the router's pick.
-    """
-    actual_model = payload.get("model")
-    decision = _pending_decision(
-        decisions_path, audit_path, payload.get("session_id"), actual_model
-    )
+    """Record a native start; model equality alone cannot identify its call."""
     record = {
+        "event": "subagent_start",
         "agent_id": payload.get("agent_id"),
         "agent_type": payload.get("agent_type"),
-        "model": actual_model,
+        "model": payload.get("model"),
+        "tool_use_id": payload.get("tool_use_id"),
         "session_id": payload.get("session_id"),
         "at": time.time(),
     }
-    if decision is not None:
-        # When the harness doesn't report the subagent's model (actual_model is
-        # None), we can't verify the match — record None rather than a false
-        # mismatch. The PreToolUse hook already injected the routed model, so
-        # routing still worked; the reconciliation is observability, not enforcement.
-        matches = None if actual_model is None else decision.get("requested_model") == actual_model
-        record.update(
-            {
-                "decision_id": decision.get("decision_id"),
-                "router_model": decision.get("router_model"),
-                "requested_model": decision.get("requested_model"),
-                "matches_router_decision": matches,
-            }
+    if not claim_notice:
+        # Native activity already renders its model; leave hook notices available.
+        record["verification_notice_claimed"] = False
+    return _record_subagent_event(decisions_path, audit_path, record)
+
+
+def record_subagent_result(
+    decisions_path: Path, audit_path: Path, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Use the native tool result to bind a routing decision to its child."""
+    failed = payload.get("hook_event_name") == "PostToolUseFailure"
+    response = payload.get("tool_response")
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except ValueError:
+            if not failed:
+                return None
+            response = {}
+    if not failed and not isinstance(response, dict):
+        return None
+    response = response if isinstance(response, dict) else {}
+    agent_id = response.get("agentId") or response.get("agent_id")
+    if not failed and (not isinstance(agent_id, str) or not agent_id):
+        return None
+    record = {
+        "event": "subagent_failure" if failed else "subagent_result",
+        "agent_id": None if failed else agent_id,
+        # The hook's top-level model belongs to the parent, not this child.
+        "model": None if failed else response.get("resolvedModel"),
+        "tool_use_id": payload.get("tool_use_id"),
+        "session_id": payload.get("session_id"),
+        "at": time.time(),
+    }
+    return _record_subagent_event(decisions_path, audit_path, record)
+
+
+def subagent_hook_output(
+    record: dict[str, Any] | None, *, agent_name: str, show_model: bool
+) -> dict[str, str] | None:
+    if record is None:
+        return None
+    matched = record.get("matches_router_decision")
+    if (
+        matched is True
+        and show_model
+        and record.get("verification_notice_claimed", True)
+        and not record.get("verification_already_recorded")
+    ):
+        return {
+            "systemMessage": f"Smart Routing verified. Subagent is using {record.get('model')}."
+        }
+    if matched is False:
+        logging.getLogger(__name__).debug(
+            "Smart Routing mismatch: router requested %s, but %s started %s",
+            record.get("requested_model"),
+            agent_name,
+            record.get("model"),
         )
-    _append_jsonl(audit_path, record)
+    return None
+
+
+def audit_lock_path(audit_path: Path) -> Path:
+    return audit_path.with_suffix(".lock")
+
+
+def _record_subagent_event(
+    decisions_path: Path, audit_path: Path, record: dict[str, Any]
+) -> dict[str, Any]:
+    try:
+        audit_path.parent.mkdir(parents=True, exist_ok=True)
+        # Starts and results can arrive in either order, in different processes.
+        with audit_lock_path(audit_path).open("a+b") as lock:
+            acquire_exclusive_file_lock(lock, timeout=1.0)
+            try:
+                _correlate_subagent_event(
+                    record, _read_jsonl(decisions_path), _read_jsonl(audit_path)
+                )
+                _append_jsonl(audit_path, record)
+            finally:
+                release_file_lock(lock)
+    except OSError as exc:
+        # Audit storage must not prevent the agent from running.
+        logging.getLogger(__name__).debug(
+            "Subagent audit event was not saved: %s", type(exc).__name__
+        )
     return record
+
+
+def _correlate_subagent_event(
+    record: dict[str, Any], decisions: list[dict[str, Any]], audit: list[dict[str, Any]]
+) -> None:
+    session_id, tool_id, agent_id = (
+        record.get(key) for key in ("session_id", "tool_use_id", "agent_id")
+    )
+    if not isinstance(session_id, str) or not session_id:
+        return
+    candidates = []
+    if isinstance(tool_id, str) and tool_id:
+        candidates = [
+            row
+            for row in decisions
+            if row.get("session_id") == session_id and row.get("tool_use_id") == tool_id
+        ]
+    elif record["event"] == "subagent_start" and isinstance(agent_id, str) and agent_id:
+        # Codex starts carry the child's session ID; results carry the parent's.
+        bindings = {
+            (row.get("session_id"), row.get("decision_id"))
+            for row in audit
+            if row.get("event") == "subagent_result"
+            and row.get("agent_id") == agent_id
+            and session_id in (row.get("session_id"), agent_id)
+            and isinstance(row.get("decision_id"), str)
+            and isinstance(row.get("session_id"), str)
+        }
+        if len(bindings) == 1:
+            binding = next(iter(bindings))
+            candidates = [
+                row
+                for row in decisions
+                if (row.get("session_id"), row.get("decision_id")) == binding
+            ]
+    if len(candidates) != 1:
+        return
+    decision = candidates[0]
+    if record["event"] == "subagent_result" and record["model"] is None:
+        models = {
+            row["model"]
+            for row in audit
+            if row.get("event", "subagent_start") == "subagent_start"
+            and row.get("agent_id") == agent_id
+            and row.get("session_id") in (session_id, agent_id)
+            and isinstance(row.get("model"), str)
+            and row["model"]
+        }
+        if len(models) == 1:
+            record["model"] = models.pop()
+            record["model_source"] = "subagent_start"
+    actual_model = record["model"]
+    record.update(
+        decision_id=decision.get("decision_id"),
+        router_model=decision.get("router_model"),
+        requested_model=decision.get("requested_model"),
+        matches_router_decision=(
+            decision.get("requested_model") == actual_model
+            if isinstance(actual_model, str) and actual_model
+            else None
+        ),
+    )
+    if record["matches_router_decision"] is True:
+        # Both hooks may confirm the same spawn. Claim its notice under the audit lock.
+        record["verification_already_recorded"] = any(
+            row.get("decision_id") == record["decision_id"]
+            and row.get("matches_router_decision") is True
+            and row.get("verification_notice_claimed", True)
+            for row in audit
+        )
 
 
 def write_decision_record(
@@ -1269,23 +1415,6 @@ def _selected_model(payload: Any) -> str | None:
         return None
     model = option.get("model")
     return model if isinstance(model, str) and model else None
-
-
-def _pending_decision(
-    decisions_path: Path, audit_path: Path, session_id: Any, actual_model: Any
-) -> dict[str, Any] | None:
-    used = {
-        record.get("decision_id") for record in _read_jsonl(audit_path) if record.get("decision_id")
-    }
-    pending = [
-        decision
-        for decision in _read_jsonl(decisions_path)
-        if decision.get("session_id") == session_id and decision.get("decision_id") not in used
-    ]
-    return next(
-        (decision for decision in pending if decision.get("requested_model") == actual_model),
-        pending[0] if pending else None,
-    )
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:

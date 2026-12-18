@@ -610,6 +610,107 @@ def _claude_peer_delivery(child_id, value):
     }
 
 
+@pytest.mark.parametrize(
+    ("initial_outcome", "recovery_outcome", "accepted"),
+    [
+        ("failure", "match", True),
+        ("failure", "unknown-model", True),
+        ("failure", "mismatch", False),
+        ("failure", "failure", False),
+        ("missing", "match", True),
+        ("missing", "missing", False),
+        ("start-only", "start-only", False),
+        ("start-only", "match", True),
+        ("start-mismatch", "match", False),
+        ("unmatched-result", "match", False),
+        ("unmatched-failure", "match", False),
+        ("unidentified-child", "match", False),
+        ("mismatch", "match", False),
+        ("match", "match", True),
+        ("unknown-model", "match", True),
+    ],
+)
+def test_claude_routing_recovery_validates_observed_spawn_outcomes(
+    tmp_path, initial_outcome, recovery_outcome, accepted
+):
+    decision_ids = ("initial", "recovery")
+    decisions = [
+        {
+            "decision_id": decision_id,
+            "session_id": "parent",
+            "tool_use_id": decision_id + "-call",
+            "requested_model": "routed-model",
+            "router_model": "routed-model",
+        }
+        for decision_id in decision_ids
+    ]
+    outcomes = {
+        "missing": None,
+        "failure": {"event": "subagent_failure", "decision": True, "child": False, "match": None},
+        "unmatched-failure": {
+            "event": "subagent_failure",
+            "decision": False,
+            "child": False,
+            "match": None,
+        },
+        "start-only": {"event": "subagent_start", "decision": True, "child": True, "match": True},
+        "start-mismatch": {
+            "event": "subagent_start",
+            "decision": True,
+            "child": True,
+            "match": False,
+        },
+        "unmatched-result": {
+            "event": "subagent_result",
+            "decision": False,
+            "child": True,
+            "match": True,
+        },
+        "unidentified-child": {
+            "event": "subagent_result",
+            "decision": True,
+            "child": False,
+            "match": True,
+        },
+        "mismatch": {"event": "subagent_result", "decision": True, "child": True, "match": False},
+        "match": {"event": "subagent_result", "decision": True, "child": True, "match": True},
+        "unknown-model": {
+            "event": "subagent_result",
+            "decision": True,
+            "child": True,
+            "match": None,
+        },
+    }
+    audit = []
+    for decision_id, outcome in zip(decision_ids, (initial_outcome, recovery_outcome), strict=True):
+        fields = outcomes[outcome]
+        if fields is None:
+            continue
+        audit.append(
+            {
+                "event": fields["event"],
+                "session_id": "parent",
+                "tool_use_id": decision_id + "-call",
+                "decision_id": decision_id if fields["decision"] else None,
+                "agent_id": f"{decision_id}-child" if fields["child"] else None,
+                "matches_router_decision": fields["match"],
+            }
+        )
+    directory = tmp_path / ".ucode"
+    directory.mkdir(exist_ok=True)
+    for name, rows in (("decisions", decisions), ("audit", audit)):
+        (directory / f"claude-smart-routing-{name}.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows)
+        )
+    session = _Session(tmp_path)
+    task = SubagentCalculation("1+1", "2")
+    if accepted:
+        evidence.assert_subagent_routed(session, "claude", task)
+    else:
+        with pytest.raises(AssertionError):
+            evidence.assert_subagent_routed(session, "claude", task)
+
+
 @pytest.mark.parametrize("assignment_model", ["routed-model", "wrong-model"])
 def test_codex_routing_requires_the_assignment_child_model(tmp_path, assignment_model):
     task = SubagentCalculation("1+1", "2")
