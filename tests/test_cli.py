@@ -11389,7 +11389,9 @@ class TestConfigureSharedStateCopilotCatalog:
             cli_mod, "load_full_state", lambda: {"workspaces": {self.WS: dest_block}}
         )
         if listed is not None:
-            db_mod._MODEL_SERVICES_CACHE[self.WS] = [db_mod.ModelServiceEntry(m) for m in listed]
+            db_mod._MODEL_SERVICES_CACHE[(self.WS, "token")] = [
+                db_mod.ModelServiceEntry(m) for m in listed
+            ]
         reason = None if listed else "HTTP 503"
         sonnet = "system.ai.claude-sonnet-4-6"
         monkeypatch.setattr(
@@ -11404,11 +11406,14 @@ class TestConfigureSharedStateCopilotCatalog:
         return cli_mod.configure_shared_state(self.WS, tools=["copilot"])
 
     @pytest.mark.parametrize("view", ["configure", "status"])
-    def test_copilot_catalog_uses_the_current_credential_listing(self, monkeypatch, view):
+    @pytest.mark.parametrize("first_token", ["scoped", "full"])
+    def test_copilot_catalog_uses_the_current_credential_listing(
+        self, monkeypatch, view, first_token
+    ):
         TestConfigureSharedStateSkipDiscovery._stub(monkeypatch)
         monkeypatch.setattr(cli_mod, "load_state", lambda: {})
         monkeypatch.setattr(cli_mod, "load_full_state", lambda: {})
-        token = ["scoped"]
+        token = [first_token]
         monkeypatch.setattr(cli_mod, "get_databricks_token", lambda w, p: token[0])
         monkeypatch.setattr(cli_mod, "discover_claude_models", lambda w, t: ({}, None))
         monkeypatch.setattr(cli_mod, "discover_gemini_models", lambda w, t: ([], None))
@@ -11439,9 +11444,10 @@ class TestConfigureSharedStateCopilotCatalog:
                 assert freshness == "live"
             return state["copilot_catalog"]["models"]
 
-        assert catalog() == ["system.ai.glm-5-2"]
-        token[0] = "full"
-        assert catalog() == ["system.ai.deepseek-v3"]
+        expected = {"scoped": ["system.ai.glm-5-2"], "full": ["system.ai.deepseek-v3"]}
+        assert catalog() == expected[first_token]
+        token[0] = "full" if first_token == "scoped" else "scoped"
+        assert catalog() == expected[token[0]]
 
     def test_saves_the_classified_catalog(self, monkeypatch):
         state = self._configure(

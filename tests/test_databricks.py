@@ -953,7 +953,7 @@ class TestDiscoverModelServices:
         assert entries == [
             db_mod.ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",))
         ]
-        assert db_mod.cached_model_service_entries(WS) == entries
+        assert db_mod.cached_model_service_entries(WS, "token") == entries
 
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
@@ -961,7 +961,7 @@ class TestDiscoverModelServices:
         )
 
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert db_mod.cached_model_service_entries(WS, "token") is None
 
     def test_forbidden_listing_falls_back_to_gateway_model_listing(self, monkeypatch):
         uc_reason = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
@@ -996,8 +996,8 @@ class TestDiscoverModelServices:
             db_mod.ModelServiceEntry("system.ai.gpt-5", ("openai/v1/responses",)),
         ]
         assert len(gateway_urls) == 1
-        # Credential-specific, so not memoized per workspace.
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert db_mod.cached_model_service_entries(WS, "token") == entries
+        assert db_mod.cached_model_service_entries(WS, "other") is None
         claude, codex, _, oss, discovery_reason = db_mod.discover_model_services(WS, "token")
         assert discovery_reason is None
         assert claude["opus"] == "system.ai.claude-opus-4-8"
@@ -1140,7 +1140,7 @@ class TestDiscoverModelServices:
         )
 
         assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert db_mod.cached_model_service_entries(WS, "token") is None
 
     def test_uncached_listing_requests_the_gateway_again(self, monkeypatch):
         uc_reason = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
@@ -1223,7 +1223,8 @@ class TestDiscoverModelServices:
 
         scoped, _ = db_mod.list_model_service_entries(WS, "scoped")
         assert [entry.id for entry in scoped] == ["system.ai.gpt-5"]
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert db_mod.cached_model_service_entries(WS, "scoped") == scoped
+        assert db_mod.cached_model_service_entries(WS, "full") is None
 
         full, reason = db_mod.list_model_service_entries(WS, "full")
 

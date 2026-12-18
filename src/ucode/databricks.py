@@ -2780,9 +2780,7 @@ _INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 # Gateway-scoped tokens can use this when UC refuses them; older deployments may list models the
 # caller cannot invoke, so the fallback warns that an invocation can return 403.
 _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
-# One budget for every caller, as short as the probe's own UC request: the configure probe can
-# wait on discovery's request for the same listing. A caller that waited on a request shares its
-# result, failure included; only successes outlive the request.
+# Match the probe's UC budget because it may wait on discovery's gateway request.
 _GATEWAY_MODELS_TIMEOUT = 10
 _GATEWAY_MODELS_MAX_RETRIES = 2
 # Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
@@ -2951,13 +2949,8 @@ def _get_model_services_page(
     return payload, reason
 
 
-# Successful model-service listings for this process, keyed by workspace. The listing is a paginated
-# walk of the whole metastore catalog, and several callers want different views of the same result
-# (`discover_model_services` buckets it per family, `discover_claude_models_unbucketed` keeps the raw
-# Claude ids), so a single `ucode setup` run would otherwise page it twice. Cached per process, not
-# persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
-# worth a second walk. Failures are never cached, so a transient error still retries.
-_MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# UC results are credential-specific and can be shared by discovery callers in this process.
+_MODEL_SERVICES_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 
 # Same idea for the Model Provider Service listing (a different endpoint). It is workspace-wide and
 # filtered per agent afterwards, so `ucode setup` would otherwise re-list it once per MPS-capable
@@ -2982,18 +2975,15 @@ _GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlig
 _GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
 
 
-def cached_model_service_entries(
-    workspace: str, token: str | None = None
-) -> list[ModelServiceEntry] | None:
-    """Return the already-listed UC entries or this token's gateway fallback without a request."""
-    cached = _MODEL_SERVICES_CACHE.get(workspace)
+def cached_model_service_entries(workspace: str, token: str) -> list[ModelServiceEntry] | None:
+    """Return this credential's cached UC or gateway model listing without a request."""
+    key = (workspace, token)
+    cached = _MODEL_SERVICES_CACHE.get(key)
     if cached is not None:
         return list(cached)
-    if token is not None:
-        with _GATEWAY_MODEL_LISTING_LOCK:
-            cached = _GATEWAY_MODEL_LISTING_CACHE.get((workspace, token))
-            return list(cached) if cached is not None else None
-    return None
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        cached = _GATEWAY_MODEL_LISTING_CACHE.get(key)
+        return list(cached) if cached is not None else None
 
 
 def clear_model_services_cache() -> None:
@@ -3058,16 +3048,15 @@ def list_model_service_entries(
     ``unity-catalog`` scope), the entries come from :func:`list_gateway_model_entries` instead;
     if that also fails, the UC reason is returned.
 
-    Successful default-schema UC results are memoized per workspace for the life of the process;
-    gateway results are memoized per credential. Pass ``use_cache=False`` to force a fresh walk.
-    Other schemas bypass the cache.
+    Successful default-schema results are memoized per workspace and credential for the life of the
+    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas bypass the cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
     use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
     if use_cache:
-        cached = _MODEL_SERVICES_CACHE.get(workspace)
+        cached = _MODEL_SERVICES_CACHE.get((workspace, token))
         if cached is not None:
             return list(cached), None
 
@@ -3175,10 +3164,8 @@ def list_model_service_entries(
         else:
             _debug("gateway models", f"fallback listing failed: {gateway_reason}")
     if listed:
-        # The gateway listing is specific to this token, so it stays out of the per-workspace
-        # memo: a later credential with UC access must not inherit a restricted list.
         if use_cache and not listed_by_gateway:
-            _MODEL_SERVICES_CACHE[workspace] = list(listed)
+            _MODEL_SERVICES_CACHE[(workspace, token)] = list(listed)
         return listed, None
     return [], last_reason or "model-services listing returned no models"
 
@@ -3386,7 +3373,7 @@ def discover_model_services(
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
     """
-    metrics.annotate(cache_hit=workspace in _MODEL_SERVICES_CACHE)
+    metrics.annotate(cache_hit=(workspace, token) in _MODEL_SERVICES_CACHE)
     ids, reason = list_model_services(workspace, token)
     if not ids:
         return {}, [], [], [], reason
@@ -5460,9 +5447,9 @@ def _probe_model_services(workspace: str, token: str) -> GatewayProbe:
                 return GatewayProbe(True, "reachable", conclusive=False)
             if listed_by_gateway:
                 return GatewayProbe(
-                    True,
-                    "reachable, accessible model service returned",
-                    True,
+                    reachable=True,
+                    detail="reachable, accessible model service returned",
+                    resource_available=True,
                     listed_by_gateway=True,
                 )
             return GatewayProbe(False, reason or "unknown error")

@@ -5,5 +5,5 @@
 
 Configure and live status omitted open models from Copilot's catalog when UC refused a
 scoped credential, because the gateway listing was not available to the catalog lookup.
-The lookup now includes that credential's gateway listing without sharing it with a later
-full-scope credential.
+The lookup now includes that credential's gateway listing. UC and gateway caches are both
+keyed by credential, so switching credentials in either order preserves each catalog.
