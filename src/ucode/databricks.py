@@ -3188,8 +3188,10 @@ def list_gateway_model_entries(
     answers in a single unpaginated response. It fills ``api_types`` from its own model
     registry, so they can differ from UC's ``supported_api_types``, and a model missing from that
     registry has none. Successful results are memoized per workspace and token for the life of the
-    process; pass ``use_cache=False`` to send a fresh request, whose result refreshes the memo.
-    A caller arriving while a request for the same key is in flight gets that request's result.
+    process; pass ``use_cache=False`` to skip the memo and send a request, whose result refreshes
+    it. A caller arriving while a request for the same key is in flight gets that request's result
+    instead, even with ``use_cache=False``: that request started after the caller's decision to
+    refresh, so its answer is as fresh as a second one would be.
     """
     key = (workspace, token)
     with _GATEWAY_MODEL_LISTING_LOCK:
