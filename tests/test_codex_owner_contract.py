@@ -1933,6 +1933,7 @@ def test_prompt_route_revision_native_at_half_the_root(monkeypatch, agent, pick_
     additional = output["hookSpecificOutput"]["additionalContext"]
     # The native verdict; the unrouted forced instruction never rides along.
     assert orchestrator.NATIVE_TURN_INSTRUCTION_PROMPT_ROUTE in additional
+    assert orchestrator.NATIVE_TURN_INSTRUCTION not in additional
     assert orchestrator.UNROUTED_DELEGATE_CONTEXT not in additional
     if agent == AGENT_CLAUDE:
         assert orchestrator.PROMPT_DELEGATE_CONTEXT[agent] not in additional
@@ -2076,7 +2077,7 @@ def test_legacy_no_selector_v2_orchestrator_session_routes_prompts(monkeypatch, 
 )
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
 def test_v0_revision_with_a_routing_launch_makes_no_router_call(monkeypatch, agent, version):
-    """Every existing version keeps its prompt unrouted, exactly as before.
+    """These pre-revision versions keep their prompts unrouted, exactly as before.
 
     With a routing launch and the orchestrator on, these revisions still make
     no routes:select — the per-prompt route is revision-scoped, and these

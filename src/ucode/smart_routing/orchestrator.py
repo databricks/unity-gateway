@@ -1609,7 +1609,7 @@ def prompt_route_active(
         return True
     if revision is None:
         revision = session_revision(environment)
-    return prompt_route_selected(revision, environment)
+    return prompt_route_selected(agent, revision, environment)
 
 
 def _record_codex_prompt_root(payload: dict, agent: str) -> None:
@@ -1899,7 +1899,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
     # no-selector launch) keeps their existing no-spawning instruction,
     # and only a revision carrying the per-prompt route honors an explicit
     # spawn request. The same single record read the gate used feeds it.
-    prompt_route_revision = prompt_route_selected(revision, environment)
+    prompt_route_revision = prompt_route_selected(agent, revision, environment)
     try:
         if not prompt_route_claim(payload):
             # A duplicate hook for a prompt that is already being routed.
