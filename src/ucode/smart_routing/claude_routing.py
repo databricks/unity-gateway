@@ -225,6 +225,11 @@ def _user_message_text(line: str) -> str | None | _StopScan:
         # is handled like user content.
         attachment = entry.get("attachment")
         if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            origin = attachment.get("origin")
+            if attachment.get("isMeta") or (
+                isinstance(origin, dict) and origin.get("kind") == "peer"
+            ):
+                return None
             prompt = _content_text(attachment.get("prompt"))
             if prompt is not None:
                 return _classify_text(prompt)
@@ -238,6 +243,43 @@ def _user_message_text(line: str) -> str | None | _StopScan:
     if text is None:
         return None
     return _classify_text(text)
+
+
+def is_queued_peer_prompt(payload: dict[str, Any]) -> bool:
+    """Match a prompt against the latest queued peer entry in the native transcript."""
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str) or not prompt.startswith("<cross-session-message "):
+        return False
+    path = payload.get("transcript_path") or _session_transcript_path(payload.get("session_id"))
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES))
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        attachment = entry.get("attachment")
+        if entry.get("type") == "attachment" and isinstance(attachment, dict):
+            if attachment.get("type") != "queued_command":
+                continue
+            origin = attachment.get("origin")
+            return (
+                attachment.get("prompt") == prompt
+                and isinstance(origin, dict)
+                and origin.get("kind") == "peer"
+            )
+        if entry.get("type") == "user" and _user_message_text(line) is not None:
+            return False
+    return False
 
 
 def record_session_start(payload: dict[str, Any]) -> None:

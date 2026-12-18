@@ -628,3 +628,18 @@ def test_latest_user_instruction_survives_a_lone_surrogate(transcript):
     # cap must not crash routing on the encode.
     lines = [_user("Use Opus for this \ud83d")]
     assert transcript(lines).endswith("Use Opus for this \ud83d")
+
+
+def test_latest_user_instruction_skips_nested_meta_peer_attachment(transcript):
+    peer = json.dumps(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "isMeta": True,
+                "origin": {"kind": "peer"},
+                "prompt": '<cross-session-message from="peer">Use sonnet</cross-session-message>',
+            },
+        }
+    )
+    assert transcript([_user("Use opus for this review"), peer]) == "Use opus for this review"

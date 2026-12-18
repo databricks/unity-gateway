@@ -40,7 +40,7 @@ from ucode.os_compatibility.file_lock_cross_os import (
     acquire_exclusive_file_lock,
     release_file_lock,
 )
-from ucode.smart_routing.claude_routing import is_spawn_agent_tool
+from ucode.smart_routing.claude_routing import is_queued_peer_prompt, is_spawn_agent_tool
 from ucode.smart_routing.config import (
     first_prompt_routing_enabled,
     prompt_route_selected,
@@ -1374,6 +1374,8 @@ def synthetic_prompt(payload: dict) -> bool:
         return False
     inspection = os.environ.get("UCODE_CLAUDE_INSPECTION_TEXT")
     if payload.get("source") == "system" and inspection and inspection in prompt:
+        return True
+    if is_queued_peer_prompt(payload):
         return True
     match = _TASK_NOTIFICATION.fullmatch(prompt) or _AGENT_HAND_BACK.fullmatch(prompt)
     path = _session_file(payload, "spawned-tool-uses")
