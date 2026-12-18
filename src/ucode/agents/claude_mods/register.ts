@@ -31,7 +31,7 @@ import {
   VALIDATION_FAILED_WARNING,
   VALIDATION_TIMED_OUT_REASON,
 } from './constants.ts';
-import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualFormOpen, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
+import { createIsaacFeedbackState, discardFeedbackTargetUnlessManualReportActive, offFeedbackRequired, parseSmartRouterCommand, registerIsaacFeedback, RoutingControlError, type RoutingControlResult } from './isaac-feedback.ts';
 import { canReviewRewrittenSpawn, hasReviewGate, isRoutingEnabled } from './routing-state.ts';
 import { registerSmartRouterDebug } from './smart-router-debug.ts';
 import {
@@ -1353,7 +1353,7 @@ export function register(on: On, options: PluginOptions): void {
       reopenChooser = openChooser;
       if (e.command === 'auto') {
         if (manualOffRequest?.phase === 'committing') return {};
-        discardFeedbackTargetUnlessManualFormOpen(feedback);
+        discardFeedbackTargetUnlessManualReportActive(feedback);
         if (manualOffRequest) {
           resetChooser();
           await $.ui.close({id:'auto-main'}).catch(() => undefined);
@@ -1453,9 +1453,9 @@ export function register(on: On, options: PluginOptions): void {
         ? internalModels.indexOf(selected) : -1;
       const internalSwitch = Boolean(saving) || internalIndex >= 0 || fallbackSwitch;
       if (!internalSwitch && (setModel || keptModel)) {
-        // Placed manual reports keep their target when Auto controls are used.
+        // Active manual reports keep their target when Auto controls are used.
         if (auto.models.some(row => row.autoModel === selected)) {
-          discardFeedbackTargetUnlessManualFormOpen(feedback);
+          discardFeedbackTargetUnlessManualReportActive(feedback);
         }
         pendingManualOff?.cancel();
         pendingManualOff = undefined;

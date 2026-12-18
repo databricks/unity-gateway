@@ -1240,10 +1240,6 @@ offline tests require GET-only API calls and verify config changes fail without 
 The live fixture compares configuration before and after the journey, even on failure.
 CUJs never republish configuration or create a remote reservation.
 
-`e2e_cuj/test_cuj10_overrides.py` checks that managed-workspace `--user` configuration
-applies SP2's resolved user/group overrides, saves user scope and creates per-user
-Claude/Codex settings without machine writes or unresolved override data.
-
 CUJ helper tests also verify that unsupported agent names fail rather than defaulting to Codex.
 Offline PTY checks verify that the Claude background-task wait observes "No tasks currently
 running", a native task menu containing only completed rows, or a completed task detail panel
@@ -2160,7 +2156,9 @@ cover these feedback behaviors:
 
 - Task selection: failed forms and environment preparation retain the original
   target for an empty retry, including empty and resumed sessions. Failed history
-  inspection can retry without caching an empty target. New text, a different
+  inspection can retry without caching an empty target. A prompt observed during
+  initial inspection takes precedence over its delayed history result, including
+  the displayed preview. New text, a different
   manual-model choice and a completed or cancelled report let the next report
   select its own task.
 - Form lifecycle: Cancel, external closure and session changes release the target;
@@ -2170,13 +2168,17 @@ cover these feedback behaviors:
   its replacement. Auto abandonment releases pending submission state without
   releasing a newer submission. A late form closes after its replacement submits,
   cancels or finishes a direct-text report, and Clear leaves no pane behind.
-  Cancelled direct-text submissions report that nothing was uploaded and give a retry.
+  Session changes report that preparation ended without an upload.
   Superseded Auto preparation reports retry guidance; cancelling or externally closing
-  a manual replacement cannot cancel the pending Auto request.
+  a manual replacement cannot cancel a separate pending Auto preparation.
+  Replacing a placed Auto report releases its routing-off request and any eligible
+  failed-validation fallback while preserving the manual report and its task.
 - Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
-  its task, including chained failures. Reselecting Auto abandons unplaced and
+  its task, including chained failures. Reselecting Auto abandons unplaced forms and
   turn-off reports while preserving placed manual reports through `/auto`,
-  `/model auto` and native Auto reselection. Manual feedback leaves routing enabled.
+  `/model auto` and native Auto reselection. Manual feedback requests no routing change.
+  Auto reselection also preserves direct-text manual feedback during target lookup.
+  Explicit Cancel still abandons a routing-off request during feedback preparation.
   Refused Auto placement keeps retry guidance; a failed control write preserves
   routing and the selected Auto model while feedback finishes.
 - Form content: earlier-task notices update after later prompts. Preview collection

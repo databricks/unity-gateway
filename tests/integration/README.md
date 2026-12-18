@@ -1023,14 +1023,18 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    is turned off. A session launched without routing uses the existing feedback
    skill without loading the router plugin.
 
-The [component coverage](../README.md#routing-off-feedback) uses controlled
+The [component coverage](../README.md#routing-off-feedback-coverage) uses controlled
 boundaries for failed environment preparation, preview bounds, overlapping or
 delayed placement, rejected closure and late history after Auto reselection.
 It also checks that abandoned submissions cannot clear a newer submission's busy
-state, cancelled direct-text submissions report a retry, and manual form closure
-does not cancel a pending Auto request. Superseded Auto preparation must release
+state, Auto reselection preserves direct-text manual feedback, and manual form closure
+does not cancel a separate pending Auto preparation. Replacing a placed Auto report
+releases its routing-off request and eligible failed-validation fallback without
+discarding the manual report. Superseded Auto preparation must release
 its request and report retry guidance. A late form must close after its replacement
 submits, cancels or completes a direct-text report, and remain absent after Clear.
+Initial target lookup prefers a prompt observed while history inspection was pending;
+session changes report that preparation ended without an upload.
 These timing checks and the gateway toggle journey do not establish native form
 behavior or receiving-side task attribution.
 
@@ -2625,11 +2629,6 @@ prompt/input assertion. It does not claim GUI rendering or inference coverage. T
 journey configures only Claude under the injected config: it requires the best-effort warning,
 the admin's static models in the user settings, no OS-managed file or machine policy, and a
 launch under the saved user scope.
-
-The un-stubbed `TestCujOverrides.test_scope_and_mdm_flag_parity` in
-`../e2e_cuj/test_cuj10_overrides.py` checks SP2's published
-user/group overrides under `--user`, including the saved user scope and per-user
-Claude/Codex settings, with no machine writes or unresolved override data.
 
 `test_unmanaged_claude_preserves_preexisting_family_defaults` is a live lifecycle journey against
 one real workspace. A read-only check first proves that the workspace publishes no

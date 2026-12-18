@@ -56,6 +56,25 @@ function feedbackSession(on: On, settings: {
   return () => uploads.map(argv => argv[argv.indexOf('--turn-id') + 1]);
 }
 
+function deferredFeedbackSession(on: On) {
+  const started = deferred();
+  const placement = deferred();
+  const panes = new Set<string>();
+  let defer = true;
+  const targets = feedbackSession(on, {
+    open: async id => {
+      if (defer) { started.resolve(); await placement.promise; }
+      panes.add(id);
+    },
+    close: id => { panes.delete(id); },
+  });
+  return {
+    started: started.promise, panes, targets,
+    allowFollowingForms: () => { defer = false; },
+    release: () => { defer = false; placement.resolve(); },
+  };
+}
+
 
 async function prompt($: any, uuid: string, text = 'A task'): Promise<void> {
   try {
@@ -232,6 +251,31 @@ test('a failed form retains the task found in restored history', { options }, as
   expect(targets()).toEqual([ORIGINAL]);
 });
 
+test('a prompt observed during history lookup becomes the initial feedback target', { options }, async ($, on) => {
+  const started = deferred();
+  const inspection = deferred<string>();
+  const targets = feedbackSession(on, { historyTarget: () => { started.resolve(); return inspection.promise; } });
+  const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+  try {
+    await waitForStart(started.promise, 'initial target lookup');
+    await prompt($, LATER, 'Explain the new cache entry');
+  } finally {
+    inspection.resolve(ORIGINAL);
+    await opening;
+  }
+  await prompt($, NEXT, 'Check memory usage');
+  const form = await $.ui.mount(PANE);
+  try {
+    const rendered = JSON.stringify(await form.drawn());
+    expect(rendered).toContain('Explain the new cache entry');
+    expect(rendered).not.toContain('Check memory usage');
+    await form.input({ key: 'reason', text: 'The cache explanation was incomplete' });
+  } finally {
+    await form.unmount();
+  }
+  expect(targets()).toEqual([LATER]);
+});
+
 test('resuming another session selects its history instead of the abandoned form', { options }, async ($, on) => {
   const targets = feedbackSession(on, { failure: 'unplaced', historyTarget: LATER });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
@@ -319,11 +363,18 @@ test('a target lookup finishing after session end cannot restore the old report'
   const targets = feedbackSession(on, { historyTarget: () => { started.resolve(); return inspection.promise; } });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started.promise, 'target lookup');
-  await $.session.end({ reason: 'clear' });
-  await prompt($, LATER);
-  inspection.resolve(ORIGINAL);
-  await opening;
+  let result: any;
+  try {
+    await waitForStart(started.promise, 'target lookup');
+    await $.session.end({ reason: 'clear' });
+    await prompt($, LATER);
+  } finally {
+    inspection.resolve(ORIGINAL);
+    result = await opening;
+  }
+  expect(result.text).toContain('session changed');
+  expect(result.text).toContain('report ended');
+  expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
 });
@@ -395,13 +446,19 @@ test('a session change while preparing the environment cannot upload the old tas
   await prompt($, ORIGINAL);
   defer = true;
   const sending = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The earlier task failed' });
-  await waitForStart(started.promise, 'feedback environment read');
-  await $.session.end({ reason: 'resume' });
-  sessionId = 'resumed-feedback-session';
-  await prompt($, LATER);
-  defer = false;
-  reading.resolve();
-  await sending;
+  let result: any;
+  try {
+    await waitForStart(started.promise, 'feedback environment read');
+    await $.session.end({ reason: 'resume' });
+    sessionId = 'resumed-feedback-session';
+    await prompt($, LATER);
+  } finally {
+    defer = false;
+    reading.resolve();
+    result = await sending;
+  }
+  expect(result.text).toContain('session changed');
+  expect(result.text).toContain('report ended');
   expect(targets()).toEqual([]);
   await submit($);
   expect(targets()).toEqual([LATER]);
@@ -426,31 +483,25 @@ test('an open feedback form identifies its earlier task after a new prompt', { o
 });
 
 test('a form finishing opening after session end is closed before a new report', { options }, async ($, on) => {
-  const started = deferred();
-  const openingPane = deferred();
-  const panes = new Set<string>();
-  let defer = true;
-  const targets = feedbackSession(on, {
-    open: async id => {
-      if (defer) { started.resolve(); await openingPane.promise; }
-      panes.add(id);
-    },
-    close: id => { panes.delete(id); },
-  });
+  const session = deferredFeedbackSession(on);
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started.promise, 'feedback pane open');
-  await $.session.end({ reason: 'resume' });
-  await prompt($, LATER);
-  defer = false;
-  openingPane.resolve();
-  const result = await opening;
-  expect(result.text).toContain('Could not open');
-  expect(Array.from(panes)).toEqual([]);
-  expect(targets()).toEqual([]);
+  let result: any;
+  try {
+    await waitForStart(session.started, 'feedback pane open');
+    await $.session.end({ reason: 'resume' });
+    await prompt($, LATER);
+  } finally {
+    session.release();
+    result = await opening;
+  }
+  expect(result.text).toContain('session changed');
+  expect(result.text).toContain('report ended');
+  expect(Array.from(session.panes)).toEqual([]);
+  expect(session.targets()).toEqual([]);
   await submit($);
-  expect(targets()).toEqual([LATER]);
+  expect(session.targets()).toEqual([LATER]);
 });
 
 test('a failed target lookup can retry and select restored history', { options }, async ($, on) => {
@@ -499,61 +550,45 @@ test('feedback preview collection stops after its multi-block prefix', async () 
 });
 
 test('a stale opening form cannot close its replacement report', { options }, async ($, on) => {
-  const started = deferred();
-  const openingPane = deferred();
-  const panes = new Set<string>();
-  let defer = true;
-  const targets = feedbackSession(on, {
-    open: async id => {
-      if (defer) { started.resolve(); await openingPane.promise; }
-      panes.add(id);
-    },
-    close: id => { panes.delete(id); },
-  });
+  const session = deferredFeedbackSession(on);
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started.promise, 'feedback pane open');
-  await $.session.end({ reason: 'resume' });
-  await prompt($, LATER);
-  defer = false;
-  await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  expect(Array.from(panes)).toEqual([PANE.requestId]);
-  openingPane.resolve();
-  const result = await opening;
+  let result: any;
+  try {
+    await waitForStart(session.started, 'feedback pane open');
+    await $.session.end({ reason: 'resume' });
+    await prompt($, LATER);
+    session.allowFollowingForms();
+    await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    expect(Array.from(session.panes)).toEqual([PANE.requestId]);
+  } finally {
+    session.release();
+    result = await opening;
+  }
   expect(result.text ?? '').toBe('');
-  expect(Array.from(panes)).toEqual([PANE.requestId]);
-  expect(targets()).toEqual([]);
+  expect(Array.from(session.panes)).toEqual([PANE.requestId]);
+  expect(session.targets()).toEqual([]);
   const form = await $.ui.mount(PANE);
   await form.input({ key: 'reason', text: 'The replacement task was too slow' });
   await form.unmount();
-  expect(targets()).toEqual([LATER]);
+  expect(session.targets()).toEqual([LATER]);
 });
 
 
 for (const completion of ['submit', 'cancel', 'direct-text'] as const) {
   test(`a late form closes after its replacement finishes by ${completion}`, { options }, async ($, on) => {
-    const started = deferred();
-    const openingPane = deferred();
-    const panes = new Set<string>();
-    let defer = true;
-    const targets = feedbackSession(on, {
-      open: async id => {
-        if (defer) { started.resolve(); await openingPane.promise; }
-        panes.add(id);
-      },
-      close: id => { panes.delete(id); },
-    });
+    const session = deferredFeedbackSession(on);
     on('session.end', () => ({ sessionId: 'feedback-session' }));
     await prompt($, ORIGINAL);
     const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-    await waitForStart(started.promise, 'feedback pane open');
     let result: any;
     let panesBeforeRelease: string[] = [];
     try {
+      await waitForStart(session.started, 'feedback pane open');
       await $.session.end({ reason: 'resume' });
       await prompt($, LATER);
-      defer = false;
+      session.allowFollowingForms();
       if (completion === 'direct-text') {
         await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The replacement task was too slow' });
       } else {
@@ -563,16 +598,16 @@ for (const completion of ['submit', 'cancel', 'direct-text'] as const) {
         else await form.input({ key: 'reason', text: 'The replacement task was too slow' });
         await form.unmount();
       }
-      panesBeforeRelease = Array.from(panes);
+      panesBeforeRelease = Array.from(session.panes);
     } finally {
-      openingPane.resolve();
+      session.release();
       result = await opening;
     }
     expect(result.text ?? '').toBe('');
     expect(panesBeforeRelease).toEqual([]);
-    expect(Array.from(panes)).toEqual([]);
-    expect(targets()).toEqual(completion === 'cancel' ? [] : [LATER]);
+    expect(Array.from(session.panes)).toEqual([]);
+    expect(session.targets()).toEqual(completion === 'cancel' ? [] : [LATER]);
     await $.session.end({ reason: 'clear' });
-    expect(Array.from(panes)).toEqual([]);
+    expect(Array.from(session.panes)).toEqual([]);
   });
 }

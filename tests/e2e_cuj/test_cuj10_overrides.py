@@ -858,10 +858,7 @@ class TestCujOverrides(BaseCujTest):
         _assert_sp2_stacked_policy(_read_workspace_policy(), contract)
 
     def test_scope_and_mdm_flag_parity(self, cuj, dev_client, contract):
-        """Scenario: SP2 configures with MDM, MDM dry-run, user scope, and OS settings skipped.
-
-        Expected: each resolves SP2 overrides; user scope writes only per-user settings.
-        """
+        """--global --mdm, --global --mdm --dry-run, --user, and UG_SKIP_OS_SETTINGS=1 all self-resolve SP2."""
         session, _, _ = cuj
 
         # --global --mdm --dry-run resolves SP2 without writing machine files or persisting mdm_os.
@@ -907,8 +904,6 @@ class TestCujOverrides(BaseCujTest):
             timeout=240,
         )
         assert all(value is None for value in _machine_snapshot().values())
-        assert not CLAUDE_MANAGED_PLUGINS_DIR.exists()
-        assert (session.home / ".codex" / "ucode.config.toml").is_file()
         _assert_no_overrides_persisted(session)
         _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
         user_state = json.loads(

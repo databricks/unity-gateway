@@ -4,6 +4,7 @@ import {
 } from './constants.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
+const SESSION_CHANGED_MESSAGE = 'The session changed, so this feedback report ended. Nothing was uploaded.';
 const PROMPT_PREVIEW_INPUT_LIMIT = 2000;
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // Omni passes this after saving feedback to avoid a duplicate automatic observation.
@@ -180,8 +181,8 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   }, path => $.fs.read(path));
 }
 
-export function discardFeedbackTargetUnlessManualFormOpen(state: FeedbackState): void {
-  if (state.formPlaced && !state.turnOff) return;
+export function discardFeedbackTargetUnlessManualReportActive(state: FeedbackState): void {
+  if (!state.turnOff && (state.formPlaced || state.submitted)) return;
   state.pendingTarget = undefined;
   // Release the abandoned request before its delayed preparation completes.
   state.formRequest = undefined;
@@ -204,8 +205,10 @@ async function prepareFeedbackTarget(
     if (state.sessionEpoch !== sessionEpoch) throw new Error('The feedback session changed.');
     if (state.formRequest !== formRequest) return;
     if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
-    target.promptId = JSON.parse(result.stdout).message_id ?? null;
-    if (state.lastPromptId === undefined) state.lastPromptId = target.promptId;
+    const inspected = JSON.parse(result.stdout).message_id ?? null;
+    if (state.lastPromptId === undefined) state.lastPromptId = inspected;
+    target.promptId = state.lastPromptId;
+    target.promptPreview = state.lastPromptPreview;
   }
   state.pendingTarget = target;
   return target;
@@ -263,6 +266,7 @@ async function submitFeedback(
   } catch {
     if (state.formRequest !== formRequest) return supersededMessage;
     state.submitted = false;
+    if (state.sessionEpoch !== sessionEpoch) return SESSION_CHANGED_MESSAGE;
     return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
   }
   await closeFeedbackForm($, state).catch(() => {});
@@ -528,6 +532,7 @@ export function registerIsaacFeedback(
     }
     // New feedback text starts a report; reopening an empty form retries its target.
     if (message.trim()) state.pendingTarget = undefined;
+    if (state.formPlaced && state.turnOff) state.cancelRoutingOff?.();
     state.paneId = undefined;
     state.turnOff = false;
     state.category = category;
@@ -541,12 +546,14 @@ export function registerIsaacFeedback(
       );
       return error ? { text: error } : {};
     }
+    const sessionEpoch = state.sessionEpoch;
     try {
       if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory) !== 'failed') return {};
     } catch {
       // An unavailable form must not submit feedback or leave a delayed question.
     }
-    return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
+    return { text: state.sessionEpoch !== sessionEpoch ? SESSION_CHANGED_MESSAGE
+      : 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
   });
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {
@@ -614,7 +621,7 @@ export function registerIsaacFeedback(
           },
         }),
         Button({ key: 'cancel', label: 'Cancel', onPress: () => {
-          if (state.paneId === 'auto-main') state.cancelRoutingOff?.();
+          if (state.submitted && state.paneId === 'auto-main') state.cancelRoutingOff?.();
           return closeFeedbackForm($, state);
         } }),
       ],
