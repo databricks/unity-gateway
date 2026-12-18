@@ -150,7 +150,7 @@ def test_copilot_app_failures_do_not_name_the_account(tmp_path, monkeypatch):
     login = {"token": "inert-app-token", "account_id": "inert-account-id", "login": "inert-login"}
     monkeypatch.setenv("UG_INTEGRATION_COPILOT_APP_LOGIN", json.dumps(login))
     session = IntegrationSession(tmp_path, tmp_path, Path("/installed/ug"), tmp_path / "artifacts")
-    desktop = copilot_app.AppDesktop(session)
+    desktop = copilot_app.AppDesktop(session, "1.8.0")
     monkeypatch.setattr(desktop, "tree", lambda: [["AXButton", "Continue as @inert-login"]])
 
     with pytest.raises(AssertionError) as failure:
