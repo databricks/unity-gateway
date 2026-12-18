@@ -119,7 +119,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     assert model["base_instructions"] == bundled[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert model["default_reasoning_level"] == "medium"
     assert model["supported_reasoning_levels"] == [
         {"effort": "low", "description": "Low reasoning"},
@@ -401,8 +401,8 @@ def test_destination_identity_overrides_misleading_gpt_service_name(bundled, tar
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == "none"
-    assert model["context_window"] == 32768
+    assert model["default_reasoning_level"] == ("none" if target == "gpt-4o" else "medium")
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 @pytest.mark.parametrize(
@@ -472,7 +472,9 @@ def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, nati
     assert model["slug"] == name
     expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
-    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
+    assert model["context_window"] == (
+        bundled[1]["context_window"] if native_available else catalog._DEFAULT_CONTEXT_WINDOW
+    )
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -583,7 +585,7 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
+@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o"])
 def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
@@ -719,7 +721,7 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
         get_token=lambda: "token",
     )
 
-    assert result["models"][0]["default_reasoning_level"] == "none"
+    assert result["models"][0]["default_reasoning_level"] == "medium"
     assert len(warnings) == 1
     assert "Could not resolve Codex metadata" in warnings[0]
     assert (reason or "backing model identities") in warnings[0]
@@ -804,10 +806,12 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == 32768
-    assert first["default_reasoning_level"] == "none"
-    assert first["supported_reasoning_levels"] == [
-        {"effort": "none", "description": "Default model behavior"}
+    assert first["context_window"] == first["max_context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert first["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in first["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
     ]
     assert first["default_reasoning_summary"] == "none"
     assert first["supports_search_tool"] is False
@@ -867,8 +871,25 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
-    assert model["default_reasoning_level"] == "none"
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
+
+
+@pytest.mark.parametrize("baseline_limit,expected", [(250_000, 200_000), (175_000, 175_000)])
+def test_fallback_caps_inherited_compaction_limit_at_its_window(bundled, baseline_limit, expected):
+    bundled[0]["auto_compact_token_limit"] = baseline_limit
+    model = catalog.build_codex_catalog(bundled, ["main.team.custom"])["models"][0]
+    assert model["auto_compact_token_limit"] == expected <= model["context_window"]
+
+
+def test_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
+    bundled[0]["comp_hash"] = "2911"
+    bundled[2]["comp_hash"] = "3000"
+    fallback, native = catalog.build_codex_catalog(bundled, ["main.team.custom", "gpt-6-astra"])[
+        "models"
+    ][:2]
+    assert fallback["comp_hash"] is None
+    assert native["comp_hash"] == "3000"
 
 
 def test_native_non_gpt_metadata_takes_precedence(bundled):

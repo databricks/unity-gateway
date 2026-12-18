@@ -451,6 +451,14 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
+Fallback metadata without native or known hosted-model metadata uses a 200,000-token window,
+caps an inherited baseline `auto_compact_token_limit` above that window at 200,000 (smaller
+explicit limits are kept), offers `low`/`medium`/`high` reasoning with `medium` as the default
+(pre-reasoning GPT-3/4 models keep `none` only), and clears the baseline's `comp_hash` so
+switching between native GPT and fallback models does not trigger `CompHashChanged`
+auto-compaction. The 200K window and `medium` default are assumptions: custom services with
+smaller real windows, or backends that reject `reasoning.effort`, can fail at the provider;
+those provider-error cases are not live-tested.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
