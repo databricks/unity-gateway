@@ -5102,6 +5102,13 @@ def _launch_tool(
         # every ug line from here on must go to stderr instead.
         if _child_owns_stdout(tool, ctx.args):
             redirect_output_to_stderr()
+        # On MDM daemon-managed machines, lazily require Databricks sign-in and
+        # elevated config sync before launching a governed CLI agent (and again
+        # after session_ttl_seconds expires). No-op on dry-runs or non-MDM hosts.
+        if not is_dry_run():
+            from ucode.daemon.gate import ensure_daemon_ready_for_cli_launch
+
+            ensure_daemon_ready_for_cli_launch(tool)
         explicit_prompt = _has_explicit_prompt(ctx)
         # Launchers such as isaac put their harness arguments after `--`, so the harness's own
         # `--model` lands in ctx.args instead of a ucode option. It still determines the effective

@@ -2660,8 +2660,17 @@ def ug_binary() -> str:
     Agents persist the auth command into config files and re-run it on every
     token refresh, possibly from launchers without a full PATH (desktop GUIs).
     An absolute path keeps the helper working regardless of PATH. Falls back to
-    the running launcher, then the bare name, when `ug` isn't on PATH."""
-    return shutil.which("ug") or running_launcher() or "ug"
+    the running launcher, the virtualenv sibling beside ``sys.executable``, then
+    the bare name, when ``ug`` isn't on PATH."""
+    found = shutil.which("ug") or running_launcher()
+    if found:
+        return found
+    sibling_dir = Path(sys.executable).parent
+    for name in ("ug.exe", "ug") if sys.platform == "win32" else ("ug",):
+        candidate = sibling_dir / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate.absolute())
+    return "ug"
 
 
 def running_launcher() -> str | None:
