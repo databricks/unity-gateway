@@ -52,6 +52,11 @@ _DEPLOYMENT_VERSION_RE = re.compile(
 )
 
 
+def strip_context_suffix(model: str) -> str:
+    """Drop the native context-window selector while preserving the gateway service ID."""
+    return _CONTEXT_SUFFIX_RE.sub("", model)
+
+
 def model_key(model: str) -> str:
     """Collapse the spellings of one model id that Claude Code and the gateway use.
 
@@ -63,7 +68,7 @@ def model_key(model: str) -> str:
     ``system.ai.glm-5-3-1-flash``. Native accounting uses the requested service identity;
     an ambiguous response spelling alone cannot establish its hosted billing identity.
     """
-    name = _CONTEXT_SUFFIX_RE.sub("", (model or "").strip().lower())
+    name = strip_context_suffix((model or "").strip().lower())
     name = _ANTHROPIC_AIGW_PREFIX_RE.sub("", name).rsplit("/", 1)[-1]
     if (
         not name.startswith("system.ai.")

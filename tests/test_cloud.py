@@ -107,6 +107,7 @@ class FakeCloud:
         self.rows: list[dict] | None = [{"name": "sandboxes/existing"}]
         self.deleted: list[str] = []
         self.created_names: list[str] = []
+        self.created_images: list[str | None] = []
         self.child_commands: list[str] = []
         self.probe_commands: list[str] = []
         self.configure_commands: list[str] = []
@@ -183,6 +184,7 @@ class FakeCloud:
 
     def create(self, t, name):
         self.created_names.append(name)
+        self.created_images.append(t.image_uri)
         self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
         return json.dumps({"name": "sandboxes/test-sbx", "display_name": name})
 
@@ -3129,7 +3131,7 @@ def test_auto_falls_back_when_the_image_has_no_ug_at_all(fake, local_ug, headles
     assert result.exit_code == 0, result.output
     assert fake.install_commands
     assert MANAGED_UG in remote_argv(fake.child_commands[0])
-    assert ug_line(result).endswith("(installed: the image's ug unknown predates ug cloud)")
+    assert ug_line(result).endswith("(installed: the image has no usable ug)")
 
 
 def test_auto_falls_back_when_the_legacy_images_python3_lacks_ucode(
@@ -3149,7 +3151,7 @@ def test_auto_falls_back_when_the_legacy_images_python3_lacks_ucode(
     result = headless()
     assert result.exit_code == 0, result.output
     assert fake.install_commands and MANAGED_UG in remote_argv(fake.child_commands[0])
-    assert ug_line(result).endswith("(installed: the image's ug unknown predates ug cloud)")
+    assert ug_line(result).endswith("(installed: the image has no usable ug)")
 
 
 def test_auto_fallback_with_a_failed_local_build_deletes_the_sandbox(
@@ -3629,18 +3631,199 @@ def test_resume_keeps_the_ug_version_choice(fake, monkeypatch):
     assert ug_line(result) == "Sandbox ug 0.2.1 (installed 0.2.1)"
 
 
-def test_every_command_warns_that_ug_cloud_is_experimental(fake, monkeypatch):
+def test_every_command_prints_the_preview_notice_once(fake, monkeypatch):
     handoff = Mock()
     monkeypatch.setattr(cloud, "exec_or_spawn", handoff)
     result = invoke("--profile", "test", "list")
     assert result.exit_code == 0, result.output
-    # Rich boxes and wraps the warning to the terminal; compare the words, not the layout.
-    text = " ".join(re.sub(r"\x1b\[[0-9;]*m|[│╭╮╰╯─]", " ", result.output).split())
-    assert "EXPERIMENTAL" in text and "can change or break" in text
+    # Rich wraps and colors to the terminal; compare the words, not the layout.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert text.count(cloud.PREVIEW_NOTICE) == 1
+    # Help renders without running the callback, so it never carries the notice.
+    assert cloud.PREVIEW_NOTICE not in invoke("--help").output
 
 
-def test_experimental_warning_stays_off_stdout(capsys):
-    cloud._experimental_warning()
+def test_preview_notice_is_one_line_on_stderr(capsys):
+    cloud._preview_notice()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "EXPERIMENTAL" in captured.err
+    assert re.sub(r"\x1b\[[0-9;]*m", "", captured.err) == f"{cloud.PREVIEW_NOTICE}\n"
+
+
+def test_preview_notice_quiet_at_startup(capsys, monkeypatch):
+    # Quiet startup hides routine status, and this notice is routine.
+    monkeypatch.setenv(ui.QUIET_STARTUP_ENV, "1")
+    cloud._preview_notice()
+    assert capsys.readouterr().err == ""
+
+
+# A custom Sandbox image: `--image-uri` / UG_CLOUD_IMAGE_URI.
+
+IMAGE = "main.agents.agent-base:v1"
+
+
+def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
+    """Run the real create_sandbox against a stand-in process; returns the argv it started."""
+    started = []
+
+    def start(args, **kwargs):
+        started.append(args)
+        return subprocess.Popen(
+            [sys.executable, "-c", "import json; print(json.dumps(dict(name='sandboxes/x')))"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(cloud, "popen", start)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    cloud.create_sandbox(t, name)
+    return started[0]
+
+
+def test_create_without_an_image_keeps_the_cli_create_command(monkeypatch):
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    argv = _recorded_create(monkeypatch, t)
+    assert argv[:3] == ["databricks", "sandbox", "create"]
+    assert "api" not in argv and "environment" not in " ".join(argv)
+
+
+def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=IMAGE
+    )
+    argv = _recorded_create(monkeypatch, t, "ug-cloud-claude-abcdef12")
+    assert argv[:4] == [
+        "databricks",
+        "api",
+        "post",
+        "/api/2.0/sandboxes?sandbox_id=ug-cloud-claude-abcdef12",
+    ]
+    assert argv[argv.index("-p") + 1] == "test"
+    body = json.loads(argv[argv.index("--json") + 1])
+    assert body["spec"]["environment"] == {"image_uri": IMAGE}
+    # The unique name stays the display name, so reconcile-by-name finds the Sandbox as before.
+    assert body["display_name"] == "ug-cloud-claude-abcdef12"
+
+
+def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch):
+    code = "import sys; print(\"Error: Schema 'main.agents' not found.\", file=sys.stderr); sys.exit(1)"
+    monkeypatch.setattr(
+        cloud,
+        "popen",
+        lambda args, **kwargs: subprocess.Popen([sys.executable, "-c", code], **kwargs),
+    )
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", None, None, "/tmp/project", image_uri=IMAGE
+    )
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+    assert IMAGE in str(error.value) and "Schema 'main.agents' not found" in str(error.value)
+
+
+def test_image_option_reaches_creation_and_is_shown(fake, headless_launch):
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [IMAGE]
+    assert f"Sandbox: test-sbx (image {IMAGE})" in result.stderr
+
+
+def test_image_environment_variable_is_the_default_and_the_option_wins(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, IMAGE)
+    assert headless().exit_code == 0
+    assert headless("--image-uri", "main.other.img:v2").exit_code == 0
+    assert fake.created_images == [IMAGE, "main.other.img:v2"]
+
+
+def test_no_image_creates_from_the_default_image_and_shows_none(fake, headless_launch):
+    result = headless()
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [None]
+    assert "(image " not in result.stderr
+
+
+def test_image_with_id_is_refused_before_any_sandbox_call(fake, headless_launch):
+    result = headless("--id", "existing", "--image-uri", IMAGE)
+    assert result.exit_code == 2, result.output
+    assert "--image-uri" in result.stderr and "existing Sandbox" in plain(result.stderr)
+    assert fake.created_names == [] and fake.child_commands == [] and fake.deleted == []
+
+
+def test_image_with_resume_is_refused_before_any_sandbox_call(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--image-uri", IMAGE, "resume")
+    assert result.exit_code == 2, result.output
+    assert fake.created_names == [] and fake.session_argv is None
+
+
+def test_image_environment_default_does_not_block_reusing_a_sandbox(
+    fake, headless_launch, monkeypatch
+):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, IMAGE)
+    result = headless("--id", "existing")
+    assert result.exit_code == 0, result.output
+    assert fake.created_names == [] and fake.child_commands
+    assert cloud.IMAGE_URI_ENV_VAR in result.stderr
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "agent-base",
+        "main.agents.agent-base",
+        "main.agents:v1",
+        "a.b.c:",
+        "a.b.c:t g",
+        "ghcr.io/org/img:v1",
+        "main.agents.base:v1\nx",
+    ],
+)
+def test_malformed_image_is_rejected_before_any_sandbox_call(fake, headless_launch, bad):
+    result = headless("--image-uri", bad)
+    assert result.exit_code == 2, result.output
+    assert "--image-uri" in result.stderr
+    assert fake.created_names == []
+
+
+def test_image_is_not_checked_for_commands_that_do_not_launch(fake, monkeypatch):
+    monkeypatch.setenv(cloud.IMAGE_URI_ENV_VAR, "not-an-image")
+    result = invoke("--profile", "test", "list")
+    assert result.exit_code == 0, result.output
+
+
+def test_custom_image_without_ug_gets_the_matching_ug_installed(fake, local_ug, headless_launch):
+    """Scenario: a custom image has no ug at all. Expected: `auto` treats it as too old and
+    installs this machine's build, then launches with it."""
+    fake.image_ug_missing = True
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 0, result.output
+    assert fake.install_commands
+    assert MANAGED_UG in remote_argv(fake.child_commands[0])
+    assert ug_line(result).startswith("Sandbox ug ") and "no usable ug" in ug_line(result)
+
+
+def test_custom_image_without_uv_fails_with_an_actionable_message(fake, local_ug, headless_launch):
+    """Scenario: a custom image has no ug and no uv. Expected: one clear message naming the cause
+    and the remedy, no traceback, and the Sandbox this run created is deleted."""
+    fake.image_ug_missing = True
+    fake.install_error = "uv is not installed in this Sandbox."
+    result = headless("--image-uri", IMAGE)
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "has no uv" in message and "default agent image" in message
+    assert "Traceback" not in result.stderr
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+def test_image_ug_version_without_ug_refuses_clearly(fake, headless_launch):
+    """Scenario: `--ug-version image` on a custom image that has no ug. Expected: a refusal that
+    says what to change, before any agent starts."""
+    fake.image_ug_missing = True
+    result = headless("--image-uri", IMAGE, "--ug-version", "image")
+    assert result.exit_code == 1
+    message = plain(result.stderr)
+    assert "must provide ug" in message and "--ug-version auto" in message
+    assert fake.child_commands == [] and fake.deleted == ["test-sbx"]

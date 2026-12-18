@@ -7439,6 +7439,100 @@ class TestSharedHostProfiles:
 
 
 class TestModelServiceDestinationModels:
+    def test_zero_share_fallbacks_are_disabled_for_every_consumer(self):
+        """A fallback with an explicit zero traffic share never serves a request.
+
+        Every consumer of the shared fallback helper drops it: provider
+        discovery stops listing its provider, the pay-per-token-only
+        destination check stops returning None because of it, and the relay
+        lookup below never relays through its provider. A fallback without a
+        share, or with a non-numeric share, stays as before.
+        """
+
+        def external(model, provider="main.team.provider", **kwargs):
+            return {
+                "external_model_config": {
+                    "model_provider_service": f"model-provider-services/{provider}",
+                    "target": {"model": model},
+                },
+                **kwargs,
+            }
+
+        service = {
+            "config": {
+                "routing": {
+                    "destinations": [external("gpt-6-luna", traffic_percentage=100)],
+                    "fallback": {
+                        "destinations": [
+                            external("gpt-4o", provider="zero.team.provider", traffic_percentage=0),
+                            external(
+                                "gpt-6-sol", provider="zero.float.provider", traffic_percentage=0.0
+                            ),
+                            external("gpt-6-astra", provider="shared.team.provider"),
+                            external(
+                                "gpt-4o-mini",
+                                provider="string.team.provider",
+                                traffic_percentage="0",
+                            ),
+                        ]
+                    },
+                }
+            }
+        }
+
+        # The 0 and 0.0 fallbacks are skipped; the share-less and "0"-string
+        # fallbacks count, so their providers stay discoverable.
+        assert db_mod._model_service_providers(service) == [
+            "main.team.provider",
+            "shared.team.provider",
+            "string.team.provider",
+        ]
+        assert db_mod.model_service_destination_models(service) == [
+            "gpt-6-luna",
+            "gpt-6-astra",
+            "gpt-4o-mini",
+        ]
+
+        pay_per_token = {
+            "config": {
+                "routing": {
+                    "destinations": [{"pay_per_token_config": {"model": "models/gpt-6-luna"}}],
+                    "fallback": {
+                        "destinations": [
+                            external("gpt-4o", provider="zero.team.provider", traffic_percentage=0)
+                        ]
+                    },
+                    "budget_fallbacks": [
+                        {
+                            "destination": external(
+                                "gpt-4o", provider="zero.budget", traffic_percentage=0
+                            )
+                        }
+                    ],
+                }
+            }
+        }
+        assert db_mod._model_service_providers(pay_per_token) == []
+        # The zeroed external fallback is dropped before the pay-per-token
+        # check, so it no longer forces the whole resolution to None.
+        assert db_mod.model_service_destination_models(pay_per_token, pay_per_token_only=True) == [
+            "gpt-6-luna"
+        ]
+        # A live external fallback still is not pay-per-token billing.
+        live_external = {
+            "config": {
+                "routing": {
+                    "destinations": [{"pay_per_token_config": {"model": "models/gpt-6-luna"}}],
+                    "fallback": {
+                        "destinations": [external("gpt-4o", provider="live.team.provider")]
+                    },
+                }
+            }
+        }
+        assert (
+            db_mod.model_service_destination_models(live_external, pay_per_token_only=True) is None
+        )
+
     def test_malformed_primary_keeps_known_relay_providers_but_not_catalog_identity(self):
         service = {
             "config": {
@@ -7658,6 +7752,52 @@ class TestModelServicesNeedSubscriptionRelay:
         # system.* ids are never looked up, and a confirmed answer is cached.
         lookup("https://ws", "tok", "main.default.keyed")
         assert [name for name, _timeout in calls] == ["main.default.keyed", "main.default.gone"]
+
+    def test_a_zero_share_fallback_never_relays_its_provider(self, monkeypatch):
+        """A disabled fallback's provider cannot make the launch relayed.
+
+        The Codex relay lookup includes fallbacks, but a fallback with an
+        explicit zero traffic share never serves a request, so its relayed
+        provider is skipped exactly like a disabled primary's. A fallback with
+        traffic still relays.
+        """
+
+        def service(traffic: int) -> dict:
+            return {
+                "name": "model-services/main.default.sonnet",
+                "config": {
+                    "routing": {
+                        "destinations": [self._external("main.default.anthropic")],
+                        "fallback": {
+                            "destinations": [
+                                self._external("main.default.chatgpt", traffic=traffic)
+                            ]
+                        },
+                    }
+                },
+            }
+
+        self._patch(
+            monkeypatch,
+            {"main.default.sonnet": service(0)},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        lookup = db_mod.codex_model_service_relay_lookup
+        assert (
+            lookup("https://ws", "tok", "main.default.sonnet", use_cache=False)
+            is db_mod.RelayLookup.NOT_RELAYED
+        )
+        self._patch(
+            monkeypatch,
+            {"main.default.sonnet": service(100)},
+            {"main.default.chatgpt"},
+            openai=frozenset({"main.default.chatgpt"}),
+        )
+        assert (
+            lookup("https://ws", "tok", "main.default.sonnet", use_cache=False)
+            is db_mod.RelayLookup.RELAYED
+        )
 
     def test_relayed_openai_provider_does_not_need_the_claude_relay(self, monkeypatch):
         self._patch(

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from ucode import metrics
+from ucode.constants import ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR
 from ucode.databricks import (
     build_shared_base_urls,
     discover_model_services,
@@ -25,7 +26,13 @@ from ucode.databricks import (
 from ucode.ui import normalize_workspace_url
 
 # Live suites have their own configuration and must be selected explicitly.
-collect_ignore = ["integration", "e2e_cuj", "native_claude", "connector_behavior"]
+collect_ignore = [
+    "integration",
+    "e2e_cuj",
+    "native_claude",
+    "connector_behavior",
+    "cloud_integration",
+]
 
 
 def pytest_collection_modifyitems(config, items):
@@ -132,6 +139,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY",
         "ENABLE_CUSTOM_OAUTH_FROM_CLI",
         "ENABLE_PROMPT_CACHING_1H",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT",
         "ENABLE_SMART_ROUTER_AUTO_MODE",
         "ENABLE_SMART_ROUTER_ORCHESTRATOR",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
@@ -142,6 +150,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI",
         "ENABLE_TOOL_SEARCH",
         "ISAAC_LAUNCH_MODE",
+        ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
         "ISAAC_SMART_ROUTER_FEEDBACK",
         "OAUTH_TOKEN",
         "OTEL_BLRP_SCHEDULE_DELAY",
@@ -182,6 +191,7 @@ def _isolate_product_selectors(monkeypatch, request):
         "UG_LAUNCH_WRITE_OS_SETTINGS",
         "UG_NO_POOLED_HTTP",
         "UG_ROUTE_VALIDATION",
+        "UG_SKIP_CODEX_CATALOG_BUILD",
         "UG_SKIP_OS_SETTINGS",
         "UG_TEST_METRICS_DIAGNOSTICS",
         "UG_TLS_TRUST_STORE",
@@ -241,15 +251,31 @@ def _isolate_override_resolve(monkeypatch):
     monkeypatch.delenv("UG_FORCE_AGENT_CONFIG", raising=False)
 
 
+@pytest.fixture()
+def query_rates_flag_off(monkeypatch):
+    """Model the endpoint-rates query with its server-side flag off: it answers 404."""
+    import ucode.databricks as databricks_mod
+
+    monkeypatch.setattr(
+        databricks_mod,
+        "_http_post_json",
+        lambda *_args, **_kwargs: (None, "HTTP 404 Not Found"),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _reset_selected_workspace(monkeypatch):
     """Start every test with no multi-workspace host selected, as a fresh process would."""
+    import ucode.managed_files as managed_files_mod
     import ucode.workspace as workspace_mod
 
     monkeypatch.setattr(workspace_mod, "_active_host", None)
     monkeypatch.setattr(workspace_mod, "_active_workspace_id", None)
     monkeypatch.setattr(workspace_mod, "_pinned", False)
     monkeypatch.setattr(workspace_mod, "_host_types", {})
+    managed_files_mod.set_preserve_sessions(False)
+    yield
+    managed_files_mod.set_preserve_sessions(False)
 
 
 _MEASURED_PRICES = {
@@ -426,6 +452,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import claude as claude_mod
     from ucode.agents import codex as codex_mod
     from ucode.agents import copilot as copilot_mod
+    from ucode.agents import genie as genie_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
@@ -439,6 +466,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
 
     state_dir = tmp_path / ".ucode"
     state_dir.mkdir()
+    monkeypatch.setattr(genie_mod, "SETUP_STATE_PATH", state_dir / "genie-setup.json")
     monkeypatch.setattr(state_mod, "STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_STATE_PATH", state_dir / "state.json")
     monkeypatch.setattr(tls_mod, "_applied", None)
@@ -584,6 +612,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         managed_files_mod,
         "CODEX_SYSTEM_CONFIG_PATH",
         tmp_path / "etc" / "codex" / "config.toml",
+    )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "KILO_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "kilo" / "kilo.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
+        },
     )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)

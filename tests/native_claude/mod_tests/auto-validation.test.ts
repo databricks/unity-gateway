@@ -166,7 +166,7 @@ function autoSession($: any, on: On, initial: string, clockOverride?: Pick<Retur
     }
     return { ref: 1, text: '' };
   });
-  on('ui.log', ($, e) => { transcript.push(e.text); return { value: undefined }; });
+  on('ui.log', { to: 'transcript' }, ($, e) => { transcript.push(e.text); return { value: undefined }; });
   on('ui.toast', ($, e) => { toasts.push(e.text); return {value:undefined}; });
   on('turn.complete', () => ({ text: '' }));
   on('ui.open', ($, e) => {
