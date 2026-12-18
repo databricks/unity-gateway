@@ -20,7 +20,6 @@ from ucode.constants import (
     ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR,
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR,
     ENABLE_SUBAGENT_ROUTING_ENV_VAR,
-    FALSE_ENV_VALUES,
     ROUTER_POLICIES_VERSION_ENV_VAR,
     SMART_ROUTER_CONFIG_VERSION_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
@@ -603,7 +602,9 @@ ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR = ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_
 def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
     """Whether the inherited attachment flag opts this process out of the resolver."""
     source = os.environ if env is None else env
-    return source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower() in FALSE_ENV_VALUES
+    exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower()
+    # Fail closed: any set value other than a true one opts out.
+    return bool(exported) and exported not in TRUE_ENV_VALUES
 
 
 def attachment_context_opt_out_kept(saved: bool, env: Mapping[str, str] | None = None) -> bool:

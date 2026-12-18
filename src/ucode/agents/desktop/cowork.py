@@ -253,7 +253,10 @@ def revert_cowork() -> bool:
     if state_path.exists():
         state_path.unlink()
         changed = True
-    _attachment_opt_out_path().unlink(missing_ok=True)
+    opt_out = _attachment_opt_out_path()
+    if opt_out.is_file():
+        opt_out.unlink()
+        changed = True
     cowork_routing.clear_session_cache()
     return changed
 

@@ -6,7 +6,6 @@ import re
 from collections.abc import Mapping
 
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
-FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
 LOCALHOST = "localhost"
 LOOPBACK_HOST = "127.0.0.1"
@@ -34,7 +33,7 @@ CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR = "UCODE_CLAUDE_ORCHESTRATOR_EPOCH"
 ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR = "ENABLE_SMART_ROUTER_AUTO_MODE"
 ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR = "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"
 ENABLE_SMART_ROUTING_EFFORT_ENV_VAR = "ENABLE_SMART_ROUTING_EFFORT"
-# Legacy privacy opt-out: an off value keeps the attachment resolver disabled.
+# Legacy privacy opt-out: any set value other than a true one keeps the resolver disabled.
 ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR = "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"
 ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR = "ENABLE_SMART_ROUTER_PROMPT_ROUTE"
 # Internal routing policy layer for routes:select, set only by the

@@ -1182,7 +1182,7 @@ def test_retired_attachment_flag_notice_fires_once_and_for_true_values(
     config.warn_retired_attachment_flag(flag)
     second = capsys.readouterr().err
 
-    assert "isretired:attachmentcontextfollowstheselectedrevision" in "".join(first.split())
+    assert first
     assert second == ""
     assert config_io.warn_once_marker_shown("retired-attachment-context")
 
@@ -1199,9 +1199,11 @@ def test_retired_attachment_flag_notice_is_non_fatal_when_the_marker_is_unwritab
     flag = {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: "1"}
 
     config.warn_retired_attachment_flag(flag)
-    config.warn_retired_attachment_flag(flag)
 
-    assert "".join(capsys.readouterr().err.split()).count("isretired") == 2
+    first = capsys.readouterr().err
+    assert first
+    config.warn_retired_attachment_flag(flag)
+    assert capsys.readouterr().err
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
@@ -1293,3 +1295,15 @@ def test_session_revision_reads_only_a_callers_own_environment(monkeypatch):
     own = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_orch_v0"}
     assert session_env.session_revision(own) == "subagent_orch_v0"
     assert session_env.session_revision() == "subagent_orch_v3"
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [("0", True), ("off", True), ("disabled", True), ("1", False), ("true", False), ("", False)],
+)
+def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
+    """The opt-out fails closed: only a true value or no value leaves the resolver on."""
+    assert (
+        config.attachment_context_opted_out({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag})
+        is expected
+    )

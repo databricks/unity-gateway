@@ -860,3 +860,15 @@ def test_attachment_opt_out_survives_routing_off_and_is_removed_by_revert(tmp_pa
     assert configure(True) is True
     monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
     assert configure(True) is False
+
+
+def test_revert_reports_a_change_when_only_the_opt_out_file_remains(tmp_path, monkeypatch):
+    app_dir = tmp_path / ".ucode"
+    app_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(cowork.config_io, "APP_DIR", app_dir)
+    monkeypatch.setattr(cowork.shutil, "which", lambda name: str(tmp_path / "bin" / name))
+    (app_dir / cowork.ATTACHMENT_OPT_OUT_FILENAME).write_text("{}")
+
+    assert cowork.revert_cowork()
+    assert not cowork.attachment_opt_out_saved()
+    assert not cowork.revert_cowork()
