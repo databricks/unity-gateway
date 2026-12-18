@@ -3,4 +3,4 @@
 - kind: change detector
 - PR: #0000
 
-The test asserted a single configured PreToolUse group. It now expects two: the spawn routing matcher is unchanged, and the new `.*wait_agent$` group follows it.
+The test asserted a single configured PreToolUse group. It now expects two: the spawn routing matcher is unchanged, and the new `^(?:multi_agent_v\\d+__)?wait_agent$` group follows it.

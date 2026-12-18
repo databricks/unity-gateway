@@ -83,8 +83,10 @@ def _pre_tool_use_hook_group(state: dict, *, available_models: list[str] | None 
 
 
 def _wait_hook_group(state: dict) -> dict:
+    # Anchored to the native tool names so a foreign tool whose name merely
+    # ends in wait_agent does not get its timeout_ms rewritten.
     return {
-        "matcher": ".*wait_agent$",
+        "matcher": "^(?:multi_agent_v\\d+__)?wait_agent$",
         "hooks": [_routing_command_hook(_routing_hook_argv(state, "wait-agent"))],
     }
 

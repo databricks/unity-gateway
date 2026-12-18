@@ -1004,6 +1004,8 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
         }
     assert "Best fit." not in context
     assert "systemMessage" not in output
+
+
 @pytest.mark.parametrize(
     ("tool_name", "other_input"),
     [("multi_agent_v1__wait_agent", {"targets": ["child"]}), ("wait_agent", {})],
@@ -1024,7 +1026,7 @@ def test_wait_hook_clamps_one_hour_without_routing(tmp_path, monkeypatch, tool_n
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
         **other_input,
-        "timeout_ms": 600000,
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS,
     }
 
 
@@ -1040,7 +1042,9 @@ def test_wait_hook_clamps_when_controls_are_unreadable(tmp_path, monkeypatch, co
         input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": 3600000}}),
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {"timeout_ms": 600000}
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS
+    }
 
 
 def test_wait_hook_matcher_covers_wait_agent():
@@ -1051,9 +1055,12 @@ def test_wait_hook_matcher_covers_wait_agent():
     groups = merge_pre_tool_use_hooks([], {}, available_models=[])
     assert any(re.search(group["matcher"], "wait_agent") for group in groups)
     assert any(re.search(group["matcher"], "multi_agent_v1__wait_agent") for group in groups)
+    # Foreign tools whose names merely end in wait_agent must not be clamped.
+    assert not any(re.search(group["matcher"], "custom_wait_agent") for group in groups)
+    assert not any(re.search(group["matcher"], "mcp__jobs__wait_agent") for group in groups)
 
 
-@pytest.mark.parametrize("timeout_ms", [600000, 1, None])
+@pytest.mark.parametrize("timeout_ms", [cli.CODEX_MAX_WAIT_MS, 1, None])
 def test_wait_hook_preserves_short_and_default_waits(tmp_path, monkeypatch, timeout_ms):
     controls = tmp_path / "controls.json"
     controls.write_text("{}")

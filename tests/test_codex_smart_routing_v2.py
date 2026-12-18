@@ -1761,7 +1761,7 @@ class TestLaunchCodex:
 
         assert len(configured) == 2
         assert configured[0]["matcher"] == "Agent|.*spawn_agent$"
-        assert configured[1]["matcher"] == ".*wait_agent$"
+        assert configured[1]["matcher"] == "^(?:multi_agent_v\\d+__)?wait_agent$"
         assert "--model system.ai.gpt-5-6-sol" in configured[0]["hooks"][0]["command"]
         assert (codex_home / "config.toml").read_bytes() == before
 

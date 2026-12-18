@@ -3955,6 +3955,11 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool) -> str | N
         return None
 
 
+# The longest delegated wait_agent timeout the wait hook leaves in place. The shipped
+# skill text pins the same number, and test_codex_owner_contract asserts they match.
+CODEX_MAX_WAIT_MS = 600000
+
+
 @app.command("codex-router-hook", hidden=True)
 def codex_router_hook_cmd(
     event: str,
@@ -3981,14 +3986,14 @@ def codex_router_hook_cmd(
         tool_input = payload.get("tool_input")
         if isinstance(tool_input, dict):
             timeout_ms = tool_input.get("timeout_ms")
-            if isinstance(timeout_ms, int) and timeout_ms > 600000:
+            if isinstance(timeout_ms, int) and timeout_ms > CODEX_MAX_WAIT_MS:
                 sys.stdout.write(
                     json.dumps(
                         {
                             "hookSpecificOutput": {
                                 "hookEventName": "PreToolUse",
                                 "permissionDecision": "allow",
-                                "updatedInput": {**tool_input, "timeout_ms": 600000},
+                                "updatedInput": {**tool_input, "timeout_ms": CODEX_MAX_WAIT_MS},
                             }
                         }
                     )
