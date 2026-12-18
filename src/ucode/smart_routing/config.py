@@ -198,10 +198,11 @@ def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
     if revision in _VERSIONS:
         return revision in _ATTACHMENT_CONTEXT_REVISIONS
     exported = env.get(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "").strip().lower()
-    return exported in TRUE_ENV_VALUES and "1" in (
+    routing_on = "1" in (
         env.get(ENABLE_SMART_ROUTING_ENV_VAR),
         env.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR),
     )
+    return exported in TRUE_ENV_VALUES and routing_on
 
 
 # A version token is at least two characters so a stray flag value ("0"/"1")
@@ -595,6 +596,17 @@ def attachment_context_opted_out(env: Mapping[str, str] | None = None) -> bool:
     return source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower() in FALSE_ENV_VALUES
 
 
+def attachment_context_opt_out_kept(saved: bool, env: Mapping[str, str] | None = None) -> bool:
+    """The opt-out a reconfigure keeps: an off flag, or a saved one a true flag has not cleared.
+
+    An unset flag keeps the saved opt-out, so a reconfigure from a shell without
+    the flag cannot start sending prompts to the resolver again.
+    """
+    source = os.environ if env is None else env
+    exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip().lower()
+    return attachment_context_opted_out(source) or (saved and exported not in TRUE_ENV_VALUES)
+
+
 def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
     """Explain the retired attachment flag once per notice, without writing hook stdout."""
     from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
@@ -609,10 +621,12 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
         return
     record_warn_once_marker(marker)
     if opted_out:
+        from ucode.smart_routing.attachment_context import _resolver_path
+
         notice = (
             f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
-            "of the attachment-context resolver, but the flag is retired: remove the resolver "
-            "file or select a revision without attachment context for a durable opt-out."
+            f"of the attachment-context resolver, but the flag is retired: remove {_resolver_path()} "
+            "or select a revision without attachment context for a durable opt-out."
         )
     else:
         notice = (

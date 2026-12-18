@@ -1155,11 +1155,13 @@ def test_attachment_opt_out_notice_quotes_the_exported_value(
     from ucode import config_io
 
     monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    monkeypatch.setenv("ATTACHMENT_CONTEXT_DIR", str(tmp_path / "resolver-dir"))
 
     config.warn_retired_attachment_flag({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: exported})
     notice = capsys.readouterr()
     assert f"{config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts" in notice.err
     assert "still opts this process out" in notice.err
+    assert str(tmp_path / "resolver-dir" / "resolver.py") in notice.err
     assert notice.out == ""
     # The opted-out flag draws the tombstone, never the retirement notice.
     assert "attachment context follows the selected revision" not in notice.err

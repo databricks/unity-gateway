@@ -1121,11 +1121,12 @@ revision sends metadata from an installed resolver at `~/.local/share/attachment
 `route_selector.config.smart_router.attachment_context`. The resolver receives prompt text,
 so install only one you trust. Its 2.5-second budget comes out of the routing request's own
 timeout; a missing, failing or slow resolver leaves the field out. The retired
-`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no selector
+`ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no known selector
 and routing on; an exported off value always opts the process out. Remove the resolver or select a revision without attachment
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
-Cowork saves its revision and opt-out when configured; rerunning configure without the flag
-exported clears the saved opt-out. Older Cowork configurations without a
+Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
+refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
+opt-out, and exporting a true value clears it. Older Cowork configurations without a
 revision send no attachment context; reconfigure to select the new behavior.
 
 For Auto with savings

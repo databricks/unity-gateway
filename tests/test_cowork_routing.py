@@ -146,6 +146,27 @@ def test_configure_captures_the_attachment_opt_out(monkeypatch):
     assert config["attachment_opt_out"] is False
 
 
+@pytest.mark.parametrize(
+    ("flag", "expected"), [(None, True), ("1", False), ("0", True)], ids=["unset", "true", "off"]
+)
+def test_reconfigure_keeps_a_saved_opt_out_until_a_true_flag_clears_it(monkeypatch, flag, expected):
+    """A later configure from a shell without the flag cannot re-enable the resolver."""
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    state.save_state(saved)
+    if flag is None:
+        monkeypatch.delenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", flag)
+    config = cowork_routing.configuration(
+        saved, {"inferenceModels": [{"name": HAIKU}]}, saved_opt_out=True
+    )
+    assert config["attachment_opt_out"] is expected
+
+
 def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch, tmp_path):
     """A config that captured the opt-out sends no payload from its hooks."""
     from ucode.smart_routing import attachment_context

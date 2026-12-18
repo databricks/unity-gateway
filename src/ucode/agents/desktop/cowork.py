@@ -153,7 +153,12 @@ def configure_cowork(
         if not sync_plugin:
             return False
         try:
-            routing_config = cowork_routing.configuration(state, desktop_profile)
+            saved = config_io.read_json_safe(
+                _marketplace_root() / "plugins" / PLUGIN_NAME / cowork_routing.CONFIG_FILENAME
+            )
+            routing_config = cowork_routing.configuration(
+                state, desktop_profile, saved_opt_out=saved.get("attachment_opt_out") is True
+            )
         except RuntimeError as exc:
             if require_routing:
                 raise

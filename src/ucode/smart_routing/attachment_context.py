@@ -239,9 +239,15 @@ def routing_payload(
     A resolver that hangs past the join is abandoned and routing continues
     without the payload.
     """
+    if budget is not None and budget <= 0:
+        return None
+    started = time.monotonic()
     path = _resolver_path()
     if not _resolver_ready(path, agent, revision):
         return None
+    # The gate's retrying reads come out of the join budget.
+    if budget is not None:
+        budget -= time.monotonic() - started
     return _routing_payload(prompt, session_id, parent_session_id, budget, path)
 
 

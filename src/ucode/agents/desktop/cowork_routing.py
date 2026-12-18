@@ -36,7 +36,7 @@ from ucode.smart_routing import (
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import (
-    attachment_context_opted_out,
+    attachment_context_opt_out_kept,
     resolve_environment,
     selected_version,
     with_default_version,
@@ -66,15 +66,12 @@ def is_enabled(state: dict) -> bool:
     return agent.get("smart_routing_enabled") is True
 
 
-def configuration(state: dict, profile: dict | None) -> dict | None:
+def configuration(state: dict, profile: dict | None, *, saved_opt_out: bool = False) -> dict | None:
     if not is_enabled(state):
         return None
     if profile is None or state.get("custom_oauth"):
         raise RuntimeError("Configure a supported Unity Gateway Desktop profile before routing.")
-    # Desktop hooks run with no launch record and no session revision file, so
-    # the revision is resolved once here and saved for them: a known selector
-    # is kept, and an absent or unknown one falls back to the default, like
-    # the CLI's launch resolution.
+    # Desktop hooks have no launch record or session file; resolve the revision here.
     revision = selected_version(with_default_version())
     return {
         "version": 1,
@@ -93,12 +90,9 @@ def configuration(state: dict, profile: dict | None) -> dict | None:
         "policy_version": routing.configured_policy_version(
             resolve_environment(agent=AGENT_CLAUDE)
         ),
-        # Desktop hooks have no launch record; reconfigure to change revision.
         "revision": revision,
-        # The privacy tombstone, captured beside the revision: Cowork hooks
-        # run under Desktop with no inherited shell environment, so the
-        # exported =0 is read once here and honored in every hook.
-        "attachment_opt_out": attachment_context_opted_out(),
+        # Desktop hooks inherit no shell env; reconfigure to change.
+        "attachment_opt_out": attachment_context_opt_out_kept(saved_opt_out),
     }
 
 
