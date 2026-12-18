@@ -101,7 +101,7 @@ from ucode.smart_routing import (
     routing,
     session_log,
 )
-from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.attachment_context import check_resolver_trust_once, routing_payload_within
 from ucode.smart_routing.claude_hooks import (
     FIRST_PROMPT_SOCKET_ENV,
     ROUTE_SUBAGENT_MOD_EVENT,
@@ -2092,6 +2092,7 @@ def launch_claude(
         sync_first_prompt_hook(settings, hook_executable)
     # One launch read feeds both prompt-route gates.
     prompt_route = _launch_prompt_route(AGENT_CLAUDE, remaining, launch_model)
+    check_resolver_trust_once(AGENT_CLAUDE, selected_version())
     orchestrator.sync_hooks(
         settings,
         agent="claude",
@@ -2539,6 +2540,7 @@ def launch_codex(
         session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
     # The routing hooks read the recorded revision.
     record_session_revision(selected_version())
+    check_resolver_trust_once(AGENT_CODEX, selected_version())
     config_model = _codex_config_model(tool_args) if app_server_launch else None
     # Codex applies --model as a ConfigOverride on top of -c values, so the
     # flag model wins the exported root before the config and overlay defaults.

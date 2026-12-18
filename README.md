@@ -1166,6 +1166,27 @@ timeout; a missing, failing or slow resolver leaves the field out. The retired
 `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no known selector
 and routing on; an exported off value, or an off value stored in the session controls, always opts the process out. Remove the resolver or select a revision without attachment
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
+On POSIX hosts the resolver loads only when the file, every ancestor up to `/`, every symlink
+on the path and in its chains (file and directory hops, each hop's target and holder) pass these
+checks, as ssh's StrictModes walks, on mode bits only (POSIX ACLs are not read). A symlink
+itself is checked for its owner only:
+
+- Owned by the current user or root.
+- Not world-writable, except root-owned sticky directories such as `/tmp`.
+- Not group-writable, unless the group is the user's private group: `grp` names it after the
+  user with no other member, and `pwd.getpwall()` lists no other account with that gid; both
+  are re-read on every check. `getpwall()` omits accounts only a directory service (sssd, LDAP)
+  provides, so a gid shared with one of them is not detected. `users` and macOS's `staff` are not
+  private. Fedora and RHEL's default 0775 `~/.local/share/attachment-context` passes.
+
+A refusal drops only attachment context and prints one notice, once, until fixed, naming the
+path and a command (`chmod go-w` or `chown`). It appears at launch, or at `ug configure` for
+Cowork, where a resolver changed later needs a reconfigure to show it again. Desktop hooks get
+no shell environment, so Cowork checks the default `~/.local/share/attachment-context`, not
+`ATTACHMENT_CONTEXT_DIR`.
+A resolver that is missing, a dangling link or a loop is skipped without a notice; a path or
+symlink chain the walk cannot read or verify refuses with a notice naming the component it was
+examining.
 Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
 refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
 opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a

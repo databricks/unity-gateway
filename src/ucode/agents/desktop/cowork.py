@@ -14,10 +14,12 @@ from urllib.parse import unquote
 from ucode import config_io, managed_files
 from ucode.agents.desktop import cowork_routing
 from ucode.agents.desktop.claude import claude_desktop_root_directory, desktop_mcp_configuration
+from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp_connection_login import connection_from_url
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing.attachment_context import check_resolver_trust_once
 from ucode.smart_routing.config import attachment_context_opt_out_kept
 from ucode.ui import print_warning
 from ucode.workspace import workspace_id_args
@@ -223,6 +225,12 @@ def configure_cowork(
             {"version": 1, "cowork_root": str(cowork_root)},
         )
         _install_plugin(cowork_root, marketplace_root)
+        if routing_config and not opted_out:
+            # Desktop hooks cannot show the notice; configure is the one Cowork surface the
+            # user sees, and the hooks load the default directory, not the shell's.
+            check_resolver_trust_once(
+                AGENT_CLAUDE, routing_config["attachment_revision"], hooks_read_shell_env=False
+            )
     return True
 
 

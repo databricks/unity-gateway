@@ -12,9 +12,13 @@ degrading, and never logged.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -77,6 +81,10 @@ def recorded_calls(tmp_path):
     return [tuple(json.loads(line)) for line in calls.read_text("utf-8").splitlines()]
 
 
+# The trust walk checks POSIX ownership and mode bits; Windows keeps its previous load.
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and mode bits")
+
+
 def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     directory = tmp_path / "resolver-dir"
     directory.mkdir()
@@ -84,7 +92,18 @@ def install_resolver(monkeypatch, tmp_path, body: str) -> None:
     release = repr(str(tmp_path / "resolver-release"))
     body = body.replace("CALLS_PATH", calls).replace("RELEASE_PATH", release)
     (directory / "resolver.py").write_text(body, encoding="utf-8")
+    # A shared umask can leave the directory group-writable, which the trust check refuses.
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
     monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+
+
+def refusing_platform(monkeypatch, tmp_path) -> None:
+    """The recording resolver, isolated notices, POSIX only."""
+    from ucode import config_io
+
+    install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
 
 
 @pytest.fixture(autouse=True)
@@ -418,6 +437,509 @@ class TestPayloadDegradation:
 
         assert "attachment_context" not in smart_router_config(body)
         assert recorded_calls(tmp_path) == []
+
+    @POSIX_ONLY
+    def test_replaced_resolver_is_reloaded_even_with_preserved_mtime(self, monkeypatch, tmp_path):
+        install_resolver(monkeypatch, tmp_path, "def routing_context(*args): return {'v': 1}")
+        path = tmp_path / "resolver-dir" / "resolver.py"
+        assert attachment_context.routing_payload("first", agent=AGENT_CLAUDE) == {"v": 1}
+        replacement = path.with_suffix(".new")
+        replacement.write_text("def routing_context(*args): return {'v': 2}", encoding="utf-8")
+        replacement.chmod(0o600)
+        os.utime(replacement, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))
+        replacement.replace(path)
+        assert attachment_context.routing_payload("second", agent=AGENT_CLAUDE) == {"v": 2}
+
+    def test_a_foreign_owned_resolver_is_not_loaded(self, monkeypatch, tmp_path):
+        """A foreign-owned resolver is refused; the uid seam is the mock."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        if os.name == "nt" or os.getuid() == 0:
+            pytest.skip("POSIX ownership is absent on Windows; root-owned files are always trusted")
+        foreign = (tmp_path / "resolver-dir" / "resolver.py").stat().st_uid + 1
+        monkeypatch.setattr(attachment_context, "_current_uid", lambda: foreign)
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    @pytest.mark.parametrize(
+        "untrusted", ["resolver-file", "resolver-directory", "symlink-target-directory"]
+    )
+    @POSIX_ONLY
+    def test_a_resolver_not_solely_owned_is_not_loaded(self, monkeypatch, tmp_path, untrusted):
+        """A group-writable resolver, directory or target is refused."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        # Group-writable stays trusted for the user's own group; a foreign group here.
+        monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+        if untrusted == "resolver-file":
+            resolver = tmp_path / "resolver-dir" / "resolver.py"
+            resolver.chmod(resolver.stat().st_mode | 0o020)
+        elif untrusted == "resolver-directory":
+            (tmp_path / "resolver-dir").chmod((tmp_path / "resolver-dir").stat().st_mode | 0o020)
+        else:
+            # A symlinked resolver whose target sits in a group-writable directory.
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            target = outside / "target.py"
+            target.write_text(
+                (tmp_path / "resolver-dir" / "resolver.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            target.chmod(0o600)
+            outside.chmod(outside.stat().st_mode | 0o020)
+            (tmp_path / "resolver-dir" / "resolver.py").unlink()
+            (tmp_path / "resolver-dir" / "resolver.py").symlink_to(target)
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    @POSIX_ONLY
+    def test_the_executed_file_is_the_one_the_trust_check_approved(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """A path swapped between the open and the check must not run."""
+        from pathlib import Path
+
+        from ucode import config_io
+
+        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        resolver = tmp_path / "resolver-dir" / "resolver.py"
+        # The swapped-in file: tight, solely owned, byte-identical to a trusted one.
+        swap_directory = tmp_path / "swap-dir"
+        swap_directory.mkdir()
+        swap = swap_directory / "resolver.py"
+        swap.write_text(resolver.read_text(encoding="utf-8"), encoding="utf-8")
+        swap_directory.chmod(0o700)
+        swap.chmod(0o600)
+        resolve = Path.resolve
+
+        def swapped(path, *args, **kwargs):
+            return swap if path == resolver else resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", swapped)
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+        # An unreadable path refuses structurally: no permission blame.
+        monkeypatch.setattr(
+            Path, "resolve", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("unreadable"))
+        )
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        notice = capsys.readouterr()
+        assert "could not be read or verified" in notice.err
+        assert "world-writable" not in notice.err
+
+    @POSIX_ONLY
+    def test_a_group_writable_symlink_hop_is_refused(self, monkeypatch, tmp_path, capsys):
+        """A two-hop file chain's middle directory is checked, not just the ends."""
+        refusing_platform(monkeypatch, tmp_path)
+        monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+        resolver = tmp_path / "resolver-dir" / "resolver.py"
+        first = tmp_path / "first-hop"
+        first.mkdir()
+        first.chmod(0o700)
+        middle = tmp_path / "middle-hop"
+        middle.mkdir()
+        middle.chmod(middle.stat().st_mode | 0o020)
+        final = first / "final.py"
+        final.write_text(resolver.read_text(encoding="utf-8"), encoding="utf-8")
+        final.chmod(0o600)
+        middle.joinpath("second.py").symlink_to(final)
+        resolver.unlink()
+        resolver.symlink_to(middle / "second.py")
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+        # The notice names the refusing directory, not the resolver file.
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        notice = capsys.readouterr()
+        assert str(middle) in notice.err
+        assert str(resolver) not in notice.err
+
+    @POSIX_ONLY
+    @pytest.mark.parametrize("writable", ["link-holder", "l2-holder", "middle-hop"])
+    def test_an_install_chain_checks_every_hop_holder(self, monkeypatch, tmp_path, writable):
+        """Every hop's holder and a link's target directory are checked, at any depth."""
+        refusing_platform(monkeypatch, tmp_path)
+        monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+        real = tmp_path / "resolver-dir"
+        link_holder = tmp_path / "link-holder"
+        link_holder.mkdir()
+        link_holder.chmod(0o700)
+        link = link_holder / "link"
+        link.symlink_to(real)
+        install = tmp_path / "install"
+        install.symlink_to(link)
+        if writable == "l2-holder":
+            l2_holder = tmp_path / "l2-holder"
+            l2_holder.mkdir()
+            l2_holder.chmod(0o777)
+            (l2_holder / "l2").symlink_to(real)
+            link.unlink()
+            link.symlink_to(l2_holder / "l2")
+        elif writable == "middle-hop":
+            # The install path reaches `middle` through a link, off the resolved path.
+            middle = tmp_path / "middle"
+            middle.mkdir()
+            (middle / "inner").symlink_to(real)
+            install.unlink()
+            install.symlink_to(middle)
+            install = install / "inner"
+            middle.chmod(0o770)
+        else:
+            link_holder.chmod(0o777)
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(install))
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    @POSIX_ONLY
+    @pytest.mark.parametrize("hop", ["file", "directory-chain"])
+    def test_a_foreign_owned_symlink_hop_is_refused(self, monkeypatch, tmp_path, hop):
+        """A link owned by another user (planted in a sticky directory) can be retargeted."""
+        refusing_platform(monkeypatch, tmp_path)
+        real = tmp_path / "resolver-dir"
+        if hop == "file":
+            install = tmp_path / "install"
+            install.mkdir(mode=0o700)
+            foreign = install / "resolver.py"
+            foreign.symlink_to(real / "resolver.py")
+        else:
+            foreign = tmp_path / "second"
+            foreign.symlink_to(real)
+            install = tmp_path / "first"
+            install.symlink_to(foreign)
+        real_lstat = Path.lstat
+
+        def lstat(self, *args, **kwargs):
+            info = real_lstat(self, *args, **kwargs)
+            if self != foreign:
+                return info
+            return os.stat_result([*list(info)[:4], os.getuid() + 1, *list(info)[5:]])
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(install))
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    @POSIX_ONLY
+    def test_an_unreadable_component_is_named_in_the_notice(self, monkeypatch, tmp_path, capsys):
+        refusing_platform(monkeypatch, tmp_path)
+        real_lstat = Path.lstat
+
+        def lstat(self, *args, **kwargs):
+            if self == tmp_path:
+                raise PermissionError("denied")
+            return real_lstat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+
+        assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
+        assert f"{tmp_path} could not be read" in capsys.readouterr().err
+
+    @POSIX_ONLY
+    def test_a_root_sticky_directory_is_allowed(self, monkeypatch, tmp_path):
+        """Root's own sticky /tmp stays trusted as an ancestor, as ssh permits."""
+        temp = os.stat(tempfile.gettempdir())
+        if temp.st_uid != 0 or not temp.st_mode & 0o1000 or not temp.st_mode & 0o002:
+            pytest.skip("this host's temp directory is not root's sticky /tmp")
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        assert attachment_context._trusted_resolver(attachment_context.resolver_path()) is None
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" in smart_router_config(body)
+        assert recorded_calls(tmp_path)
+
+    @POSIX_ONLY
+    @pytest.mark.parametrize("writable", ["ancestor", "holder-ancestor"])
+    def test_every_walked_component_s_ancestors_are_checked(
+        self, monkeypatch, tmp_path, capsys, writable
+    ):
+        """The climb covers hop holders' ancestors too; either refuses."""
+        refusing_platform(monkeypatch, tmp_path)
+        monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+        real = tmp_path / "resolver-dir"
+        if writable == "ancestor":
+            target = tmp_path
+        else:
+            shared = tmp_path / "shared"
+            shared.mkdir()
+            shared.chmod(shared.stat().st_mode | 0o020)
+            holder = shared / "sub"
+            holder.mkdir()
+            holder.chmod(0o700)
+            target = shared
+            real = holder / "link"
+            real.symlink_to(tmp_path / "resolver-dir")
+        install = tmp_path / "install"
+        install.symlink_to(real)
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(install))
+        target.chmod(target.stat().st_mode | 0o020)
+
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        assert str(target) in capsys.readouterr().err
+
+    @POSIX_ONLY
+    def test_a_relative_install_dir_climbs_its_real_ancestors(
+        self, monkeypatch, tmp_path, tmp_path_factory
+    ):
+        """A relative dir must climb its real ancestors, not stop at "."."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        escape = tmp_path_factory.mktemp("escape") / "final.py"
+        escape.write_text((tmp_path / "resolver-dir" / "resolver.py").read_text())
+        escape.chmod(0o600)
+        install = tmp_path / "s" / "resolver-dir"
+        install.mkdir(parents=True)
+        (install / "resolver.py").symlink_to(escape)
+        monkeypatch.chdir(install.parent)
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, "resolver-dir")
+        tmp_path.chmod(0o777)
+
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == []
+
+    @POSIX_ONLY
+    def test_a_deleted_cwd_drops_the_payload(self, monkeypatch, tmp_path, capsys):
+        """A relative dir whose cwd was deleted returns None, never raises."""
+        from ucode.smart_routing import config as routing_config
+
+        gone = tmp_path / "gone"
+        gone.mkdir()
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, "resolver-dir")
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        assert attachment_context.routing_payload("p", agent=AGENT_CLAUDE) is None
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+        routing_config.warn_retired_attachment_flag()
+        assert "None" not in capsys.readouterr().err
+
+    @POSIX_ONLY
+    def test_a_symlinked_install_directory_in_a_tight_holder_is_trusted(
+        self, monkeypatch, tmp_path
+    ):
+        """A user-owned install symlink in a tight holder keeps sending its payload."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        holder = tmp_path / "holder"
+        holder.mkdir()
+        holder.chmod(0o700)
+        link = holder / "install"
+        link.symlink_to(tmp_path / "resolver-dir")
+        monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(link))
+
+        body = claude_first_prompt(monkeypatch)
+
+        assert "attachment_context" in smart_router_config(body)
+        assert recorded_calls(tmp_path)
+
+    @POSIX_ONLY
+    def test_a_second_primary_gid_account_refuses_the_group(self, monkeypatch):
+        """gr_mem omits primary-gid accounts; a second account refuses the group."""
+        import grp
+        import pwd
+
+        gid = os.getgid()
+        me = pwd.getpwuid(os.getuid())
+        real_entries = pwd.getpwall()
+
+        def with_second_account():
+            other = pwd.struct_passwd(
+                ("other-user", "x", os.getuid() + 1, gid, "", "/home/other", "/bin/sh")
+            )
+            return [*real_entries, other]
+
+        # Both legs share a name-matching private group: the refusal below
+        # comes from the second account, not the host's real group name.
+        private_group = grp.struct_group((me.pw_name, "x", gid, []))
+        monkeypatch.setattr(grp, "getgrgid", lambda _gid: private_group)
+        # A verdict cached by an earlier test must not answer the patched leg.
+        monkeypatch.setattr(attachment_context, "_private_group_verdicts", {})
+        monkeypatch.setattr(pwd, "getpwall", with_second_account)
+        assert attachment_context._user_private_group(gid) is False
+        monkeypatch.setattr(attachment_context, "_private_group_verdicts", {})
+        monkeypatch.setattr(pwd, "getpwall", lambda: [me])
+        assert attachment_context._user_private_group(gid) is True
+
+    @POSIX_ONLY
+    def test_the_users_own_group_writable_install_is_trusted(self, monkeypatch, tmp_path):
+        """A 0775 private-group install sends payloads, resolved through grp and pwd (sss hosts)."""
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        import grp
+        import pwd
+
+        directory = tmp_path / "resolver-dir"
+        directory.chmod(0o775)
+        me = pwd.getpwuid(os.getuid())
+        monkeypatch.setattr(pwd, "getpwall", lambda: [me])
+
+        def private_group(members):
+            # No cache reset: each walk re-reads membership.
+            monkeypatch.setattr(
+                grp, "getgrgid", lambda _gid: grp.struct_group((me.pw_name, "x", _gid, members))
+            )
+
+        private_group([])
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" in smart_router_config(body)
+        before = recorded_calls(tmp_path)
+
+        # The same 0775 directory whose group has another member is refused.
+        private_group(["other-user"])
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" not in smart_router_config(body)
+        assert recorded_calls(tmp_path) == before
+
+        # World-writable refuses even for a private group.
+        private_group([])
+        directory.chmod(0o777)
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" not in smart_router_config(body)
+
+    def test_the_refusal_hint_matches_the_cause(self, monkeypatch, tmp_path):
+        if os.name == "nt" or os.getuid() == 0:
+            pytest.skip("a foreign owner needs a non-root POSIX user")
+        resolver = tmp_path / "resolver.py"
+        resolver.write_text("")
+        assert "chmod go-w" in attachment_context._resolver_notice(resolver)
+        monkeypatch.setattr(attachment_context, "_current_uid", lambda: os.getuid() + 1)
+        notice = attachment_context._resolver_notice(resolver)
+        assert "chown" in notice and "chmod" not in notice
+
+    @POSIX_ONLY
+    def test_a_trusted_load_clears_only_its_own_surface_marker(self, monkeypatch, tmp_path):
+        from ucode import config_io
+
+        refusing_platform(monkeypatch, tmp_path)
+        markers = {
+            desktop: config_io.warn_once_marker_file(name)
+            for desktop, name in (
+                (False, attachment_context._OWNERSHIP_MARKER),
+                (True, attachment_context._DESKTOP_MARKER),
+            )
+        }
+        for loading_desktop in (False, True):
+            for name in (attachment_context._OWNERSHIP_MARKER, attachment_context._DESKTOP_MARKER):
+                config_io.record_warn_once_marker(name)
+            monkeypatch.setattr(attachment_context, "_loaded", None)
+            attachment_context.routing_payload_within(
+                5.0, "task", agent=AGENT_CLAUDE, desktop=loading_desktop
+            )
+            assert [marker.exists() for marker in markers.values()] == [
+                loading_desktop,
+                not loading_desktop,
+            ]
+
+    @POSIX_ONLY
+    def test_a_root_owned_install_is_trusted(self, monkeypatch, tmp_path):
+        """A root-owned install is trusted like ssh's; writable bits refuse (stat mocked)."""
+        # A root CI run has a private "root" group; pin it so 0o775 always refuses.
+        monkeypatch.setattr(attachment_context, "_user_private_group", lambda _gid: False)
+
+        class _StattedPath:
+            # __fspath__ names a real non-symlink file; crafted stats carry the rule.
+            def __init__(self, stat_result, fspath):
+                self._stat_result = stat_result
+                self._fspath = fspath
+
+            def __fspath__(self):
+                return str(self._fspath)
+
+            def resolve(self):
+                return self
+
+            def stat(self):
+                return self._stat_result
+
+            lstat = stat
+            parent = property(lambda self: self)
+
+        plain = tmp_path / "resolver.py"
+        plain.write_text("def routing_context(*args, **kwargs):\n    return None\n")
+
+        def statted(uid, mode):
+            return _StattedPath(os.stat_result((mode, 1, 2, 1, uid, 0, 0, 0, 0, 0)), plain)
+
+        assert attachment_context._trusted_resolver(statted(0, 0o755)) is None
+        assert attachment_context._trusted_resolver(statted(os.getuid(), 0o755)) is None
+        assert attachment_context._trusted_resolver(statted(0, 0o775)) is not None
+        assert attachment_context._trusted_resolver(statted(12345, 0o755)) is not None
+        # Root's sticky exception is for directories; a sticky world-writable file still refuses.
+        assert attachment_context._trusted_resolver(statted(0, stat.S_IFREG | 0o1777)) is not None
+
+    @POSIX_ONLY
+    def test_refusal_notice_is_launch_only_stderr_once_and_rewarns_after_a_fix(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """The refusal notice: stderr, only at launch, once, re-warned after a fix."""
+        from ucode import config_io
+
+        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+        monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+        monkeypatch.setattr(attachment_context, "_loaded", None)
+        monkeypatch.setattr(attachment_context, "_active", None)
+        resolver = tmp_path / "resolver-dir" / "resolver.py"
+        real_private_group = attachment_context._user_private_group
+        shared_group = lambda _gid: False  # noqa: E731
+        own_group = real_private_group
+
+        # Bad permissions: the PTY writes nothing; repairs restore the rule.
+        monkeypatch.setattr(attachment_context, "_user_private_group", shared_group)
+        resolver.chmod(resolver.stat().st_mode | 0o020)
+        claude_first_prompt(monkeypatch)
+        assert capsys.readouterr() == ("", "")
+        assert not (tmp_path / "notices" / "launch-attachment-resolver-ownership").is_file()
+
+        # The launch surface warns once, on stderr, never stdout.
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        launch_first = capsys.readouterr()
+        assert "not in use" in launch_first.err
+        assert launch_first.out == ""
+        assert (tmp_path / "notices" / "launch-attachment-resolver-ownership").is_file()
+        # And not repeated while the marker stands — not even by the PTY path.
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        assert capsys.readouterr().err == ""
+        claude_first_prompt(monkeypatch)
+        assert capsys.readouterr().err == ""
+
+        # Fixing the permissions clears the marker; re-breaking warns anew.
+        monkeypatch.setattr(attachment_context, "_user_private_group", own_group)
+        resolver.chmod(0o600)
+        assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is True
+        assert not (tmp_path / "notices" / "launch-attachment-resolver-ownership").exists()
+        monkeypatch.setattr(attachment_context, "_user_private_group", shared_group)
+        resolver.chmod(resolver.stat().st_mode | 0o020)
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        assert "not in use" in capsys.readouterr().err
+
+        # A mid-session repair re-warns: the fresh load clears the marker.
+        monkeypatch.setattr(attachment_context, "_user_private_group", own_group)
+        resolver.chmod(0o600)
+        body = claude_first_prompt(monkeypatch)
+        assert "attachment_context" in smart_router_config(body)
+        assert recorded_calls(tmp_path)
+        assert not (tmp_path / "notices" / "launch-attachment-resolver-ownership").exists()
+        monkeypatch.setattr(attachment_context, "_user_private_group", shared_group)
+        resolver.chmod(resolver.stat().st_mode | 0o020)
+        claude_first_prompt(monkeypatch)
+        assert capsys.readouterr().err == ""
+        attachment_context.check_resolver_trust_once(AGENT_CLAUDE)
+        assert "not in use" in capsys.readouterr().err
 
     def test_absent_resolver_leaves_the_body_unchanged(self, monkeypatch):
         body = claude_first_prompt(monkeypatch)
@@ -934,3 +1456,22 @@ def test_gate_time_comes_out_of_the_join_budget(monkeypatch, tmp_path):
     attachment_context.routing_payload("task", agent=AGENT_CODEX, budget=1.0)
     # Windows clocks tick coarsely, so the charged time can read a little under the sleep.
     assert joined[0] < 0.75
+
+
+@POSIX_ONLY
+def test_path_resolution_error_drops_only_attachment_context(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
+    resolver = tmp_path / "resolver-dir" / "resolver.py"
+    resolve = Path.resolve
+
+    def invalid_path(path, *args, **kwargs):
+        if path == resolver:
+            raise RuntimeError("invalid resolver path")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", invalid_path)
+    body = claude_first_prompt(monkeypatch)
+    assert "attachment_context" not in smart_router_config(body)
+    assert recorded_calls(tmp_path) == []

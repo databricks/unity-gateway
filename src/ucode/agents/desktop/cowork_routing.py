@@ -503,6 +503,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
                 payload.get("session_id"),
                 agent=AGENT_CLAUDE,
                 revision=revision,
+                desktop=True,
             )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
