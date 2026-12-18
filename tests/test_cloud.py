@@ -55,7 +55,7 @@ MODERN_PAYLOAD = {
     "protocol": 1,
     "version": "0.2.1",
     "executable": "/usr/local/bin/ug",
-    "python_executable": sys.executable,
+    "python_executable": "/usr/bin/python3",
     "quiet_startup": True,
     "credential_available": True,
     "configured": True,
@@ -2606,6 +2606,16 @@ def test_hook_only_capability_does_not_enable_the_wrapper():
     current = cloud._status(dict(MODERN_PAYLOAD, wrapper_saved_sessions=True))
     assert not old.wrapper_saved_sessions
     assert current.wrapper_saved_sessions
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("executable", r"C:\Sandbox\ug.exe"), ("python_executable", r"C:\Sandbox\python.exe")],
+)
+def test_wrapper_capability_requires_sandbox_absolute_paths(field, value):
+    payload = dict(MODERN_PAYLOAD, wrapper_saved_sessions=True)
+    payload[field] = value
+    assert not cloud._status(payload).wrapper_saved_sessions
 
 
 def _bookmark(fake, row, agent, title, *, terminal=None, directory=cloud.DEFAULT_DIRECTORY):
