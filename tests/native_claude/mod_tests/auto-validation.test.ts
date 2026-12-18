@@ -607,9 +607,9 @@ test('manual replacement of a placed Auto report releases failed-validation fall
   await session.leaveAuto();
   expect(session.panes.has('auto-main')).toBe(true);
   await session.manualFeedback();
+  expect(session.panes.has('auto-main')).toBe(false);
   expect(session.panes.has('smart-router-feedback')).toBe(true);
   await session.publish(FAILED);
-  await session.closePane('auto-main');
   expect(session.routed()).toBe(false);
   expect(session.selected()).toBe(MAIN);
   expect(session.panes.has('smart-router-feedback')).toBe(true);
@@ -626,6 +626,7 @@ function autoFeedbackSession(settings: {
   historyTarget?: () => Promise<string | null>;
   sessionId?: () => Promise<string>;
   startupValidation?: boolean;
+  afterClose?: (id: string) => Promise<void>;
 } = {}) {
   const handlers = registeredHandlers();
   register(handlers.on, {...OPTIONS, startupValidation:settings.startupValidation ? '1' : '0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
@@ -696,6 +697,7 @@ function autoFeedbackSession(settings: {
       // Match the native host's plugin-origin close dispatch.
       close:async ({id}: {id: string}) => emit('ui.close', {id, origin:{kind:'plugin'}}, async () => {
         panes.delete(id);
+        await settings.afterClose?.(id);
         return {};
       }),
       resolve:formComponents,
@@ -1348,3 +1350,130 @@ for (const method of ['cancel', 'escape'] as const) {
     expect(session.offAttempts()).toBe(0);
   });
 }
+
+
+test('an empty manual replacement keeps the placed Auto report target after a later task', async () => {
+  const session = autoFeedbackSession();
+  await session.start();
+  await session.prompt('task-a');
+  await session.leaveAuto();
+  await session.prompt('task-b');
+  await session.manualFeedback('');
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.panes.has('smart-router-feedback')).toBe(true);
+  await session.chooseRouting();
+  await session.submit('smart-router-feedback');
+  expect(session.targets).toEqual(['task-a']);
+  expect(session.offAttempts()).toBe(0);
+  expect(session.routed()).toBe(true);
+  expect(session.panes.size).toBe(0);
+});
+
+test('a delayed Auto pane close cannot overwrite a newer manual report', async () => {
+  const started = deferred();
+  const closed = deferred();
+  let delaying = false;
+  const session = autoFeedbackSession({afterClose:async id => {
+    if (id === 'auto-main' && delaying) { started.resolve(); await closed.promise; }
+  }});
+  await session.start();
+  await session.prompt('task-a');
+  await session.leaveAuto();
+  delaying = true;
+  const replacing = session.manualFeedback('');
+  try {
+    await waitForStart(started.promise, 'replaced Auto pane closure');
+    await session.prompt('task-b');
+    await session.manualFeedback('The replacement reports the later task.');
+  } finally {
+    delaying = false;
+    closed.resolve();
+    await replacing;
+  }
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.panes.has('smart-router-feedback')).toBe(true);
+  await session.chooseRouting();
+  expect(session.targets).toEqual(['task-b']);
+  expect(session.offAttempts()).toBe(0);
+  expect(session.routed()).toBe(true);
+});
+
+for (const successor of ['none', 'manual', 'Auto'] as const) {
+  test(`cancelled direct-text feedback with ${successor} successor preserves the current report`, async () => {
+    const started = deferred();
+    const preparation = deferred();
+    let preparing = false;
+    const session = autoFeedbackSession({sessionId:async () => {
+      if (preparing) { started.resolve(); await preparation.promise; }
+      return 'direct-feedback-replacement';
+    }});
+    await session.start();
+    await session.prompt('original-task');
+    await session.manualFeedback();
+    preparing = true;
+    const sending = session.manualFeedback('--category smart-routing The original task failed.');
+    let result;
+    try {
+      await waitForStart(started.promise, 'direct feedback environment preparation');
+      const duplicate = await session.manualFeedback('--category other Another report.');
+      expect(duplicate.text).toContain('Feedback is being prepared');
+      await session.closeManualFeedback('cancel');
+      expect(session.panes.has('smart-router-feedback')).toBe(false);
+      preparing = false;
+      if (successor !== 'none') {
+        await session.prompt('replacement-task');
+        if (successor === 'Auto') await session.leaveAuto();
+        else await session.manualFeedback();
+      }
+    } finally {
+      preparing = false;
+      preparation.resolve();
+      result = await sending;
+    }
+    expect(session.targets).toEqual([]);
+    if (successor === 'none') {
+      expect(result.text).toContain('Nothing was uploaded');
+      expect(result.text).toContain('/isaac-feedback');
+      await session.prompt('replacement-task');
+      await session.manualFeedback();
+    } else {
+      expect(result.text ?? '').toBe('');
+    }
+    const paneId = successor === 'Auto' ? 'auto-main' : 'smart-router-feedback';
+    expect(session.panes.has(paneId)).toBe(true);
+    await session.submit(paneId);
+    expect(session.targets).toEqual(['replacement-task']);
+    expect(session.offAttempts()).toBe(successor === 'Auto' ? 1 : 0);
+    expect(session.panes.size).toBe(0);
+  });
+}
+
+
+test('new-text replacement captures its task before the previous Auto pane finishes closing', async () => {
+  const started = deferred();
+  const closed = deferred();
+  let delaying = false;
+  const session = autoFeedbackSession({afterClose:async id => {
+    if (id === 'auto-main' && delaying) { started.resolve(); await closed.promise; }
+  }});
+  await session.start();
+  await session.prompt('task-a');
+  await session.leaveAuto();
+  await session.prompt('task-b');
+  delaying = true;
+  const replacing = session.manualFeedback('The later task failed.');
+  try {
+    await waitForStart(started.promise, 'previous Auto pane closure');
+    await session.prompt('task-c');
+  } finally {
+    delaying = false;
+    closed.resolve();
+    await replacing;
+  }
+  expect(session.panes.has('auto-main')).toBe(false);
+  expect(session.panes.has('smart-router-feedback')).toBe(true);
+  await session.chooseRouting();
+  expect(session.targets).toEqual(['task-b']);
+  expect(session.offAttempts()).toBe(0);
+  expect(session.routed()).toBe(true);
+});

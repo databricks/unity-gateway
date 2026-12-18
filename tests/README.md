@@ -1242,7 +1242,6 @@ Workspace operations reuse the base class's authenticated Databricks SDK client;
 offline tests require GET-only API calls and verify config changes fail without repair.
 The live fixture compares configuration before and after the journey, even on failure.
 CUJs never republish configuration or create a remote reservation.
-
 CUJ helper tests also verify that unsupported agent names fail rather than defaulting to Codex.
 Offline PTY checks verify that the Claude background-task wait observes "No tasks currently
 running", a native task menu containing only completed rows, or a completed task detail panel
@@ -2175,11 +2174,15 @@ cover these feedback behaviors:
   Auto selection after replacement submission cannot revive the old retry guidance.
   Session changes report that preparation ended without an upload.
   Manual Cancel and person-origin closure during preparation prevent upload and
-  allow a new report. A manual form abandoned before placement returns retry guidance.
+  allow a new report. Cancelled direct-text preparation returns retry guidance only
+  when no successor report has started. Manual and Auto successors remain usable
+  and submit their own task. A manual form abandoned before placement returns retry guidance.
   Superseded Auto preparation reports retry guidance; cancelling or externally closing
   a manual replacement cannot cancel a separate pending Auto preparation.
-  Replacing a placed Auto report releases its routing-off request and any eligible
-  failed-validation fallback while preserving the manual report and its task.
+  Replacing a placed Auto report closes its pane and releases its routing-off
+  request and any eligible failed-validation fallback. Empty replacements retain
+  the earlier task after later work; new text selects the task current when the
+  command starts. Delayed pane cleanup cannot overwrite a newer report.
 - Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
   its task, including chained failures. Reselecting Auto abandons unplaced forms and
   turn-off reports while preserving placed manual reports through `/auto`,

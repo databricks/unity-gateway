@@ -3,4 +3,4 @@
 - kind: test bug
 - PR: #2484
 
-The new feedback failure notes used a URL in the PR header, which the documented format does not accept. Their headers now use the required PR number. Product code and component assertions are unchanged.
+The new feedback failure notes used a URL in the PR header, which the documented format does not accept. The same format check caught URL headers in the later pane-replacement and direct-text successor notes. All affected headers now use the required PR number. Product code and component assertions are unchanged.

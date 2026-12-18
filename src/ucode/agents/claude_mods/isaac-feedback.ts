@@ -298,19 +298,23 @@ function cancelManualFeedback(state: FeedbackState): void {
   state.submitted = false;
 }
 
-async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
+async function closeFeedbackPane($: EngineInterface, state: FeedbackState): Promise<void> {
   const id = state.paneId ?? FEEDBACK_PANE;
   if (!state.submitted && state.turnOff) state.cancelRoutingOff?.();
-  state.pendingTarget = undefined;
   state.formPlaced = false;
   if (state.formRequest) state.formRequest.paneId = undefined;
   state.paneId = undefined;
   await $.ui.close({ id });
 }
 
+async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
+  state.pendingTarget = undefined;
+  await closeFeedbackPane($, state);
+}
+
 async function openFeedbackForm(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
-  manualModel?: string,
+  manualModel?: string, closingPreviousPane?: Promise<void>,
 ): Promise<FeedbackFormResult> {
   if (!isaacExecutable || !isaacFeedbackDirectory) return 'failed';
   const sessionEpoch = state.sessionEpoch;
@@ -322,6 +326,7 @@ async function openFeedbackForm(
     state.latestReportRequest === request ? 'cancelled' : 'superseded';
   try {
     if (state.category !== 'other') await prepareFeedbackTarget($, state, isaacExecutable, manualModel);
+    if (closingPreviousPane) await closingPreviousPane;
     if (state.formRequest !== request) return interruptedResult();
     if (state.sessionEpoch !== sessionEpoch) return 'failed';
     $.ui.invalidate('ui.render');
@@ -546,24 +551,28 @@ export function registerIsaacFeedback(
     }
     // New feedback text starts a report; reopening an empty form retries its target.
     if (message.trim()) state.pendingTarget = undefined;
-    if (state.formPlaced && state.turnOff) state.cancelRoutingOff?.();
+    // Capture the replacement's task before waiting for the old pane to close.
+    const closingPreviousPane = state.formPlaced && state.turnOff
+      ? closeFeedbackPane($, state).catch(() => {}) : undefined;
     state.paneId = undefined;
     state.turnOff = false;
     state.category = category;
     state.reason = message;
     state.submitted = false;
     if (category && message.trim()) {
-      state.formRequest = {};
-      state.latestReportRequest = state.formRequest;
+      const request: FeedbackFormRequest = {};
+      state.formRequest = request;
+      state.latestReportRequest = request;
       const error = await submitFeedback(
         $, state, isaacExecutable, isaacFeedbackDirectory, message,
         PREPARATION_CANCELLED_MESSAGE,
       );
-      return error ? { text: error } : {};
+      if (closingPreviousPane) await closingPreviousPane;
+      return error && state.latestReportRequest === request ? { text: error } : {};
     }
     const sessionEpoch = state.sessionEpoch;
     try {
-      const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory);
+      const result = await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory, undefined, closingPreviousPane);
       if (result === 'placed') return {};
       // A newer report supplies its own result.
       if (result === 'superseded') return {};

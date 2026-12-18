@@ -1002,6 +1002,9 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    preview, input and Cancel button must stay visible. Verify the received text.
 3. Use Cancel and physical Escape, then start a new report; it must select the
    latest task. Cancelling a manual report during preparation must prevent upload.
+   Start direct-text feedback while its form is open, cancel during preparation,
+   then start a manual or Auto report. The older command must stay silent and the
+   successor must submit its own task; without a successor, retry guidance remains.
    Clear with a form open and check that the old pane closes. Resume
    another session and check its own history. An empty-session retry must retain
    its empty target after a later task.
@@ -1009,6 +1012,10 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    task. Retry a failed Auto form with the same `/model` choice or empty
    `/isaac-feedback`; both must retain the target, and manual feedback must leave
    routing enabled. Repeat after an intervening failed empty feedback retry.
+   Replace a placed Auto report with empty manual feedback after a later task;
+   the Auto pane must close and the manual report must retain the earlier task.
+   New text must select the task current when the command starts, even if another
+   task arrives while the previous pane is closing.
    A different manual-model choice must select the latest task and that model.
 5. Reselect Auto while a turn-off or unplaced report is pending, then open and
    submit new feedback. The abandoned report must not block it or leave a late
