@@ -224,8 +224,8 @@ test('clearing releases remaining holders after a failure', () => {
   const captures = new PendingCaptures<string>(); let released = 0;
   captures.hold('first', 'one', () => {throw new Error('denied');});
   captures.hold('second', 'two', () => {released++;});
-  captures.clear(); expect(released).toBe(1);
-  captures.releaseMatching('second', () => true); expect(released).toBe(1);
+  expect(captures.clear()).toBe(true); expect(released).toBe(1);
+  captures.releaseMatching('second', () => true); expect(released).toBe(1); expect(captures.clear()).toBe(false);
 });
 
 

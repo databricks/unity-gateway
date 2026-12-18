@@ -176,12 +176,13 @@ export class PendingCaptures<T> {
     if (found?.length === 1) found[0]!.release();
   }
 
-  clear(): void {
-    // Teardown must release other holders and forward the session end.
+  clear(): boolean {
+    let failed = false;
     for (const entries of [...this.pending.values()]) for (const holder of entries) {
-      try { holder.release(); } catch {}
+      try { holder.release(); } catch { failed = true; }
     }
     this.pending.clear();
+    return failed;
   }
 }
 
