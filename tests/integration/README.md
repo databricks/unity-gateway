@@ -437,8 +437,9 @@ unsolicited comparisons with the requested model; comparisons remain available w
 Native registration checks cover model-catalog guidance in routing-only and orchestration
 modes, retained host Usage notes, and unchanged descriptions when routing is off.
 The logs-pane component tests group rendering/background refresh, reader failures
-including truncated output, missing configuration, and launch gating. Their controlled reader
-does not establish live pane coverage; exact styling and missing-width fallback are not asserted.
+including truncated output, missing configuration, launch gating, and bounded list labels for
+long model names with complete names in the detail. Their controlled reader does not establish
+live pane coverage; exact styling and missing-width fallback are not asserted.
 The pending-reader cases check that turn completion/status cleanup and subagent startup are
 nonblocking, parallel spawns queue refreshes, and resumed/denied spawns or closed panes do not
 trigger reads. Missing/unreadable log behavior is covered through the CLI tests; the redundant

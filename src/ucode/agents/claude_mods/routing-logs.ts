@@ -555,7 +555,10 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         }));
         continue;
       }
-      const model = modelName(row.selected_model, row.selected_model_display_name);
+      const name = modelName(row.selected_model, row.selected_model_display_name);
+      // Reserve one column for the preview as well as the age and separators.
+      const modelRoom = Math.max(1, columns - 13);
+      const model = name.length > modelRoom ? name.slice(0, modelRoom - 1) + '…' : name;
       // Age (8) + "  " + preview + "  " + model fills the row, so the model ends at the right edge.
       const room = Math.max(1, columns - model.length - 12);
       const preview = (row.preview || '(prompt not recorded)').replace(/\s+/g, ' ');
@@ -564,7 +567,7 @@ export function registerRoutingLogs(on: On, options: PluginOptions, launchedEnab
         key: row.decision_id, plain: true,
         // The label prop is the only portable form: 2.1.290 rejects mixed
         // string/Text children ("takes one string child, its label, or none").
-        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}`,
+        label: `${age(row.at).padStart(8)}  ${label.padEnd(room)}  ${model}`.slice(0, Math.max(0, columns)),
         onPress: async () => {
           const request = ++detailRequest;
           const loaded = await openDecision($, options, row.decision_id);

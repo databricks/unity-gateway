@@ -730,6 +730,50 @@ test('truncates long previews for the pane width', { options }, async ($, on) =>
   await fallback.unmount();
 });
 
+test('long model names fit the list and remain complete in decision details', { options }, async ($, on) => {
+  const service = `catalog.schema.${'model'.repeat(16)}`;
+  const canonical = `canonical-${'name'.repeat(20)}`;
+  const overview = [
+    { ...records[0], selected_model: service, selected_model_display_name: undefined },
+    { ...records[1], selected_model: service, selected_model_display_name: canonical },
+  ];
+  on('session.id', () => ({ value: 'session-one' }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify(
+    e.argv.includes('--decision')
+      ? { ...decision, decision: { ...decision.decision, decision_id: e.argv.at(-1), selected_model: service,
+        selected_model_display_name: e.argv.at(-1) === 'd2' ? canonical : undefined,
+        selected_model_source: e.argv.at(-1) === 'd2' ? service : undefined,
+        candidates: [{ model: service }] } }
+      : { v: 1, decisions: overview },
+  ) } }));
+  await $.command.run(command);
+  for (const width of [80, 40, 12]) {
+    const ui = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: width } });
+    const tree = JSON.parse(JSON.stringify(await ui.drawn())) as {
+      children: Array<{ props?: { key?: string; label?: string } }>;
+    };
+    for (const id of ['d1', 'd2']) {
+      const label = tree.children.find(row => row.props?.key === id)?.props?.label;
+      expect(label).toBeDefined();
+      expect(label!.length).toBeLessThanOrEqual(width);
+      if (width > 12) expect(label).toContain('…');
+      await ui.press({ key: id });
+      const detail = JSON.stringify(await ui.drawn());
+      expect(detail).toContain(`● ${service}`);
+      if (id === 'd2') expect(detail).toContain(canonical);
+      else expect(detail).toContain(`"children":["${service}"]`);
+      await ui.press({ key: 'back' });
+    }
+    await ui.unmount();
+  }
+  const wide = await $.ui.mount({ ...pane, props: { ...pane.props, bodyColumns: 120 } });
+  const wideTree = JSON.stringify(await wide.drawn());
+  expect(wideTree).toContain(service);
+  expect(wideTree).toContain(canonical);
+  await wide.unmount();
+});
+
 test('shows a failure for command errors and malformed JSON', { options }, async ($, on) => {
   let stdout = 'invalid json';
   const logs: string[] = [];

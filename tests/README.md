@@ -1045,7 +1045,9 @@ and `--decision` hit/miss; local component checks only. Native logs-pane tests c
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
 errors and recovery including truncated output, missing configuration, and refreshes on turn
-completions and new subagent spawns while the pane is open. Exact styling and missing-width
+completions and new subagent spawns while the pane is open. Long selected-model names fit the
+list rows while the full name and candidate service ID remain available in the detail view.
+Exact styling and missing-width
 fallback are not asserted; interactive pane and live-session coverage remain absent. The refresh
 case holds a reader pending while turn completion/status cleanup and foreground/background spawns
 proceed, and checks that parallel spawns queue one rerun; resumed/denied spawns and closed panes do
