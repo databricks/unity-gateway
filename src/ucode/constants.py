@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
 LOCALHOST = "localhost"
 LOOPBACK_HOST = "127.0.0.1"
@@ -161,6 +162,3 @@ MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY = "managed_model_source_expansions"
 # `ucode.mcp` and `ucode.agents.claude` can import them without an import cycle.
 MCP_USER_SCOPE = "user"
 MCP_CLEANUP_SCOPES = ("local", "project", MCP_USER_SCOPE)
-
-
-FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})

@@ -87,7 +87,7 @@ def _silence_resolver_output() -> None:
             setattr(sys, name, _ResolverSilencedStream(stream))
 
 
-def _resolver_path() -> Path:
+def resolver_path() -> Path:
     directory = os.environ.get(RESOLVER_ENV_VAR)
     return (Path(directory) if directory else DEFAULT_RESOLVER_DIR) / "resolver.py"
 
@@ -242,7 +242,7 @@ def routing_payload(
     if budget is not None and budget <= 0:
         return None
     started = time.monotonic()
-    path = _resolver_path()
+    path = resolver_path()
     if not _resolver_ready(path, agent, revision):
         return None
     # The gate's retrying reads come out of the join budget.
@@ -277,7 +277,7 @@ def routing_payload_within(
     the hooks pass none and read their session's record.
     """
     started = time.monotonic()
-    path = _resolver_path()
+    path = resolver_path()
     if not _resolver_ready(path, agent, revision):
         return None, max(1.0, timeout - (time.monotonic() - started))
     payload = _routing_payload(prompt, session_id, parent_session_id, None, path)

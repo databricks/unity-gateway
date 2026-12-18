@@ -1159,9 +1159,10 @@ def test_attachment_opt_out_notice_quotes_the_exported_value(
 
     config.warn_retired_attachment_flag({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: exported})
     notice = capsys.readouterr()
-    assert f"{config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts" in notice.err
-    assert "still opts this process out" in notice.err
-    assert str(tmp_path / "resolver-dir" / "resolver.py") in notice.err
+    # The warning console wraps long lines, so compare without whitespace.
+    flat = "".join(notice.err.split())
+    assert f"{config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported}stillopts" in flat
+    assert str(tmp_path / "resolver-dir" / "resolver.py") in flat
     assert notice.out == ""
     # The opted-out flag draws the tombstone, never the retirement notice.
     assert "attachment context follows the selected revision" not in notice.err
@@ -1181,7 +1182,7 @@ def test_retired_attachment_flag_notice_fires_once_and_for_true_values(
     config.warn_retired_attachment_flag(flag)
     second = capsys.readouterr().err
 
-    assert "is retired: attachment context follows the selected revision" in first
+    assert "isretired:attachmentcontextfollowstheselectedrevision" in "".join(first.split())
     assert second == ""
     assert config_io.warn_once_marker_shown("retired-attachment-context")
 
@@ -1200,7 +1201,7 @@ def test_retired_attachment_flag_notice_is_non_fatal_when_the_marker_is_unwritab
     config.warn_retired_attachment_flag(flag)
     config.warn_retired_attachment_flag(flag)
 
-    assert capsys.readouterr().err.count("is retired") == 2
+    assert "".join(capsys.readouterr().err.split()).count("isretired") == 2
 
 
 @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])

@@ -37,6 +37,7 @@ from ucode.smart_routing import (
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import (
     attachment_context_opt_out_kept,
+    known_revision,
     resolve_environment,
     selected_version,
     with_default_version,
@@ -451,14 +452,16 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         # out of the request timeout.
         attachments = None
         request_timeout = ROUTE_TIMEOUT_SECONDS
-        if not config.get("attachment_opt_out"):
+        # A missing or unknown saved revision fails closed: the legacy flag
+        # fallback is for CLI launches, not Cowork's saved-revision boundary.
+        if not config.get("attachment_opt_out") and known_revision(revision):
             attachments, request_timeout = routing_payload_within(
                 ROUTE_TIMEOUT_SECONDS,
                 task,
                 None,
                 payload.get("session_id"),
                 agent=AGENT_CLAUDE,
-                revision=revision if isinstance(revision, str) else "",
+                revision=revision,
             )
         decision, selection_error = routing.select_route(
             config["workspace"],

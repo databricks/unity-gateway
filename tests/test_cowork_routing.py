@@ -167,6 +167,41 @@ def test_reconfigure_keeps_a_saved_opt_out_until_a_true_flag_clears_it(monkeypat
     assert config["attachment_opt_out"] is expected
 
 
+@pytest.mark.parametrize(
+    "revision",
+    [None, "unknown_v99", {"invalid": "revision"}],
+    ids=["missing", "unknown", "malformed"],
+)
+def test_legacy_flag_never_enables_a_cowork_config_without_a_known_revision(
+    configured, monkeypatch, tmp_path, revision
+):
+    """The inherited legacy opt-in plus routing cannot reach the resolver without a known revision."""
+    from ucode.smart_routing import attachment_context
+
+    directory = tmp_path / "resolver-dir"
+    directory.mkdir()
+    calls = tmp_path / "calls"
+    (directory / "resolver.py").write_text(
+        "def routing_context(prompt, session_id, parent_session_id=None):\n"
+        f"    open({str(calls)!r}, 'a').write('x')\n"
+        "    return {'items': []}\n",
+        encoding="utf-8",
+    )
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    config = {**configured, "revision": revision}
+
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(spawn(), config)
+
+    assert requests
+    assert not calls.exists()
+
+
 def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch, tmp_path):
     """A config that captured the opt-out sends no payload from its hooks."""
     from ucode.smart_routing import attachment_context
@@ -192,6 +227,7 @@ def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch,
         json.loads(request.data.decode() if isinstance(request.data, bytes) else request.data)
         for request, _kwargs in requests
     ]
+    assert bodies
     assert not any(
         b.get("route_selector", {})
         .get("config", {})

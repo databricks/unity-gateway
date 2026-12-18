@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -187,6 +186,11 @@ _ATTACHMENT_CONTEXT_REVISIONS = frozenset(
         SUBAGENT_ONLY_V2,
     }
 )
+
+
+def known_revision(revision: object) -> bool:
+    """Whether ``revision`` names a registered version."""
+    return isinstance(revision, str) and revision in _VERSIONS
 
 
 def attachment_context_accepted(revision: str, env: Mapping[str, str]) -> bool:
@@ -610,6 +614,7 @@ def attachment_context_opt_out_kept(saved: bool, env: Mapping[str, str] | None =
 def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
     """Explain the retired attachment flag once per notice, without writing hook stdout."""
     from ucode.config_io import record_warn_once_marker, warn_once_marker_shown
+    from ucode.ui import print_warning_err
 
     source = os.environ if env is None else env
     exported = source.get(ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR, "").strip()
@@ -621,11 +626,11 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
         return
     record_warn_once_marker(marker)
     if opted_out:
-        from ucode.smart_routing.attachment_context import _resolver_path
+        from ucode.smart_routing.attachment_context import resolver_path
 
         notice = (
             f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
-            f"of the attachment-context resolver, but the flag is retired: remove {_resolver_path()} "
+            f"of the attachment-context resolver, but the flag is retired: remove {resolver_path()} "
             "or select a revision without attachment context for a durable opt-out."
         )
     else:
@@ -633,7 +638,7 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
             f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} is retired: attachment context follows the "
             "selected revision, and the flag only applies when no revision is selected."
         )
-    print(f"Unity Gateway: {notice}", file=sys.stderr)
+    print_warning_err(notice)
 
 
 def resolve_environment(env: Mapping[str, str] | None = None, *, agent: str) -> dict[str, str]:

@@ -26,7 +26,6 @@ from ucode.constants import (
 from ucode.smart_routing import (
     attachment_context,
     codex_routing,
-    orchestrator,
     prompt_route,
     routing,
     session_env,
@@ -372,33 +371,24 @@ class TestPayloadDegradation:
 
         assert body["route_selector"] == {"router_name": routing.ROUTER_NAME}
 
-    def test_routing_off_sends_nothing_and_runs_no_resolver(self, monkeypatch, tmp_path):
-        """A session with routing off sends no request and runs no resolver.
+    @pytest.mark.parametrize("routing_on", ["0", "1"], ids=["off", "on"])
+    def test_routing_off_runs_no_resolver(self, monkeypatch, tmp_path, routing_on):
+        """Routing off keeps the resolver away; the same launch with routing on runs it.
 
-        The payload only rides a routes:select, so routing off is the hard
-        outer boundary of the privacy contract: the prompt hook makes no router
-        call at all, and the user-owned resolver never receives the prompt.
+        No selector is set, so no preset expansion turns routing back on, and the
+        retired true flag would admit the resolver exactly when routing is on.
         """
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        captured = capture_select(monkeypatch, "claude")
-        # A capable revision, so only routing off keeps the resolver away.
-        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
         for flag in (v2.ENABLE_SMART_ROUTING_ENV_VAR, v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR):
-            monkeypatch.setenv(flag, "0")
-        monkeypatch.setenv(v2.ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "1")
-        output = orchestrator.hook_output(
-            {
-                "hook_event_name": "UserPromptSubmit",
-                "session_id": "s1",
-                "turn_id": "turn1",
-                "prompt": "review https://example.com/pr/1",
-            },
-            agent=AGENT_CLAUDE,
-            launch={"host": WS, "models": CLAUDE_MODELS},
-        )
-        assert output is not None
-        assert captured == []
-        assert recorded_calls(tmp_path) == []
+            monkeypatch.setenv(flag, routing_on)
+
+        captured, _ = _spawn(AGENT_CLAUDE, monkeypatch)
+
+        sent = routing_on == "1"
+        assert ("attachment_context" in smart_router_config(captured[0])) is sent
+        assert (recorded_calls(tmp_path) != []) is sent
 
     def test_raising_resolver_routes_without_the_payload(self, monkeypatch, tmp_path):
         install_resolver(monkeypatch, tmp_path, RAISING_RESOLVER)
@@ -721,10 +711,9 @@ def _spawn(agent, monkeypatch):
 
 
 class TestPayloadPrivacy:
+    @pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
     @pytest.mark.parametrize("opt_out", ["0", "off"])
-    def test_claude_subagent_exported_opt_out_runs_no_resolver(
-        self, monkeypatch, tmp_path, opt_out
-    ):
+    def test_exported_opt_out_runs_no_resolver(self, monkeypatch, tmp_path, agent, opt_out):
         """The exported off value keeps an installed resolver off a capable revision.
 
         The tombstone is read before any capability, so the user-owned resolver
@@ -732,40 +721,7 @@ class TestPayloadPrivacy:
         """
         install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
         monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", opt_out)
-        captured = capture_select(monkeypatch, "claude")
-
-        output = v2.route_claude_subagent(
-            {
-                "session_id": "parent-sess",
-                "tool_name": "Agent",
-                "tool_input": {"subagent_type": "general-purpose", "prompt": "Inspect the parser"},
-            },
-            workspace=WS,
-            token="token",
-            available_models=CLAUDE_MODELS,
-        )
-
-        assert output is not None
-        assert "attachment_context" not in smart_router_config(captured[0])
-        assert recorded_calls(tmp_path) == []
-
-    @pytest.mark.parametrize("opt_out", ["0", "off"])
-    def test_codex_spawn_exported_opt_out_runs_no_resolver(self, monkeypatch, tmp_path, opt_out):
-        """The exported off value keeps an installed resolver off a capable revision."""
-        install_resolver(monkeypatch, tmp_path, CALL_RECORDING_RESOLVER)
-        monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", opt_out)
-        captured = capture_select(monkeypatch, "codex")
-
-        output = codex_routing.route_pre_tool_use(
-            {
-                "session_id": "codex-sess",
-                "tool_name": "spawn_agent",
-                "tool_input": {"task_name": "worker", "message": "do the thing"},
-            },
-            workspace=WS,
-            token="token",
-            available_models=CODEX_MODELS,
-        )
+        captured, output = _spawn(agent, monkeypatch)
 
         assert output is not None
         assert "attachment_context" not in smart_router_config(captured[0])

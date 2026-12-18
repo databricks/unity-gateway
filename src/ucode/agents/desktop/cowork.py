@@ -18,6 +18,7 @@ from ucode.databricks import build_mcp_proxy_argv
 from ucode.mcp_connection_login import connection_from_url
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.skills_state import records_for_scope
+from ucode.smart_routing.config import attachment_context_opt_out_kept
 from ucode.ui import print_warning
 from ucode.workspace import workspace_id_args
 
@@ -27,6 +28,7 @@ PLUGIN_DISPLAY_NAME = "ug"
 PLUGIN_ID = f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"
 LEGACY_PLUGIN_ID = f"unity-gateway@{MARKETPLACE_NAME}"
 STATE_FILENAME = "claude-cowork.json"
+ATTACHMENT_OPT_OUT_FILENAME = "cowork-attachment-opt-out.json"
 MARKETPLACE_DIRECTORY_NAME = "claude-cowork-marketplace"
 CONNECTOR_SKILL_NAME = "unity-gateway-connectors"
 SESSION_START_HOOK_TIMEOUT_SECONDS = 30
@@ -119,6 +121,29 @@ def _code_config_root() -> Path:
     )
 
 
+def _attachment_opt_out_path() -> Path:
+    return config_io.APP_DIR / ATTACHMENT_OPT_OUT_FILENAME
+
+
+def _sync_attachment_opt_out() -> bool:
+    """Persist the attachment opt-out outside the plugin tree and return it.
+
+    The marketplace tree is rewritten whenever routing is off and removed by a
+    revert, so a flag recorded only in the plugin's config would be lost; this
+    file survives both. An exported off value sets it, a true value clears it,
+    and an unset flag keeps it.
+    """
+    path = _attachment_opt_out_path()
+    opted_out = attachment_context_opt_out_kept(path.is_file())
+    if config_io.is_dry_run():
+        return opted_out
+    if opted_out:
+        config_io.atomic_write_json(path, {"version": 1})
+    else:
+        path.unlink(missing_ok=True)
+    return opted_out
+
+
 def configure_cowork(
     state: dict, mcp_servers: list[dict], *, sync_plugin: bool = True, require_routing: bool = False
 ) -> bool:
@@ -152,12 +177,10 @@ def configure_cowork(
     with desktop_mcp_configuration(workspace, mcp_config) as desktop_profile:
         if not sync_plugin:
             return False
+        opted_out = _sync_attachment_opt_out()
         try:
-            saved = config_io.read_json_safe(
-                _marketplace_root() / "plugins" / PLUGIN_NAME / cowork_routing.CONFIG_FILENAME
-            )
             routing_config = cowork_routing.configuration(
-                state, desktop_profile, saved_opt_out=saved.get("attachment_opt_out") is True
+                state, desktop_profile, saved_opt_out=opted_out
             )
         except RuntimeError as exc:
             if require_routing:
