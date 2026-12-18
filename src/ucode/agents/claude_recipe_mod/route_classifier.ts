@@ -19,7 +19,7 @@ export function isFamilyAlias(model: unknown): model is string {
 }
 
 export function providerFromHeaders(headers: string | undefined): string | undefined {
-  return /^\s*databricks-model-provider-service\s*:\s*([^\r\n]+)$/im.exec(headers ?? '')?.[1].trim();
+  return /^[ \t]*databricks-model-provider-service[ \t]*:[ \t]*([^\r\n]+)$/im.exec(headers ?? '')?.[1].trim();
 }
 
 function isLegacyRoute(target: string): boolean {

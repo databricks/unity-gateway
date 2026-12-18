@@ -220,11 +220,11 @@ test('later contention does not rearm a consumed degradation notice', async () =
 });
 
 
-test('clearing releases remaining holders before rethrowing a failure', () => {
+test('clearing releases remaining holders after a failure', () => {
   const captures = new PendingCaptures<string>(); let released = 0;
   captures.hold('first', 'one', () => {throw new Error('denied');});
   captures.hold('second', 'two', () => {released++;});
-  expect(() => captures.clear()).toThrow('denied'); expect(released).toBe(1);
+  captures.clear(); expect(released).toBe(1);
   captures.releaseMatching('second', () => true); expect(released).toBe(1);
 });
 

@@ -20,7 +20,8 @@ export class RecipeOwnership {
   }
 
   restore(current: string | undefined, body: Record<string, unknown>): void {
-    const original = this.find(current)!.original;
+    const original = this.find(current)?.original;
+    if (!original) return;
     if (original.present) body[RECIPE_FIELD] = original.value;
     else delete body[RECIPE_FIELD];
   }

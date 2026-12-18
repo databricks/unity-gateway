@@ -16,11 +16,8 @@ test('failed writes restore ownership without overwriting a newer write', async 
   let reject!: (error: Error) => void;
   const failed = ownership.write('pending', true, () => new Promise((_resolve, fail) => {reject = fail;})).catch(error => error);
   await ownership.write('new', true, async () => {});
-  reject(new Error('denied')); expect((await failed).message).toBe('denied');
+  reject(new Error('denied')); expect((await failed).message).toBe('denied'); expect(ownership.owns('pending')).toBe(false);
   expect(ownership.owns('new')).toBe(true);
-  await ownership.write('caller', false, async () => {}); expect(ownership.owns('caller')).toBe(false);
-  await ownership.write('owned', true, async () => {}); expect(ownership.owns('owned')).toBe(true);
-  ownership.clear(); expect(ownership.owns('owned')).toBe(false);
 });
 
 
@@ -45,4 +42,21 @@ test('removes only an owned recipe when the caller supplied none', async () => {
   const ownership = new RecipeOwnership(); await ownership.write('ug', true, async () => {}, undefined, {other: 'keep'});
   const body: Record<string, unknown> = {smart_router_recipe_name: 'task_v3', other: 'keep'};
   ownership.restore('ug', body); expect(body).toEqual({other: 'keep'});
+});
+
+
+test('restoring an unowned body leaves it unchanged', () => {
+  const ownership = new RecipeOwnership(), body = {smart_router_recipe_name: 'caller'};
+  ownership.restore('unowned', body); expect(body).toEqual({smart_router_recipe_name: 'caller'});
+});
+
+
+test('a non-owning write does not claim the caller body', async () => {
+  const ownership = new RecipeOwnership(); await ownership.write('caller', false, async () => {});
+  expect(ownership.owns('caller')).toBe(false);
+});
+
+test('clear discards an owned body', async () => {
+  const ownership = new RecipeOwnership(); await ownership.write('owned', true, async () => {});
+  expect(ownership.owns('owned')).toBe(true); ownership.clear(); expect(ownership.owns('owned')).toBe(false);
 });

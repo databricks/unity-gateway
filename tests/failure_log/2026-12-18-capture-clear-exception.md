@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2563
 
-A throwing release could leave a stale holder and stop pending-capture cleanup. Holders are removed even on error, and clear releases the rest before rethrowing.
+A throwing release could leave a stale holder and stop pending-capture cleanup. Holders are removed even on error, and teardown releases the rest without blocking session end.
