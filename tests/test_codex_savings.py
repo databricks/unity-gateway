@@ -278,18 +278,24 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
         assert token == "existing-token"
         assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         names = payload["model_sources"]
+        # The refresh queries both the destination spelling and the alias-stripped
+        # one: the rates API carries each hosted model only under the stripped
+        # spelling (measured: system.ai.claude-* answers; the databricks- spelling
+        # returns no entry), which model_key equates.
         assert set(names) == {main, child} | {
             f"system.ai.databricks-{target}" for target in targets.values()
-        }
-        # `main` answers with empty costs, so it keeps its hosted-alias rate; the other
-        # names are priced from their own query rate.
+        } | {f"system.ai.{target}" for target in targets.values()}
+        # `main` answers with empty costs, so it keeps its hosted-alias rate; the
+        # other names are priced from their own query rate — the alias
+        # destinations answer only under the stripped spelling, as the live
+        # API does.
         return {
             "endpoint_rates": [
                 {"model_source": main, "costs": []},
                 *(
                     {"model_source": name, "costs": costs_for(name)}
                     for name in names
-                    if name != main
+                    if name != main and not name.startswith("system.ai.databricks-")
                 ),
             ]
         }, None
@@ -443,10 +449,14 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, quer
                     }
                 }
             }, None
-        # While the query endpoint's flag is off, batchGet carries the hosted names only.
+        # While the query endpoint's flag is off, batchGet carries the hosted
+        # names only — both the destination spelling and the alias-stripped
+        # one, which the live rates API answers where the destination's own
+        # spelling returns no entry.
         assert url == (
             f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:batchGet"
             f"?databricks_hosted_model_services={hosted}"
+            f"&databricks_hosted_model_services=system.ai.{hosted.removeprefix('system.ai.databricks-')}"
         )
         return {
             "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]
@@ -1409,16 +1419,90 @@ def test_spawn_without_child_events_hides_partial_totals(events, routed):
     assert events.display()["savings"]
 
 
-@pytest.mark.parametrize("method", ["model/rerouted", "item/started"])
-def test_unknown_compaction_or_reroute_model_hides_estimate(events, method):
+def test_unknown_reroute_model_hides_estimate(events):
     events.spawn()
     events.child_turn()
     assert events.display()["savings"]
-    message = codex_savings.Collector._event(
-        "engine",
-        {"method": method, "params": {"threadId": "root", "item": {"type": "contextCompaction"}}},
+    events.emit("model/rerouted", {"threadId": "root"})
+    assert events.display()["savings"] is None
+
+
+def test_compaction_excludes_only_its_own_tokens(events):
+    events.spawn()
+    events.child_turn()
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "90%"}
+    events.start(turn="mixed")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
     )
-    events.account.engine(message, True)
+    events.response(turn="mixed", response="compaction")
+    events.emit(
+        "item/completed",
+        {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}},
+    )
+    events.response(turn="mixed", response="compaction")
+    events.response(turn="mixed", response="normal")
+    events.complete(turn="mixed")
+    events.response(turn="mixed", response="compaction")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+    events.start(turn="usage")
+    report = events.account.usage_report("root", "usage")
+    assert "Actual estimated cost:   $12.1000" in report
+    assert "Baseline estimated cost: $22.0000" in report
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_compaction_only_turn_preserves_prior_savings_only_if_completed(events, status):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    item = {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    events.emit("item/started", item)
+    events.response(turn="compact", response="compaction")
+    events.emit("item/completed", item)
+    events.complete(turn="compact", status=status)
+    events.response(turn="compact", response="compaction")
+    assert events.display()["savings"] == (
+        {"saved": True, "amount": "$9.90", "percent": "90%"} if status == "completed" else None
+    )
+
+
+def test_incomplete_compaction_window_ends_with_turn(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    )
+    events.response(turn="compact", response="compaction")
+    events.complete(turn="compact")
+    events.start(turn="after")
+    events.response(turn="after", response="normal")
+    events.complete(turn="after")
+    assert events.display()["savings"] == {"saved": True, "amount": "$9.90", "percent": "45%"}
+
+
+def test_compaction_without_response_still_hides_estimate(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    events.emit(
+        "item/started", {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    )
+    events.complete(turn="compact")
+    assert events.display()["savings"] is None
+
+
+def test_conflicting_compaction_replay_hides_estimate(events):
+    events.spawn()
+    events.child_turn()
+    events.start(turn="compact")
+    item = {"threadId": "root", "item": {"id": "compact", "type": "contextCompaction"}}
+    events.emit("item/started", item)
+    events.response(turn="compact", response="compaction")
+    events.emit("item/completed", item)
+    events.complete(turn="compact")
+    events.response(turn="compact", response="compaction", usage={**USAGE, "outputTokens": 100_001})
     assert events.display()["savings"] is None
 
 

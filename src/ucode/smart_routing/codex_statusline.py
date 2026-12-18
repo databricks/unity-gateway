@@ -10,11 +10,14 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TextIO
 
+from ucode.constants import AGENT_CODEX, ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR
 from ucode.smart_routing import codex_savings
+from ucode.smart_routing.config import subagent_model_visible
 from ucode.smart_routing.session_env import (
     AUTO_MODEL,
     SESSION_ENV_VAR,
     auto_state_path,
+    effective_environment,
     read_validation_result,
     session_routing_enabled,
     validation_dismissed_path,
@@ -42,6 +45,11 @@ TOOL = {
 
 
 def launch_config(controls: Path) -> dict:
+    env = {SESSION_ENV_VAR: str(controls)}
+    if ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR in os.environ:
+        env[ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR] = os.environ[
+            ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR
+        ]
     return {
         "features.tui_extensions_statusline": True,
         "tui.status_line_provider": {"server": SERVER_NAME, "tool": TOOL_NAME},
@@ -49,7 +57,7 @@ def launch_config(controls: Path) -> dict:
             SERVER_NAME: {
                 "command": sys.executable,
                 "args": ["-P", "-X", "utf8", "-m", __name__],
-                "env": {SESSION_ENV_VAR: str(controls)},
+                "env": env,
                 "enabled": True,
             }
         },
@@ -155,6 +163,43 @@ def _savings_indicator(controls: Path, thread_id: object) -> dict | None:
         return None
 
 
+def _subagents_indicator(controls: Path, thread_id: object) -> dict | None:
+    if not isinstance(thread_id, str) or not thread_id:
+        return None
+    try:
+        records = json.loads(controls.with_suffix(".subagents.json").read_text(encoding="utf-8"))
+        if not isinstance(records, dict):
+            return None
+        visible = subagent_model_visible(effective_environment(agent=AGENT_CODEX, strict=True))
+        entries = []
+        for child in records.values():
+            if (
+                not isinstance(child, dict)
+                or child.get("parent") != thread_id
+                or child.get("running") is not True
+            ):
+                continue
+            name, model, started = child.get("name"), child.get("model"), child.get("started")
+            if (
+                not isinstance(name, str)
+                or not isinstance(started, (int, float))
+                or not math.isfinite(started)
+            ):
+                continue
+            elapsed = max(0, int(time.time() - started))
+            parts = [" ".join(name.split())[:24]]
+            if visible and isinstance(model, str) and model:
+                parts.append(" ".join(model.split())[:80])
+            parts.append(f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m")
+            entries.append(" ".join(parts))
+        if entries:
+            noun = "subagent" if len(entries) == 1 else "subagents"
+            return _text(f"{len(entries)} {noun}: {', '.join(entries)}", "primary")
+    except (OSError, UnicodeError, ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
 def render(state: dict[str, Any]) -> dict:
     controls = os.environ.get(SESSION_ENV_VAR)
     enabled = False
@@ -190,6 +235,10 @@ def render(state: dict[str, Any]) -> dict:
         estimate = _savings_indicator(Path(controls), thread.get("id"))
         if estimate is not None:
             children.insert(1, estimate)
+    if controls:
+        subagents = _subagents_indicator(Path(controls), thread.get("id"))
+        if subagents is not None:
+            children.append(subagents)
     cwd = _object(thread.get("workspace")).get("cwd")
     if cwd:
         path = PureWindowsPath(cwd) if "\\" in cwd else PurePosixPath(cwd)

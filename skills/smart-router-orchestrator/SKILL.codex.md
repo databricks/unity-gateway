@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.3.1"
+  version: "1.3.2"
 
 ---
 
@@ -235,7 +235,10 @@ so the model selected by routing uses its supported default. Send the role scope
 and contract in `message`; use `fork_turns="none"` if overrides require fresh context. Use the
 host's native follow-up, message, and wait tools. Do not choose a custom
 role that pins a different model or effort. Close only a child that is still
-running and must be stopped; a child whose result has returned needs no close call.
+running and must be stopped, or a returned child you will not follow up with
+before you spawn another agent: completed children keep occupying a concurrency
+slot until closed. When the session will not spawn again, a child whose result
+has returned needs no close call.
 
 Native spawning needs no role TOMLs or global `[agents]` defaults. Never simulate
 delegation with nested CLIs. Read-only role scope is instructional unless the host

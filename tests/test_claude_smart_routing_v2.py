@@ -821,7 +821,7 @@ def test_claude_route_options_keep_latest_families_within_api_limit(catalog_size
     ]
     models += preferred
 
-    options = v2._claude_route_options(models)
+    options = v2.claude_route_options(models)
     offered = [model for model, _harness in options]
 
     assert len(options) == 128
@@ -859,7 +859,7 @@ class TestManagedModelPicker:
         )
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"]
@@ -874,7 +874,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
 
-        assert v2._model_picker_catalog() is None
+        assert v2.model_picker_catalog() is None
 
     def test_falls_back_to_ucode_settings_picker(self, tmp_path, monkeypatch):
         managed = tmp_path / "managed-settings.json"
@@ -886,7 +886,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: managed)
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", ucode_settings)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-opus-5"]
@@ -900,7 +900,7 @@ class TestManagedModelPicker:
         monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "missing-ucode")
         monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
 
-        catalog = v2._model_picker_catalog()
+        catalog = v2.model_picker_catalog()
 
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-sonnet-5"]
@@ -1051,7 +1051,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda prompt, model: blocked.append((prompt, model)),
@@ -1092,7 +1092,7 @@ class TestFirstPromptHook:
         ready = threading.Event()
         claude_pty.serve_first_prompt_socket(
             socket_path,
-            lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
+            lambda _prompt, _session_id=None, _deadline=None: claude_pty.FirstPromptRoute(
                 model="sonnet", display_model="sonnet", rationale="Selected for a narrow task."
             ),
             lambda _prompt, _model: None,
@@ -1370,7 +1370,7 @@ class TestV2Launch:
     ):
         monkeypatch.setattr(claude, "_refresh_gateway_models_cache", _isolate_gateway_cache_io)
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-        monkeypatch.setattr(claude, "native_settings_paths", lambda: ())
+        monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
         monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
         login = Mock()
@@ -1517,6 +1517,9 @@ class TestV2Launch:
         and warms the workspace's persistent cache, while the sibling restore
         test holds the full launch shape for every other launch.
         """
+        monkeypatch.setattr(
+            v2, "selected_version", lambda: "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+        )
         ucode_settings = tmp_path / "ucode-settings.json"
         user_settings = tmp_path / "settings.json"
         ucode_settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gw"}}))
@@ -1563,6 +1566,10 @@ class TestV2Launch:
         )
 
         def fake_run(argv, **kwargs):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert session_env.revision_record_path(controls).read_text() == (
+                "first_prompt_and_subagent_orch_v0_routed_effort_v0"
+            )
             return 0
 
         monkeypatch.setattr(claude_pty, "run_claude_pty", fake_run)
@@ -1891,7 +1898,7 @@ class TestV2Launch:
         monkeypatch.setenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, "")
         monkeypatch.setenv("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "")
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
         monkeypatch.setattr(
@@ -2330,7 +2337,7 @@ class TestV2Launch:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(
             v2,
-            "_model_picker_catalog",
+            "model_picker_catalog",
             lambda **_kw: AnthropicModelCatalog(
                 model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
             ),
@@ -2434,7 +2441,7 @@ class TestV2ModelPickerDiscovery:
         monkeypatch.setattr(v2, "CLAUDE_PTY_LOG", tmp_path / "v2.log")
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: picker_catalog)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: picker_catalog)
 
         discovery_calls = 0
 
@@ -3037,8 +3044,10 @@ class TestPtyFlow:
         with pytest.raises(v2.ClaudeRoutingSetupError, match="prompt-routing socket"):
             claude_pty.run_claude_pty(
                 ["claude"],
-                route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                    model="sonnet", display_model="sonnet", rationale=""
+                route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                    claude_pty.FirstPromptRoute(
+                        model="sonnet", display_model="sonnet", rationale=""
+                    )
                 ),
                 socket_path=tmp_path / "missing.sock",
             )
@@ -3097,10 +3106,12 @@ capture_path.write_text(json.dumps({
                 str(capture),
                 str(restored),
             ],
-            route_prompt=lambda _prompt, _session_id=None: claude_pty.FirstPromptRoute(
-                model="system.ai.claude-sonnet-5",
-                display_model="system.ai.claude-sonnet-5",
-                rationale="",
+            route_prompt=lambda _prompt, _session_id=None, _deadline=None: (
+                claude_pty.FirstPromptRoute(
+                    model="system.ai.claude-sonnet-5",
+                    display_model="system.ai.claude-sonnet-5",
+                    rationale="",
+                )
             ),
             socket_path=socket_path,
             restore_model_setting=lambda: restored.write_text("restored"),
@@ -3130,7 +3141,7 @@ class TestV2HeadlessClaude:
         monkeypatch.setattr(v2, "APP_DIR", tmp_path)
         monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
         monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["ug"])
-        monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kw: None)
+        monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kw: None)
         monkeypatch.setattr(
             v2,
             "list_anthropic_model_catalog",
@@ -3141,7 +3152,7 @@ class TestV2HeadlessClaude:
         )
         prompts: list[str] = []
 
-        def fake_route(_state, _token, prompt, _model_ids):
+        def fake_route(_state, _token, prompt, _model_ids, *, deadline=None):
             prompts.append(prompt)
             if route is not None:
                 return route()
@@ -3595,7 +3606,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
 
 
 def test_failed_refresh_does_not_repeat_gateway_discovery(monkeypatch, tmp_path):
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **kwargs: None)
     monkeypatch.setattr(v2, "launch_token", lambda *_args: "token")
     fetch = Mock()
     monkeypatch.setattr(v2, "list_anthropic_model_catalog", fetch)
@@ -4280,40 +4291,6 @@ class TestInstalledSkillYield:
         assert v2.installed_skill_refusal(traversal, hook_output=False) is None
 
 
-@pytest.mark.parametrize(("override", "expected"), [("0", None), ("1", "high")])
-def test_claude_subagent_effort_uses_session_override(monkeypatch, tmp_path, override, expected):
-    monkeypatch.setenv("ENABLE_SMART_ROUTING_EFFORT", "1")
-    controls = tmp_path / "env.json"
-    controls.write_text(json.dumps({"ENABLE_SMART_ROUTING_EFFORT": override}))
-    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", str(controls))
-
-    def respond(request, timeout):
-        option = json.loads(request.data)["route_options"][0]
-        return io.BytesIO(
-            json.dumps(
-                {
-                    "route_selection": [
-                        {"route_option": option, "params": {"reasoning_effort": "high"}}
-                    ]
-                }
-            ).encode()
-        )
-
-    monkeypatch.setattr(routing.urllib.request, "urlopen", respond)
-    result = v2.route_claude_subagent(
-        {"tool_name": "Task", "tool_input": {"prompt": "task"}},
-        workspace="https://example.com",
-        token="token",
-        available_models=["system.ai.claude-sonnet-5"],
-    )
-    assert result.get("effort") == expected
-    first, error = v2.request_claude_routing_decision(
-        "https://example.com", "token", "task", ["system.ai.claude-sonnet-5"]
-    )
-    assert error is None
-    assert first.reasoning_effort is None
-
-
 @pytest.mark.parametrize("auto_mode", [False, True])
 @pytest.mark.parametrize(
     ("managed_model", "expected"),
@@ -4361,7 +4338,7 @@ def test_explicit_root_is_included_in_price_refresh(tmp_path, monkeypatch, model
     monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -4440,7 +4417,7 @@ def test_managed_family_target_overrides_private_root_in_price_refresh(
     monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -4493,7 +4470,7 @@ def test_auto_root_uses_serving_model_not_picker_alias(tmp_path, monkeypatch):
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -4558,7 +4535,7 @@ def test_recorded_and_launch_root_family_aliases_use_serving_model(tmp_path, mon
     assert orchestrator._session_root_model(payload, AGENT_CLAUDE) == "system.ai.claude-opus-5"
 
 
-def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch):
+def test_explicit_expensive_reviewer_keeps_the_named_model(monkeypatch):
     monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
 
@@ -4579,8 +4556,7 @@ def test_explicit_expensive_reviewer_is_not_described_as_router_pick(monkeypatch
     result = v2.route_claude_subagent(
         payload, workspace="https://example.com", token="token", available_models=["expensive"]
     )
-    assert "requested" in result["deny"].lower()
-    assert "picked" not in result["deny"].lower()
+    assert result is None
 
 
 def test_failed_mod_before_outcome_does_not_suppress_legacy_hook(tmp_path, monkeypatch):
@@ -5103,7 +5079,7 @@ def test_orchestrator_off_launch_clears_inherited_price_context(tmp_path, monkey
     monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
     monkeypatch.setattr(v2, "APP_DIR", tmp_path)
     monkeypatch.setattr(v2, "install_skill", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(v2, "_model_picker_catalog", lambda **_kwargs: None)
+    monkeypatch.setattr(v2, "model_picker_catalog", lambda **_kwargs: None)
     monkeypatch.setattr(
         v2,
         "list_anthropic_model_catalog",
@@ -5643,3 +5619,129 @@ def test_claude_reviewer_pinned_pick_is_declined_only_at_or_above_the_root_cost(
         assert output == {"deny": orchestrator.SELECTIVE_DECLINE_REASON}
     else:
         assert output["model"] == "prompt-pick"
+
+
+def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkeypatch):
+    """A UC-named root reaches the rates API through its destination's alias.
+
+    The delegate gate prices the root by its catalog-qualified key, so the
+    refresh must resolve the custom service, fetch the destination's rates under
+    the alias-stripped spelling the API carries, and cache the price under the
+    service's own name.
+    """
+    root = "catalog.schema.claude-opus-5-5"
+    destination = "system.ai.databricks-claude-opus-5-5"
+    rates_service = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried: list[list[str]] = []
+
+    def service(_name, _workspace, _token, *, timeout):
+        return (
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {"pay_per_token_config": {"model": f"models/{destination}"}}
+                        ],
+                        # The live service keeps an older model as a disabled,
+                        # zero-traffic fallback; it never serves and must not veto
+                        # the billing resolution.
+                        "fallback": {
+                            "destinations": [
+                                {
+                                    "pay_per_token_config": {
+                                        "model": "models/system.ai.databricks-claude-opus-4-8"
+                                    },
+                                    "traffic_percentage": 0,
+                                }
+                            ]
+                        },
+                    }
+                }
+            },
+            None,
+        )
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.append(sorted(names))
+        # The rates API carries the hosted model only under the alias-stripped
+        # spelling; the destination spelling returns no entry.
+        return (
+            [
+                {
+                    "model_service": rates_service,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": token_type, "cost": cost}
+                                for token_type, cost in zip(
+                                    (
+                                        "TOKEN_TYPE_INPUT",
+                                        "TOKEN_TYPE_OUTPUT",
+                                        "TOKEN_TYPE_CACHE_READ",
+                                    ),
+                                    ("4", "20", "0.2"),
+                                    strict=True,
+                                )
+                            ],
+                        }
+                    ],
+                }
+            ],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "get_model_service", service)
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+
+    result = v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+
+    assert result == v2.RefreshResult.WROTE
+    assert queried == [sorted([root, rates_service, destination])]
+    prices = pricing.read_price_cache(path) or {}
+    price = prices[pricing.model_key(root)]
+    assert price == pricing.ModelPrice(
+        input=Decimal("4"),
+        output=Decimal("20"),
+        cache_read=Decimal("0.2"),
+        billing_model=destination,
+    )
+
+
+def test_savings_refresh_prices_direct_hosted_alias(tmp_path, monkeypatch):
+    root = "system.ai.databricks-claude-opus-5-5"
+    canonical = "system.ai.claude-opus-5-5"
+    path = tmp_path / "prices.json"
+    queried = []
+    monkeypatch.setattr(v2, "savings_billing_models", lambda *_args, **_kwargs: ({}, set()))
+
+    def rates(_workspace, _token, names, timeout=None):
+        queried.extend(names)
+        return (
+            [
+                {
+                    "model_service": canonical,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": "TOKEN_TYPE_INPUT", "cost": "4"},
+                                {"token_type": "TOKEN_TYPE_OUTPUT", "cost": "20"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+            if canonical in names
+            else [],
+            None,
+        )
+
+    monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
+    assert (
+        v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+        == v2.RefreshResult.WROTE
+    )
+    assert canonical in queried
+    assert pricing.read_price_cache(path)[pricing.model_key(root)].input == Decimal("4")

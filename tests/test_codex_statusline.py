@@ -517,3 +517,40 @@ def test_footer_names_auto_main_model_only_for_auto_session(tmp_path, monkeypatc
         {ENABLE_SMART_ROUTING_ENV_VAR: "0", ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}
     )
     assert "Auto" not in _labels(statusline.render(state))
+
+
+@pytest.mark.parametrize("visible", ["0", "1"])
+def test_running_subagents_show_elapsed_and_respect_model_visibility(
+    tmp_path, monkeypatch, visible
+):
+    controls = tmp_path / "controls.json"
+    controls.write_text(json.dumps({"ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": visible}))
+    controls.with_suffix(".subagents.json").write_text(
+        json.dumps(
+            {
+                "child": {
+                    "parent": "root",
+                    "name": "Scout",
+                    "model": "child-model",
+                    "started": 70,
+                    "running": True,
+                }
+            }
+        )
+    )
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setattr(statusline.time, "time", lambda: 100)
+    labels = _labels(statusline.render({"thread": {"id": "root"}}))
+    assert "1 subagent: Scout" in labels
+    assert "30s" in labels
+    assert ("child-model" in labels) == (visible == "1")
+    assert "subagents" not in _labels(statusline.render({"thread": {"id": "other"}}))
+
+
+def test_launch_config_passes_existing_model_visibility_to_footer(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI", "0")
+    config = statusline.launch_config(tmp_path / "controls.json")
+    assert (
+        config["mcp_servers"][statusline.SERVER_NAME]["env"]["ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI"]
+        == "0"
+    )

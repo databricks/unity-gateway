@@ -793,6 +793,45 @@ test('a waiting call shows a spinner on its row and its card keeps the routing t
   await cards.unmount();
 });
 
+for (const [delay, fails] of [[8000, false], [20000, true]] as const) {
+  test(`a ${delay / 1000}s router ${fails ? 'failure' : 'reply'} keeps routing activity visible and releases the original call`, async ($, on) => {
+    let now = 10_000;
+    let finish!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const calls: unknown[] = [];
+    const logs: string[] = [];
+    on('clock.now', () => ({ value: now }));
+    on('clock.every', () => ({ value: { cancel: () => {} } }));
+    on('session.id', () => ({ value: 'slow-router' }));
+    on('process.run', async ($, e) => {
+      entered();
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { value: { exitCode: 0, stdout: fails ? '' : JSON.stringify({
+        model: 'system.ai.claude-sonnet-5', rationale: 'Small task',
+      }), stderr: fails ? 'Smart Router could not route subagent: router request failed; using the original model' : '' } };
+    });
+    on('tool.call', ($, e) => { calls.push(e); return { result: 'native result' }; });
+    on('ui.log', ($, e) => { logs.push(e.text); return { value: undefined }; });
+    on('ui.render', ($, e) => ({ type: 'Text', props: {}, children: [e.component === 'Spinner' ? e.props.message ?? e.props.word : 'native row'] }));
+    const call = $.tool.call({ tool: 'Agent', tool_use_id: 'delayed', ...originalInput });
+    await started;
+    now += delay;
+    const spinner = { ...panel, component: 'Spinner' as const, requestId: 'delayed-spinner', props: { word: 'Working', message: null, suffix: '…', mode: 'tool-use' as const } };
+    const pending = await $.ui.mount(spinner);
+    expect(await pending.find({ type: 'Text', text: `Selecting a model… ${delay / 1000}s` })).toBeDefined();
+    expect(calls).toEqual([]);
+    await pending.unmount();
+    finish();
+    expect(await call).toEqual({ result: 'native result' });
+    expect(calls).toEqual([{ tool: 'Agent', tool_use_id: 'delayed', ...originalInput }]);
+    expect(logs.length).toBe(fails ? 1 : 0);
+    const settled = await $.ui.mount(spinner);
+    expect(await settled.find({ type: 'Text', text: 'Working' })).toBeDefined();
+    await settled.unmount();
+  });
+}
+
 test('fork and resumed calls retain their native model without requesting a route', async ($, on) => {
   const calls: any[] = [];
   let routes = 0;

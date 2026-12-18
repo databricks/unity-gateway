@@ -782,7 +782,8 @@ $sharedManagedFiles = @(
   (Join-Path $programFiles 'ClaudeCode\managed-settings.json'),
   (Join-Path $env:ProgramData 'OpenAI\Codex\requirements.toml'),
   (Join-Path $env:ProgramData 'OpenAI\Codex\config.toml'),
-  (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml')
+  (Join-Path $env:ProgramData 'OpenAI\Codex\managed_config.toml'),
+  (Join-Path $env:ProgramData 'kilo\kilo.json')
 )
 $hasMachineState = $hasPrefixMarker
 foreach ($checkPath in @(
