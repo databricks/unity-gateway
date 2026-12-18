@@ -1663,6 +1663,9 @@ def _route_claude_subagent(
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
         **({"explanation_summary": explanation["summary"]} if explanation else {}),
+        # The pointer follows the write, not the explanation: the composed-brief
+        # privacy guard clears the explanation from the receipt and every log,
+        # and the pointer names a record that still holds the pick it made.
         **(
             {
                 "decision_id": decision_id,
@@ -1670,7 +1673,7 @@ def _route_claude_subagent(
                     session_log.session_log_path(AGENT_CLAUDE, payload.get("session_id"))
                 ),
             }
-            if explanation and decision_id
+            if decision_id
             else {}
         ),
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),

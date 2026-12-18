@@ -458,7 +458,12 @@ def test_explanation_roundtrip_rejects_stale_identity_before_audit(
         audit_decision=True,
     )
 
-    assert result == {"model": selected, "rationale": "Selected by router."}
+    assert result["model"] == selected
+    assert result["rationale"] == "Selected by router."
+    # The stale identity discards the explanation, not the pointer to the record
+    # of the pick that was still made and logged.
+    assert "explanation_summary" not in result
+    assert "decision_id" in result and "decision_file" in result
     record = json.loads((tmp_path / "decisions.jsonl").read_text())
     assert record["session_id"] == "s1" and record["tool_use_id"] == "t1"
     assert record["router_model"] == selected

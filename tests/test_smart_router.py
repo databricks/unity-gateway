@@ -2733,7 +2733,11 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
         v2,
         "request_claude_routing_decision",
         lambda *_a, **_k: (
-            routing.RoutingDecision(model="model", rationale="PRIVATE-MARKER-735"),
+            routing.RoutingDecision(
+                model="model",
+                rationale="PRIVATE-MARKER-735",
+                explanation={"summary": "Chosen for the composed brief."},
+            ),
             None,
         ),
     )
@@ -2749,6 +2753,13 @@ def test_composed_user_request_is_not_saved_in_routing_logs(monkeypatch, tmp_pat
     assert "PRIVATE-MARKER-735" in output["prompt"]
     assert "PRIVATE-MARKER-735" not in decisions.read_text()
     assert "PRIVATE-MARKER-735" not in session_log.session_log_path("claude", "s1").read_text()
+    # The brief guard clears the explanation from every log, but the parent still
+    # gets the pointer to the decision record the successful write produced.
+    (record,) = session_log.read_decisions("claude", "s1")
+    assert "explanation" not in record
+    assert "explanation_summary" not in output
+    assert output["decision_id"] == record["decision_id"]
+    assert output["decision_file"] == str(session_log.session_log_path("claude", "s1"))
 
 
 def test_failed_reviewer_route_is_declined_when_cheaper_model_is_not_established(
