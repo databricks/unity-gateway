@@ -263,9 +263,21 @@ def render(state: dict[str, Any]) -> dict:
         try:
             git = shutil.which("git")
             if git:
+                env = os.environ.copy()
+                for key in (
+                    "GIT_DIR",
+                    "GIT_WORK_TREE",
+                    "GIT_INDEX_FILE",
+                    "GIT_COMMON_DIR",
+                    "GIT_NAMESPACE",
+                    "GIT_CEILING_DIRECTORIES",
+                    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                ):
+                    env.pop(key, None)
                 result = subprocess_cross_os.run(
                     [git, "rev-parse", "--abbrev-ref", "HEAD"],
                     cwd=cwd,
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
