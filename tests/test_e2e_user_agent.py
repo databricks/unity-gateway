@@ -146,15 +146,15 @@ class _CaptureServer:
             self._thread.join(timeout=2)
             self._thread = None
 
-    def request_count(self) -> int:
+    def clear_requests(self) -> None:
         with self._lock:
-            return len(self.requests)
+            self.requests.clear()
 
     def first_request_with_path_prefix(
-        self, prefix: str, start_idx: int = 0, body_contains: str | None = None
+        self, prefix: str, body_contains: str | None = None
     ) -> _CapturedRequest | None:
         with self._lock:
-            snapshot = list(self.requests[start_idx:])
+            snapshot = list(self.requests)
         for req in snapshot:
             if not req.path.startswith(prefix):
                 continue
@@ -1059,12 +1059,15 @@ class TestPiUserAgent:
         env["DATABRICKS_BEARER"] = "test-token"
 
         bodies: dict[str, str] = {}
+        prefix = "/ai-gateway/codex/v1"
         for model in (gpt, oss):
-            start_idx = capture_server.request_count()
+            # Both models share the route, and the run stops at the first request on it, so the
+            # second run must not see the first run's request.
+            capture_server.clear_requests()
             cmd = [*pi.validate_cmd("pi"), "--model", f"databricks-openai/{model}"]
-            result = _run_until_first_request(cmd, env)
+            result = _run_until_first_request(cmd, env, capture_server, prefix)
             req = capture_server.first_request_with_path_prefix(
-                "/ai-gateway/codex/v1", start_idx=start_idx, body_contains=model.split(".")[-1]
+                prefix, body_contains=model.split(".")[-1]
             )
             assert req is not None, _no_request_msg(capture_server, result)
             bodies[model] = req.body.decode(errors="replace")
