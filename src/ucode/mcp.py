@@ -1286,6 +1286,10 @@ def _named_mcp_server_entries(names: list[str], workspace: str, clients: list[st
 _MANAGED_FILE_AGENTS = {"claude": claude, "codex": codex}
 
 
+def _managed_file_in_scope(agent: str, managed_file_agents: set[str] | None) -> bool:
+    return managed_file_agents is None or agent in managed_file_agents
+
+
 class ManagedMcpNativeConflict(RuntimeError):
     """A user-only launch cannot replace a stale same-name machine MCP entry."""
 
@@ -1448,7 +1452,12 @@ def resolve_machine_mcp_entries(
 
 
 def reconcile_managed_mcp_servers(
-    managed: dict, agents: set[str], *, user_only: bool = False, launch_agent: str | None = None
+    managed: dict,
+    agents: set[str],
+    *,
+    user_only: bool = False,
+    launch_agent: str | None = None,
+    managed_file_agents: set[str] | None = None,
 ) -> list[dict]:
     """Register the managed config's ``mcp_servers`` for ``agents`` and reconcile removals.
 
@@ -1477,7 +1486,9 @@ def reconcile_managed_mcp_servers(
     (:class:`ManagedFileWriteUnavailable`).
     ``launch_agent`` identifies which agent must fail closed on a conflicting machine MCP entry;
     other agents can complete their own user-scope registrations while cleanup ownership stays
-    pending for a later retry.
+    pending for a later retry. ``managed_file_agents`` limits the OS-managed file writes (and the
+    reads that decide delivery) to those agents, so a subset run leaves other agents' files alone;
+    None writes every configured agent's file.
     """
     selector = managed.get("mcp_servers")
     selector = selector if isinstance(selector, dict) else {}
@@ -1570,7 +1581,7 @@ def reconcile_managed_mcp_servers(
     for agent, module in _MANAGED_FILE_AGENTS.items():
         if user_only:
             continue  # A first launch may update this user's MCP config, never MDM-owned files.
-        if agent not in configured:
+        if agent not in configured or not _managed_file_in_scope(agent, managed_file_agents):
             continue
         is_eligible = agent in eligible
         entries = (
@@ -1623,7 +1634,7 @@ def reconcile_managed_mcp_servers(
             for client in _mcp_server_clients(server)
         }
         for agent, module in _MANAGED_FILE_AGENTS.items():
-            if agent not in configured:
+            if agent not in configured or not _managed_file_in_scope(agent, managed_file_agents):
                 continue
             if agent == "claude" and not published:
                 continue

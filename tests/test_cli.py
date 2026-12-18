@@ -8037,7 +8037,15 @@ class TestConfigureAgentsSelection:
         else:
             assert "Skipping agent(s)" not in output
         mcp_agents = set(enabled) & set(cli_mod.MCP_CLIENTS)
-        reconcile_mcp.assert_called_once_with(managed, mcp_agents)
+        if "--user" in agent_args and "--agents" in agent_args:
+            # A `--user` subset syncs, and writes the managed files of, only the agents it names.
+            named = set(agent_args[agent_args.index("--agents") + 1].split(","))
+            synced = set(enabled) & named
+            reconcile_mcp.assert_called_once_with(
+                managed, synced & set(cli_mod.MCP_CLIENTS), managed_file_agents=synced
+            )
+        else:
+            reconcile_mcp.assert_called_once_with(managed, mcp_agents)
         if "--global" in agent_args:
             reconcile_skills.assert_not_called()
             assert "Skipped your workspace's skills" in output
@@ -9344,9 +9352,10 @@ class TestConfigureScopeFlags:
         mock_single.assert_not_called()
 
     @pytest.mark.parametrize("exists", [True, False])
-    def test_user_scope_unenabled_agents_still_refuse_over_managed_files(self, tmp_path, exists):
-        # `--agents gemini` under a config enabling only Claude still syncs the config's MCP
-        # servers and skills for Claude, so an existing Claude managed file must refuse `--user`.
+    def test_user_scope_unnamed_agents_managed_file_does_not_refuse(self, tmp_path, exists):
+        # `--agents gemini` under a config enabling only Claude names no agent Claude's managed file
+        # belongs to, so the run neither refuses over it nor writes it: the MCP sync gets no agents.
+        # The skills sync is unchanged, since skills live in per-user folders.
         claude_managed = tmp_path / "managed-settings.json"
         if exists:
             claude_managed.write_text("{}", encoding="utf-8")
@@ -9368,36 +9377,32 @@ class TestConfigureScopeFlags:
                 ],
             )
         output = " ".join(_strip_ansi(result.output).split())
-        if exists:
-            assert result.exit_code == 1, output
-            assert "managed settings exist" in output
-            assert "applying the managed config" not in output
-            mock_mcp.assert_not_called()
-            mock_skills.assert_not_called()
-        else:
-            assert result.exit_code == 0, output
-            assert "No coding agents selected — nothing to configure." in output
-            # The sync still applied the config's MCP servers and skills, so the note ran.
-            assert "applying the managed config published by https://first.databricks.com" in output
-            mock_mcp.assert_called_once()
-            mock_skills.assert_called_once()
+        assert result.exit_code == 0, output
+        assert "managed settings exist" not in output
+        assert "No coding agents selected — nothing to configure." in output
+        # The sync still applied the config's MCP servers and skills, so the note ran.
+        assert "applying the managed config published by https://first.databricks.com" in output
+        assert mock_mcp.call_args.kwargs["selected_agents"] == set()
+        mock_skills.assert_called_once()
 
-    @pytest.mark.parametrize("agent_args", [["--agent", "codex"], ["--agents", "codex"]])
-    @pytest.mark.parametrize("exists", [True, False])
-    def test_user_scope_refuses_over_any_enabled_agents_managed_file(
-        self, tmp_path, agent_args, exists
+    @pytest.mark.parametrize(
+        "agent_args", [["--agent", "codex"], ["--agents", "codex"], ["--agents", "kilo"]]
+    )
+    def test_user_scope_subset_ignores_unnamed_enabled_agents_managed_file(
+        self, tmp_path, agent_args
     ):
-        # The managed MCP and skills syncs run for every enabled agent, so a run naming only Codex
-        # still refuses `--user` while enabled Claude's managed file exists, and proceeds without.
+        # The repro: `--agents kilo` under a config enabling Claude and Kilo used to refuse over
+        # Claude's managed file though the run configures only Kilo. Only the named agents' managed
+        # files can refuse the run, and the MCP sync writes only those.
         claude_managed = tmp_path / "managed-settings.json"
-        if exists:
-            claude_managed.write_text("{}", encoding="utf-8")
+        claude_managed.write_text("{}", encoding="utf-8")
+        selected = agent_args[-1]
         with (
-            self._single_agent_env({"enabled_agents": {"claude": {}, "codex": {}}}),
+            self._single_agent_env({"enabled_agents": {"claude": {}, "codex": {}, "kilo": {}}}),
             patch("ucode.agents.claude._managed_settings_path", return_value=claude_managed),
             patch("ucode.cli.check_gateway_endpoint", return_value=True),
             patch("ucode.agents.desktop.setup.configure_claude_desktop"),
-            patch("ucode.cli._configure_managed_mcp_servers", return_value=[]),
+            patch("ucode.cli._configure_managed_mcp_servers", return_value=[]) as mock_mcp,
             patch("ucode.cli._configure_managed_skills", return_value=True),
             patch("ucode.cli._restore_mcp_after_workspace_switch"),
             patch("ucode.cli._sync_claude_cowork_plugin"),
@@ -9417,13 +9422,10 @@ class TestConfigureScopeFlags:
                 ["configure", *agent_args, "--workspace", "https://first.databricks.com", "--user"],
             )
         output = " ".join(_strip_ansi(result.output).split())
-        if exists:
-            assert result.exit_code == 1, output
-            assert "managed settings exist" in output
-            assert "applying the managed config" not in output
-        else:
-            assert result.exit_code == 0, output
-            assert "applying the managed config published by https://first.databricks.com" in output
+        assert result.exit_code == 0, output
+        assert "managed settings exist" not in output
+        assert "applying the managed config published by https://first.databricks.com" in output
+        assert mock_mcp.call_args.kwargs["selected_agents"] == {selected}
 
     def test_global_scope_proceeds_with_managed_config(self):
         with (

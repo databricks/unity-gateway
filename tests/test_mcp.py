@@ -4528,6 +4528,46 @@ class TestReconcileManagedMcpServers:
         assert state_mod.load_user_mcp_delivery() == (new, [])
         assert not state_mod.user_mcp_delivery_pending()
 
+    def test_managed_file_agents_limit_os_managed_file_writes(self, monkeypatch):
+        # A `--user --agents` run that names only Codex must not write Claude's OS-managed file,
+        # though Claude is configured for this user.
+        workspace = "https://new.example.com"
+        written: dict[str, dict] = {}
+
+        def record_write(agent):
+            def reconcile(state, entries, **kwargs):
+                written[agent] = entries
+                return True
+
+            return reconcile
+
+        monkeypatch.setattr(mcp, "load_state", lambda: {"workspace": workspace, "profile": None})
+        monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+        monkeypatch.setattr(mcp, "configured_mcp_clients", lambda *args: ["claude", "codex"])
+        monkeypatch.setattr(
+            mcp, "setup_mcp_clients", lambda *args, **kwargs: (workspace, None, ["codex"])
+        )
+        monkeypatch.setattr(mcp, "_resolve_managed_mcp_servers", lambda *args: [])
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(mcp, "_managed_connection_login_requirements", lambda *args: {})
+        monkeypatch.setattr(mcp, "published_agent_config_used", lambda: False)
+        monkeypatch.setattr(mcp, "machine_wide_only", lambda: False)
+        monkeypatch.setattr(mcp, "apply_mcp_server_changes", lambda *args, **kwargs: True)
+        monkeypatch.setattr(mcp.codex, "managed_mcp_uses_managed_file", lambda: False)
+        monkeypatch.setattr(mcp.claude, "reconcile_managed_mcp", record_write("claude"))
+        monkeypatch.setattr(mcp.codex, "reconcile_managed_mcp", record_write("codex"))
+
+        mcp.reconcile_managed_mcp_servers(
+            {"mcp_servers": {"names": ["new-tool"]}},
+            {"codex"},
+            managed_file_agents={"codex"},
+        )
+        assert set(written) == {"codex"}
+
+        written.clear()
+        mcp.reconcile_managed_mcp_servers({"mcp_servers": {"names": ["new-tool"]}}, {"codex"})
+        assert set(written) == {"claude", "codex"}
+
     def test_failed_switch_retains_source_workspace_for_launch_cleanup(self, tmp_path, monkeypatch):
         from ucode import state as state_mod
 
