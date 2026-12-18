@@ -67,7 +67,6 @@ NO_CONFIG_NOTICE = "No managed coding agent config found; using your own setting
 
 AGENTS_STATE_PATH = Path("/etc/unitygateway/agents-state.json")
 CLAUDE_MANAGED_SETTINGS_PATH = Path("/etc/claude-code/managed-settings.json")
-CODEX_MANAGED_CONFIG_PATH = Path("/etc/codex/managed_config.toml")
 CODEX_CONFIG_PATH = Path("/etc/codex/config.toml")
 CODEX_CATALOG_PATH = Path("/etc/codex/ug-model-catalog.json")
 CLAUDE_MANAGED_PLUGINS_DIR = Path("/etc/claude-code/ucode-plugins")
@@ -305,7 +304,9 @@ class TestCujOptInConfig(BaseCujTest):
 
     def _claude_turn(self, session, recorder, task, *flags: str):
         checkpoint = recorder.checkpoint()
-        recorder.prepare_launch()
+        # Only the admin --global run loaded the config, so the user may have no refresh record.
+        if (session.home / ".ucode" / "refresh_ts.json").exists():
+            recorder.prepare_launch()
         result = session.run(
             CLAUDE,
             *flags,
@@ -454,7 +455,7 @@ class TestCujOptInConfig(BaseCujTest):
             canonical_model(CLAUDE_SONNET_MODEL)
         ), claude_env
         assert "ANTHROPIC_MODEL" not in claude_env, claude_env
-        codex = tomllib.loads(CODEX_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
+        codex = tomllib.loads(CODEX_CONFIG_PATH.read_text(encoding="utf-8"))
         assert canonical_model(codex.get("model", "")) == canonical_model(
             OPT_IN_CODEX_DEFAULT_MODEL
         ), codex
