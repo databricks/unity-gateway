@@ -2191,17 +2191,8 @@ class TestCodexLaunch:
             lambda *args, **kwargs: pytest.fail("standard token used"),
         )
 
-        def custom_token(
-            workspace,
-            client_id,
-            redirect_url,
-            *,
-            scopes,
-            profile,
-            force_refresh=False,
-            allow_reauth=True,
-        ):
-            assert allow_reauth
+        def custom_token(workspace, client_id, redirect_url, *, scopes, profile, **kwargs):
+            assert kwargs["allow_login"]
             seen["profile"] = profile
             return "custom-token"
 

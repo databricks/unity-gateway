@@ -1686,10 +1686,18 @@ class TestTokenProvider:
         calls = []
 
         def get_custom(
-            workspace, client_id, redirect_url, *, scopes, profile, force_refresh, allow_reauth=True
+            workspace,
+            client_id,
+            redirect_url,
+            *,
+            scopes,
+            profile,
+            force_refresh,
+            allow_login=True,
+            **kwargs,
         ):
             calls.append(
-                (workspace, client_id, redirect_url, scopes, profile, force_refresh, allow_reauth)
+                (workspace, client_id, redirect_url, scopes, profile, force_refresh, allow_login)
             )
             return "custom-token"
 

@@ -36,7 +36,9 @@ from ucode.managed_files import (
     config_scope,
     machine_wide_only,
     managed_write_batch,
+    preserve_sessions,
     published_agent_config_used,
+    record_preserve_sessions_skip,
 )
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.state import get_model_location, get_provider_service, load_state, save_state
@@ -232,6 +234,10 @@ def ensure_minimum_version(
 ) -> None:
     version_error = version_check()
     if version_error and allow_upgrade:
+        if tool in (AGENT_CLAUDE, AGENT_CODEX) and preserve_sessions():
+            print_warning(version_error)
+            record_preserve_sessions_skip(tool, f"{TOOL_SPECS[tool]['display']} binary upgrade")
+            return
         print_warning(version_error)
         # Native upgraders run in place; EOF/piped runs take the existing default.
         if (
@@ -272,6 +278,9 @@ def _maybe_downgrade_too_new_tool(tool: str) -> bool:
         return False
     spec = TOOL_SPECS[tool]
     installed, target = downgrade
+    if tool in (AGENT_CLAUDE, AGENT_CODEX) and preserve_sessions():
+        record_preserve_sessions_skip(tool, f"{spec['display']} binary downgrade")
+        return True
     print_warning(
         f"{spec['display']} {installed} is newer than the latest version known to work "
         f"with the Databricks Unity Gateway ({target})."
@@ -595,6 +604,17 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
                     and codex._requirements_locks_provider()
                 ):
                     managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
+        elif tool == "kilo":
+            from ucode import managed_files as _managed_files
+            from ucode.published_agent_config import kilo_system_config_overrides_gateway
+
+            # Only keys ug's own Kilo config owns outrank it; the admin's other keys don't.
+            display = "Kilo Code"
+            managed_paths = (
+                [_managed_files.kilo_system_config_path()]
+                if kilo_system_config_overrides_gateway()
+                else []
+            )
         else:
             continue
         for path in managed_paths:
@@ -611,7 +631,8 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     """Whether ``tool``'s published config carries admin native settings, machine-wide only.
 
     Matches the writers' readers: Claude's managed settings (``agent_native_settings`` or the
-    ``claude_code`` variant) and Codex's ``codex`` variant; no other agent has any.
+    ``claude_code`` variant), Codex's ``codex`` variant and Kilo's ``kilo`` variant; no other agent
+    has any.
     """
     entry = ((managed.get("enabled_agents") or {}).get(tool)) or {}
     if tool == AGENT_CLAUDE:
@@ -622,6 +643,9 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     if tool == AGENT_CODEX:
         codex = entry.get("codex")
         return isinstance(codex, dict) and bool(codex)
+    if tool == "kilo":
+        kilo_native = entry.get("kilo")
+        return isinstance(kilo_native, dict) and bool(kilo_native)
     return False
 
 

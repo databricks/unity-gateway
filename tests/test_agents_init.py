@@ -1516,6 +1516,44 @@ class TestConfigureToolUserScope:
         with pytest.raises(RuntimeError, match="requirements.toml"):
             agents_mod.refuse_user_scope_over_managed_files(["codex"])
 
+    @pytest.mark.parametrize(
+        "machine_config,blocks",
+        [
+            ({"share": "disabled"}, False),
+            ({"model": "databricks-anthropic/x"}, True),
+            ({"provider": {"databricks-openai": {"options": {}}}}, True),
+            ({"provider": {"other": {"options": {}}}}, False),
+        ],
+    )
+    def test_kilo_machine_config_blocks_user_scope_only_over_gateway_keys(
+        self, machine_config, blocks
+    ):
+        path = managed_files.kilo_system_config_path()
+        assert path is not None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(machine_config), encoding="utf-8")
+        managed_files.set_config_scope("user")
+
+        if blocks:
+            with pytest.raises(RuntimeError, match=r"--user.*Kilo Code managed settings exist"):
+                agents_mod.refuse_user_scope_over_managed_files(["kilo"])
+        else:
+            agents_mod.refuse_user_scope_over_managed_files(["kilo"])
+
+    def test_user_scope_note_names_kilo_native_config(self, capsys):
+        managed_files.set_config_scope("user")
+        managed = {
+            "enabled_agents": {
+                "kilo": {"kilo": {"managed_config": {"share": "disabled"}}},
+                "opencode": {"kilo": {"managed_config": {"share": "disabled"}}},
+            }
+        }
+        agents_mod.note_user_scope_over_managed_config(
+            "https://ws.example.com", managed, tools=["kilo", "opencode"]
+        )
+        out = " ".join(capsys.readouterr().out.split())
+        assert f"for {agents_mod.TOOL_SPECS['kilo']['display']} (machine-wide only)" in out
+
     def test_managed_config_warns_in_user_scope(self, capsys):
         managed_files.set_config_scope("user")
         agents_mod.note_user_scope_over_managed_config(

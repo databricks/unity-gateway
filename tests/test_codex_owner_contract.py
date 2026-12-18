@@ -247,10 +247,12 @@ def test_shipped_skill_carries_at_most_one_intact_owner_contract():
         assert "<!-- DELEGATED_OWNER_CONTRACT_END -->" not in SHIPPED_SKILL
 
 
-def test_shipped_codex_skill_closes_only_running_children():
+def test_shipped_codex_skill_closes_running_and_unneeded_returned_children():
     normalized = " ".join(SHIPPED_SKILL.split())
-    assert "Close only a child that is still running and must be stopped" in normalized
-    assert "a child whose result has returned needs no close call" in normalized
+    assert "still running" in normalized
+    assert "returned child you will not follow up with" in normalized
+    assert "spawn another agent" in normalized
+    assert "needs no close call" in normalized
 
 
 def test_codex_orchestrator_leaves_the_spawn_model_to_routing():
@@ -501,9 +503,8 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     # is chosen at spawn time, never "already picked" like the routed one.
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-    # The easy-task escape still lets the root answer a trivial prompt directly.
-    for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
-        assert case in additional
+    # With no route verdict, the root may still handle a bounded task inline.
+    assert orchestrator.INLINE_TASK_GUIDANCE in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional
     # No route ran for this prompt, so the turn claims and pins nothing.

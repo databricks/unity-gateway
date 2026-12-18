@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -12,13 +12,11 @@ from urllib.parse import urlparse
 from ucode import metrics
 from ucode.constants import LOCALHOST, LOOPBACK_HOST
 from ucode.databricks import (
-    DatabricksLoginRequiredError,
     build_auth_token_argv,
     clear_databricks_token_cache,
     databricks_cli_path,
     ensure_databricks_cli_version,
     external_bearer_configured,
-    fetch_databricks_token_without_reauth,
     get_databricks_token,
     has_valid_databricks_auth,
     run,
@@ -153,6 +151,8 @@ def ensure_custom_oauth_cli_token(
     workspace: str,
     config: CustomOAuthConfig,
     workspace_id: str | None = None,
+    *,
+    on_login: Callable[[], None] | None = None,
 ) -> str:
     """Create/reuse the custom-client CLI profile and return its access token.
 
@@ -169,6 +169,8 @@ def ensure_custom_oauth_cli_token(
         )
     if has_valid_databricks_auth(workspace, profile):
         return get_databricks_token(workspace, profile)
+    if on_login is not None:
+        on_login()
     login_args = [
         databricks_cli_path(),
         "auth",
@@ -196,6 +198,10 @@ def ensure_custom_oauth_cli_token(
     return get_databricks_token(workspace, profile)
 
 
+class _SignInRequired(RuntimeError):
+    """A cached-only request found no usable SDK credentials."""
+
+
 def get_custom_client_token(
     workspace: str,
     client_id: str,
@@ -203,16 +209,21 @@ def get_custom_client_token(
     *,
     scopes: Sequence[str],
     profile: str | None = None,
+    use_saved_cli_profile: bool = False,
     force_refresh: bool = False,
-    allow_reauth: bool = True,
+    allow_login: bool = True,
+    on_login: Callable[[], None] | None = None,
 ) -> str:
     """Fetch a custom-client token through the selected SDK or CLI backend."""
     config = create_custom_oauth_config(client_id, scopes, redirect_url)
     workspace = normalize_workspace_url(workspace)
-    if custom_oauth_cli_enabled(config):
+    if custom_oauth_cli_enabled(config) or (use_saved_cli_profile and profile):
         profile = profile or _custom_cli_profile(workspace, config["client_id"])
-        fetch = get_databricks_token if allow_reauth else fetch_databricks_token_without_reauth
-        return fetch(workspace, profile, force_refresh=force_refresh)
+        if not allow_login:
+            from ucode.databricks import fetch_databricks_token_without_reauth
+
+            return fetch_databricks_token_without_reauth(workspace, profile)
+        return get_databricks_token(workspace, profile, force_refresh=force_refresh)
     # `databricks.sdk` eagerly imports every service module (~0.7s); only the SDK backend needs it.
     from databricks.sdk import oauth
 
@@ -220,7 +231,7 @@ def get_custom_client_token(
         metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
         workspace=workspace,
         operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
-        continued_with_fallback=not allow_reauth,
+        continued_with_fallback=not allow_login,
         token_source="sdk",
         in_process_cache_hit=False,
     ):
@@ -247,20 +258,19 @@ def get_custom_client_token(
                                 redirect_url=config["redirect_url"],
                             )
                         credentials.token()
-                    except Exception as exc:
-                        if not allow_reauth:
-                            raise DatabricksLoginRequiredError(
-                                "Cached custom-client OAuth credentials could not be refreshed."
-                            ) from exc
-                        print_warning_err(
-                            "Cached OAuth token could not be refreshed. Sign in again."
-                        )
+                    except Exception:
+                        if allow_login:
+                            print_warning_err(
+                                "Cached OAuth token could not be refreshed. Sign in again."
+                            )
                         credentials = None
                 if credentials is None:
-                    if not allow_reauth:
-                        raise DatabricksLoginRequiredError(
-                            "No cached custom-client OAuth credentials."
+                    if not allow_login:
+                        raise _SignInRequired(
+                            "Cached custom OAuth credentials are unavailable. Sign in with your configured ug agent and retry."
                         )
+                    if on_login is not None:
+                        on_login()
                     client = oauth.OAuthClient(
                         oidc_endpoints=endpoints,
                         client_id=config["client_id"],
@@ -287,7 +297,7 @@ def get_custom_client_token(
                 cache.save(credentials)
                 metrics.bind(workspace, token)
                 return token
-        except DatabricksLoginRequiredError:
+        except _SignInRequired:
             raise
         except Exception as exc:
             raise RuntimeError(
@@ -298,20 +308,37 @@ def get_custom_client_token(
 
 
 def launch_token(
-    state: dict, workspace: str, *, force_refresh: bool = False, allow_reauth: bool = True
+    state: dict,
+    workspace: str,
+    *,
+    force_refresh: bool = False,
+    on_login: Callable[[], None] | None = None,
+    allow_login: bool = True,
 ) -> str:
-    """The token an agent launch authenticates with: the custom-OAuth client token when
-    configured, else the CLI profile's. Optional background work disables re-auth."""
-    custom_oauth = state.get("custom_oauth")
-    if isinstance(custom_oauth, dict):
+    """Fetch the installed agent's token, honoring its persisted CLI-profile backend.
+
+    A saved custom profile emits a plain CLI auth helper regardless of the transient
+    configure-time selector. Re-reading an unrelated SDK cache would change identities.
+    """
+    custom = state.get("custom_oauth")
+    if isinstance(custom, dict) and (
+        not custom.get("profile")
+        or all(key in custom for key in ("client_id", "redirect_url", "scopes"))
+    ):
         return get_custom_client_token(
             workspace,
-            custom_oauth["client_id"],
-            custom_oauth["redirect_url"],
-            scopes=custom_oauth["scopes"],
-            profile=custom_oauth.get("profile"),
+            custom["client_id"],
+            custom["redirect_url"],
+            scopes=custom["scopes"],
+            profile=state_cli_profile(state) if custom.get("profile") else None,
+            use_saved_cli_profile=bool(custom.get("profile")),
             force_refresh=force_refresh,
-            allow_reauth=allow_reauth,
+            allow_login=allow_login,
+            on_login=on_login,
         )
-    fetch = get_databricks_token if allow_reauth else fetch_databricks_token_without_reauth
-    return fetch(workspace, state.get("profile"), force_refresh=force_refresh)
+    profile = state_cli_profile(state)
+    if not allow_login:
+        from ucode.databricks import fetch_databricks_token_without_reauth
+
+        return fetch_databricks_token_without_reauth(workspace, profile)
+    return get_databricks_token(workspace, profile, force_refresh=force_refresh)

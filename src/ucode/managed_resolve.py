@@ -115,10 +115,11 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
     if models:
         if tool == "claude":
             overrides["claude_models"] = models
-        elif tool == "opencode" and isinstance(models, list):
-            # OpenCode selects `provider/model`, so its state is bucketed by provider rather than flat.
-            # No override when nothing buckets: an empty dict would replace the developer's own
-            # models, leaving opencode with none at all.
+        elif tool in ("opencode", "kilo") and isinstance(models, list):
+            # OpenCode and Kilo select `provider/model`, so their state is bucketed by provider
+            # rather than flat; Kilo reads OpenCode's `opencode_models` view. No override when
+            # nothing buckets: an empty dict would replace the developer's own models, leaving the
+            # agent with none at all.
             buckets = _bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
@@ -147,6 +148,8 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
     if tool == "codex":
         if isinstance(_agent_entry(managed, tool).get("codex"), dict):
             overrides["codex_native_config_manifest"] = managed
+    if tool == "kilo" and isinstance(_agent_entry(managed, tool).get("kilo"), dict):
+        overrides["kilo_native_config_manifest"] = managed
     return overrides
 
 
@@ -163,14 +166,14 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
 
         listed = managed_static_models(managed, tool) or []
         return [] if any(classify_copilot_model(m) for m in listed) else listed
-    if tool not in ("opencode", "pi"):
+    if tool not in ("opencode", "kilo", "pi"):
         return []
     models = _manifest_models(managed, tool)
     if not isinstance(models, list):
         return []
     servable = (
         _bucket_by_provider(models)
-        if tool == "opencode"
+        if tool in ("opencode", "kilo")
         else [
             m
             for m in models

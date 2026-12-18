@@ -2771,15 +2771,16 @@ class TestSubcommandRouting:
             )
         assert result.exit_code == 0, result.output
         default_token.assert_not_called()
-        custom_token.assert_called_once_with(
+        assert custom_token.call_args.args == (
             "https://example.com",
             "custom-client",
             "http://localhost:8020",
-            scopes=["offline_access", "all-apis"],
-            profile="custom-profile",
-            force_refresh=True,
-            allow_reauth=True,
         )
+        options = custom_token.call_args.kwargs
+        assert options["allow_login"]
+        assert options["scopes"] == ["offline_access", "all-apis"]
+        assert options["profile"] == "custom-profile" and options["use_saved_cli_profile"]
+        assert options["force_refresh"]
         assert route.call_args.kwargs["token"] == "custom-token"
 
 
@@ -7883,6 +7884,67 @@ class TestConfigureAgentsSelection:
         )
 
     @pytest.mark.parametrize(
+        ("enabled_agents", "expected", "kilo_ok", "exit_code"),
+        [
+            (("claude", "kilo"), ["claude"], True, 0),
+            (("claude", "kilo"), ["claude"], False, 1),
+            (("kilo",), [], True, 0),
+            (("kilo",), [], False, 1),
+        ],
+        ids=["with-claude", "with-claude-kilo-fails", "kilo-only", "kilo-only-fails"],
+    )
+    def test_managed_global_writes_kilo_admin_keys_without_per_user_config(
+        self, monkeypatch, enabled_agents, expected, kilo_ok, exit_code
+    ):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        apply_kilo = MagicMock(return_value=kilo_ok)
+        monkeypatch.setattr(cli_mod, "_apply_kilo_native_config_machine_wide", apply_kilo)
+        state = {**MINIMAL_STATE, "available_tools": []}
+        managed = {"enabled_agents": {name: {} for name in enabled_agents}}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "ucode.agents.desktop.setup.configure_claude_desktop", lambda *a, **k: None
+        )
+        monkeypatch.setattr(cli_mod, "install_tool_binary", MagicMock(return_value=True))
+        monkeypatch.setattr(
+            cli_mod,
+            "_expand_managed_model_sources",
+            MagicMock(side_effect=lambda m, _s, _t: (m, {})),
+        )
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": list(tools),
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", MagicMock(return_value=[]))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", MagicMock(return_value=([], [])))
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", "--global"]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == exit_code, output
+        apply_kilo.assert_called_once()
+        assert apply_kilo.call_args.args[0] is managed
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == expected
+        assert "Skipped Kilo" not in output
+        if not kilo_ok:
+            assert "could not configure Kilo Code;" in output
+
+    @pytest.mark.parametrize(
         "source_args",
         [["--model-location", "main.models"], ["--provider", "main.default.anthropic"]],
         ids=["model-location", "provider"],
@@ -11241,7 +11303,9 @@ class TestWarmClaudeLaunchGatewayVerification:
         self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
         policy = tmp_path / "settings.json"
         policy.write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod.claude_agent, "native_settings_paths", lambda **kwargs: (policy,)
+        )
         managed = {
             "enabled_agents": {
                 "claude": {"model_config": {"default_model": "system.ai.claude-opus-4-8"}}
@@ -11281,7 +11345,9 @@ class TestWarmClaudeLaunchGatewayVerification:
         self._setup_launch(gateway, monkeypatch, claude_server_side_web_search=True)
         policy = tmp_path / "settings.json"
         policy.write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(cli_mod.claude_agent, "native_settings_paths", lambda: (policy,))
+        monkeypatch.setattr(
+            cli_mod.claude_agent, "native_settings_paths", lambda **kwargs: (policy,)
+        )
         monkeypatch.setattr(
             cli_mod, "get_provider_service", lambda *_a, **_k: "main.default.provider"
         )
