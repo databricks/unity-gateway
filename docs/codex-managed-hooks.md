@@ -14,6 +14,15 @@ The verified Codex baseline is `rust-v0.171.0`, commit
 - [`requirements_managed_hooks_execute_from_managed_dir`](https://github.com/openai/codex/blob/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs/hooks/src/engine/mod_tests.rs)
   exercises the managed source's real command execution.
 
+A published global rebuild composes retained external hooks and trust restrictions before
+atomically replacing requirements. Unreadable previous policy or ownership blocks the rebuild;
+a failed write restores the previous files. A successful rebuild still withdraws settings
+removed from the published configuration.
+
+If UG cannot write the managed launch session, it warns once and starts Codex with smart
+routing off for that run. It keeps administrator policy in place and injects no user hooks.
+Other launch failures still fail normally.
+
 ## Offline Native Validation
 
 The Linux probe uses a real pinned Codex binary and a non-editable installation of the

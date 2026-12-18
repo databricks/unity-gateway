@@ -512,3 +512,139 @@ def test_only_fixed_isolated_operations_are_registered():
             ]
             assert len(shlex.split(hook["command"])) == 5
             assert "--host" not in hook["command"]
+
+
+@pytest.mark.parametrize("source", ["policy", "published", "ownership"])
+def test_unreadable_previous_policy_refuses_rebuild(policy, monkeypatch, source):
+    codex_admin.provision()
+    before = policy.read_bytes()
+    if source == "ownership":
+        policy.with_name(codex_admin.MANIFEST_NAME).write_text("invalid")
+    else:
+        target = "snapshot" if source == "policy" else "_previous_published_policy"
+        monkeypatch.setattr(codex_admin, target, Mock(side_effect=OSError("unreadable")))
+    with pytest.raises(RuntimeError, match="Cannot preserve"):
+        with codex_admin.published_configure(enabled=True):
+            pytest.fail("Rebuild must not start")
+    assert policy.read_bytes() == before
+
+
+def test_invalid_published_marker_is_not_treated_as_first_run(policy, monkeypatch):
+    marker = policy.with_name("agents-state.json")
+    marker.write_text("invalid")
+    monkeypatch.setattr(managed_files, "PUBLISHED_AGENT_CONFIG_MARKER_PATH", marker)
+    monkeypatch.setattr(managed_files, "published_agent_config_marker", lambda: None)
+    with pytest.raises(RuntimeError, match="ownership record is unreadable"):
+        codex_admin._previous_published_policy()
+
+
+@pytest.mark.parametrize(
+    ("path", "platform"), [("stdio", "posix"), ("stdio", "nt"), ("tui", "posix")]
+)
+@pytest.mark.parametrize("failure", [None, "disk", "launch", "readiness"])
+def test_managed_launch_binding_failure_is_optional_and_scoped(
+    policy, monkeypatch, tmp_path, path, platform, failure
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from ucode import launcher
+    from ucode.constants import SMART_ROUTING_ENV_KEYS
+    from ucode.smart_routing import codex_interposer
+
+    foreign = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    policy.write_text(
+        tomlkit.dumps({"allow_managed_hooks_only": True, "hooks": {"PreToolUse": [foreign]}})
+    )
+    codex_admin.provision()
+    before = policy.read_bytes()
+    controls = tmp_path / "session" / "env.json"
+    controls.parent.mkdir(mode=0o700)
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(v2.SESSION_PYTHON_ENV_VAR, sys.executable)
+    monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+    monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+    inherited = dict(os.environ)
+    monkeypatch.setattr(v2, "_prepare_smart_router_session", lambda *a, **kw: controls)
+    monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: None)
+    monkeypatch.setattr(v2, "launch_token", lambda *a, **kw: "synthetic")
+    monkeypatch.setattr(v2, "_codex_routing_catalog", lambda *a, **kw: str(tmp_path / "catalog"))
+    monkeypatch.setattr(v2, "_codex_savings_launch", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(v2.route_validation, "is_route_validation_enabled", lambda *a: False)
+    monkeypatch.setattr(v2, "_wait_for_app_server", lambda *a, **kw: failure != "readiness")
+    interpose = Mock(return_value=(1234, Mock()))
+    monkeypatch.setattr(codex_interposer, "start_interposer_thread", interpose)
+    warning = Mock()
+    monkeypatch.setattr(v2, "print_warning", warning)
+    writer = codex_admin.write_session
+    writes = []
+
+    def write(*args):
+        writes.append(args)
+        if failure == "disk":
+            writer(*args)  # Even a late error after replacement must leave hooks inert.
+            raise RuntimeError("disk full")
+        writer(*args)
+
+    monkeypatch.setattr(codex_admin, "write_session", write)
+    launches = []
+    processes = []
+
+    def execvp(binary, argv):
+        launches.append((argv, dict(os.environ)))
+        if failure == "launch":
+            raise OSError("exec failed")
+        raise SystemExit(0)
+
+    monkeypatch.setattr(
+        launcher,
+        "os",
+        SimpleNamespace(name=platform, environ=os.environ, getpid=lambda: 123, execvp=execvp),
+    )
+
+    def popen(argv, **kw):
+        if failure == "launch" and (path == "stdio" or processes):
+            raise OSError("spawn failed")
+        process = Mock(pid=456 + len(processes))
+        process.wait.return_value = 0
+        processes.append(process)
+        launches.append((argv, kw.get("env", dict(os.environ))))
+        return process
+
+    monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+    expected = (
+        RuntimeError
+        if failure == "readiness" and path == "tui"
+        else OSError
+        if failure == "launch"
+        else SystemExit
+    )
+    with pytest.raises(expected):
+        v2.launch_codex(
+            {"workspace": "https://example.com"},
+            ["app-server"] if path == "stdio" else [],
+            binary="codex",
+            start_model="model",
+            render_overlay=lambda *a, **kw: {"model_provider": "Databricks"},
+            available_models=["model"],
+        )
+    assert len(writes) == (0 if failure == "launch" and platform == "nt" else 1)
+    if writes:
+        assert writes[0][-1] == (123 if path == "stdio" and platform == "posix" else 456)
+    assert policy.read_bytes() == before
+    assert not controls.parent.exists()
+    assert os.environ[SESSION_ENV_VAR] == inherited[SESSION_ENV_VAR]
+    assert all(os.environ.get(key) == inherited.get(key) for key in SMART_ROUTING_ENV_KEYS)
+    if failure == "disk":
+        warning.assert_called_once()
+        argv, env = launches[-1]
+        assert all(env[key] == "0" for key in SMART_ROUTING_ENV_KEYS)
+        assert SESSION_ENV_VAR not in env
+        assert not any(arg.startswith("hooks=") or arg.startswith("hooks.") for arg in argv)
+        assert "--remote" not in argv
+        interpose.assert_not_called()
+    else:
+        warning.assert_not_called()
+    if path == "tui" or (platform == "nt" and failure == "disk"):
+        processes[0].terminate.assert_called_once()

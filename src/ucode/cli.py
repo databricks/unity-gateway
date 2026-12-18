@@ -7335,7 +7335,7 @@ def _configure_global_from_agent_config(
             if "codex" in selected
             else nullcontext()
         )
-        with hook_policy:
+        with hook_policy as codex_policy:
             published_agent_config.run(
                 key=key,
                 raw=raw,
@@ -7344,6 +7344,7 @@ def _configure_global_from_agent_config(
                 source=from_file,
                 profile=profile,
                 token=token,
+                codex_policy=codex_policy,
             )
         if not dry_run:
             save_requested_mdm_os()
