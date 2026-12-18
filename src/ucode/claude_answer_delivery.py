@@ -437,6 +437,15 @@ def stream_arguments(arguments: list[str]) -> tuple[list[str], str, bool]:
     return rewritten, output_format, verbose
 
 
+def _empty_notification_turn(result: dict) -> bool:
+    origin = result.get("origin")
+    return (
+        isinstance(origin, dict)
+        and origin.get("kind") == "task-notification"
+        and result.get("result") == ""
+    )
+
+
 def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     """Resolve the terminal answer from one parsed transcript, then rewrite its output."""
     events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
@@ -450,6 +459,21 @@ def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     terminal = events[result_index]
     if terminal.get("is_error"):
         return events, [], True
+    if _empty_notification_turn(terminal):
+        # The root already answered; a background child's later completion notice started a
+        # turn with no text, which would otherwise hand the user an empty answer.
+        answered = next(
+            (
+                event
+                for event in reversed(events[:result_index])
+                if event.get("type") == "result"
+                and event.get("session_id") == terminal.get("session_id")
+                and not _empty_notification_turn(event)
+            ),
+            None,
+        )
+        if answered is not None and not answered.get("is_error"):
+            terminal["result"] = answered.get("result")
     final_text, session_id = terminal.get("result"), terminal.get("session_id")
     if not isinstance(final_text, str):
         raise ValueError("Claude terminal result is missing its answer text")

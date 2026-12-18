@@ -103,7 +103,7 @@ field marked `"replaces": true`. Text and JSON output are rendered after the
 session exits. The final root text and result are rewritten, retaining usage, costs, stderr
 and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
 `claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
-bodies.
+bodies. An empty task-notification final turn keeps the root's earlier answer.
 
 `--input-format stream-json` bypasses delivery and first-prompt routing so native control
 responses and multi-turn input remain live. Interactive Claude and Codex also retain
