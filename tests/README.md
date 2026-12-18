@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+Copilot catalog component coverage in `test_cli.py` checks configure and live status with
+synthetic scoped-token gateway listings and full-scope UC listings in both credential orders,
+including open models. It does not exercise a live gateway or Copilot inference.
+
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
 feedback capture and follow-ups, cancellation before capture dispatch and during active
 capture or inference, resume, failed saves, session isolation,
@@ -226,6 +230,9 @@ validation failures, source/workspace headers, plugin installation and cleanup.
 Generated static/schema profiles keep every model in the profile as a routing candidate,
 including numeric custom Claude and GPT aliases, and keep encoded IDs in router requests and
 hook results.
+Configure saves the resolved revision and the exported attachment opt-out into the config;
+a saved revision that is missing or malformed sends no attachment context, and the captured
+opt-out keeps every hook silent.
 Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
 These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
@@ -932,7 +939,7 @@ These deliberately unauthenticated requests do not establish
 successful inference or delegation quality.
 See [the mod guide](../docs/claude-mod.md).
 
-Native mod component tests cover stable random animal labels, 100 distinct names before
+Native mod component tests cover stable random animal labels, 102 distinct names before
 numbered reuse, unchanged execution inputs and row controls, and pending-to-completed
 name stability. They cover a lone call's decision under its Agent row and parallel calls
 drawn as cards above the parent's next reply in call order (replies drawn before routing
@@ -1118,7 +1125,9 @@ the plugin, revert removing the files and keeping the guard, the sudo allowlist,
 needing every file, an unreadable mod folder, and non-UTF-8 managed settings. It also covers
 headless configure (installing beside an existing managed file, skipping without one, and a
 terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
-(`native_claude/header_mod_tests`). Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
+(`native_claude/header_mod_tests`). `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
+gate admission, contention, deadlines and notices independently of request handling.
+Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
 checked by hand on Claude 2.1.304. The existing organization mod reads the effective language and adds shared context only in routed
 sessions, without rewriting Agent inputs or changing HTTP transport. It preserves other context,
 translation targets, quotations and code identifiers, and follows the assigned task when the
@@ -3477,6 +3486,40 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
+process, and verifies the screen, input, and agent exit code. The launcher tests also cover
+reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
+refusing to relaunch on a failed terminal probe and failing closed when a terminal vanished
+without an exit record. A new shortcut that is dropped with its deleted Sandbox restores the one it
+replaced. When any of these is missing, ug warns and runs the original `script` terminal: tmux,
+python3 (3.6 or newer), terminfo for screen-256color, a writable `~/.ug-cloud`, or a home
+directory of 36 characters or fewer. Each requirement has a case against a control where nothing
+is missing, and the fallback records its own exit so a later resume reopens the transcript. An
+unknown client TERM is replaced by xterm-256color.
+It checks that new interactive sessions request persistent homes by default, that
+`--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
+ephemeral storage, and that custom images preserve the same storage policy and idle timeout.
+Every create posts an explicit `persistence_enabled` (checked on the real request body, including
+headless launches). A service refusal of persistent storage for an ineligible workspace is
+matched on the service's own eligibility messages or its error code plus a persistence mention: the launch retries once as ephemeral with a
+visible warning, while other create errors (unknown field, transient eligibility check, timeouts)
+never fall back and an `--ephemeral` request is never retried. A timed-out or interrupted ephemeral
+retry reconciles and deletes a created Sandbox. The storage notice retains the selected ug version
+and gives the deletion command. `--ephemeral` is refused with `--id` and `resume` on the command line
+and ignored from `UG_CLOUD_EPHEMERAL`. A PENDING Sandbox is waited on until Running with no remote
+command beforehand; the sleep and each status poll are bounded by the startup deadline. Status-poll
+failures are tolerated twice, the third consecutive one surfaces, and a success resets the count.
+The stopped, timeout and poll-failure cleanup tests run headless (`-p hi`) only. Resume finds the Claude transcript under a custom
+`CLAUDE_CONFIG_DIR`.
+The session picker tests cover discovery from an empty client cache, stale and invalid
+metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH failures, live
+Claude Code and Codex titles, renames, title redaction, duplicate titles, directory filters,
+cancellation and a terminal exiting during selection. The real terminal test also discovers
+the detached session without a local record and transfers a connected client while another
+terminal stays attached. Search matches a full title that display clips, an unreachable
+Sandbox offers the local shortcut instead of blocking it, and bare resume orders shortcuts by
+their real launch times, falling back to file time. Bare resume falls back to the latest local shortcut only on an empty
+list, never on cancellation or a failed lookup.
 It drives a fake Databricks CLI, OpenSSH argv and remote ug in-process. The transport test
 simulates OpenSSH joining argv with spaces and runs the remote command through a shell, so quoting
 of prompts with spaces, quotes, `$` and newlines is checked by behavior. Covered: lifecycle (headless
@@ -3498,3 +3541,6 @@ native Claude behavior.
 retry for other HTTP statuses, and a fake-clock check that HTTP retries receive only
 the timeout left after earlier attempts and backoff. These are component checks.
 Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures. An unknown selector keeps the legacy effort answer, a session's explicit effort off beats a capable revision for both agents, and a non-capable revision's hook output carries no effort field.
+`test_attachment_context_routing.py` covers the attachment payload's revision gate, the exported-off, session-control-off and unreadable-controls privacy opt-outs on the Claude and Codex spawn hooks, the legacy no-selector opt-in, and the resolver's time coming out of the join budget.
+`test_smart_routing_config.py` covers the retired flag's notices, each shown once per notice kind (opt-out or retired) through a state-dir marker.
+`test_cowork_plugin.py` covers the Cowork attachment opt-out persisting across a routing-off rewrite and a revert removing it.

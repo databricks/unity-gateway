@@ -169,7 +169,9 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 HTTP helpers annotate the enclosing operation with its final response status. Pass
 `http_status_code=None` after a network failure with no response to clear an earlier
 attempt's status. Use `http_attempt()` to number retries managed by an outer API helper;
-`http_result` reports only the final failure at that boundary.
+`http_result` reports only the final failure at that boundary. Use
+`http_failure_reported_by_caller()` when only the caller knows whether a fallback recovered a
+failed request: `http_result` skips it, and the caller reports it with `failure()`.
 
 Usage and routing instrumentation uses these constants (all in `metrics`):
 
@@ -337,6 +339,14 @@ a launch never installs or rewrites machine-wide configuration.
 `SMART_ROUTING_CONFIG_KEYS` extends the key set with revision-scoped flags that version
 tables, session overrides, restoration, and the native mod's setters must carry, while the
 routing-off wholesale clear keeps writing exactly the session-visible `SMART_ROUTING_ENV_KEYS`.
+
+The retired attachment-context flag is not a preset or session-control key. An inherited
+off value remains a process privacy opt-out; do not overwrite it when expanding a preset.
+Attachment payloads follow the selected revision, and Cowork uses its saved revision. Cowork keeps its opt-out in `~/.ucode/cowork-attachment-opt-out.json`, which a routing-off configure
+keeps and `ug revert` removes; an exported true value clears it, and `ug cowork-smart-routing
+status` reports it. A launch
+with no selector keeps the legacy opt-in (flag true, routing on), like routed effort.
+Unreadable session controls send no payload.
 
 `_validate_versions` runs at module import and rejects missing keys, unknown keys, and
 invalid values. Do not weaken the complete-key check or infer required keys from `_VERSIONS`.

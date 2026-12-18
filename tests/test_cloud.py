@@ -6,14 +6,20 @@ argv handling. Assertions check what the user or the Sandbox would observe, not 
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
+import select
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import time
+import uuid
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,6 +114,14 @@ class FakeCloud:
         self.deleted: list[str] = []
         self.created_names: list[str] = []
         self.created_images: list[str | None] = []
+        self.created_persistence: list[bool] = []
+        self.api_gets: list[str] = []
+        # States a GET of the new Sandbox returns in turn, when its create reply is not Running.
+        self.sandbox_states: list[str] = []
+        # "ERROR" in sandbox_states makes that GET fail; remote commands seen at each poll.
+        self.commands_at_poll: list[int] = []
+        # Exceptions the next create calls raise, in order, before any Sandbox exists.
+        self.create_failures: list[Exception] = []
         self.child_commands: list[str] = []
         self.probe_commands: list[str] = []
         self.configure_commands: list[str] = []
@@ -131,6 +145,12 @@ class FakeCloud:
         self.session_returncode = 0
         self.session_wait_raises: BaseException | None = None
         self.session_terminated = False
+        self.terminal_states: dict[str, str] = {}
+        self.terminal_sandboxes: dict[str, tuple[str, ...]] = {}
+        self.terminal_metadata: dict[str, str] = {}
+        self.probed_sandboxes: list[str] = []
+        self.login_banner = ""
+        self.terminal_status = _ok("ended\n")
         self.state: dict = {}
         # The ug that `ug cloud` installs under ~/.local/bin, the install marker beside it, and
         # what reached the Sandbox. The image's own ug is `probe` (or the legacy image).
@@ -182,17 +202,28 @@ class FakeCloud:
         monkeypatch.setattr(cloud, "exec_or_spawn", self.exec)
         monkeypatch.setattr(cloud, "_checked_clis", set())
 
-    def create(self, t, name):
+    def create(self, t, name, *, persistent):
         self.created_names.append(name)
         self.created_images.append(t.image_uri)
+        self.created_persistence.append(persistent)
+        if self.create_failures:
+            raise self.create_failures.pop(0)
         self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
-        return json.dumps({"name": "sandboxes/test-sbx", "display_name": name})
+        return json.dumps(
+            {
+                "name": "sandboxes/test-sbx",
+                "display_name": name,
+                "status": {"state": "SANDBOX_STATE_RUNNING"},
+            }
+        )
 
     def exec(self, argv):
         self.exec_argv = argv
 
     def spawn_session(self, argv, **kwargs):
         self.session_argv = argv
+        if match := re.search(r"ug-cloud-([0-9a-f]{32}).*?@ug_cloud ([0-9a-f]+)", argv[-1], re.S):
+            self.terminal_metadata[match[1]] = match[2]
 
         def wait():
             if self.session_wait_raises is not None:
@@ -210,6 +241,22 @@ class FakeCloud:
         assert args[0] == SSH, args
         command = args[-1]
         self.remote_commands.append(command)
+        if "list-panes" in command:
+            sid = args[-2].split("@sandbox-")[1]
+            self.probed_sandboxes.append(sid)
+            lines = []
+            for terminal, state in self.terminal_states.items():
+                if sid not in self.terminal_sandboxes.get(terminal, ("existing",)):
+                    continue
+                metadata = self.terminal_metadata.get(terminal, "")
+                fields = state.split(":", 2)
+                if len(fields) != 3:
+                    return _ok(state)
+                name, attached, title = fields
+                lines.append(f"{terminal}:{name}:{attached}:123:{metadata}:{title}\n")
+            return _ok(self.login_banner + "".join(lines) + "UG-DISCOVERY-COMPLETE\n")
+        if "has-session" in command:
+            return self.terminal_status
         if "UG_VERSION=" in command:
             return self._managed_state()
         if "sha256sum -c" in command:
@@ -319,7 +366,16 @@ class FakeCloud:
         if "--version" in args:
             return _ok("Databricks CLI v1.31.0\n")
         if args[-1] == "-G":
+            if self.terminal_states:
+                return _ok(G_CONFIG.replace(SANDBOX_ALIAS, args[3], 1))
             return _ok(G_CONFIG)
+        if args[1:3] == ["api", "get"]:
+            self.api_gets.append(args[3])
+            self.commands_at_poll.append(len(self.remote_commands))
+            state = self.sandbox_states.pop(0)
+            if state == "ERROR":
+                return _ok(returncode=1, stderr="Error: temporary failure")
+            return _ok(json.dumps({"status": {"state": state}}))
         sub = args[args.index("sandbox") + 1]
         if sub == "list":
             if self.on_list:
@@ -447,7 +503,7 @@ def test_ssh_endpoint_passes_known_hosts_value_through_as_the_cli_set_it(fake, m
         "userknownhostsfile /home/u/.ssh/sandbox/known_hosts",
         "userknownhostsfile /home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other",
     )
-    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: config)
     endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
     argv = endpoint.argv("true", tty=False)
     assert "UserKnownHostsFile=/home/rohit a/.ssh/sandbox/known_hosts /home/u/.ssh/other" in argv
@@ -457,7 +513,7 @@ def test_ssh_endpoint_passes_known_hosts_value_through_as_the_cli_set_it(fake, m
 def test_ssh_endpoint_fails_closed_without_the_cli_host_key_settings(fake, monkeypatch, missing):
     """S3: without the CLI's proxy and host-key pin, connecting would weaken the check."""
     config = "\n".join(line for line in G_CONFIG.splitlines() if not line.startswith(missing + " "))
-    monkeypatch.setattr(cloud, "checked", lambda t, args: config)
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: config)
     with pytest.raises(RuntimeError, match="keeps host-key checking strict"):
         cloud.ssh_endpoint(fake.target(), "test-sbx")
 
@@ -478,7 +534,7 @@ def test_ssh_endpoint_rejects_unexpected_settings(fake, monkeypatch, replacement
         for line in G_CONFIG.splitlines()
         for k in [line.split(" ", 1)[0]]
     ]
-    monkeypatch.setattr(cloud, "checked", lambda t, args: "\n".join(lines))
+    monkeypatch.setattr(cloud, "checked", lambda t, args, **kwargs: "\n".join(lines))
     with pytest.raises(RuntimeError, match="Could not resolve Sandbox SSH settings"):
         cloud.ssh_endpoint(fake.target(), "test-sbx")
 
@@ -513,9 +569,8 @@ def test_remote_command_quotes_directory_and_keeps_tty_environment(monkeypatch):
     outer = shlex.split(command)
     assert outer[:2] == ["bash", "-lc"]
     script = outer[2]
-    assert script.startswith(
-        "mkdir -p -- '/tmp/a; touch nope' && cd -- '/tmp/a; touch nope' && exec "
-    )
+    assert script.startswith("mkdir -p -- '/tmp/a; touch nope' && cd -- '/tmp/a; touch nope' && ")
+    assert "term=xterm-256color" in script
     assert "TERM_PROGRAM=test; $(touch /tmp/nope)" in script
     assert "stty rows 30 cols 100" in script
     assert "UCODE_QUIET_STARTUP=1" in script
@@ -527,7 +582,7 @@ def test_terminal_type_fallback(monkeypatch):
     command = cloud.remote_command(
         t, cloud.modern_launch_argv("claude", [], t.host, "/usr/local/bin/ug"), tty=True
     )
-    assert "TERM=xterm-256color" in command
+    assert "term=xterm-256color" in command
 
 
 @_POSIX_ONLY
@@ -632,6 +687,7 @@ def test_headless_new_sandbox_runs_remote_ug_then_is_deleted(fake, monkeypatch):
     interactive(monkeypatch, False)
     result = invoke("--profile", "test", "claude", "-p", "hi")
     assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [False]
     assert fake.child_commands and "claude" in fake.child_commands[0]
     assert "-tt" not in fake.child_commands[0]
     assert fake.deleted == ["test-sbx"]
@@ -665,6 +721,7 @@ def test_headless_child_failure_keeps_status_and_deletes_created(fake, monkeypat
     fake.child_returncode = 7
     result = invoke("--profile", "test", "codex", "--model", "m", "exec", "hi")
     assert result.exit_code == 7
+    assert fake.created_persistence == [False]
     assert fake.deleted == ["test-sbx"]
 
 
@@ -731,7 +788,7 @@ def test_create_timeout_reconciles_by_unique_name_and_deletes(fake, monkeypatch)
     """M5: a timed-out create may still have made a Sandbox; find it by its name and remove it."""
     interactive(monkeypatch, False)
 
-    def timed_out(t, name):
+    def timed_out(t, name, *, persistent):
         fake.created_names.append(name)
         fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
         raise cloud.CreateTimedOut("timed out")
@@ -747,7 +804,7 @@ def test_create_timeout_without_a_found_sandbox_names_it_and_points_at_list(fake
     """N1: a create still finishing server-side is found later only through its unique name."""
     interactive(monkeypatch, False)
 
-    def timed_out(t, name):
+    def timed_out(t, name, *, persistent):
         fake.created_names.append(name)
         raise cloud.CreateTimedOut("timed out")
 
@@ -793,7 +850,7 @@ def test_second_ctrl_c_during_reconciliation_keeps_ownership(fake, monkeypatch):
     """S1: dropping `owned` on a second signal would leak the Sandbox this run created."""
     interactive(monkeypatch, False)
 
-    def interrupted_create(t, name):
+    def interrupted_create(t, name, *, persistent):
         fake.created_names.append(name)
         fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
         raise KeyboardInterrupt
@@ -889,6 +946,621 @@ def test_reused_sandbox_handoff_is_retained(fake, monkeypatch):
     invoke("--profile", "test", "--id", "existing", "codex")
     assert fake.session_argv is not None
     assert fake.deleted == []
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_resume_reattaches_without_starting_another_agent(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+    started = fake.session_argv[-1]
+    terminal = cloud.read_json_safe(cloud.session_path(fake.target(), agent))["terminal"]
+    fake.rows = [_running("existing")]
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "resume", agent)
+    assert fake.probed_sandboxes == []
+    assert result.exit_code == 0, result.output
+    resumed = fake.session_argv[-1]
+    assert "attach-session" in resumed
+    assert "new-session" not in resumed
+    assert "--resume" not in resumed and "resume --last" not in resumed
+    assert fake.find_names == []  # Onboarding can still be waiting for input.
+    assert fake.created_names == fake.deleted == []
+    assert terminal in resumed and terminal in started
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_resume_after_normal_exit_uses_the_saved_conversation(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), agent))
+    session = saved["session"]
+    if agent == "claude":
+        fake.transcripts[f"{session}.jsonl"] = "/saved/conversation.jsonl"
+    result = invoke("--profile", "test", "resume", agent)
+    assert result.exit_code == 0, result.output
+    expected = f"--resume {session}" if agent == "claude" else "resume --last"
+    assert expected in fake.session_argv[-1]
+    assert "attach-session" not in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("reason", ["lost-ssh", "invalid-response", "extra-args"])
+def test_resume_does_not_risk_a_duplicate_or_drop_arguments(fake, monkeypatch, reason):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", "codex").exit_code == 0
+    fake.session_argv = None
+    fake.terminal_status = {
+        "lost-ssh": _ok(returncode=255),
+        "invalid-response": _ok("unknown"),
+        "extra-args": _ok("live"),
+    }[reason]
+    extra = ["--model", "other"] if reason == "extra-args" else []
+    result = invoke("--profile", "test", "resume", "codex", *extra)
+    assert result.exit_code != 0
+    assert fake.session_argv is None
+    assert fake.created_names == fake.deleted == []
+
+
+@pytest.fixture
+def short_home():
+    """Makes short, throwaway home directories under /tmp and removes them afterwards.
+
+    The live terminal needs a socket path that fits, which pytest's tmp_path can exceed.
+    """
+    made = []
+
+    def make():
+        made.append(Path(tempfile.mkdtemp(prefix="ug", dir="/tmp")))
+        return made[-1]
+
+    yield make
+    for path in made:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _sandbox_shell(tmp_path, *, home, **tools):
+    """Run a launch command in bash against a PATH holding only stub tools.
+
+    ``tools`` maps a tool name to its stub body; ``None`` omits the tool. The stub ``script``
+    prints the TERM it received and exits 17, which stands in for the original terminal.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("mkdir", "env", "chmod", "mv", "sh"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    stubs = {
+        "tmux": 'echo ran > "$HOME/tmux-ran"; exit 0',
+        "python3": f'exec {shlex.quote(sys.executable)} "$@"',
+        "infocmp": "exit 0",
+        "script": 'printf "%s|%s" "$TERM" "$4"; exit 17',
+        **tools,
+    }
+    for name, body in stubs.items():
+        if body is not None:
+            stub = bin_dir / name
+            stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "project"))
+    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]],
+        env={"PATH": str(bin_dir), "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        stdin=subprocess.PIPE,
+    )
+    result.home = home
+    return result
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    "tools",
+    [
+        {"python3": None},
+        {"__home": "unwritable"},
+        {"__home": "long"},
+        {"tmux": None},
+        {"infocmp": 'test "$1" != screen-256color'},
+        {"python3": "exit 1"},
+    ],
+    ids=["no-python", "unwritable-state", "long-home", "no-tmux", "no-terminfo", "python-too-old"],
+)
+def test_cloud_without_live_terminal_warns_and_runs_the_original_terminal(
+    monkeypatch, tmp_path, short_home, tools
+):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    tools = dict(tools)
+    home = short_home()
+    if (kind := tools.pop("__home", None)) == "unwritable":
+        if os.geteuid() == 0:
+            pytest.skip("root can write to any directory")
+        # The directory exists, so `mkdir -p` succeeds, but nothing can be created in it.
+        (home / ".ug-cloud").mkdir(mode=0o500)
+    elif kind == "long":
+        home = home / ("h" * 40)
+        home.mkdir()
+    result = _sandbox_shell(tmp_path, home=home, **tools)
+    assert result.returncode == 17, result.stderr
+    assert "exec ug codex" in result.stdout
+    assert cloud.LIVE_RESUME_UNAVAILABLE in result.stderr
+    # The fallback leaves a start record when it can, so a failed run is not "never started".
+    started = list((result.home / ".ug-cloud").glob("*.started"))
+    exited = list((result.home / ".ug-cloud").glob("*.exit"))
+    assert bool(started) is bool(exited) is (kind != "unwritable")
+    # The fallback agent's own exit is recorded, so a later resume reopens the transcript.
+    assert all(path.read_text().strip() == "17" for path in exited)
+
+
+@_POSIX_ONLY
+def test_fallback_does_not_start_the_agent_when_the_project_directory_cannot_be_made(
+    monkeypatch, tmp_path, short_home
+):
+    """The best-effort record write must not swallow a failed mkdir or cd."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, so nothing can be created beneath it")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("mkdir", "env", "chmod", "mv", "sh"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    (bin_dir / "script").write_text('#!/bin/sh\necho started > "$HOME/agent-ran"\n')
+    (bin_dir / "script").chmod(0o755)  # tmux, python3 and infocmp are absent: the fallback.
+    home = short_home()
+    target = cloud.Target(WORKSPACE, None, None, str(blocker / "project"))
+    command = cloud.remote_command(target, ["ug", "codex"], tty=True, terminal=uuid.uuid4().hex)
+    result = subprocess.run(
+        ["/bin/bash", "-c", shlex.split(command)[2]],
+        env={"PATH": str(bin_dir), "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert not (home / "agent-ran").exists()
+
+
+@_POSIX_ONLY
+def test_cloud_with_everything_it_needs_does_not_fall_back(monkeypatch, tmp_path, short_home):
+    """The control for the fallback cases: with every tool present the terminal client runs."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    result = _sandbox_shell(tmp_path, home=short_home())
+    assert result.returncode == 0, result.stderr
+    assert "Live resume unavailable" not in result.stderr and result.stdout == ""
+    assert (result.home / "tmux-ran").exists()  # The client reached tmux, not the fallback.
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("term", "known", "expected"),
+    [("xterm-ghostty", False, "xterm-256color"), ("xterm-kitty", True, "xterm-kitty")],
+)
+def test_cloud_client_terminal_the_image_lacks_falls_back_to_a_known_one(
+    monkeypatch, tmp_path, short_home, term, known, expected
+):
+    """The local terminal can be one the image has no terminfo for, such as xterm-ghostty."""
+    monkeypatch.setenv("TERM", term)
+    # No tmux, so the original terminal runs and prints the TERM it was given.
+    result = _sandbox_shell(
+        tmp_path,
+        home=short_home(),
+        tmux=None,
+        infocmp=f'test "$1" != {term}' if not known else "exit 0",
+    )
+    assert result.stdout.startswith(f"{expected}|"), result.stderr
+
+
+@_POSIX_ONLY
+def test_cloud_terminal_client_reports_the_status_without_waitstatus_to_exitcode(tmp_path):
+    """Python before 3.9 has no os.waitstatus_to_exitcode, and Sandbox images still ship it."""
+    script = tmp_path / "client.py"
+    script.write_text("import os\ndel os.waitstatus_to_exitcode\n" + cloud._TERMINAL_CLIENT)
+    # Keep stdin open: its EOF would end the client before it reads the child's status.
+    with subprocess.Popen(
+        [sys.executable, "-I", str(script), "sh", "-c", "exit 7"],
+        stdin=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as client:
+        code = client.wait(timeout=20)
+        stderr = client.stderr.read()
+    assert code == 7, stderr
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
+def test_cloud_terminal_survives_pipe_eof_and_replays_the_running_screen(
+    tmp_path, monkeypatch, request
+):
+    """Real pipes and a real tmux server. Sending Ctrl+D instead of detaching fails this test."""
+    # Run the PTY client with the test interpreter. Apple's Python 3.9 waits on stdin
+    # after a macOS PTY reports EOF, unlike the Python 3.12 Sandbox.
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.delenv("TMUX", raising=False)
+    # Isolate socket discovery and stay below the macOS Unix socket path length limit.
+    home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(home, ignore_errors=True))
+    monkeypatch.setenv("HOME", str(home))
+    tmux_env = {**os.environ, "TMUX_TMPDIR": str(home / ".ug-cloud")}
+    monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "empty-cache")
+    terminal = uuid.uuid4().hex
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path / "a project"))
+    program = """
+import os, sys, tty
+from pathlib import Path
+tty.setraw(0)
+Path('launch').open('x').write(sys.argv[1])
+os.write(1, b'\\x1b]2;Review: date picker\\x07')
+print('READY', os.getpid(), flush=True)
+key = os.read(0, 1)
+Path('received').write_bytes(key)
+sys.exit(17)
+"""
+    prompt = "a 'quoted' prompt; $(false) $HOME\nsecond line"
+
+    other = uuid.uuid4().hex
+
+    @contextlib.contextmanager
+    def connect(attach, key=terminal):
+        args = [] if attach else [sys.executable, "-I", "-c", program, prompt]
+        directory = (
+            target
+            if key == terminal
+            else cloud.Target(WORKSPACE, None, None, str(tmp_path / "other"))
+        )
+        command = cloud.remote_command(
+            directory, args, tty=True, terminal=key, attach=attach, agent="codex"
+        )
+        # Run the actual Sandbox command without loading the developer's login scripts.
+        with subprocess.Popen(
+            ["bash", "-c", shlex.split(command)[2]],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as client:
+            try:
+                yield client
+            finally:
+                if client.poll() is None:
+                    client.kill()
+
+    def wait_for_screen(client):
+        screen = b""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if select.select([client.stdout], [], [], 0.1)[0]:
+                data = os.read(client.stdout.fileno(), 8192)
+                if not data:
+                    break
+                screen += data
+                if match := re.search(rb"READY (\d+)", screen):
+                    return match[1]
+        pytest.fail(f"No running screen: {screen[-300:]!r}")
+
+    def local_probe(_target, _endpoint, command, *, timeout):
+        return subprocess.check_output(
+            ["bash", "-c", shlex.split(command)[2]], text=True, timeout=timeout
+        )
+
+    monkeypatch.setattr(cloud, "ssh_endpoint", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cloud, "remote_checked", local_probe)
+    try:
+        with connect(False) as first:
+            pid = wait_for_screen(first)
+
+            def option(name):
+                return subprocess.check_output(
+                    [*cloud._tmux(terminal), "show-options", "-sv", name],
+                    text=True,
+                    timeout=5,
+                    env=tmux_env,
+                ).strip()
+
+            assert option("escape-time") == "0"
+            assert option("default-terminal") == "screen-256color"
+            assert "*:Tc" in option("terminal-overrides")
+            first.stdin.close()
+            first.wait(timeout=10)
+        # The agent's title survives disconnection, even without a transcript.
+        [(saved, state)] = cloud._discover_sessions(target, "local")
+        assert saved == {
+            "sandbox": "local",
+            "terminal": terminal,
+            "directory": target.directory,
+            "agent": "codex",
+            "session": None,
+        }
+        assert not state.attached and state.title == "Review: date picker"
+        assert not cloud.SESSION_DIR.exists()
+        with connect(True) as second, connect(False, other) as neighbor:
+            assert wait_for_screen(second) == pid
+            assert wait_for_screen(neighbor) != pid
+            with connect(True) as third:
+                assert wait_for_screen(third) == pid
+                second.wait(timeout=10)
+                assert neighbor.poll() is None
+                for client, key in [(third, b"x"), (neighbor, b"y")]:
+                    client.stdin.write(key)
+                    client.stdin.flush()
+                    assert client.wait(timeout=10) == 17
+        assert (tmp_path / "other" / "received").read_bytes() == b"y"
+        assert (Path(target.directory) / "launch").read_text() == prompt
+        assert (Path(target.directory) / "received").read_bytes() == b"x"
+        # The pane records its own exit; that, not a missing socket, is what lets resume
+        # reopen the transcript.
+        assert (home / ".ug-cloud" / f"{terminal}.exit").read_text().strip() == "17"
+        assert (home / ".ug-cloud" / f"{terminal}.started").exists()
+    finally:
+        for key in (terminal, other):
+            subprocess.run(
+                [*cloud._tmux(key), "kill-server"], capture_output=True, timeout=5, env=tmux_env
+            )
+
+
+def test_bad_terminal_identifies_shortcut_without_starting_an_agent(fake, monkeypatch):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    cloud.atomic_write_json(path, {"sandbox": "existing", "terminal": "bad"})
+    result = invoke("--profile", "test", "resume", "codex")
+    assert result.exit_code != 0
+    assert str(path) in result.output
+    assert fake.session_argv is None
+
+
+def _run_terminal_probe(monkeypatch, tmp_path, *, tmux, records=(), banner="", writable_state=True):
+    """Run the real probe script in bash with a stub tmux and the given on-disk records."""
+    terminal = uuid.uuid4().hex
+    home = tmp_path / "home"
+    state = home / ".ug-cloud"
+    state.mkdir(parents=True)
+    for kind in records:
+        (state / f"{terminal}.{kind}").write_text("0\n")
+    if not writable_state:
+        state.chmod(0o500)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if tmux is not None:
+        stub = bin_dir / "tmux"
+        stub.write_text(f"#!/bin/sh\n{tmux}\n")
+        stub.chmod(0o755)
+
+    def remote(_t, _endpoint, command):
+        return (
+            banner
+            + subprocess.run(
+                ["/bin/bash", "-c", shlex.split(command)[2]],
+                env={"PATH": str(bin_dir), "HOME": str(home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+
+    monkeypatch.setattr(cloud, "remote_checked", remote)
+    return cloud._terminal_state(None, None, terminal, managed=False)
+
+
+@_POSIX_ONLY
+def test_terminal_state_never_needs_a_state_directory_the_launch_could_have_written(
+    monkeypatch, tmp_path
+):
+    """A missing start record proves nothing when the fallback could not have written one."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write to any directory")
+    state = _run_terminal_probe(
+        monkeypatch, tmp_path, tmux="exit 1", records=(), writable_state=False
+    )
+    assert state == "unconfirmed"
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("tmux", "records", "expected"),
+    [
+        ("exit 0", (), "live"),
+        # A socket that is gone says nothing; only the pane's own exit record confirms an exit.
+        ("echo 'no server running on /tmp/x' >&2; exit 1", ("started", "exit"), "ended"),
+        ("echo 'no server running on /tmp/x' >&2; exit 1", ("started",), "unconfirmed"),
+        ("echo 'permission denied' >&2; exit 1", ("started",), "unconfirmed"),
+        (None, ("started",), "unconfirmed"),
+        ("echo 'no server running on /tmp/x' >&2; exit 1", (), "never"),
+    ],
+    ids=["live", "exited", "socket-gone", "denied", "no-tmux", "never-started"],
+)
+def test_terminal_state_trusts_only_the_pane_exit_record(
+    monkeypatch, tmp_path, tmux, records, expected
+):
+    assert _run_terminal_probe(monkeypatch, tmp_path, tmux=tmux, records=records) == expected
+
+
+@_POSIX_ONLY
+def test_terminal_state_reads_the_last_line_past_a_login_banner(monkeypatch, tmp_path):
+    state = _run_terminal_probe(
+        monkeypatch, tmp_path, tmux="exit 0", banner="Welcome back\nlive?\n"
+    )
+    assert state == "live"
+
+
+@_POSIX_ONLY
+def test_discovery_on_a_sandbox_without_tmux_is_an_empty_complete_listing(tmp_path):
+    result = subprocess.run(
+        ["/bin/bash", "-c", cloud._DISCOVER_TERMINALS],
+        env={"PATH": str(tmp_path), "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.stdout.splitlines() == ["UG-DISCOVERY-COMPLETE"]
+
+
+def test_headless_probe_skips_the_terminal_check_that_launches_pay_for():
+    assert "UG_TERMINAL" in cloud._probe_command("https://w.cloud.databricks.com")
+    headless = cloud._probe_command("https://w.cloud.databricks.com", terminal=False)
+    assert "UG_TERMINAL" not in headless and "infocmp" not in headless
+
+
+@_POSIX_ONLY
+def test_discovery_skips_a_terminal_whose_agent_already_exited(tmp_path):
+    """The pane writes its exit record before it closes, so a closing session is not offered."""
+    import socket
+
+    home = Path(tempfile.mkdtemp(prefix="ug", dir="/tmp"))
+    try:
+        sockets = home / ".ug-cloud" / f"tmux-{os.getuid()}"
+        sockets.mkdir(parents=True, mode=0o700)
+        live, done = uuid.uuid4().hex, uuid.uuid4().hex
+        bound = []
+        for terminal in (live, done):
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(str(sockets / f"ug-cloud-{terminal}"))
+            bound.append(server)
+        (home / ".ug-cloud" / f"{done}.exit").write_text("0\n")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "tmux"
+        stub.write_text("#!/bin/sh\necho 'agent:0:1700000000::Title'\n")
+        stub.chmod(0o755)
+        result = subprocess.run(
+            ["bash", "-c", cloud._DISCOVER_TERMINALS],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        for server in bound:
+            server.close()
+        assert [line.split(":")[0] for line in result.stdout.splitlines()] == [
+            live,
+            "UG-DISCOVERY-COMPLETE",
+        ]
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.mark.parametrize("state", ["unconfirmed", "never"])
+def test_resume_fails_closed_when_the_terminal_vanished_without_an_exit(fake, monkeypatch, state):
+    interactive(monkeypatch)
+    assert invoke("--profile", "test", "--id", "existing", "claude").exit_code == 0
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))
+    fake.session_argv = None
+    fake.terminal_status = _ok(f"{state}\n")
+    result = invoke("--profile", "test", "resume", "claude")
+    assert result.exit_code != 0
+    assert fake.session_argv is None  # No second writer, no transcript resume.
+    assert "shell" in result.output and "existing" in result.output
+    if state == "unconfirmed":
+        assert f"--resume {saved['session']}" in result.output.replace("\n", " ")
+
+
+@pytest.mark.parametrize(
+    ("state", "kept"), [("never", False), ("ended", True), ("unconfirmed", True), ("lost", True)]
+)
+def test_new_sandbox_is_deleted_only_when_the_agent_provably_never_started(
+    fake, monkeypatch, state, kept
+):
+    interactive(monkeypatch)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok(f"{state}\n") if state != "lost" else _ok(returncode=255)
+    result = invoke("--profile", "test", "codex")
+    assert result.exit_code == 1
+    assert (fake.deleted == []) is kept
+    assert ("Sandbox retained: test-sbx" in result.output) is kept
+
+
+@pytest.mark.parametrize("had_previous", [True, False])
+def test_deleting_the_new_sandbox_restores_the_shortcut_it_replaced(
+    fake, monkeypatch, had_previous
+):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    previous = {"sandbox": "older", "session": None, "terminal": "a" * 32}
+    if had_previous:
+        cloud.atomic_write_json(path, previous)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok("never\n")
+    assert invoke("--profile", "test", "codex").exit_code == 1
+    assert fake.deleted == ["test-sbx"]
+    assert (cloud.read_json_safe(path) == previous) if had_previous else not path.exists()
+
+
+def test_replacing_a_shortcut_to_a_live_agent_says_how_to_reach_it(fake, monkeypatch):
+    interactive(monkeypatch)
+    old = uuid.uuid4().hex
+    cloud.atomic_write_json(
+        cloud.session_path(fake.target(), "codex"), {"sandbox": "existing", "terminal": old}
+    )
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    output = result.output.replace("\n", " ")
+    assert "still running in Sandbox existing" in output and f"ug-cloud-{old}" in output
+
+
+def test_probe_reporting_no_live_terminal_warns_and_launches_without_tmux(fake, monkeypatch):
+    interactive(monkeypatch)
+    original = fake._probe
+
+    def script_only(command):
+        return _ok("UG_TERMINAL=script\n" + original(command).stdout)
+
+    monkeypatch.setattr(fake, "_probe", script_only)
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    assert cloud.LIVE_RESUME_UNAVAILABLE in " ".join(result.output.split())
+    assert "new-session" not in fake.session_argv[-1]
+    assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] is None
+
+
+def test_a_reused_sandbox_that_never_started_the_agent_keeps_its_working_shortcut(
+    fake, monkeypatch
+):
+    interactive(monkeypatch)
+    path = cloud.session_path(fake.target(), "codex")
+    previous = {"sandbox": "existing", "session": None, "terminal": "a" * 32}
+    cloud.atomic_write_json(path, previous)
+    fake.session_returncode = 1
+    fake.terminal_status = _ok("never\n")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 1 and fake.deleted == []
+    assert "Sandbox retained: existing" in result.output
+    assert cloud.read_json_safe(path) == previous
+
+
+def test_restoring_never_overwrites_a_newer_launchs_shortcut(fake):
+    path = cloud.session_path(fake.target(), "codex")
+    newer = {"sandbox": "elsewhere", "terminal": "b" * 32}
+    cloud.atomic_write_json(path, newer)
+    cloud._restore_shortcut(fake.target(), "codex", "test-sbx", "a" * 32, {"sandbox": "older"})
+    assert cloud.read_json_safe(path) == newer
+
+
+def test_unsaved_shortcut_keeps_the_terminal_the_picker_can_find(fake, monkeypatch):
+    interactive(monkeypatch)
+
+    def unwritable(path, data):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(cloud, "atomic_write_json", unwritable)
+    result = invoke("--profile", "test", "--id", "existing", "claude")
+    assert result.exit_code == 0, result.output
+    launched = fake.session_argv[-1]
+    # The picker finds the terminal from the Sandbox's own metadata, so live mode stays on.
+    assert "new-session" in launched and "Live resume is off" not in result.output
+    # An exited agent with no shortcut prints the explicit transcript resume.
+    assert "Resume: ug cloud --profile test --id existing" in result.output.replace("\n", " ")
+
+
+def test_terminal_probe_and_attach_resolve_tools_like_the_launch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        cloud, "remote_checked", lambda _t, _e, command: seen.append(command) or "live"
+    )
+    assert cloud._terminal_state(None, None, uuid.uuid4().hex, managed=True) == "live"
+    t = cloud.Target(WORKSPACE, None, None, "/tmp/project")
+    attach = cloud.remote_command(t, [], tty=True, managed=True, terminal="a" * 32, attach=True)
+    for command in (*seen, attach):
+        assert cloud_version.MANAGED_BIN_DIR in shlex.split(command)[2]
 
 
 def test_interactive_session_exit_code_is_kept_and_hints_print_once(fake, monkeypatch):
@@ -1052,19 +1724,11 @@ def _save_claude_pointer(fake, *, sandbox="existing", directory="/tmp/project"):
     return target, session
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["resume", "claude"],
-        ["resume"],
-    ],
-    ids=["resume-command", "bare-resume"],
-)
-def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch, argv):
+def test_claude_resume_sends_only_the_saved_session_id(fake, monkeypatch):
     """B1: a fresh --session-id alongside --resume is rejected by claude, so never add one."""
     interactive(monkeypatch)
     target, session = _save_claude_pointer(fake)
-    result = invoke("--profile", "test", "--directory", "/tmp/project", *argv)
+    result = invoke("--profile", "test", "--directory", "/tmp/project", "resume", "claude")
     assert result.exit_code == 0, result.output
     assert fake.created_names == []
     script = fake.session_argv[-1]
@@ -1146,6 +1810,35 @@ def test_resume_errors_hint_the_exact_scope(fake, monkeypatch):
     assert "ug cloud --profile test --id sbx-1 --directory '/custom project' claude" in str(
         no_transcript.value
     )
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("custom", [False, True])
+def test_saved_transcript_found_under_default_or_custom_config_root(
+    fake, monkeypatch, tmp_path, custom
+):
+    session = "12345678-1234-1234-1234-123456789abc"
+    home = tmp_path / "home"
+    root = tmp_path / "claude-config" if custom else home / ".claude"
+    (root / "projects" / "p").mkdir(parents=True)
+    (root / "projects" / "p" / f"{session}.jsonl").write_text("{}")
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    if custom:
+        env["CLAUDE_CONFIG_DIR"] = str(root)
+
+    def run_locally(t, endpoint, command, **kwargs):
+        # Stands in for ssh: the same `bash -lc` command string, in an environment we control.
+        return subprocess.run(
+            shlex.split(command), env=env, capture_output=True, text=True, check=True
+        ).stdout
+
+    monkeypatch.setattr(cloud, "remote_checked", run_locally)
+    endpoint = cloud.ssh_endpoint(fake.target(), "test-sbx")
+    cloud._require_saved_transcript(fake.target(), endpoint, "sbx-1", session)  # Does not raise.
+    (root / "projects" / "p" / f"{session}.jsonl").unlink()
+    with pytest.raises(RuntimeError, match="No saved Claude conversation"):
+        cloud._require_saved_transcript(fake.target(), endpoint, "sbx-1", session)
 
 
 def test_resume_hint_prints_once_locally_after_the_session(fake, monkeypatch):
@@ -1237,6 +1930,7 @@ def test_bare_cloud_launches_claude_like_the_claude_command(fake, monkeypatch, a
     assert result.exit_code == 0, result.output
     assert len(fake.created_names) == 1
     assert fake.created_names[0].startswith("ug-cloud-claude")
+    assert fake.created_persistence == [True]
     assert fake.session_argv is not None and "-tt" in fake.session_argv
     assert _remote_agent(fake) == "claude"
 
@@ -1262,12 +1956,46 @@ def test_agent_arguments_without_an_agent_name_get_a_clear_error(fake, monkeypat
     assert fake.created_names == [] and fake.session_argv is None
 
 
+@pytest.mark.parametrize("environment", [True, False])
+@pytest.mark.parametrize("args", [(), ("--image-uri", "main.eng.events:v1", "codex")])
+def test_temporary_home_for_interactive_launch(fake, monkeypatch, environment, args):
+    interactive(monkeypatch)
+    if environment:
+        monkeypatch.setenv("UG_CLOUD_EPHEMERAL", "1")
+    else:
+        args = ("--ephemeral", *args)
+    result = invoke("--profile", "test", *args)
+    assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [False] and not fake.deleted
+    assert "billed until you delete" not in plain(result.stderr)
+
+
+@pytest.mark.parametrize("args", [("--id", "existing", "codex"), ("resume", "codex")])
+def test_ephemeral_cannot_change_existing_storage(fake, monkeypatch, args):
+    interactive(monkeypatch)
+    monkeypatch.setenv("COLUMNS", "120")
+    result = invoke("--profile", "test", "--ephemeral", *args)
+    assert result.exit_code == 2
+    message = plain(result.output.replace("│", " "))
+    assert "--ephemeral" in message and "original storage settings" in message
+    assert not fake.created_names and not fake.deleted and fake.session_argv is None
+
+
+def test_ephemeral_default_does_not_block_reuse(fake, monkeypatch):
+    interactive(monkeypatch)
+    monkeypatch.setenv("UG_CLOUD_EPHEMERAL", "1")
+    result = invoke("--profile", "test", "--id", "existing", "codex")
+    assert result.exit_code == 0, result.output
+    assert not fake.created_names and not fake.deleted
+
+
 def test_bare_cloud_honours_the_managed_default_agent(fake, monkeypatch):
     interactive(monkeypatch)
     _managed_default(monkeypatch, "codex")
     result = invoke("--profile", "test")
     assert result.exit_code == 0, result.output
     assert fake.created_names[0].startswith("ug-cloud-codex")
+    assert fake.created_persistence == [True]
     assert _remote_agent(fake) == "codex"
 
 
@@ -1337,62 +2065,436 @@ def test_cloud_resume_rejects_conflicting_sandbox_selection(fake):
     assert "not both" in result.output
 
 
-def test_cloud_resume_without_agent_picks_most_recent_conversation(fake, monkeypatch):
+def _running(sid):
+    return {"name": f"sandboxes/{sid}", "status": {"state": "SANDBOX_STATE_RUNNING"}}
+
+
+def _picker(monkeypatch, answer):
+    displayed = {}
+
+    def pick(prompt, options, *, searchable):
+        assert searchable
+        displayed.update((key.split(":")[1], label) for key, label in options)
+        return next((key for key, _ in options if key.split(":")[1] == answer), None)
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
+    return displayed
+
+
+def _open_session(fake, agent, *, sid="existing", directory=cloud.DEFAULT_DIRECTORY):
+    result = invoke("--profile", "test", "--id", sid, "--directory", directory, agent)
+    assert result.exit_code == 0, result.output
+    target = fake.target(directory=directory)
+    terminal = cloud.read_json_safe(cloud.session_path(target, agent))["terminal"]
+    fake.terminal_sandboxes[terminal] = (sid,)
+    return terminal
+
+
+@pytest.mark.parametrize("agent, other", [("claude", "codex"), ("codex", "claude")])
+def test_bare_resume_picks_exact_terminal_across_agents_and_directories(
+    fake, monkeypatch, agent, other
+):
     interactive(monkeypatch)
-    target = fake.target()
+    # Two launches overwrite the same latest shortcut, even when sharing a Sandbox.
+    first = _open_session(fake, agent, directory="/src/app")
+    second = _open_session(fake, agent, directory="/src/app")
+    third = _open_session(fake, other, sid="other")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {
+        first: "agent:0:Fix birthday reminders",
+        second: "agent:1:Fix birthday reminders",
+        third: "agent:1:Review calendar invites",
+    }
+    fake.terminal_status = _ok("live\n")
+    displayed = _picker(monkeypatch, first)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert set(displayed) == {first, second, third}
+    assert next(iter(displayed)) == first  # Prefer the disconnected task over an attached one.
+    assert "Fix birthday reminders" in displayed[first] and "detached" in displayed[first]
+    assert "Fix birthday reminders" in displayed[second] and "attached" in displayed[second]
+    assert first[:8] in displayed[first] and second[:8] in displayed[second]
+    assert "Review calendar invites" in displayed[third]
+    assert "Claude Code" in str(displayed) and "Codex" in str(displayed)
+    assert sum("list-panes" in command for command in fake.remote_commands) == 2
+    script = fake.session_argv[-1]
+    assert first in script and "attach-session" in script and "mkdir" not in script
+    assert second not in script and third not in script
+    assert fake.created_names == fake.deleted == []
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(directory="/src/app"), agent))
+    assert saved["terminal"] == first
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_picker_discovers_sessions_with_an_empty_cache(fake, monkeypatch, tmp_path, agent):
+    interactive(monkeypatch)
+    directory = "/src/a project: #1's tests"
+    first = _open_session(fake, agent, directory=directory)
+    saved = cloud.read_json_safe(cloud.session_path(fake.target(directory=directory), agent))
+    second = _open_session(fake, "codex" if agent == "claude" else "claude", sid="other")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {first: "agent:0:Fix reminders", second: "agent:1:Check invites"}
+    fake.terminal_status = _ok("live\n")
+
+    # Another machine has the same Databricks identity but no launcher state.
+    monkeypatch.setattr(cloud, "SESSION_DIR", tmp_path / "second-device")
+    assert not cloud.SESSION_DIR.exists()
+    displayed = _picker(monkeypatch, first)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [first, second]
+    assert "Claude Code" in str(displayed) and "Codex" in str(displayed)
+    assert first in fake.session_argv[-1] and second not in fake.session_argv[-1]
+    assert "attach-session" in fake.session_argv[-1] and "new-session" not in fake.session_argv[-1]
+    cached = cloud.read_json_safe(cloud.session_path(fake.target(directory=directory), agent))
+    # Reopening a session refreshes when it was last opened, and nothing else.
+    assert cached["opened_at"] >= saved["opened_at"]
+    assert {k: v for k, v in cached.items() if k != "opened_at"} == {
+        k: v for k, v in saved.items() if k != "opened_at"
+    }
+    assert fake.created_names == fake.deleted == []
+
+
+def test_picker_prefers_remote_details_and_ignores_invalid_metadata(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "claude", directory="/real")
+    invalid = _open_session(fake, "codex", directory="/real")
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: "agent:0:Active", invalid: "agent:1:Wrong"}
+    fake.terminal_metadata[invalid] = json.dumps(["codex", "relative", None]).encode().hex()
+    target = fake.target(directory="/real")
+    # Neither a stale directory nor a previously valid cache entry overrides remote metadata.
+    cloud.atomic_write_json(
+        cloud.session_path(target, "codex"),
+        {"terminal": terminal, "sandbox": "existing", "agent": "codex", "directory": "/old"},
+    )
+    fake.session_argv = None
+    displayed = _picker(monkeypatch, None)
+    result = invoke("--profile", "test", "--directory", "/real", "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [terminal] and "Claude Code" in displayed[terminal]
+    assert fake.session_argv is None
+
+
+def test_picker_keeps_matching_terminal_ids_separate_across_sandboxes(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = uuid.uuid4().hex
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {terminal: "agent:0:Same title"}
+    fake.terminal_status = _ok("live\n")
+    fake.terminal_sandboxes[terminal] = ("existing", "other")
+    fake.terminal_metadata[terminal] = json.dumps(["codex", "/src", None]).encode().hex()
+
+    def choose_other(prompt, options, *, searchable):
+        assert len(options) == 2
+        return next(key for key, label in options if "other" in label)
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", choose_other)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.session_argv[-2].endswith("@sandbox-other")
+
+
+def test_picker_filters_unavailable_sessions_and_cancels_without_attaching(fake, monkeypatch):
+    interactive(monkeypatch)
+    active = _open_session(fake, "claude")
+    ended = _open_session(fake, "codex")
+    stopped = _open_session(fake, "claude", sid="stopped")
+    gone = _open_session(fake, "claude", sid="deleted")
+    elsewhere = _open_session(fake, "codex", directory="/src")
+    fake.rows = [
+        _running("existing"),
+        {"name": "sandboxes/stopped", "status": {"state": "SANDBOX_STATE_STOPPED"}},
+    ]
+    fake.terminal_states = dict.fromkeys((active, stopped, gone, elsewhere), "agent:1:")
+    fake.session_argv = None
+    displayed = _picker(monkeypatch, None)
+    result = invoke("--profile", "test", "--directory", cloud.DEFAULT_DIRECTORY, "resume")
+    assert result.exit_code == 0, result.output
+    assert list(displayed) == [active]
+    assert fake.probed_sandboxes == ["existing"]
+    assert ended not in displayed and elsewhere not in displayed
+    assert fake.session_argv is None and fake.created_names == fake.deleted == []
+
+
+def test_picker_does_not_open_latest_when_selected_terminal_ends(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "codex")
+    second = _open_session(fake, "codex")
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: "agent:0:", second: "agent:1:"}
+    _picker(monkeypatch, terminal)
+    fake.session_argv = None
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1
+    assert "selected session has ended" in result.output
+    assert fake.session_argv is None
+    assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] == second
+
+
+def test_picker_ignores_a_login_banner_but_not_a_missing_completion_marker(fake, monkeypatch):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "codex")
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: "agent:0:Retry policy"}
+    fake.login_banner = "Welcome to the Sandbox\nlast login: yesterday\n"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert list(displayed) == [terminal]
+    # Output cut short before the marker is a failed lookup, not an empty list. The shortcut
+    # saved on this computer is then offered, not opened.
+    fake.terminal_states = {terminal: "garbled"}
+    fake.session_argv = None
+    shown = _stub_pick(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert "existing" in shown["prompt"] and fake.session_argv is None
+
+
+def test_picker_skips_a_cached_terminal_saved_under_another_profile(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [_running("existing")]
+    t = fake.target()
+    terminal = uuid.uuid4().hex
+    data = {"agent": "codex", "directory": t.directory, "sandbox": "existing", "terminal": terminal}
+    fake.terminal_states = {terminal: "agent:0:"}
+    t.profile = "other"
+    cloud.atomic_write_json(cloud.session_path(t, "codex"), data)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "No active cloud sessions" in result.output
+    assert fake.probed_sandboxes == ["existing"] and fake.session_argv is None
+
+
+@pytest.mark.parametrize("newest", ["codex", "claude", "deleted"])
+def test_bare_resume_falls_back_to_latest_existing_shortcut(fake, monkeypatch, newest):
+    interactive(monkeypatch)
+    target, session = _save_claude_pointer(fake)
     cloud.atomic_write_json(
         cloud.session_path(target, "claude"),
-        {"sandbox": "older", "opened_at": "2026-12-01T10:00:00+00:00"},
+        {"sandbox": "existing", "session": session, "opened_at": "2026-12-01"},
     )
     cloud.atomic_write_json(
         cloud.session_path(target, "codex"),
-        {"sandbox": "newer", "opened_at": "2026-12-02T10:00:00+00:00"},
+        {
+            "sandbox": "deleted" if newest == "deleted" else "existing",
+            "opened_at": "2026-11-01" if newest == "claude" else "2026-12-02",
+        },
     )
-    fake.rows = [{"name": "sandboxes/older"}, {"name": "sandboxes/newer"}]
-    result = invoke("--profile", "test", "resume")
+    result = invoke("--profile", "test", "--directory", target.directory, "resume")
     assert result.exit_code == 0, result.output
-    assert fake.created_names == []
-    assert "resume --last" in fake.session_argv[-1]
-
-
-def test_cloud_resume_without_saved_conversation_explains_how_to_start(fake):
-    result = invoke("--profile", "test", "resume")
-    assert result.exit_code == 1
-    assert "No previous cloud conversation" in result.output
+    assert ("resume --last" if newest == "codex" else f"--resume {session}") in fake.session_argv[
+        -1
+    ]
     assert fake.created_names == []
 
 
-def test_bare_resume_skips_a_pointer_whose_sandbox_is_gone(fake, monkeypatch):
-    """N9: a stale pointer falls back to the other agent instead of failing the whole resume."""
+def test_bare_resume_without_tty_uses_existing_interactive_guard(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    target, _ = _save_claude_pointer(fake)
+    fake.rows = [_running("existing")]
+    result = invoke("--profile", "test", "--directory", target.directory, "resume")
+    assert result.exit_code == 2 and "Interactive launch needs a terminal" in result.output
+    assert fake.probed_sandboxes == [] and fake.session_argv is None
+
+
+def test_lost_script_connection_prints_transcript_shortcut(fake, monkeypatch):
     interactive(monkeypatch)
-    target = fake.target()
+    original = fake._probe
+
+    def script_only(command):
+        return _ok("UG_TERMINAL=script\n" + original(command).stdout)
+
+    monkeypatch.setattr(fake, "_probe", script_only)
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "codex")
+    assert "Live resume unavailable" in result.output
+    assert "Resume: ug cloud --profile test resume codex" in result.output
+    assert "new-session" not in fake.session_argv[-1]
+    assert cloud.read_json_safe(cloud.session_path(fake.target(), "codex"))["terminal"] is None
+
+
+def test_picker_keeps_reachable_sessions_when_another_probe_fails(fake, monkeypatch):
+    interactive(monkeypatch)
+    # Recover a terminal saved by the pre-picker launcher.
+    first = uuid.uuid4().hex
     cloud.atomic_write_json(
-        cloud.session_path(target, "claude"),
-        {"sandbox": "gone", "opened_at": "2026-12-03T10:00:00+00:00"},
+        cloud.session_path(fake.target(), "claude"), {"sandbox": "existing", "terminal": first}
     )
-    cloud.atomic_write_json(
-        cloud.session_path(target, "codex"),
-        {"sandbox": "existing", "opened_at": "2026-12-02T10:00:00+00:00"},
-    )
-    fake.rows = [{"name": "sandboxes/existing"}]
+    second = _open_session(fake, "codex", sid="other")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {first: "agent:0:", second: "unexpected token=sensitive"}
+    displayed = _picker(monkeypatch, None)
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 0, result.output
-    assert "resume --last" in fake.session_argv[-1]
-    assert not cloud.session_path(target, "claude").exists()
+    assert list(displayed) == [first]
+    assert "other" in result.output and "sensitive" not in result.output
 
 
-def test_bare_resume_with_only_stale_pointers_explains_how_to_start(fake, monkeypatch):
+def _stub_pick(monkeypatch, answer=None):
+    """A picker double that records the prompt and options, then answers with ``answer``."""
+    shown = {}
+
+    def pick(prompt, options, **kwargs):
+        shown.update(prompt=prompt, options=options, kwargs=kwargs)
+        return answer(options) if callable(answer) else answer
+
+    monkeypatch.setattr(cloud.ui, "prompt_for_selection", pick)
+    return shown
+
+
+def _unreachable_other(fake):
+    """A shortcut in `existing` and a running Sandbox `other` whose probe returns garbage."""
+    terminal = _open_session(fake, "codex")
+    fake.rows = [_running("existing"), _running("other")]
+    fake.terminal_states = {"f" * 32: "garbage"}
+    fake.terminal_sandboxes["f" * 32] = ("other",)
+    fake.session_argv = None
+    return terminal
+
+
+def test_unreachable_sandbox_offers_the_local_shortcut_instead_of_blocking(fake, monkeypatch):
     interactive(monkeypatch)
-    target = fake.target()
-    cloud.atomic_write_json(
-        cloud.session_path(target, "claude"),
-        {"sandbox": "gone", "opened_at": "2026-12-03T10:00:00+00:00"},
-    )
-    fake.rows = []
+    _unreachable_other(fake)
+    shown = _stub_pick(monkeypatch, lambda options: options[0][0])
     result = invoke("--profile", "test", "resume")
-    assert result.exit_code == 1
-    assert "No previous cloud conversation" in result.output
-    assert not cloud.session_path(target, "claude").exists()
+    assert result.exit_code == 0, result.output
+    assert "other" in shown["prompt"] and "sensitive" not in shown["prompt"]
+    assert [value for value, _ in shown["options"]] == ["codex"]
+    assert "resume --last" in fake.session_argv[-1]
+    assert fake.created_names == fake.deleted == []
+
+
+def test_declining_the_local_shortcut_after_a_failed_probe_starts_nothing(fake, monkeypatch):
+    interactive(monkeypatch)
+    _unreachable_other(fake)
+    _stub_pick(monkeypatch, None)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert fake.session_argv is None and fake.created_names == fake.deleted == []
+
+
+def test_failed_probe_without_a_local_shortcut_still_stops(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = [_running("other")]
+    fake.terminal_states = {"f" * 32: "garbage"}
+    fake.terminal_sandboxes["f" * 32] = ("other",)
+    shown = _stub_pick(monkeypatch, "codex")
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and "Could not check sessions in other" in result.output
+    assert not shown and fake.session_argv is None
+
+
+def test_bare_resume_follows_real_launch_order_not_agent_order(fake, monkeypatch):
+    """Two real launches write the shortcuts; the later one wins whichever agent it is."""
+    interactive(monkeypatch)
+    for agent in ("claude", "codex", "claude", "codex"):
+        assert invoke("--profile", "test", "--id", "existing", agent).exit_code == 0
+        session = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["session"]
+        fake.transcripts[f"{session}.jsonl"] = "/saved/conversation.jsonl\n"
+        assert "opened_at" in cloud.read_json_safe(cloud.session_path(fake.target(), agent))
+        fake.rows = [_running("existing")]
+        fake.session_argv = None
+        assert invoke("--profile", "test", "resume").exit_code == 0
+        expected = "resume --last" if agent == "codex" else f"--resume {session}"
+        assert expected in fake.session_argv[-1], agent
+
+
+def test_bare_resume_orders_records_from_before_opened_at_by_file_time(fake, monkeypatch):
+    interactive(monkeypatch)
+    target, session = _save_claude_pointer(fake)
+    claude, codex = (cloud.session_path(target, agent) for agent in ("claude", "codex"))
+    cloud.atomic_write_json(codex, {"sandbox": "existing"})
+    os.utime(claude, (1_700_000_000, 1_700_000_000))
+    os.utime(codex, (1_700_000_100, 1_700_000_100))
+    assert invoke("--profile", "test", "--directory", target.directory, "resume").exit_code == 0
+    assert "resume --last" in fake.session_argv[-1]
+    # Reopening rewrote the record with a timestamp; restore the old shape.
+    cloud.atomic_write_json(codex, {"sandbox": "existing"})
+    os.utime(claude, (1_700_000_000, 1_700_000_000))
+    os.utime(codex, (1_600_000_000, 1_600_000_000))
+    assert invoke("--profile", "test", "--directory", target.directory, "resume").exit_code == 0
+    assert f"--resume {session}" in fake.session_argv[-1]
+
+
+def test_picker_search_matches_the_end_of_a_long_title_that_display_clips(fake, monkeypatch):
+    import questionary
+
+    interactive(monkeypatch)
+    terminal = _open_session(fake, "codex")
+    title = "Review the quarterly reminders " + "very long middle " * 5 + "ENDING-MARKER"
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {terminal: f"agent:0:{title}"}
+    shown = _stub_pick(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    [(_, label)] = shown["options"]
+    assert "…" in label and "ENDING-MARKER" not in str(label)
+    control = questionary.prompts.common.InquirerControl(
+        [questionary.Choice(title=label, value="x")]
+    )
+    control.search_filter = "ending-marker"
+    assert control.filtered_choices and control.found_in_search
+
+
+@pytest.mark.parametrize(
+    "agent, automatic, renamed",
+    [
+        ("claude", "✳ Leap year reminder test", "✳ Review: birthday reminders"),
+        ("codex", "Add invite regression test | project", "Review: birthday reminders | project"),
+    ],
+)
+def test_picker_reads_live_agent_title_and_follows_rename(
+    fake, monkeypatch, agent, automatic, renamed
+):
+    interactive(monkeypatch)
+    terminal = _open_session(fake, agent)
+    fake.rows = [_running("existing")]
+    fake.terminal_states[terminal] = f"agent:0:{automatic}"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert displayed[terminal].startswith(
+        automatic.removeprefix("✳ ").removesuffix(" | project") + " · "
+    )
+    fake.terminal_states[terminal] = f"agent:0:{renamed}"
+    fake.terminal_status = _ok("live\n")
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert displayed[terminal].startswith("Review: birthday reminders · ")
+    assert terminal in fake.session_argv[-1] and "birthday reminders" not in fake.session_argv[-1]
+    for path in cloud.SESSION_DIR.rglob("*.json"):
+        assert "birthday reminders" not in path.read_text()
+
+
+@pytest.mark.parametrize("title", ["", "✳ Claude Code", "project", "ignored\x1b[2J", "a\u202eb"])
+def test_picker_uses_sandbox_id_for_generic_or_unsafe_title(title):
+    saved = {"sandbox": "existing", "agent": "claude", "directory": "/home/project"}
+    state = cloud._TerminalState(True, title, 1)
+    assert cloud._session_label(saved, state, shared=False).startswith("existing · Claude Code")
+
+
+def test_picker_does_not_save_prompts_or_show_secrets_in_titles(fake, monkeypatch):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--id", "existing", "claude", "private-prompt")
+    assert result.exit_code == 0, result.output
+    terminal = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["terminal"]
+    fake.rows = [_running("existing")]
+    fake.terminal_states[terminal] = "agent:1:Check token=sensitive"
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert "Check" in displayed[terminal] and "sensitive" not in displayed[terminal]
+    assert "private-prompt" not in bytes.fromhex(fake.terminal_metadata[terminal]).decode()
+    for path in cloud.SESSION_DIR.rglob("*.json"):
+        assert "private-prompt" not in path.read_text()
+
+
+@pytest.mark.parametrize("cache_writable", [True, False])
+def test_lost_connection_hint_opens_picker_instead_of_another_latest_terminal(
+    fake, monkeypatch, cache_writable
+):
+    interactive(monkeypatch)
+    if not cache_writable:
+        monkeypatch.setattr(cloud, "atomic_write_json", Mock(side_effect=OSError("read-only")))
+    fake.session_returncode = 255
+    result = invoke("--profile", "test", "codex")
+    assert "Resume: ug cloud --profile test resume\n" in result.output
 
 
 def test_resume_subcommand_forwards_remaining_arguments_to_the_agent(fake, monkeypatch):
@@ -1455,7 +2557,7 @@ def test_shell_keeps_tunnel_errors_on_stderr(fake, monkeypatch, tmp_path):
     config = G_CONFIG.replace(
         "databricks sandbox ssh test-sbx --proxy --profile test", shlex.quote(str(tunnel))
     )
-    monkeypatch.setattr(cloud, "checked", lambda _target, _args: config)
+    monkeypatch.setattr(cloud, "checked", lambda _target, _args, **kwargs: config)
     result = invoke("--profile", "test", "shell", "test-sbx")
     assert result.exit_code == 0, result.output
     proxy = next(arg.split("=", 1)[1] for arg in fake.exec_argv if arg.startswith("ProxyCommand="))
@@ -1513,6 +2615,7 @@ def test_codex_options_before_command_keep_headless_transport(fake, monkeypatch,
     result = invoke("--profile", "test", "codex", *args)
     assert result.exit_code == 0, result.output
     assert remote_argv(fake.child_commands[0])[-len(args) :] == args
+    assert fake.created_persistence == [False]
     assert fake.deleted == ["test-sbx"]
 
 
@@ -2321,7 +3424,7 @@ def test_quota_rejection_stops_retries_and_hides_debug_secrets(monkeypatch):
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
     started = time.monotonic()
     with pytest.raises(RuntimeError, match="configured limit: 200") as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert "secret-test-value" not in str(error.value)
     assert time.monotonic() - started < 10
     assert processes[0].poll() is not None
@@ -2341,7 +3444,7 @@ def test_create_failure_shows_redacted_cli_error_line(monkeypatch):
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
     with pytest.raises(RuntimeError, match="workspace rejected the request") as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert "dapi0123456789abcdef0123" not in str(error.value)
 
 
@@ -2382,7 +3485,7 @@ def test_create_success_returns_json(monkeypatch):
         ),
     )
     t = cloud.Target("https://test.cloud.databricks.com", None, None, "/tmp/project")
-    assert json.loads(cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")) == {
+    assert json.loads(cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)) == {
         "name": "sandboxes/created"
     }
 
@@ -3660,9 +4763,10 @@ def test_preview_notice_quiet_at_startup(capsys, monkeypatch):
 # A custom Sandbox image: `--image-uri` / UG_CLOUD_IMAGE_URI.
 
 IMAGE = "main.agents.agent-base:v1"
+REAL_CREATE_SANDBOX = cloud.create_sandbox
 
 
-def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
+def _recorded_create(monkeypatch, t, *, persistent):
     """Run the real create_sandbox against a stand-in process; returns the argv it started."""
     started = []
 
@@ -3675,22 +4779,20 @@ def _recorded_create(monkeypatch, t, name="ug-cloud-claude-abcdef12"):
 
     monkeypatch.setattr(cloud, "popen", start)
     monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
-    cloud.create_sandbox(t, name)
+    cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=persistent)
     return started[0]
 
 
-def test_create_without_an_image_keeps_the_cli_create_command(monkeypatch):
-    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
-    argv = _recorded_create(monkeypatch, t)
-    assert argv[:3] == ["databricks", "sandbox", "create"]
-    assert "api" not in argv and "environment" not in " ".join(argv)
-
-
-def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
+@pytest.mark.parametrize(
+    ("image", "persistent"),
+    [(None, True), (None, False), (IMAGE, True), (IMAGE, False)],
+)
+def test_create_posts_explicit_storage_and_optional_image(monkeypatch, image, persistent):
+    """An ephemeral request must say so: the service may default a silent create to persistent."""
     t = cloud.Target(
-        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=IMAGE
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=image
     )
-    argv = _recorded_create(monkeypatch, t, "ug-cloud-claude-abcdef12")
+    argv = _recorded_create(monkeypatch, t, persistent=persistent)
     assert argv[:4] == [
         "databricks",
         "api",
@@ -3699,9 +4801,342 @@ def test_create_with_an_image_posts_it_in_the_sandbox_spec(monkeypatch):
     ]
     assert argv[argv.index("-p") + 1] == "test"
     body = json.loads(argv[argv.index("--json") + 1])
-    assert body["spec"]["environment"] == {"image_uri": IMAGE}
+    assert body["spec"]["storage"] == {"persistence_enabled": persistent}
+    assert body["spec"]["compute"] == {"inactivity_timeout": "600s"}
+    if image is None:
+        assert "environment" not in body["spec"]
+    else:
+        assert body["spec"]["environment"] == {"image_uri": image}
     # The unique name stays the display name, so reconcile-by-name finds the Sandbox as before.
     assert body["display_name"] == "ug-cloud-claude-abcdef12"
+
+
+def _launch_with_real_create(fake, monkeypatch):
+    """Keep the fake CLI and SSH, but run the real create_sandbox; returns each POST body sent."""
+    bodies = []
+    spawn_session = fake.spawn_session
+
+    def start(args, **kwargs):
+        if args[:3] == ["databricks", "api", "post"]:
+            bodies.append(json.loads(args[args.index("--json") + 1]))
+            code = (
+                "import json; print(json.dumps(dict(name='sandboxes/test-sbx',"
+                "status=dict(state='SANDBOX_STATE_RUNNING'))))"
+            )
+            return subprocess.Popen([sys.executable, "-c", code], **kwargs)
+        return spawn_session(args, **kwargs)
+
+    monkeypatch.setattr(cloud, "create_sandbox", REAL_CREATE_SANDBOX)
+    monkeypatch.setattr(cloud, "popen", start)
+    return bodies
+
+
+@pytest.mark.parametrize(
+    ("args", "headless", "persistent"),
+    [
+        (["--profile", "test", "--ephemeral", "claude"], False, False),
+        (["--profile", "test", "claude", "-p", "hi"], True, False),
+        (["--profile", "test", "claude"], False, True),
+    ],
+)
+def test_launch_always_sends_explicit_persistence(fake, monkeypatch, args, headless, persistent):
+    interactive(monkeypatch, not headless)
+    bodies = _launch_with_real_create(fake, monkeypatch)
+    result = invoke(*args)
+    assert result.exit_code == 0, result.output
+    assert [b["spec"]["storage"] for b in bodies] == [{"persistence_enabled": persistent}]
+
+
+def _pending_create(fake, monkeypatch):
+    real_create = fake.create
+    pending = json.dumps(
+        {"name": "sandboxes/test-sbx", "status": {"state": "SANDBOX_STATE_PENDING"}}
+    )
+    monkeypatch.setattr(
+        cloud,
+        "create_sandbox",
+        lambda t, name, *, persistent: (real_create(t, name, persistent=persistent), pending)[1],
+    )
+    monkeypatch.setattr(cloud.time, "sleep", lambda _s: None)
+
+
+@pytest.mark.parametrize(
+    ("states", "polls"),
+    [(["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"], 2), (["SANDBOX_STATE_RUNNING"], 1)],
+)
+def test_pending_create_waits_for_running_before_the_first_remote_command(
+    fake, monkeypatch, states, polls
+):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = list(states)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert fake.api_gets == ["/api/2.0/sandboxes/test-sbx"] * polls
+    # Nothing reaches the Sandbox until it is Running, then the launch proceeds.
+    assert fake.commands_at_poll == [0] * polls
+    assert fake.remote_commands and not fake.sandbox_states
+
+
+@pytest.mark.parametrize(
+    "states",
+    [
+        ["ERROR", "ERROR", "SANDBOX_STATE_RUNNING"],
+        # A success between failures resets the count, so 4 failures in all are still tolerated.
+        ["ERROR", "ERROR", "SANDBOX_STATE_PENDING", "ERROR", "ERROR", "SANDBOX_STATE_RUNNING"],
+    ],
+)
+def test_startup_poll_tolerates_blips_and_resets_after_a_success(fake, monkeypatch, states):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = list(states)
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 0, result.output
+    assert len(fake.api_gets) == len(states) and not fake.sandbox_states
+    assert fake.remote_commands  # The launch went on to use the Sandbox.
+
+
+def test_third_consecutive_poll_failure_surfaces_and_deletes_the_sandbox(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = ["ERROR", "ERROR", "ERROR", "SANDBOX_STATE_RUNNING"]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "Could not check Sandbox test-sbx startup" in plain(result.output)
+    assert fake.deleted == ["test-sbx"] and not fake.remote_commands
+    assert fake.sandbox_states == ["SANDBOX_STATE_RUNNING"]  # Polling stopped at the third.
+
+
+def test_create_that_stops_during_startup_is_a_clear_error_and_cleans_up(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    fake.sandbox_states = ["SANDBOX_STATE_PENDING", "SANDBOX_STATE_STOPPED"]
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "stopped during startup" in plain(result.output)
+    assert fake.deleted == ["test-sbx"] and not fake.remote_commands
+
+
+def test_slow_startup_times_out_with_the_last_state_and_cleans_up(fake, monkeypatch):
+    interactive(monkeypatch, False)
+    _pending_create(fake, monkeypatch)
+    # Unbounded, so no other caller of the shared stdlib clock can exhaust it.
+    clock = itertools.count(0, 100)
+    monkeypatch.setattr(cloud.time, "monotonic", lambda: next(clock))
+    fake.sandbox_states = ["SANDBOX_STATE_PENDING"] * 50
+    result = invoke("--profile", "test", "claude", "-p", "hi")
+    assert result.exit_code == 1
+    assert "did not reach Running" in plain(result.output) and "PENDING" in result.output
+    assert fake.deleted == ["test-sbx"] and not fake.remote_commands
+
+
+@pytest.mark.parametrize(("budget", "expected_timeouts"), [(1, []), (10, [8])])
+def test_startup_wait_caps_sleep_and_poll_at_deadline(monkeypatch, budget, expected_timeouts):
+    clock = [0.0]
+    timeouts = []
+    monkeypatch.setattr(cloud, "STARTUP_TIMEOUT_SECONDS", budget)
+    monkeypatch.setattr(cloud.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        cloud.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+
+    def poll(args, **kwargs):
+        timeout = kwargs["timeout"]
+        timeouts.append(timeout)
+        clock[0] += timeout
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(cloud, "run", poll)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError, match="did not reach Running"):
+        cloud.wait_until_running(t, "test-sbx", {"status": {"state": "SANDBOX_STATE_PENDING"}})
+    assert timeouts == expected_timeouts
+    assert clock[0] == budget
+
+
+def _failing_create(monkeypatch, message, *, code=None):
+    """A create that fails like the CLI: its --debug response lines, then the `Error:` line."""
+    response = (
+        f'< HTTP/2.0 400 Bad Request\n<   "error_code": "{code}",\n<   "message": "{message}"\n'
+        '>       "persistence_enabled": true\n'
+        if code
+        else ""
+    )
+    script = (
+        f"import sys; sys.stderr.write({response!r}); "
+        f"print({'Error: ' + message!r}, file=sys.stderr); sys.exit(1)"
+    )
+    started = []
+
+    def start(args, **kwargs):
+        started.append(args)
+        return subprocess.Popen([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(cloud, "popen", start)
+    monkeypatch.setattr(cloud, "databricks_cli_path", lambda: "databricks")
+    return started
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Persistent volumes are not enabled for this workspace. Use a sandbox with"
+        " spec.storage.home_volume_persisted=false.",
+        "spec.storage.persistence_enabled=true is not supported for this sandbox",
+    ],
+)
+@pytest.mark.parametrize("image", [None, IMAGE])
+def test_service_eligibility_refusal_of_persistence_is_recognised(monkeypatch, message, image):
+    started = _failing_create(monkeypatch, message)
+    t = cloud.Target(
+        "https://test.cloud.databricks.com", "test", None, "/tmp/project", image_uri=image
+    )
+    with pytest.raises(cloud.PersistentStorageUnavailable) as refused:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert message in str(refused.value)
+    if image:
+        assert f"Could not create a Sandbox from image {image}" in str(refused.value)
+    assert len(started) == 1  # create_sandbox itself never retries.
+    # An ephemeral request is never a persistence refusal, whatever the text.
+    with pytest.raises(RuntimeError) as other:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
+    assert not isinstance(other.value, cloud.PersistentStorageUnavailable)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Unknown field 'persistence_enabled' in spec.storage",
+        "Cannot verify persistent volume eligibility. Retry later.",
+        "Schema 'main.agents' not found.",
+    ],
+)
+def test_other_create_errors_are_not_persistence_refusals(monkeypatch, message):
+    _failing_create(monkeypatch, message)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
+    assert message in str(error.value) and "--ephemeral" not in str(error.value)
+
+
+@pytest.mark.parametrize("code", ["PERMISSION_DENIED", "INVALID_PARAMETER_VALUE"])
+def test_reworded_refusal_is_recognised_by_error_code_and_persistence_mention(monkeypatch, code):
+    _failing_create(monkeypatch, "Home persistence is unavailable for this workspace.", code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(cloud.PersistentStorageUnavailable):
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        # The transient eligibility check mentions persistence but is not a refusal.
+        ("TEMPORARILY_UNAVAILABLE", "Cannot verify persistent volume eligibility. Retry later."),
+        # An unknown field is a client error that also says persistence_enabled.
+        ("INVALID_PARAMETER_VALUE", "Cannot find field: persistence_enabled in message Storage"),
+        # The right code without a persistence mention is some other refusal.
+        ("PERMISSION_DENIED", "You do not have access to this workspace."),
+    ],
+)
+def test_error_code_match_ignores_transient_field_and_unrelated_errors(monkeypatch, code, message):
+    _failing_create(monkeypatch, message, code=code)
+    t = cloud.Target("https://test.cloud.databricks.com", "test", None, "/tmp/project")
+    with pytest.raises(RuntimeError) as error:
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=True)
+    assert not isinstance(error.value, cloud.PersistentStorageUnavailable)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["claude"], "ug cloud --profile test --ephemeral claude."),
+        (["codex"], "ug cloud --profile test --ephemeral codex."),
+        (
+            ["--directory", "/work space", "--image-uri", IMAGE, "codex"],
+            f"ug cloud --profile test --ephemeral --image-uri {IMAGE} "
+            "--directory '/work space' codex.",
+        ),
+        (
+            ["--ug-version", "image", "codex"],
+            "ug cloud --profile test --ephemeral --ug-version image codex.",
+        ),
+    ],
+)
+def test_storage_notice_hint_selects_the_same_target(fake, local_ug, monkeypatch, args, expected):
+    interactive(monkeypatch)
+    # The default image's ug takes the install fallback; describe this machine so that needs no
+    # uv build, which a commit on a pull request would otherwise trigger.
+    local_ug.direct_url = {
+        "url": OFFICIAL,
+        "vcs_info": {"vcs": "git", "commit_id": HEAD, "requested_revision": "main"},
+    }
+    monkeypatch.setenv(cloud_version.ENV_VAR, "auto")
+    fake.probe = dict(MODERN_PAYLOAD, protocol=cloud_probe.CAC_PROTOCOL)
+    result = invoke("--profile", "test", *args)
+    assert result.exit_code == 0, result.output
+    assert expected in plain(result.stderr)
+    assert "ug cloud --profile test delete test-sbx" in plain(result.stderr)
+
+
+def test_refused_persistence_retries_once_as_ephemeral_with_a_visible_warning(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.create_failures = [cloud.PersistentStorageUnavailable("not enabled")]
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 0, result.output
+    assert fake.created_persistence == [True, False]
+    assert fake.created_names[0] == fake.created_names[1]
+    message = plain(result.stderr)
+    assert "doesn't allow persistent Sandbox storage" in message
+    assert "lost when it stops" in message
+    assert "billed until you delete" not in message
+    assert not fake.deleted
+
+
+@pytest.mark.parametrize(
+    ("failure", "exit_code"), [(cloud.CreateTimedOut("timed out"), 1), (KeyboardInterrupt(), 130)]
+)
+def test_failed_ephemeral_retry_reconciles_and_deletes_created_sandbox(
+    fake, monkeypatch, failure, exit_code
+):
+    interactive(monkeypatch)
+    real_create = fake.create
+    fake.create_failures = [cloud.PersistentStorageUnavailable("not enabled")]
+
+    def create(t, name, *, persistent):
+        if persistent:
+            return real_create(t, name, persistent=persistent)
+        fake.created_names.append(name)
+        fake.created_persistence.append(persistent)
+        fake.rows = (fake.rows or []) + [{"name": "sandboxes/late-one", "display_name": name}]
+        raise failure
+
+    monkeypatch.setattr(cloud, "create_sandbox", create)
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == exit_code
+    assert fake.created_persistence == [True, False]
+    assert fake.created_names[0] == fake.created_names[1]
+    assert fake.deleted == ["late-one"]
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("workspace rejected the request"), cloud.CreateTimedOut("t")]
+)
+def test_other_create_failures_never_fall_back_to_ephemeral(fake, monkeypatch, failure):
+    interactive(monkeypatch)
+    fake.create_failures = [failure]
+    result = invoke("--profile", "test", "claude")
+    assert result.exit_code == 1
+    assert fake.created_persistence == [True]
+    assert "doesn't allow persistent Sandbox storage" not in plain(result.output)
+
+
+def test_ephemeral_request_refused_by_the_service_is_not_retried(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.create_failures = [RuntimeError("rejected")]
+    result = invoke("--profile", "test", "--ephemeral", "claude")
+    assert result.exit_code == 1 and fake.created_persistence == [False]
 
 
 def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch):
@@ -3716,14 +5151,25 @@ def test_image_create_failure_names_the_image_and_the_service_reason(monkeypatch
         "https://test.cloud.databricks.com", None, None, "/tmp/project", image_uri=IMAGE
     )
     with pytest.raises(RuntimeError) as error:
-        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12")
+        cloud.create_sandbox(t, "ug-cloud-claude-abcdef12", persistent=False)
     assert IMAGE in str(error.value) and "Schema 'main.agents' not found" in str(error.value)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_interactive_custom_image_keeps_home_and_warns_about_storage(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    result = invoke("--profile", "test", "--image-uri", IMAGE, agent)
+    assert result.exit_code == 0, result.output
+    assert fake.created_images == [IMAGE] and fake.created_persistence == [True]
+    assert "billed until you delete" in plain(result.stderr)
+    assert fake.deleted == []
 
 
 def test_image_option_reaches_creation_and_is_shown(fake, headless_launch):
     result = headless("--image-uri", IMAGE)
     assert result.exit_code == 0, result.output
-    assert fake.created_images == [IMAGE]
+    assert fake.created_images == [IMAGE] and fake.created_persistence == [False]
+    assert fake.deleted == ["test-sbx"]
     assert f"Sandbox: test-sbx (image {IMAGE})" in result.stderr
 
 
