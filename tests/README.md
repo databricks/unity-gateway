@@ -1,5 +1,9 @@
 # Test suites and user journeys
 
+Copilot catalog component coverage in `test_cli.py` checks configure and live status with
+synthetic scoped-token gateway listings and full-scope UC listings in both credential orders,
+including open models. It does not exercise a live gateway or Copilot inference.
+
 `native_claude/mod_tests/smart-router-debug.test.ts` checks the opt-in debug pane,
 feedback capture and follow-ups, cancellation before capture dispatch and during active
 capture or inference, resume, failed saves, session isolation,
@@ -212,6 +216,9 @@ validation failures, source/workspace headers, plugin installation and cleanup.
 Generated static/schema profiles keep every model in the profile as a routing candidate,
 including numeric custom Claude and GPT aliases, and keep encoded IDs in router requests and
 hook results.
+Configure saves the resolved revision and the exported attachment opt-out into the config;
+a saved revision that is missing or malformed sends no attachment context, and the captured
+opt-out keeps every hook silent.
 Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
 These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
@@ -918,7 +925,7 @@ These deliberately unauthenticated requests do not establish
 successful inference or delegation quality.
 See [the mod guide](../docs/claude-mod.md).
 
-Native mod component tests cover stable random animal labels, 100 distinct names before
+Native mod component tests cover stable random animal labels, 102 distinct names before
 numbered reuse, unchanged execution inputs and row controls, and pending-to-completed
 name stability. They cover a lone call's decision under its Agent row and parallel calls
 drawn as cards above the parent's next reply in call order (replies drawn before routing
@@ -1104,7 +1111,9 @@ the plugin, revert removing the files and keeping the guard, the sudo allowlist,
 needing every file, an unreadable mod folder, and non-UTF-8 managed settings. It also covers
 headless configure (installing beside an existing managed file, skipping without one, and a
 terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
-(`native_claude/header_mod_tests`). Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
+(`native_claude/header_mod_tests`). `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
+gate admission, contention, deadlines and notices independently of request handling.
+Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
 checked by hand on Claude 2.1.304. The existing organization mod reads the effective language and adds shared context only in routed
 sessions, without rewriting Agent inputs or changing HTTP transport. It preserves other context,
 translation targets, quotations and code identifiers, and follows the assigned task when the
@@ -3509,3 +3518,6 @@ native Claude behavior.
 retry for other HTTP statuses, and a fake-clock check that HTTP retries receive only
 the timeout left after earlier attempts and backoff. These are component checks.
 Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures. An unknown selector keeps the legacy effort answer, a session's explicit effort off beats a capable revision for both agents, and a non-capable revision's hook output carries no effort field.
+`test_attachment_context_routing.py` covers the attachment payload's revision gate, the exported-off, session-control-off and unreadable-controls privacy opt-outs on the Claude and Codex spawn hooks, the legacy no-selector opt-in, and the resolver's time coming out of the join budget.
+`test_smart_routing_config.py` covers the retired flag's notices, each shown once per notice kind (opt-out or retired) through a state-dir marker.
+`test_cowork_plugin.py` covers the Cowork attachment opt-out persisting across a routing-off rewrite and a revert removing it.
