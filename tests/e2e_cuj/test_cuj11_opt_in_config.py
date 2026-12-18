@@ -349,8 +349,18 @@ class TestCujOptInConfig(BaseCujTest):
 
     def test_unforced_user_configure_and_claude_launch_ignore_opt_in_config(self, cuj):
         session, _, recorder = cuj
+        # No default-listed config: unforced configure without --agents opens the interactive
+        # agent picker, which aborts on a non-terminal stdin.
         recorder.configure_session(
-            session, ["configure", "--user", "--skip-upgrade", "--disable-databricks-ai-tools"]
+            session,
+            [
+                "configure",
+                "--user",
+                "--agents",
+                "claude,codex",
+                "--skip-upgrade",
+                "--disable-databricks-ai-tools",
+            ],
         )
         assert not _existing_machine_files(), _existing_machine_files()
         assert not _user_cache_config(session), "Unforced configure cached an opt-in config"
@@ -435,9 +445,15 @@ class TestCujOptInConfig(BaseCujTest):
         claude_env = (
             json.loads(CLAUDE_MANAGED_SETTINGS_PATH.read_text(encoding="utf-8")).get("env") or {}
         )
-        assert canonical_model(claude_env.get("ANTHROPIC_MODEL", "")) == canonical_model(
-            OPT_IN_CLAUDE_DEFAULT_MODEL
+        # The managed run pins the config's models as family defaults; ANTHROPIC_MODEL stays
+        # launch-only (published_agent_config.claude_ug_values pops it).
+        assert canonical_model(claude_env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")) == (
+            canonical_model(OPT_IN_CLAUDE_DEFAULT_MODEL)
         ), claude_env
+        assert canonical_model(claude_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL", "")) == (
+            canonical_model(CLAUDE_SONNET_MODEL)
+        ), claude_env
+        assert "ANTHROPIC_MODEL" not in claude_env, claude_env
         codex = tomllib.loads(CODEX_MANAGED_CONFIG_PATH.read_text(encoding="utf-8"))
         assert canonical_model(codex.get("model", "")) == canonical_model(
             OPT_IN_CODEX_DEFAULT_MODEL
