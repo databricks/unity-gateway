@@ -104,6 +104,7 @@ def test_nonfixed_relay_configure_installs_only_managed_mods(tmp_path, monkeypat
         assert mod_path.read_text() == text
     settings = json.loads(path.read_text())
     assert settings["env"] == original["env"]
+    assert settings["parentSettingsBehavior"] == "merge"
     assert "apiKeyHelper" not in settings
     assert "modelPicker" not in settings
     assert settings["enabledPlugins"] == {
@@ -129,8 +130,76 @@ def test_nonfixed_relay_configure_installs_only_managed_mods(tmp_path, monkeypat
     restored = json.loads(path.read_text())
     assert restored["env"] == {"ADMIN_SETTING": "changed"}
     assert restored["enabledPlugins"] == original["enabledPlugins"]
+    assert "parentSettingsBehavior" not in restored
     assert restored["prependPlugins"] == ["sec-default@builtin", "new@admin"]
     assert not root.exists()
+
+
+def test_nonfixed_relay_new_policy_merges_parent_and_revert_removes_it(tmp_path, monkeypatch):
+    path, root, _ = _managed_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
+
+    settings = json.loads(path.read_text())
+    assert settings == {
+        "parentSettingsBehavior": "merge",
+        "enabledPlugins": {
+            "ug-headers@ucode-managed": True,
+            "ug-smart-router-recipe@ucode-managed": True,
+        },
+        "extraKnownMarketplaces": {
+            "ucode-managed": {"source": {"source": "directory", "path": str(root)}}
+        },
+        "prependPlugins": [
+            "ug-headers@ucode-managed",
+            "ug-smart-router-recipe@ucode-managed",
+            "sec-default@builtin",
+        ],
+    }
+    claude.revert_managed_settings()
+    assert not path.exists()
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    ("original", "parent_behavior"),
+    [
+        (b'{ "parentSettingsBehavior" : "replace", "other" : true }\n', "replace"),
+        (b'{ "other" : true }\n', "merge"),
+    ],
+    ids=["admin-parent", "no-parent"],
+)
+def test_nonfixed_relay_preserves_parent_policy_and_restores_original_bytes(
+    tmp_path, monkeypatch, original, parent_behavior
+):
+    path, root, _ = _managed_env(tmp_path, monkeypatch, {})
+    path.write_bytes(original)
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
+
+    assert json.loads(path.read_text())["parentSettingsBehavior"] == parent_behavior
+    claude.revert_managed_settings()
+    assert path.read_bytes() == original
+    assert not root.exists()
+
+
+def test_nonfixed_relay_headless_repair_merges_parent(tmp_path, monkeypatch):
+    path, _root, _ = _managed_env(tmp_path, monkeypatch, {"permissions": {"allow": ["Read"]}})
+    monkeypatch.setattr(
+        claude, "managed_writes_allowed", lambda *, repair_existing=False: repair_existing
+    )
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+
+    claude.write_tool_config({"workspace": WS, "codex_models": []}, "system.ai.model", relayed=True)
+
+    settings = json.loads(path.read_text())
+    assert settings["parentSettingsBehavior"] == "merge"
+    assert settings["enabledPlugins"]["ug-smart-router-recipe@ucode-managed"] is True
+    assert settings["permissions"] == {"allow": ["Read"]}
+    assert "env" not in settings
+    assert "apiKeyHelper" not in settings
 
 
 def test_nonfixed_relay_failed_install_does_not_enable_mods(tmp_path, monkeypatch):
@@ -164,11 +233,18 @@ def test_nonfixed_relay_failed_install_does_not_create_managed_file(
 
 
 @pytest.mark.parametrize("may_write", [True, False], ids=["writable", "headless"])
-def test_nonfixed_relay_current_settings_are_not_rewritten(tmp_path, monkeypatch, may_write):
+@pytest.mark.parametrize("parent_present", [True, False], ids=["parent-current", "parent-absent"])
+def test_nonfixed_relay_current_settings_are_not_rewritten(
+    tmp_path, monkeypatch, may_write, parent_present
+):
     path, root, writes = _managed_env(tmp_path, monkeypatch)
     monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
     state = {"workspace": WS, "codex_models": []}
     claude.write_tool_config(state, "system.ai.model", relayed=True)
+    if not parent_present:
+        settings = json.loads(path.read_text())
+        del settings["parentSettingsBehavior"]
+        path.write_text(json.dumps(settings), encoding="utf-8")
     existing = path.read_bytes()
     previous_writes = writes.copy()
     monkeypatch.setattr(claude, "managed_writes_allowed", lambda **kwargs: may_write)

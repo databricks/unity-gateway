@@ -29,7 +29,8 @@ denied, the agent does not launch.
 | Kilo Code | `~/.ucode/kilo-xdg/kilo/kilo.json` | Admin keys only. Linux: `/etc/kilo/kilo.json`; macOS: `/Library/Application Support/kilo/kilo.json`; Windows: `C:\ProgramData\kilo\kilo.json` |
 
 The local file is always written. The OS-managed file is additionally reconciled during interactive
-configuration. A non-fixed Claude subscription relay writes only its managed mod registrations there.
+configuration. A non-fixed Claude subscription relay writes only its managed mod registrations
+and, when adding them, the parent-policy merge setting there.
 
 ## Machine-wide Only
 
@@ -261,8 +262,9 @@ reconciliation.
 A non-fixed Claude relay uses a loopback refresh proxy whose address and lifetime belong to one
 `ucode claude` session. Persisting that address in OS-managed settings would break bare `claude`
 launches and future sessions. Explicit configure installs and registers the managed header and recipe
-mods without writing the relay URL, auth, picker, or other gateway settings into that file. Launches
-never install the mods. Machine-wide provisioning can instead pin a fixed relay address.
+mods without writing the relay URL, auth, picker, or other gateway settings into that file. When
+mod registrations change, it defaults `parentSettingsBehavior` to `merge`, preserving any admin-set
+value. Launches never install the mods. Machine-wide provisioning can instead pin a fixed relay address.
 
 A non-fixed relay allows an absent file or unrelated enterprise settings, but blocks these
 higher-precedence conflicts:

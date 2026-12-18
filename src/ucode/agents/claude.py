@@ -3122,12 +3122,12 @@ def _reconcile_managed_settings(
     if not relay_mods_only:
         # Only the explicit `ug configure` path adds the blanks.
         _settle_blank_env_keys(desired_settings, managed_before, add=_explicit_configure)
-        if _explicit_configure:
-            desired_settings.setdefault(
-                CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0], CLAUDE_PARENT_SETTINGS_BEHAVIOR
-            )
         _preserve_permission_denies(
             managed_before, desired_settings, withdrawn=withdrawn_denies or []
+        )
+    if _explicit_configure and (not relay_mods_only or desired_settings != managed_before):
+        desired_settings.setdefault(
+            CLAUDE_PARENT_SETTINGS_BEHAVIOR_PATH[0], CLAUDE_PARENT_SETTINGS_BEHAVIOR
         )
     if header_mod_root is not None:
         owned_paths = [*owned_paths, *CLAUDE_HEADER_MOD_PATHS]
@@ -3158,8 +3158,12 @@ def _reconcile_managed_settings(
     if not managed_writes_allowed() and not conflicts:
         warn_managed_write_skipped(path, managed_before, desired_settings)
         # A headless configure enables only the mod it installed, repairing the file in place.
-        mod_only = _enable_header_mod(
-            copy.deepcopy(managed_before), header_mod_root if installed else None
+        mod_only = (
+            desired_settings
+            if relay_mods_only
+            else _enable_header_mod(
+                copy.deepcopy(managed_before), header_mod_root if installed else None
+            )
         )
         if mod_only != managed_before:
             try:
