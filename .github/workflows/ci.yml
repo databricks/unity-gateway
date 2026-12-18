@@ -77,7 +77,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-          filter: blob:none
       # Main saves this environment and pull requests restore it, so a PR installs nothing unless
       # it changes uv.lock or pyproject.toml; uv itself is only needed to build it.
       - &python-cache
@@ -836,7 +835,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       # This job is the one that waits for every e2e shard, so it proves the sharded
       # agent-launch lanes (tests/live_shard.py) together ran every case once.
@@ -893,7 +891,6 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require checks, every unit shard, the coverage proof and the VS Code extension tests
@@ -930,7 +927,6 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require all agent and integration tests to pass

@@ -338,7 +338,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Verify the existing e2e workspace and credential are configured
@@ -1326,7 +1325,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require every integration job to pass
