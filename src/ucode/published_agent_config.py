@@ -754,32 +754,27 @@ def _dump_kilo_managed_config(config: dict) -> str:
 
 
 def compose_kilo_native(manifest: dict) -> ownership.Composed:
-    """The admin's ``agent_native_config.kilo.managed_config`` without the keys ug owns.
+    """The machine-wide Kilo document: the admin's ``managed_config`` without the keys ug owns,
+    plus the model allow-list ug writes under each Databricks provider.
 
-    ug's providers and model live in its isolated Kilo config, so it adds none of its own values.
+    ug's providers and model live in its isolated Kilo config, so the only values ug adds here are
+    the ``whitelist`` entries. Kilo applies this file over user config, so a developer's own
+    Databricks models are filtered to the admin's list; ug sets nothing else under those providers.
     """
-    return ownership.compose(
+    composed = ownership.compose(
         ownership.load_table("kilo").section("managed_config"),
         native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
         ug_values={},
         features=set(),
     )
-
-
-def _add_kilo_allow_lists(native: dict, manifest: dict) -> None:
-    """Write the admin's model list into each Databricks provider as its ``whitelist``.
-
-    Kilo applies the machine-wide file over user config, so a developer's own Databricks models
-    are filtered to the admin's list. The provider entries stay ug's: only ``whitelist`` is set.
-    """
     allow_lists = kilo_provider_allow_lists(manifest)
-    if allow_lists is None:
-        return
-    providers = native.get("provider")
-    if not isinstance(providers, dict):
-        providers = native["provider"] = {}
-    for provider_id, models in allow_lists.items():
-        providers.setdefault(provider_id, {})["whitelist"] = models
+    if allow_lists is not None:
+        providers = composed.doc.get("provider")
+        if not isinstance(providers, dict):
+            providers = composed.doc["provider"] = {}
+        for provider_id, models in allow_lists.items():
+            providers.setdefault(provider_id, {})["whitelist"] = models
+    return composed
 
 
 def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
@@ -797,7 +792,6 @@ def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
         if item.outcome == ownership.SKIPPED:
             print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
     native = composed.doc
-    _add_kilo_allow_lists(native, manifest if isinstance(manifest, dict) else {})
     _prune_empty_dicts(native)
     snapshots = managed_files.managed_file_snapshots(
         KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config

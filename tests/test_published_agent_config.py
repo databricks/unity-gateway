@@ -2486,6 +2486,14 @@ class TestOrdinaryKiloNativeConfig:
         assert provider["databricks-google"] == {"whitelist": []}
         assert provider["databricks-openai"] == {"whitelist": ["system.ai.gpt-5-5"]}
 
+    def test_the_published_run_composes_the_same_allow_list(self):
+        # A published managed run writes the whole file from compose_kilo_native, not through the
+        # passthrough reconcile, so both must carry the allow-list.
+        manifest = self.listed_state(self.LISTED)["kilo_native_config_manifest"]
+        assert machine.compose_kilo_native(manifest).doc["provider"]["databricks-openai"] == {
+            "whitelist": ["system.ai.gpt-5-5"]
+        }
+
     def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
         machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
         machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
