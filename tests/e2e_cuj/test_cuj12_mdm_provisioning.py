@@ -211,10 +211,9 @@ class TestCujMdmProvisioning(BaseCujTest):
         for agent in (CodingAgent.CLAUDE_CODE, CodingAgent.CODEX):
             assert _model_shape(agents[agent]) == _model_shape(published_agents[agent]), agent
 
-        claude_default = agents[CodingAgent.CLAUDE_CODE]["default_models"]["default_model"]
         settings = _json(CLAUDE_MANAGED_SETTINGS_PATH)
         env = settings.get("env") or {}
-        assert env.get("ANTHROPIC_MODEL", "").removesuffix("[1m]") == claude_default, env
+        assert "ANTHROPIC_MODEL" not in env, env
         headers = dict(
             line.split(":", 1)
             for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines()
@@ -268,7 +267,7 @@ class TestCujMdmProvisioning(BaseCujTest):
         session, _ = mdm
         result = _developer_shell(
             session,
-            "alias claude; alias codex; command -v ug; command -v claude; command -v codex",
+            "alias claude; alias codex; command -v ug; type -P claude; type -P codex",
         )
         out = result.stdout
         assert "UG_SKIP_OS_SETTINGS=1 ug claude" in out, out
@@ -281,9 +280,10 @@ class TestCujMdmProvisioning(BaseCujTest):
         """`ug status` as the developer reports machine-wide settings from the published configuration."""
         session, _ = mdm
         result = _developer_shell(session, "ug status")
-        collapsed = re.sub(r"[\s│┃|]+", "", result.stdout)
-        assert "Machine-widesettings" in collapsed, result.stdout
-        assert "Frompublishedagentconfiguration" in collapsed, result.stdout
+        normalized = " ".join(result.stdout.split())
+        assert re.search(
+            r"Machine-wide settings:\s+From the published agent configuration", normalized
+        ), result.stdout
 
     def _write_developer_file(self, session: UserSession, value: str) -> Path:
         path = PROMPT_DIRECTORY / "input.txt"
@@ -329,8 +329,28 @@ class TestCujMdmProvisioning(BaseCujTest):
         prompt = f"Read the file {path} using a tool. Reply with only its contents."
         result = _developer_shell(
             session,
+            f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
             f"codex exec --skip-git-repo-check --json {shlex.quote(prompt)}",
+            ok=False,
         )
+        if result.returncode != 0:
+            diagnostics = _developer_shell(
+                session,
+                f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
+                "printf 'cwd=%s\\n' \"$PWD\"; id; "
+                "namei -l /usr/local/bin/ug; "
+                "ug_path=$(readlink -f /usr/local/bin/ug); "
+                'printf \'ug_path=%s\\n\' "$ug_path"; namei -l "$ug_path"; '
+                "python_path=$(sed -n '1s/^#!//p' \"$ug_path\"); "
+                'printf \'python_path=%s\\n\' "$python_path"; namei -l "$python_path"',
+                ok=False,
+            )
+            pytest.fail(
+                "Codex failed from the developer-owned working directory.\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}\n"
+                "Developer-user executable diagnostics:\n"
+                f"{diagnostics.stdout}\n{diagnostics.stderr}"
+            )
         assert value in result.stdout, result.stdout
 
         # Copy the developer's native session transcripts (root reads them) for the model evidence helper.
