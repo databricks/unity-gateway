@@ -838,6 +838,103 @@ class TestDiscoverModelServices:
         assert ids == ["system.ai.gpt-5"]
         assert calls["n"] == 3  # two failures, third succeeds
 
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "HTTP 401 Unauthorized",
+            "HTTP 429 Too Many Requests",
+            "HTTP 499 Unknown",
+            "HTTP 500 Internal Server Error",
+            "HTTP 503 Service Unavailable",
+            "network error: timed out",
+        ],
+    )
+    def test_page_still_retries_non_refusal_failures(self, monkeypatch, reason):
+        calls = {"n": 0}
+
+        def failing_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, reason
+
+        monkeypatch.setattr(db_mod, "_http_get_json", failing_get)
+
+        result = db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert result == (None, reason)
+        assert calls["n"] == db_mod._MODEL_SERVICES_PAGE_RETRIES
+
+    def test_page_requests_a_forbidden_listing_once(self, monkeypatch):
+        # A 403 is a refusal of the token's grants or scopes, which a retry can't change.
+        calls = {"n": 0}
+
+        def refused_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", refused_get)
+
+        payload, reason = db_mod._get_model_services_page(
+            f"{WS}/api/2.1/unity-catalog/model-services", "t"
+        )
+
+        assert payload is None
+        assert reason == "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+        assert calls["n"] == 1
+
+    def test_page_returns_a_success_without_retrying(self, monkeypatch):
+        payload = {"model_services": [_model_service("system.ai.gpt-5")]}
+        calls = {"n": 0}
+
+        def ok_get(url, token, timeout=10):
+            calls["n"] += 1
+            return payload, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", ok_get)
+
+        result = db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert result == (payload, None)
+        assert calls["n"] == 1
+
+    def test_page_does_not_retry_a_rejected_filter(self, monkeypatch):
+        calls = {"n": 0}
+        rejected = (
+            'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+            '"message":"Unsupported filter. Use can_perform with an operation supported '
+            'by this List RPC."}'
+        )
+
+        def rejecting_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, rejected
+
+        monkeypatch.setattr(db_mod, "_http_get_json", rejecting_get)
+
+        db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert calls["n"] == 1
+
+    def test_refused_probe_and_discovery_make_two_uc_requests(self, monkeypatch):
+        # Configure runs the preflight probe and model discovery, and both list the same UC
+        # endpoint. With every UC call refused, each caller sends one request instead of
+        # discovery's four attempts.
+        uc_urls: list[str] = []
+        refusal = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        def refused_get(url, token, **kwargs):
+            if "/unity-catalog/model-services" in url:
+                uc_urls.append(url)
+            return None, refusal
+
+        monkeypatch.setattr(db_mod, "_http_get_json", refused_get)
+
+        with pytest.raises(RuntimeError, match="model service access could not be verified"):
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+        *_, discovery_reason = db_mod.discover_model_services(WS, "fake-token")
+
+        assert discovery_reason == refusal
+        assert len(uc_urls) == 2
+
     def test_entries_keep_the_advertised_api_types(self, monkeypatch):
         service = {
             **_model_service("system.ai.gte-large-en"),
