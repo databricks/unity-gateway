@@ -1004,3 +1004,71 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
         }
     assert "Best fit." not in context
     assert "systemMessage" not in output
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "other_input"),
+    [("multi_agent_v1__wait_agent", {"targets": ["child"]}), ("wait_agent", {})],
+)
+def test_wait_hook_clamps_one_hour_without_routing(tmp_path, monkeypatch, tool_name, other_input):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_: pytest.fail("wait requested a token"))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps(
+            {"tool_name": tool_name, "tool_input": {**other_input, "timeout_ms": 3600000}}
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        **other_input,
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS,
+    }
+
+
+@pytest.mark.parametrize("controls_text", [None, "{not json"], ids=["missing", "corrupt"])
+def test_wait_hook_clamps_when_controls_are_unreadable(tmp_path, monkeypatch, controls_text):
+    controls = tmp_path / "controls.json"
+    if controls_text is not None:
+        controls.write_text(controls_text)
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": 3600000}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS
+    }
+
+
+def test_wait_hook_matcher_covers_wait_agent():
+    import re
+
+    from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks
+
+    groups = merge_pre_tool_use_hooks([], {}, available_models=[])
+    assert any(re.search(group["matcher"], "wait_agent") for group in groups)
+    assert any(re.search(group["matcher"], "multi_agent_v1__wait_agent") for group in groups)
+    # Foreign tools whose names merely end in wait_agent must not be clamped.
+    assert not any(re.search(group["matcher"], "custom_wait_agent") for group in groups)
+    assert not any(re.search(group["matcher"], "mcp__jobs__wait_agent") for group in groups)
+
+
+@pytest.mark.parametrize("timeout_ms", [cli.CODEX_MAX_WAIT_MS, 1, None])
+def test_wait_hook_preserves_short_and_default_waits(tmp_path, monkeypatch, timeout_ms):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": timeout_ms}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""

@@ -47,6 +47,8 @@ def cuj(request, setup_workspace, tmp_path_factory):
     run_directory = tmp_path_factory.mktemp(request.cls.__name__)
     artifacts = run_directory / "artifacts"
     print(f"CUJ artifacts: {artifacts}")
+    # A CUJ whose published config is opt-in only sets INCLUDE_OPT_IN and lists it with include_opt_in.
+    include_opt_in = getattr(request.cls, "INCLUDE_OPT_IN", False)
     with tempfile.TemporaryDirectory(prefix="ug-cuj-", dir="/tmp") as temporary:
         workspace = Workspace(request.cls.workspace)
         recorder = TuiRequestRecorder(workspace.url)
@@ -55,12 +57,12 @@ def cuj(request, setup_workspace, tmp_path_factory):
         try:
             with recorder:
                 try:
-                    published = workspace.config()
+                    published = workspace.config(include_opt_in=include_opt_in)
                     try:
                         yield session, workspace, recorder
                     finally:
                         try:
-                            workspace.assert_unchanged(published)
+                            workspace.assert_unchanged(published, include_opt_in=include_opt_in)
                         finally:
                             try:
                                 session.revert_machine_wide(
