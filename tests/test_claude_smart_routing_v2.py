@@ -6211,3 +6211,7 @@ def test_spawn_hook_drops_a_late_pick(monkeypatch, tmp_path, command, event, sta
             assert result.stdout == ""
     finally:
         release.set()
+        # The abandoned routing worker runs the later stages; let it finish inside the test.
+        for thread in threading.enumerate():
+            if thread.name == "claude-prompt-route":
+                thread.join(5)

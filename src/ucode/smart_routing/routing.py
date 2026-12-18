@@ -10,7 +10,6 @@ options, spawn-tool detector, model-id translation, and artifact paths.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
 import math
@@ -23,7 +22,6 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -893,38 +891,6 @@ def _post_route(
 SelectionResult = tuple[RoutingDecision | None, str | None]
 
 
-def _bounded_selection[**P](
-    select: Callable[P, SelectionResult],
-    unbounded: Callable[P, SelectionResult],
-) -> Callable[P, SelectionResult]:
-    """Gate a selection by its bounded call; an unbounded selection keeps its own timing."""
-
-    signature = inspect.signature(select)
-
-    @wraps(select)
-    def selection(*args: P.args, **kwargs: P.kwargs) -> SelectionResult:
-        owner = miss_owner.get()
-        if owner is None:
-            return unbounded(*args, **kwargs)
-        if not owner.begin_selection():
-            return BUDGET_SPENT
-        arguments = signature.bind(*args, **kwargs)
-        arguments.apply_defaults()
-        workspace, token = arguments.arguments.get("workspace"), arguments.arguments.get("token")
-        if workspace and token:
-            metrics.bind(workspace, token)
-        with metrics.capture_labels() as labels:
-            result = select(*args, **kwargs)
-        owner.finish_selection(
-            result[1],
-            labels=labels,
-            workspace=metrics.destination(workspace) if workspace else None,
-        )
-        return result
-
-    return selection
-
-
 def _select_route(
     workspace: str,
     token: str,
@@ -1035,7 +1001,40 @@ def _select_route(
 _timed_select_route = metrics.timed(
     metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
 )(_select_route)
-select_route = _bounded_selection(_select_route, _timed_select_route)
+
+
+def select_route(
+    workspace: str,
+    token: str,
+    task: str,
+    route_options: Iterable[tuple[str, str | None]],
+    **kwargs: Any,
+) -> SelectionResult:
+    """POST one ``routes:select`` request, bounded by the caller's miss owner when there is one.
+
+    Under a bounded call the selection's outcome is handed to its boundary whether the request
+    returns or raises, so the boundary publishes one observation with the labels it captured.
+    """
+    owner = miss_owner.get()
+    if owner is None:
+        return _timed_select_route(workspace, token, task, route_options, **kwargs)
+    if not owner.begin_selection():
+        return BUDGET_SPENT
+    if workspace and token:
+        metrics.bind(workspace, token)
+    labels: dict[str, Any] = {}
+    reason: str | None = None
+    try:
+        with metrics.capture_labels() as labels:
+            result = _select_route(workspace, token, task, route_options, **kwargs)
+        reason = result[1]
+        return result
+    finally:
+        owner.finish_selection(
+            reason,
+            labels=labels,
+            workspace=metrics.destination(workspace) if workspace else None,
+        )
 
 
 def _router_reasoning_effort(params: Any) -> str | None:
@@ -1203,6 +1202,10 @@ def route_spawn_tool(
         deadline=deadline,
     )
     if route is None:
+        return None
+    # The native caller discards a pick past the cutoff, so the hook records and prints nothing
+    # for one that lands after its own deadline either.
+    if deadline is not None and time.monotonic() >= deadline:
         return None
     if route.decision.reasoning_effort is not None:
         # Codex names the override `reasoning_effort` and denies unknown fields, so

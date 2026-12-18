@@ -2204,6 +2204,9 @@ def record_owner_pick(
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
             )
             try:
+                # A free lock accepts a zero timeout, so the deadline is checked once it is held.
+                if deadline is not None and time.monotonic() >= deadline:
+                    return None
                 if task_sha256 is not None and task_sha256 != owner_task_digest(payload):
                     return None
                 previous = pinned_pick(payload, agent=agent, request_cache=request_cache)

@@ -4,7 +4,6 @@ import io
 import json
 import threading
 import time
-from itertools import chain, repeat
 from unittest.mock import Mock
 
 import pytest
@@ -22,8 +21,6 @@ def _no_host_catalog(monkeypatch):
 
 
 def test_spawn_deadline_miss_records_fallback_metric(monkeypatch, metrics_recorder):
-    clock = chain([10.0], repeat(10.25))
-    monkeypatch.setattr(routing.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(routing, "run_within", lambda _deadline, _fn: None)
     result = routing.resolve_spawn_route(
         {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
@@ -78,11 +75,12 @@ def test_selection_after_a_reported_miss_sends_no_request(monkeypatch, metrics_r
 
 def test_late_valid_pick_is_reported_as_a_timeout(metrics_recorder):
     returned = threading.Event()
+    settle = threading.Event()
 
     def late_pick(_task):
-        # A selection that starts in time and returns after the deadline.
+        # A selection that starts in time and returns only after the test lets the deadline pass.
         assert routing.miss_owner.get().begin_selection()
-        time.sleep(0.1)
+        settle.wait(5)
         returned.set()
         return routing.RoutingDecision(model="model-a"), None
 
@@ -91,9 +89,10 @@ def test_late_valid_pick_is_reported_as_a_timeout(metrics_recorder):
         is_spawn_agent=lambda name: name == "Agent",
         decision_fn=late_pick,
         model_id_mapper=lambda model: model,
-        deadline=time.monotonic() + 0.02,
+        deadline=time.monotonic() + 0.5,
     )
     assert result is None
+    settle.set()
     assert returned.wait(5)
     [(_, labels)] = metric_observations(metrics_recorder, routing.metrics.UG_CLI_ERROR)
     assert labels["operation"] == "routing_decision"
@@ -112,6 +111,36 @@ def test_selection_that_ends_late_leaves_the_miss_to_the_boundary():
     now[0] = 10.5
     owner.finish_selection(None)
     assert not owner.settle(finished=True)
+
+
+def test_pick_past_the_budget_on_arrival_is_not_recorded(monkeypatch):
+    """A pick settles inside the budget, but the boundary clock has moved past it before the
+    pick is recorded: the spawn falls back and nothing is recorded or printed."""
+    from ucode.smart_routing import claude_routing
+
+    clock = [0.0]
+    monkeypatch.setattr(routing.time, "monotonic", lambda: clock[0])
+    real_resolve = routing.resolve_spawn_route
+
+    def resolve_then_arrive(payload, **kwargs):
+        route = real_resolve(payload, **kwargs)
+        # The settled pick reaches the hook after the budget has run out.
+        clock[0] = kwargs["deadline"] + 0.01
+        return route
+
+    monkeypatch.setattr(routing, "resolve_spawn_route", resolve_then_arrive)
+    recorded: list[object] = []
+    result = routing.route_spawn_tool(
+        {"tool_name": "Agent", "tool_input": {"prompt": "task"}},
+        is_spawn_agent=lambda name: name == "Agent",
+        decision_fn=lambda _task: (routing.RoutingDecision(model="model-a"), None),
+        model_id_mapper=lambda model: model,
+        notice_config=claude_routing.SUBAGENT_NOTICE_CONFIG,
+        record_decision=lambda *args: recorded.append(args),
+        deadline=10.0,
+    )
+    assert result is None
+    assert recorded == []
 
 
 def test_selection_finishing_before_expiry_is_published_once(metrics_recorder):
@@ -549,8 +578,6 @@ def test_print_mode_router_failure_falls_back_and_records_the_failure(
     monkeypatch, metrics_recorder
 ):
     from types import SimpleNamespace
-
-    from ucode.smart_routing import v2
 
     monkeypatch.setattr(v2, "routing_payload_within", lambda timeout, *_a, **_k: (None, timeout))
     monkeypatch.setattr(

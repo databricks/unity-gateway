@@ -3937,3 +3937,26 @@ def test_a_held_spawn_history_lock_cannot_stall_the_hook(monkeypatch, tmp_path):
         holder.close()
     assert elapsed < 2.0, elapsed
     assert not path.exists() or "a16b921d8775a3651" not in path.read_text()
+
+
+def test_owner_pick_past_its_deadline_is_not_written(monkeypatch, tmp_path):
+    """A free lock takes a zero timeout, so the deadline is checked once the lock is held."""
+    import time
+
+    from ucode.smart_routing import routing as routing_module
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_owner_roles", lambda *_args: frozenset({"worker"}))
+    monkeypatch.setattr(orchestrator, "owner_task_digest", lambda _payload: "digest")
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
+    decision = routing_module.RoutingDecision(model="model-a")
+    result = orchestrator.record_owner_pick(
+        payload,
+        decision,
+        agent=AGENT_CLAUDE,
+        task_sha256="digest",
+        deadline=time.monotonic() - 1,
+    )
+    assert result is None
+    assert not orchestrator._session_file(payload, "pick").exists()

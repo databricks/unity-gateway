@@ -134,34 +134,30 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
   })
 }
 
-// One spawn's routing wait, shared by the root wait, the settings read and the router
-// process. The outer limit includes time spent before the Python hook starts.
+// The spawn's routing budget, covering root publication, the settings read and the router.
 const SPAWN_ROUTE_BUDGET_MS = 10000
-// Reserve time to mark this call so the retained legacy hook cannot route it again.
+// Time to mark a call so a retained legacy hook cannot route it again.
 const ROUTER_MARK_RESERVE_MS = 2000
-// The hook's kill limit adds this for interpreter startup and imports before its own clock
-// starts, so the marker reserve is still there when the hook reaches the marker write.
+// Interpreter startup, which the hook's own clock does not include.
 const HOOK_STARTUP_ALLOWANCE_MS = 3000
-// The longest the settings read may hold the call before routing starts.
+// The longest the settings read may hold a call.
 const SETTINGS_WAIT_CAP_MS = 5000
-// Routing keeps this much of the budget ahead of the settings read; the root publication wait
-// is capped at five seconds, so a spawn that waited it out still has this window.
+// Routing keeps this much time ahead of the settings read.
 const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
+// Shared log text and warning line for a call that falls back.
+const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+const ROUTER_WARNING = /^Smart Router could not route subagent:/m
 
-// Without a start clock the budget cannot be measured, so every call gets five seconds
-// whatever its root wait took; the total can then exceed the outer limit by that much.
-// With a clock, the budget is the time left since the start and never resets.
+// Without a start clock every call gets five seconds.
 async function routeBudgetLeft($: any, start: number | undefined): Promise<number> {
   const current = await now($)
   if (start === undefined) return SPAWN_ROUTE_BUDGET_MS / 2
-  // A clock lost or running backwards mid-call still leaves the marker reserve, so the hook
-  // starts and marks the call.
+  // A lost clock still leaves the marker reserve.
   if (current === undefined || current < start) return ROUTER_MARK_RESERVE_MS
   return Math.max(0, SPAWN_ROUTE_BUDGET_MS - (current - start))
 }
 
-// Whether the spawn's ten-second budget had ended by the time the router process returned.
-// A clock lost at that point counts as ended, so an unverifiable pick is not applied.
+// Whether the budget had ended when the router returned; a lost clock counts as ended.
 async function routeWindowEnded($: any, start: number): Promise<boolean> {
   const current = await now($)
   return current === undefined || current - start > SPAWN_ROUTE_BUDGET_MS
@@ -701,10 +697,28 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
       ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
       : undefined
-    const result = await $.process.run(command, {
+    const run = $.process.run(command, {
       stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
       timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
+    // The spawn is released at its cutoff even if the hook is still starting; the hook's later
+    // answer is then ignored.
+    run.catch(() => {})
+    let releaseTimer: { cancel: () => void } | undefined
+    const released = budgetStart !== undefined && sentAt !== undefined
+      ? new Promise<never>((_resolve, reject) => {
+        releaseTimer = $.clock.after(
+          Math.max(0, budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt),
+          () => reject(new Error('Routing released at the cutoff')),
+        )
+      })
+      : undefined
+    let result
+    try {
+      result = released ? await Promise.race([run, released]) : await run
+    } finally {
+      releaseTimer?.cancel()
+    }
     if (result.exitCode !== 0) throw new Error('Router command failed')
     // The hook's startup allowance lets it finish after the spawn's own deadline, so a pick is
     // applied only if it arrives inside the original budget. Without a start clock the
@@ -715,7 +729,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
     route = late && !lateRefusal ? undefined : parsed
     // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
-    if (late && !lateRefusal && parsed !== undefined && !/^Smart Router could not route subagent:/m.test(result.stderr)) $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    if (late && !lateRefusal && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -725,7 +739,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
       // The hook got no routing time, so it only marked the call.
-      else if (!refusal && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log('Smart Router could not route this subagent; using its original settings.')
+      else if (!refusal && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
@@ -734,7 +748,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
   } catch {
     route = undefined
-    $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }

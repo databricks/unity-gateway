@@ -2140,3 +2140,32 @@ for (const [name, finishedAt, applied] of [
   });
 }
 
+test('a stalled hook start releases the spawn at the cutoff', async () => {
+  let hook: any;
+  let now = 0;
+  const logs: string[] = [];
+  const timers: { ms: number; fire: () => void }[] = [];
+  registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    { routeCommand: ['/bin/ug'] } as any, undefined,
+    async () => { now = 5000; });
+  const engine = {
+    session: { id: async () => 's1', model: async () => 'root' },
+    settings: { read: async () => ({}) },
+    // The hook never answers: its interpreter is still starting.
+    process: { run: () => new Promise(() => {}) },
+    clock: {
+      now: () => now,
+      after: (ms: number, fire: () => void) => { timers.push({ ms, fire }); return { cancel() {} }; },
+      every: () => ({ cancel() {} }),
+    },
+    ui: { invalidate() {}, log: (text: string) => logs.push(text) },
+  };
+  const call = hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
+    async () => ({ result: 'original spawn' }));
+  // Let the hook reach its wait on the router process, then let the cutoff pass.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  timers[timers.length - 1].fire();
+  expect(await call).toEqual({ result: 'original spawn' });
+  expect(logs).toContain('Smart Router could not route this subagent; using its original settings.');
+});
+

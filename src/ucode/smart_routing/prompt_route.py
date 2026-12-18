@@ -45,7 +45,6 @@ ROUTE_SELECTION_TIMEOUT_S = 20.0
 # the PTY hook (cli.claude_router_hook_cmd) waits on the same value, and print mode
 # (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
 CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
-# The least time the routing request keeps when the attachment resolver runs first.
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
