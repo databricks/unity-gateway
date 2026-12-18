@@ -619,6 +619,24 @@ class TestManagedStateOverrides:
             }
         }
 
+    def test_kilo_gets_opencode_buckets_and_its_native_config_manifest(self):
+        # Kilo reads OpenCode's `opencode_models` view, and its native config is written from the
+        # whole manifest, like Codex's.
+        managed = {
+            "enabled_agents": {
+                "kilo": {
+                    "model_config": {
+                        "models": ["system.ai.claude-opus-4-8", "system.ai.gpt-oss-120b"]
+                    },
+                    "kilo": {"managed_config": {"share": "disabled"}},
+                }
+            }
+        }
+        assert managed_state_overrides(managed, "kilo") == {
+            "opencode_models": {"anthropic": ["system.ai.claude-opus-4-8"]},
+            "kilo_native_config_manifest": managed,
+        }
+
     def test_opencode_buckets_are_usable_by_its_own_writer(self):
         managed = {
             "enabled_agents": {

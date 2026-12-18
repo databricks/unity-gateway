@@ -1023,6 +1023,7 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       let forwarded = false;
+      const stepTiming: { ended?: Promise<number | undefined>; at?: number } = {};
       async function* modelStep() {
         forwarded = true;
         const started = await savingsNow($);
@@ -1032,16 +1033,25 @@ export function register(on: On, options: PluginOptions): void {
           finished = true;
           return result;
         } finally {
-          const ended = await savingsNow($);
-          if (started !== undefined && ended !== undefined && ended >= started) {
+          const report = (ended?: number) => {
+            const durationMs = started !== undefined && ended !== undefined && ended >= started
+              ? ended - started : undefined;
+            if (finished && durationMs === undefined) return;
             try {
               $.ui.log(JSON.stringify({
                 event: 'smart_router_step_timing', turn_id: request.turnId,
                 agent_id: request.agentId ?? 'main', step_index: request.index,
-                duration_ms: ended - started, outcome: finished ? 'completed' : 'incomplete',
+                duration_ms: finished ? durationMs : undefined,
+                outcome: finished ? 'completed' : 'incomplete',
               }), { to: 'debug' });
             } catch {}
-          }
+          };
+          if (finished) {
+            let timer: { cancel: () => void } | undefined;
+            const deadline = new Promise<undefined>(resolve => { timer = $.clock.after(REQUEST_CLOCK_TIMEOUT_MS, () => resolve(undefined)); });
+            stepTiming.ended = Promise.race([savingsNow($), deadline]).catch(() => undefined).finally(() => { try { timer?.cancel(); } catch {} });
+            void stepTiming.ended.then(ended => { stepTiming.at = ended; report(ended); });
+          } else report();
         }
       }
       try {
@@ -1049,7 +1059,6 @@ export function register(on: On, options: PluginOptions): void {
         completed = true;
         // A bounded inspection can end before any request reaches the provider.
         if (!forwarded) return result;
-        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -1062,15 +1071,29 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
-                state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
+                const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
+                if (stepTiming.ended) {
+                  pendingRequestTimes.add(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+                }
+                state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
-                  // The pricer sorts every displayed history; this sort chooses eviction.
-                  // Async control reads can append responses out of completion order.
-                  state.requests.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+                  // Keep pending rows until their timestamps identify their eviction order.
+                  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
+                  state.requests.sort((a, b) => { const x = at(a), y = at(b); return x === y ? 0 : x < y ? -1 : 1; });
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
                 state.dirty = true;
+                void stepTiming.ended?.then(ended => {
+                  pendingRequestTimes.delete(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 1) - 1);
+                  if (ended !== undefined && state.requests.includes(row)) {
+                    row.at = ended / 1000;
+                    state.dirty = true;
+                  }
+                  if (state.turnCompleted || state !== sessionUsage || !savingsSessionActive) void flush($);
+                });
               }
             }
           }
@@ -1746,6 +1769,7 @@ const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
+const REQUEST_CLOCK_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
   'input_tokens',
   'output_tokens',
@@ -1841,6 +1865,8 @@ type SessionUsage = {
 };
 let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
+const pendingRequestTimes = new WeakSet<UsageRequest>();
+const pendingSessionClocks = new WeakMap<SessionUsage, number>();
 let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;
@@ -2323,7 +2349,8 @@ function flush($: EngineInterface): Promise<void> {
           continue;
         }
         if (state.dirty) await writeUsage($, state);
-        if (!state.dirty && state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
+        if (!state.dirty && state.pendingSteps === 0 && !pendingSessionClocks.get(state)
+          && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
       }
     } while (rerun);
   })();

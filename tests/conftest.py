@@ -613,6 +613,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
         "CODEX_SYSTEM_CONFIG_PATH",
         tmp_path / "etc" / "codex" / "config.toml",
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "KILO_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "kilo" / "kilo.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
+        },
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)

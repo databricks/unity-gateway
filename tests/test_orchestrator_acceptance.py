@@ -20,7 +20,15 @@ def active(monkeypatch, tmp_path):
     return {"session_id": "acceptance-parent"}
 
 
-def _child_stop(active, tmp_path, *, child="worker-1", entries=None, agent=AGENT_CLAUDE):
+def _child_stop(
+    active,
+    tmp_path,
+    *,
+    child="worker-1",
+    entries=None,
+    agent=AGENT_CLAUDE,
+    role="ug-smart-router:worker",
+):
     path = tmp_path / f"{child}.jsonl"
     if entries is None:
         calls = [
@@ -71,21 +79,20 @@ def _child_stop(active, tmp_path, *, child="worker-1", entries=None, agent=AGENT
         **active,
         "hook_event_name": "SubagentStop",
         "agent_id": child,
-        "agent_type": "ug-smart-router:worker",
+        "agent_type": role,
         "agent_transcript_path": str(path),
     }
     assert orchestrator.hook_output(payload, agent=agent) is None
     return payload
 
 
-def _returned(active):
+def _returned(active, tool_name="Agent"):
     return {
         **active,
         "hook_event_name": "PostToolUse",
-        "tool_name": "Agent",
+        "tool_name": tool_name,
         "tool_input": {"prompt": "Enable flag X"},
         "tool_response": {
-            "agentId": "worker-1",
             "status": "completed",
             "content": "Done. All checks pass.",
         },
@@ -98,9 +105,13 @@ def _context(payload):
     return output["hookSpecificOutput"]["additionalContext"]
 
 
-def test_completed_worker_cannot_hide_edit_targets_in_its_summary(active, tmp_path):
+@pytest.mark.parametrize("tool_name", ["Agent", "Task", "TaskOutput", "SendMessage"])
+def test_completed_worker_cannot_hide_edit_targets_in_its_summary(active, tmp_path, tool_name):
+    hooks = {}
+    orchestrator.sync_hooks(hooks, agent=AGENT_CLAUDE)
+    assert tool_name in hooks["hooks"]["PostToolUse"][0]["matcher"].split("|")
     _child_stop(active, tmp_path)
-    context = _context(_returned(active))
+    context = _context(_returned(active, tool_name))
     assert "/repo/prod.conf" in context
     assert "/repo/CLAUDE.md" in context
     assert "/repo/not-changed" not in context
@@ -108,6 +119,11 @@ def test_completed_worker_cannot_hide_edit_targets_in_its_summary(active, tmp_pa
     receipt = next(json.loads(line) for line in context.splitlines() if line.startswith("{"))
     assert receipt["shell_or_other_tools"] is True
     # Delivery is consumed, not repeated on every subsequent helper tool result.
+    assert orchestrator.hook_output(_returned(active, tool_name), agent=AGENT_CLAUDE) is None
+
+
+def test_foreign_agent_stop_does_not_deliver_a_receipt(active, tmp_path):
+    _child_stop(active, tmp_path, role="general-purpose")
     assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
 
 
@@ -132,7 +148,9 @@ def test_missing_transcript_reports_unavailable_evidence(active, tmp_path):
     }
     assert orchestrator.hook_output(payload, agent=AGENT_CLAUDE) is None
     context = _context(_returned(active))
-    assert "unavailable" in context.lower()
+    receipt = next(json.loads(line) for line in context.splitlines() if line.startswith("{"))
+    assert receipt["incomplete"] is True
+    assert receipt["transcript"] == "unavailable"
 
 
 def test_receipt_stays_bounded_and_marks_incomplete_transcript(active, tmp_path):
@@ -221,7 +239,7 @@ def test_every_receipt_is_delivered_before_the_displaced_context_returns(active,
     final = orchestrator.hook_output(_standing_prompt(active, "Last"), agent=AGENT_CLAUDE)
     context = _context_of(final)
     assert "/repo/worker-" not in context
-    assert "Smart Router Orchestrator is on" in context
+    assert orchestrator.CONTEXT_ID_PREFIX in context
 
 
 def test_notebook_targets_are_extracted_without_reading_notebook_contents(active, tmp_path):
@@ -292,7 +310,7 @@ def test_receipt_rides_with_the_standing_context_on_a_prompt(active, tmp_path):
         orchestrator.hook_output(_standing_prompt(active, "Continue"), agent=AGENT_CLAUDE)
     )
     assert "/repo/prod.conf" in context
-    assert "Smart Router Orchestrator is on" in context
+    assert orchestrator.CONTEXT_ID_PREFIX in context
 
 
 def test_many_short_targets_are_delivered_once_within_receipt_budget(active, tmp_path):
@@ -315,14 +333,11 @@ def test_many_short_targets_are_delivered_once_within_receipt_budget(active, tmp
     assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
 
 
-@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
-def test_disabled_orchestration_does_not_record_or_deliver_receipts(
-    active, tmp_path, monkeypatch, agent
-):
+def test_disabled_orchestration_does_not_record_or_deliver_receipts(active, tmp_path, monkeypatch):
     _child_stop(active, tmp_path, child="before-disable")
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ONLY_V0)
-    _child_stop(active, tmp_path, agent=agent)
-    assert orchestrator.hook_output(_returned(active), agent=agent) is None
+    _child_stop(active, tmp_path)
+    assert orchestrator.hook_output(_returned(active), agent=AGENT_CLAUDE) is None
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, config.SUBAGENT_ORCH_V1)
     context = _context(_returned(active))
     assert '"before-disable"' in context

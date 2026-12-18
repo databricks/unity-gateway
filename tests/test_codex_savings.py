@@ -278,18 +278,24 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
         assert token == "existing-token"
         assert url == f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates"
         names = payload["model_sources"]
+        # The refresh queries both the destination spelling and the alias-stripped
+        # one: the rates API carries each hosted model only under the stripped
+        # spelling (measured: system.ai.claude-* answers; the databricks- spelling
+        # returns no entry), which model_key equates.
         assert set(names) == {main, child} | {
             f"system.ai.databricks-{target}" for target in targets.values()
-        }
-        # `main` answers with empty costs, so it keeps its hosted-alias rate; the other
-        # names are priced from their own query rate.
+        } | {f"system.ai.{target}" for target in targets.values()}
+        # `main` answers with empty costs, so it keeps its hosted-alias rate; the
+        # other names are priced from their own query rate — the alias
+        # destinations answer only under the stripped spelling, as the live
+        # API does.
         return {
             "endpoint_rates": [
                 {"model_source": main, "costs": []},
                 *(
                     {"model_source": name, "costs": costs_for(name)}
                     for name in names
-                    if name != main
+                    if name != main and not name.startswith("system.ai.databricks-")
                 ),
             ]
         }, None
@@ -443,10 +449,14 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, quer
                     }
                 }
             }, None
-        # While the query endpoint's flag is off, batchGet carries the hosted names only.
+        # While the query endpoint's flag is off, batchGet carries the hosted
+        # names only — both the destination spelling and the alias-stripped
+        # one, which the live rates API answers where the destination's own
+        # spelling returns no entry.
         assert url == (
             f"{WORKSPACE}/api/ai-gateway/v2/endpoint-rates:batchGet"
             f"?databricks_hosted_model_services={hosted}"
+            f"&databricks_hosted_model_services=system.ai.{hosted.removeprefix('system.ai.databricks-')}"
         )
         return {
             "model_service_rates": [{"model_service": hosted, "costs": [_usd_costs(1, 2, "0.5")]}]

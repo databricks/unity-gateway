@@ -71,6 +71,25 @@ def test_stalled_auth_or_router_is_abandoned_at_the_budget(
     assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
 
 
+def test_print_mode_stalled_router_returns_fallback_within_budget(monkeypatch, misses, release):
+    monkeypatch.setattr(prompt_route, "CLAUDE_PROMPT_ROUTE_BUDGET_S", 0.05)
+    monkeypatch.setattr(v2, "routing_payload_within", lambda timeout, *a, **k: (None, timeout))
+
+    def select(*args, **kwargs):
+        release.wait(2)
+        return routing.RoutingDecision(model="late", rationale=""), None
+
+    monkeypatch.setattr(v2, "request_claude_routing_decision", select)
+    catalog = v2.AnthropicModelCatalog(model_ids=["model"], model_id_to_display_name={})
+    start = time.monotonic()
+    result = v2._route_print_mode_prompt(
+        {"workspace": "https://routing.invalid"}, "token", "hello", catalog, str
+    )
+    assert result is None
+    assert misses == [(metrics.ROUTING_DECISION_OPERATION, {"continued_with_fallback": True})]
+    assert time.monotonic() - start < 1
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Claude PTY routing is POSIX-only")
 def test_first_prompt_hook_uses_ten_second_budget(monkeypatch):
     monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")

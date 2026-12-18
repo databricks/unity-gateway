@@ -43,7 +43,8 @@ PROMPT_HOOK_TIMEOUT_S = 35.0
 # budget, whatever the refresh left of the hook's deadline.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
 # Claude prompt routing shares this budget across auth, attachments, and selection;
-# the PTY hook (cli.claude_router_hook_cmd) waits on the same value.
+# the PTY hook (cli.claude_router_hook_cmd) waits on the same value, and print mode
+# (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
 CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
 # The least time the routing request keeps when the attachment resolver runs first.
 MIN_ROUTE_REQUEST_S = 5.0
