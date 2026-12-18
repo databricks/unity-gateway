@@ -182,8 +182,9 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
 export function discardFeedbackTargetUnlessManualFormOpen(state: FeedbackState): void {
   if (state.formPlaced && !state.turnOff) return;
   state.pendingTarget = undefined;
-  // A delayed history result must not restore an explicitly abandoned target.
-  state.formRequest = {};
+  // Release the abandoned request before its delayed preparation completes.
+  state.formRequest = undefined;
+  state.submitted = false;
 }
 
 async function prepareFeedbackTarget(
@@ -264,6 +265,7 @@ async function submitFeedback(
     return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
   }
   await closeFeedbackForm($, state).catch(() => {});
+  if (state.formRequest !== formRequest) return;
   showSending($, feedbackId);
   if (feedbackId && promptId === null) {
     $.ui.log('No earlier task was found. This feedback can help diagnose setup or controls, but has no task or model request to analyze.');
@@ -278,7 +280,7 @@ async function submitFeedback(
       $.ui.log('Could not turn Smart Router off. Feedback is still being sent; retry selecting a model in /model or restart through UG.');
     }
   }
-  state.submitted = false;
+  if (state.formRequest === formRequest) state.submitted = false;
 }
 
 async function closeFeedbackForm($: EngineInterface, state: FeedbackState): Promise<void> {
@@ -312,7 +314,10 @@ async function openFeedbackForm(
       rows: state.category === 'other' ? 6 : 9, columns: 56,
     });
     // A replacement report owns the pane even if this older open finishes last.
-    if (state.formRequest !== request) return 'superseded';
+    if (state.formRequest !== request) {
+      if (!state.formRequest) await $.ui.close({ id });
+      return 'superseded';
+    }
     if (state.sessionEpoch !== sessionEpoch) {
       await $.ui.close({ id });
       return 'failed';

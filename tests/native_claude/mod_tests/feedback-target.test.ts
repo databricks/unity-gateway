@@ -1,7 +1,7 @@
 import type { On } from 'claude-code';
 import { expect, test } from 'claude-code/testing';
 import { createIsaacFeedbackState, registerIsaacFeedback } from '../hooks/isaac-feedback.ts';
-import { formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
+import { deferred, formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 const ORIGINAL = '11111111-1111-4111-8111-111111111111';
 const LATER = '22222222-2222-4222-8222-222222222222';
@@ -314,17 +314,15 @@ test('submitting Other feedback ends a pending report before the next task repor
 
 
 test('a target lookup finishing after session end cannot restore the old report', { options }, async ($, on) => {
-  let lookupStarted = () => {};
-  let finishLookup = () => {};
-  const started = new Promise<void>(resolve => { lookupStarted = resolve; });
-  const inspection = new Promise<string>(resolve => { finishLookup = () => resolve(ORIGINAL); });
-  const targets = feedbackSession(on, { historyTarget: () => { lookupStarted(); return inspection; } });
+  const started = deferred();
+  const inspection = deferred<string>();
+  const targets = feedbackSession(on, { historyTarget: () => { started.resolve(); return inspection.promise; } });
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started, 'target lookup');
+  await waitForStart(started.promise, 'target lookup');
   await $.session.end({ reason: 'clear' });
   await prompt($, LATER);
-  finishLookup();
+  inspection.resolve(ORIGINAL);
   await opening;
   await submit($);
   expect(targets()).toEqual([LATER]);
@@ -333,26 +331,24 @@ test('a target lookup finishing after session end cannot restore the old report'
 
 for (const replacement of ['form', 'submitted'] as const) {
   test(`a delayed history lookup cannot replace a newer ${replacement} report`, { options }, async ($, on) => {
-    let lookupStarted = () => {};
-    let finishLookup = () => {};
-    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
-    const inspection = new Promise<string>(resolve => { finishLookup = () => resolve(ORIGINAL); });
+    const started = deferred();
+    const inspection = deferred<string>();
     const panes = new Set<string>();
     const targets = feedbackSession(on, {
-      historyTarget: () => { lookupStarted(); return inspection; },
+      historyTarget: () => { started.resolve(); return inspection.promise; },
       open: async id => { panes.add(id); },
       close: id => { panes.delete(id); },
     });
     const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
     let result: any;
     try {
-      await waitForStart(started, 'target lookup');
+      await waitForStart(started.promise, 'target lookup');
       await prompt($, LATER);
       await $.command.run({ command: 'isaac-feedback', args: replacement === 'form'
         ? 'The later task selected the wrong model'
         : '--category smart-routing The later task selected the wrong model' });
     } finally {
-      finishLookup();
+      inspection.resolve(ORIGINAL);
       result = await opening;
     }
     expect(result.text ?? '').toBe('');
@@ -387,26 +383,24 @@ test('an empty retry retains the direct-text target after environment preparatio
 });
 
 test('a session change while preparing the environment cannot upload the old task', { options }, async ($, on) => {
-  let beginRead = () => {};
-  let finishRead = () => {};
-  const started = new Promise<void>(resolve => { beginRead = resolve; });
-  const reading = new Promise<void>(resolve => { finishRead = resolve; });
+  const started = deferred();
+  const reading = deferred();
   let sessionId = 'feedback-session';
   let defer = false;
   const targets = feedbackSession(on, { sessionId: async () => {
-    if (defer) { beginRead(); await reading; }
+    if (defer) { started.resolve(); await reading.promise; }
     return sessionId;
   } });
   on('session.end', () => ({ sessionId }));
   await prompt($, ORIGINAL);
   defer = true;
   const sending = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The earlier task failed' });
-  await waitForStart(started, 'feedback environment read');
+  await waitForStart(started.promise, 'feedback environment read');
   await $.session.end({ reason: 'resume' });
   sessionId = 'resumed-feedback-session';
   await prompt($, LATER);
   defer = false;
-  finishRead();
+  reading.resolve();
   await sending;
   expect(targets()).toEqual([]);
   await submit($);
@@ -432,15 +426,13 @@ test('an open feedback form identifies its earlier task after a new prompt', { o
 });
 
 test('a form finishing opening after session end is closed before a new report', { options }, async ($, on) => {
-  let beginOpen = () => {};
-  let finishOpen = () => {};
-  const started = new Promise<void>(resolve => { beginOpen = resolve; });
-  const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
+  const started = deferred();
+  const openingPane = deferred();
   const panes = new Set<string>();
   let defer = true;
   const targets = feedbackSession(on, {
     open: async id => {
-      if (defer) { beginOpen(); await openingPane; }
+      if (defer) { started.resolve(); await openingPane.promise; }
       panes.add(id);
     },
     close: id => { panes.delete(id); },
@@ -448,11 +440,11 @@ test('a form finishing opening after session end is closed before a new report',
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started, 'feedback pane open');
+  await waitForStart(started.promise, 'feedback pane open');
   await $.session.end({ reason: 'resume' });
   await prompt($, LATER);
   defer = false;
-  finishOpen();
+  openingPane.resolve();
   const result = await opening;
   expect(result.text).toContain('Could not open');
   expect(Array.from(panes)).toEqual([]);
@@ -507,15 +499,13 @@ test('feedback preview collection stops after its multi-block prefix', async () 
 });
 
 test('a stale opening form cannot close its replacement report', { options }, async ($, on) => {
-  let beginOpen = () => {};
-  let finishOpen = () => {};
-  const started = new Promise<void>(resolve => { beginOpen = resolve; });
-  const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
+  const started = deferred();
+  const openingPane = deferred();
   const panes = new Set<string>();
   let defer = true;
   const targets = feedbackSession(on, {
     open: async id => {
-      if (defer) { beginOpen(); await openingPane; }
+      if (defer) { started.resolve(); await openingPane.promise; }
       panes.add(id);
     },
     close: id => { panes.delete(id); },
@@ -523,13 +513,13 @@ test('a stale opening form cannot close its replacement report', { options }, as
   on('session.end', () => ({ sessionId: 'feedback-session' }));
   await prompt($, ORIGINAL);
   const opening = $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
-  await waitForStart(started, 'feedback pane open');
+  await waitForStart(started.promise, 'feedback pane open');
   await $.session.end({ reason: 'resume' });
   await prompt($, LATER);
   defer = false;
   await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
   expect(Array.from(panes)).toEqual([PANE.requestId]);
-  finishOpen();
+  openingPane.resolve();
   const result = await opening;
   expect(result.text ?? '').toBe('');
   expect(Array.from(panes)).toEqual([PANE.requestId]);

@@ -30,6 +30,12 @@ export function formComponents() {
     .map(kind => [kind, (props: any) => ({ kind, ...props })]));
 }
 
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 export async function waitForStart(started: Promise<void>, operation: string): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

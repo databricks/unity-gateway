@@ -2134,66 +2134,38 @@ duplicate suppression, Omni's already-collected marker, actionable control error
 and frozen routing context. Missing launcher bindings prevent preparation and can be
 restored for a later off. Failed results and rejected control-process promises check the configured deadline,
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
-`native_claude/mod_tests/feedback-target.test.ts` checks that unavailable forms and
-form-opening exceptions retain the original task across a retry and a later prompt.
-Both failures retain their retry checks; the next-report check runs once after
-successful submission. A direct-text environment preparation failure also retains
-the original task for an empty retry after a later prompt.
-It also checks restored-history and empty-session retries, the empty-session
-notice before submission and in the log, new text after a failed form with an explicit or selected category, new
-reports after submission, Cancel
-from either form, external pane closure, and session clearing or resuming, including
-closing an already-open form and rejecting a target lookup, environment read or form
-placement that finishes after session end. A rejected pane close must still forward
-the session-end event and let a later report select the new task. A controlled
-opening overlap verifies that an old form finishes silently without closing its
-replacement or clearing the replacement report's target. A delayed restored-history
-lookup cannot overwrite a newer same-session report or reopen a submitted one.
-Missing lookup, environment-read or pane-open events fail a bounded start wait.
-A failed history inspection can retry without caching an empty target. The
-native engine runs the production mod; pane placement and the outgoing Isaac process
-are replaced at their boundaries.
-External pane closure and rejected close promises use the shared registered-handler
-adapter to exercise those host boundaries directly.
-A retained form identifies the earlier task with a readable prompt preview capped
-at 120 Unicode code points, including large prompts containing newline, NUL and
-zero-width space, with an astral character at the cutoff to detect a split surrogate.
-A separate preview case excludes text after the first 2,000 UTF-16 code units,
-even when whitespace normalization leaves room below the output limit.
-Multi-block collection stops at that prefix without visiting the remaining blocks,
-while preserving text-block separators and Unicode normalization.
-A form kept open
-across a new prompt updates this preview before any further input. Submitting
-text-only Other feedback releases that pending report before a later smart-routing report.
-The component renderer returns a semantic tree, so it does not check terminal
-clipping. Native acceptance must also check a form kept open across a later task,
-including its prompt preview, input and Cancel button in a narrow terminal.
-`native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
-against a failing control writer while upload is pending. It checks that Auto and
-routing remain enabled, the user gets retry guidance without an off-success reply,
-and feedback upload can still complete.
-Auto component cases use the same handler adapter for post-command continuations
-because the native runner cannot complete the transcript append that opens the
-Auto form. They assert outgoing targets for manual-to-Auto reports, failed Auto-form
-retries through the same `/model` choice or `/isaac-feedback` without new text,
-and abandonment of turn-off reports through `/auto`, the Auto picker, or `/model auto`.
-A placed manual report keeps its target through those Auto controls, including a
-report that reused a failed Auto target. Submission leaves routing enabled.
-Deferred Auto opens, including rejected opens, finish silently after replacement;
-the replacement form still submits its own target and selected model.
-Explicit Auto reselection also releases an unplaced empty-session report.
-A history lookup finishing after reselection cannot revive the abandoned target.
-Refused and rejected Auto forms show retry guidance while retaining their task.
-The next manual-model choice captures its own task; opening `/model` and retrying
-that choice after later work retains it. Choosing a different manual model
-after failed placement starts a report for the latest task and selects that model
-on submission. Retrying through `/isaac-feedback` retains the target
-with either category entry and leaves routing enabled. One chained-retry case
-checks that an unplaced Auto form followed by a thrown empty category-picker retry
-preserves the original target when the person returns to Auto.
-The local `autoFeedbackSession` in `auto-validation.test.ts` supplies the plugin
-origin for simulated internal closes and dispatches the registered close handlers.
-This does not establish native host dispatch behavior.
+`native_claude/mod_tests/feedback-target.test.ts` and `auto-validation.test.ts`
+cover these feedback behaviors:
+
+- Task selection: failed forms and environment preparation retain the original
+  target for an empty retry, including empty and resumed sessions. Failed history
+  inspection can retry without caching an empty target. New text, a different
+  manual-model choice and a completed or cancelled report let the next report
+  select its own task.
+- Form lifecycle: Cancel, external closure and session changes release the target;
+  Clear attempts to close a placed pane and forwards cleanup if closure rejects.
+  Delayed history,
+  environment reads and placement cannot revive an abandoned report or overwrite
+  its replacement. Auto abandonment releases pending submission state without
+  releasing a newer submission, and closes late placement when no report replaced it.
+- Auto controls: retrying the same model choice or empty `/isaac-feedback` retains
+  its task, including chained failures. Reselecting Auto abandons unplaced and
+  turn-off reports while preserving placed manual reports through `/auto`,
+  `/model auto` and native Auto reselection. Manual feedback leaves routing enabled.
+  Refused Auto placement keeps retry guidance; a failed control write preserves
+  routing and the selected Auto model while feedback finishes.
+- Form content: earlier-task notices update after later prompts. Preview collection
+  stops after a 2,000-code-unit input prefix and displays at most 120 Unicode code
+  points without splitting astral characters. Text blocks retain separators and
+  control characters are normalized. Other feedback ends the pending report.
+
+The native component runner executes the production mod with controlled UI
+placement and Isaac-process boundaries. Host closure, rejected promises and Auto
+post-command continuations use `support/registered-handlers.ts`; internal closes
+carry a simulated plugin origin. These checks make no model calls and do not
+establish native host dispatch, terminal clipping or live delivery. Native
+acceptance must check the earlier-task notice, preview, input and Cancel button in
+a narrow terminal while a form stays open across a later task.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
 control writer for a direct launch and an Omni launch with a prompt exemption.
 It preserves each test's relative path and copies `mod_tests/support/` to the temporary runner's `tests/support`.

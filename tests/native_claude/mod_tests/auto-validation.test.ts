@@ -5,7 +5,7 @@ import {
   VALIDATION_TIMED_OUT_REASON,
 } from '../hooks/constants.ts';
 import { register } from '../hooks/register.ts';
-import { formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
+import { deferred, formComponents, formElement, registeredHandlers, waitForStart } from './support/registered-handlers.ts';
 
 // Auto routes until the route validation rejects or fails, keeps the verdict for later Auto
 // picks, and reruns a failed check when the person chooses Auto again.
@@ -602,6 +602,7 @@ test('a newer direct Auto chooser supersedes queued manual-selection feedback', 
 function autoFeedbackSession(settings: {
   placePane?: (id: string) => boolean | Promise<boolean>; offError?: string; upload?: Promise<void>;
   historyTarget?: () => Promise<string | null>;
+  sessionId?: () => Promise<string>;
 } = {}) {
   const handlers = registeredHandlers();
   register(handlers.on, {...OPTIONS, startupValidation:'0', isaacExecutable:'/isaac/bin/isaac', isaacFeedbackDirectory:'/isaac/feedback'});
@@ -626,7 +627,7 @@ function autoFeedbackSession(settings: {
   const engine: any = {
     plugin:{root:'/plugin'},
     env:{get:async (key: string) => env[key], set:async (key: string, value: string) => { env[key] = value; }},
-    session:{id:async () => 'auto-form-feedback', model:async () => selected},
+    session:{id:async () => await settings.sessionId?.() ?? 'auto-form-feedback', model:async () => selected},
     settings:{read:async () => ({modelOverrides:{[AUTO_ALIAS]:MAIN}})},
     store:{get:async () => undefined},
     fs:{exists:async () => false, read:async () => controls},
@@ -688,6 +689,7 @@ function autoFeedbackSession(settings: {
     openModelPicker:() => runModelCommand('model'),
     selected:() => selected, offAttempts:() => offAttempts, uploadStarted:() => uploadStarted,
     start:() => emit('session.start', START),
+    end:() => emit('session.end', {reason:'clear'}),
     prompt:(uuid: string) => emit('session.append', {door:'prompt', origin:{kind:'person'}, uuid, message:{type:'user', content:[]}}),
     manualFeedback:(args = '--category smart-routing') => emit('command.run', {command:'isaac-feedback', args}),
     async chooseRouting() {
@@ -712,9 +714,8 @@ function autoFeedbackSession(settings: {
 }
 
 test('a failed Auto-form control write preserves routing and lets feedback finish', async () => {
-  let finishUpload = () => {};
-  const upload = new Promise<void>(resolve => { finishUpload = resolve; });
-  const session = autoFeedbackSession({offError:'Session controls could not be saved', upload});
+  const upload = deferred();
+  const session = autoFeedbackSession({offError:'Session controls could not be saved', upload:upload.promise});
   await session.start();
   await session.prompt('prior-task');
   await session.leaveAuto();
@@ -731,7 +732,7 @@ test('a failed Auto-form control write preserves routing and lets feedback finis
     expect(shown).not.toContain(SMART_ROUTER_OFF_REPLY);
     expect(shown).not.toContain('Feedback submitted successfully');
   } finally {
-    finishUpload();
+    upload.resolve();
     await flush();
   }
   expect(session.logs.join('\n')).toContain('Feedback submitted successfully');
@@ -815,15 +816,13 @@ for (const [failure, args] of [['unplaced', ''], ['thrown', '--category smart-ro
 
 for (const failure of ['unplaced', 'thrown'] as const) {
   test(`a superseded ${failure} Auto open leaves the replacement feedback usable`, async () => {
-    let beginOpen = () => {};
-    let finishOpen = () => {};
-    const started = new Promise<void>(resolve => { beginOpen = resolve; });
-    const openingPane = new Promise<void>(resolve => { finishOpen = resolve; });
+    const started = deferred();
+    const openingPane = deferred();
     let opens = 0;
     const session = autoFeedbackSession({placePane:async id => {
       if (id !== 'auto-main' || ++opens > 1) return true;
-      beginOpen();
-      await openingPane;
+      started.resolve();
+      await openingPane.promise;
       if (failure === 'thrown') throw new Error('Pane unavailable');
       return false;
     }});
@@ -831,12 +830,12 @@ for (const failure of ['unplaced', 'thrown'] as const) {
     await session.prompt('task-a');
     const opening = session.leaveAuto();
     try {
-      await waitForStart(started, 'Auto feedback pane open');
+      await waitForStart(started.promise, 'Auto feedback pane open');
       await session.prompt('task-b');
       await session.leaveAuto(MAIN);
       expect(session.panes.has('auto-main')).toBe(true);
     } finally {
-      finishOpen();
+      openingPane.resolve();
       await opening;
     }
     expect(session.toasts).toEqual([]);
@@ -888,21 +887,19 @@ for (const command of ['auto', 'model'] as const) {
 
 for (const command of ['auto', 'model'] as const) {
   test(`reselecting Auto through /${command} abandons a pending history lookup`, async () => {
-    let lookupStarted = () => {};
-    let finishLookup = () => {};
-    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
-    const history = new Promise<string>(resolve => { finishLookup = () => resolve('history-task-a'); });
+    const started = deferred();
+    const history = deferred<string>();
     const session = autoFeedbackSession({
       placePane:id => id !== 'auto-main',
-      historyTarget:() => { lookupStarted(); return history; },
+      historyTarget:() => { started.resolve(); return history.promise; },
     });
     await session.start();
     const opening = session.leaveAuto();
     try {
-      await waitForStart(started, 'Auto feedback history lookup');
+      await waitForStart(started.promise, 'Auto feedback history lookup');
       await session.reselectAuto(command);
     } finally {
-      finishLookup();
+      history.resolve('history-task-a');
       await opening;
     }
     expect(session.panes.has('auto-main')).toBe(false);
@@ -934,6 +931,112 @@ for (const [command, args] of [['auto', ''], ['model', ''], ['model', 'auto']] a
     expect(session.panes.has('auto-main')).toBe(true);
     await session.submit('auto-main');
     expect(session.targets).toEqual(['task-a']);
+  });
+}
+
+for (const boundary of ['history', 'environment', 'environment-error'] as const) {
+  test(`Auto abandonment releases a ${boundary} submission without releasing its replacement`, async () => {
+    const started = deferred();
+    const preparation = deferred();
+    const replacementStarted = deferred();
+    const replacementPreparation = deferred();
+    let environment: 'ready' | 'old' | 'replacement' = 'ready';
+    const session = autoFeedbackSession({
+      historyTarget:async () => {
+        started.resolve();
+        await preparation.promise;
+        return 'history-task-a';
+      },
+      sessionId:async () => {
+        if (environment === 'old') {
+          started.resolve();
+          await preparation.promise;
+          if (boundary === 'environment-error') throw new Error('Session environment is unavailable');
+        } else if (environment === 'replacement') {
+          replacementStarted.resolve();
+          await replacementPreparation.promise;
+        }
+        return 'auto-form-feedback';
+      },
+    });
+    await session.start();
+    if (boundary !== 'history') {
+      await session.prompt('task-a');
+      await session.leaveAuto();
+      environment = 'old';
+    }
+    const sending = boundary === 'history'
+      ? session.manualFeedback('--category smart-routing The earlier task failed.')
+      : session.submit('auto-main');
+    let replacement: Promise<void> | undefined;
+    try {
+      await waitForStart(started.promise, 'feedback ' + boundary);
+      await session.reselectAuto('auto');
+      await session.prompt('task-b');
+      environment = 'replacement';
+      const opened = await session.manualFeedback();
+      expect(opened.text ?? '').toBe('');
+      expect(session.panes.has('smart-router-feedback')).toBe(true);
+      replacement = session.submit('smart-router-feedback');
+      await waitForStart(replacementStarted.promise, 'replacement feedback preparation');
+      preparation.resolve();
+      await sending;
+      const duplicate = await session.manualFeedback('--category other Another report.');
+      expect(duplicate.text).toContain('Feedback is being prepared');
+      expect(session.targets).toEqual([]);
+      expect(session.offAttempts()).toBe(0);
+      expect(session.toasts).toEqual([]);
+    } finally {
+      preparation.resolve();
+      replacementPreparation.resolve();
+      await sending;
+      await replacement;
+    }
+    expect(session.targets).toEqual(['task-b']);
+    expect(session.offAttempts()).toBe(0);
+    expect(session.env.ENABLE_SMART_ROUTING_SUBAGENT_ONLY).toBe('1');
+    await session.prompt('task-c');
+    await session.manualFeedback();
+    await session.submit('smart-router-feedback');
+    expect(session.targets).toEqual(['task-b', 'task-c']);
+  });
+}
+
+for (const replacement of [false, true]) {
+  test(`a pending manual form abandoned through Auto ${replacement ? 'preserves its replacement' : 'closes when placed'}`, async () => {
+    const started = deferred();
+    const placement = deferred();
+    let opens = 0;
+    const session = autoFeedbackSession({placePane:async id => {
+      if (id === 'smart-router-feedback' && ++opens === 1) {
+        started.resolve();
+        await placement.promise;
+      }
+      return true;
+    }});
+    await session.start();
+    await session.prompt('task-a');
+    const opening = session.manualFeedback();
+    try {
+      await waitForStart(started.promise, 'manual feedback placement');
+      await session.reselectAuto('auto');
+      await session.prompt('task-b');
+      if (replacement) await session.manualFeedback();
+    } finally {
+      placement.resolve();
+      const result = await opening;
+      expect(result.text ?? '').toBe('');
+    }
+    expect(session.panes.has('smart-router-feedback')).toBe(replacement);
+    expect(session.targets).toEqual([]);
+    expect(session.toasts).toEqual([]);
+    if (replacement) {
+      await session.submit('smart-router-feedback');
+      expect(session.targets).toEqual(['task-b']);
+    }
+    await session.end();
+    expect(session.panes.has('smart-router-feedback')).toBe(false);
+    expect(session.offAttempts()).toBe(0);
   });
 }
 
