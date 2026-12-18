@@ -929,3 +929,78 @@ def test_retry_timeout_excludes_the_first_attempt_and_backoff(monkeypatch):
 
     assert error is None and decision.model == "system.ai.gpt-5-6-sol"
     assert calls == [10.0, 5.0]
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch, write_fails):
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    if write_fails:
+        # A failed record write keeps the summary but never claims a pointer.
+        monkeypatch.setattr(
+            session_log, "_append", lambda *_a: (_ for _ in ()).throw(OSError("disk full"))
+        )
+    explanation = {
+        "selected_model": "gpt-5-6-sol",
+        "summary": "Chosen by a refinement rule.",
+        "task_understanding": [],
+        "models": [
+            {
+                "id": "gpt-5-6-sol",
+                "name": "Sol",
+                "selected": True,
+                "considered": True,
+                "reason": "Best fit.",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        codex_routing.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _Response(
+            {
+                "route_selection": [
+                    {
+                        "route_option": {"model": "system.ai.gpt-5-6-sol"},
+                        "params": {"routing_explanation": explanation},
+                    }
+                ],
+            }
+        ),
+    )
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "s1",
+            "tool_use_id": "t1",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        show_notice=False,
+    )
+    record = json.loads(decisions.read_text())
+    assert "explanation" not in record
+    context = output["hookSpecificOutput"]["additionalContext"]
+    # The receipt is the only JSON object in the context; comparing the parsed
+    # object keeps the file path exact on Windows, where json.dumps escapes
+    # the backslashes a substring match would miss.
+    receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
+    if write_fails:
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+        }
+    else:
+        (logged,) = session_log.read_decisions("codex", "s1")
+        assert logged["explanation"] == explanation
+        assert receipt == {
+            "launched_model": "gpt-5.6-sol",
+            "explanation_summary": explanation["summary"],
+            "decision_id": logged["decision_id"],
+        }
+    assert "Best fit." not in context
+    assert "systemMessage" not in output

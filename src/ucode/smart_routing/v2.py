@@ -1563,12 +1563,14 @@ def _route_claude_subagent(
                 claude_route=True,
             ),
         )
+        # A composed brief guards only what the pick file persists.
         pinned = orchestrator.record_owner_pick(
             payload,
             candidate,
             agent=AGENT_CLAUDE,
             task_sha256=owner_task_sha256,
             request_cache=request_cache,
+            persist_guarded=payload.get("tool_input") is not brief_input,
         )
         if pinned is not None:
             explicit_effort = any(
@@ -1597,6 +1599,8 @@ def _route_claude_subagent(
                 ),
             ),
         )
+    decision_id = None
+    explanation = None
     if audit_decision:
         audit_task = (
             routing.spawn_assignment(brief_input) if isinstance(brief_input, dict) else None
@@ -1621,7 +1625,8 @@ def _route_claude_subagent(
             logged,
             route.routed_model,
         )
-        session_log.append_decision(
+        explanation = logged.explanation
+        decision_id = session_log.append_decision(
             AGENT_CLAUDE,
             payload,
             audit_task or "",
@@ -1659,6 +1664,9 @@ def _route_claude_subagent(
     output = {
         "model": maybe_add_gpt_1m_suffix(route.routed_model),
         "rationale": route.decision.rationale,
+        # The decision id is emitted whenever the session-log write succeeds,
+        # even if the brief guard dropped the explanation.
+        **session_log.receipt_fields(explanation, decision_id),
         **({"effort": route.decision.reasoning_effort} if route.decision.reasoning_effort else {}),
     }
     # The mod then reports the bare launch as differing from the selection.

@@ -667,6 +667,43 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
     return True
 
 
+def stored_explanation(value: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Re-validate a persisted pick's explanation for the reading request.
+
+    The returned dict is built from an explicit allowlist — summary,
+    selected_model and well-formed models entries — so a pick file's unknown
+    fields never reach the receipt or the session log, and an invalid name or
+    reason is dropped rather than stored as None."""
+    if not isinstance(value, dict):
+        return None
+    summary = _safe_explanation_text(value.get("summary"), 2000)
+    if not summary or not _explanation_matches_request_ids(value, payload):
+        return None
+    cleaned: dict[str, Any] = {"summary": summary}
+    selected_model = _safe_explanation_text(value.get("selected_model"), 128)
+    if selected_model:
+        cleaned["selected_model"] = selected_model
+    models = value.get("models")
+    sanitized_models = []
+    for model in models if isinstance(models, list) else ():
+        model_id = _safe_explanation_text(model.get("id"), 128) if isinstance(model, dict) else None
+        if not model_id:
+            sanitized_models = None
+            break
+        entry: dict[str, Any] = {"id": model_id}
+        for field, limit in (("name", 128), ("reason", 1200)):
+            text = _safe_explanation_text(model.get(field), limit) if field in model else None
+            if text:
+                entry[field] = text
+        for flag in ("selected", "considered"):
+            if isinstance(model.get(flag), bool):
+                entry[flag] = model[flag]
+        sanitized_models.append(entry)
+    if sanitized_models:
+        cleaned["models"] = sanitized_models
+    return cleaned
+
+
 def configured_router_name() -> str:
     """Return the environment-selected router, falling back to ``stable``."""
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
