@@ -9,11 +9,13 @@ import json
 import tomllib
 from pathlib import Path
 from subprocess import CalledProcessError
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from tests.test_claude_header_mod import WS, _managed_env
+from ucode import agents as agents_mod
 from ucode import cli as cli_mod
 from ucode import managed_files
 from ucode.agents import claude, codex
@@ -91,6 +93,62 @@ def test_headless_configure_fails_when_claude_managed_settings_cannot_be_written
     message = str(raised.value)
     assert str(managed_path) in message
     assert "as root" in message and "`--user`" in message
+
+
+@pytest.mark.parametrize("plural", [False, True], ids=["single", "plural"])
+@pytest.mark.parametrize("relayed", [True, False], ids=["relayed", "gateway-auth"])
+def test_configure_with_current_mods_and_denied_policy_write(
+    tmp_path, monkeypatch, plural, relayed
+):
+    original = {"permissions": {"allow": ["Read"]}}
+    managed_path, root, _ = _managed_env(tmp_path, monkeypatch, original)
+    for path, text in claude.managed_mod_files(root).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+    managed_before = managed_path.read_bytes()
+    bundle_before = {path: path.read_bytes() for path in claude.managed_mod_files(root)}
+    _headless(monkeypatch, explicit=True)
+    denied_paths = []
+    warnings = []
+
+    def denied(target, _text):
+        denied_paths.append(target)
+        raise CalledProcessError(1, ["sudo", "-n"], stderr="sudo: a password is required")
+
+    monkeypatch.setattr(managed_files, "_sudo_replace", denied)
+    monkeypatch.setattr(claude, "relayed_proxy_base_url", lambda state: "http://127.0.0.1:9999")
+    monkeypatch.setattr(claude, "print_warning", warnings.append)
+    monkeypatch.setattr(agents_mod, "print_warning", warnings.append)
+    monkeypatch.setattr(agents_mod, "save_state", lambda state: None)
+    monkeypatch.setattr(agents_mod, "resolve_provider_models", lambda *args: (None, None, relayed))
+    monkeypatch.setattr(
+        codex, "use_model_service_relay", lambda *a, **kw: SimpleNamespace(relayed=False)
+    )
+    monkeypatch.setattr(codex, "write_tool_config", lambda state, *a, **kw: state)
+    state = {"workspace": WS, "codex_models": []}
+    provider = "main.default.provider"
+
+    if plural:
+        result = agents_mod.configure_selected_tools(
+            state, ["claude", "codex"], providers={"claude": provider}, install_ai_tools=False
+        )
+        assert result["last_configured_tools"] == (["claude", "codex"] if relayed else ["codex"])
+    elif relayed:
+        result = agents_mod.configure_single_tool("claude", state, provider=provider)
+        assert "claude" in result["available_tools"]
+    else:
+        with pytest.raises(managed_files.ManagedFileWriteUnavailable):
+            agents_mod.configure_single_tool("claude", state, provider=provider)
+
+    assert managed_path in denied_paths
+    assert all(path == managed_path for path in denied_paths)
+    assert managed_path.read_bytes() == managed_before
+    assert {path: path.read_bytes() for path in bundle_before} == bundle_before
+    if relayed:
+        assert any("could not be updated" in warning for warning in warnings)
+        assert state["managed_file_fingerprints"]["claude"]["scope"] == "relay-compatible"
+    elif plural:
+        assert any("Could not configure Claude Code" in warning for warning in warnings)
 
 
 def test_unelevated_windows_configure_asks_for_an_elevated_rerun(tmp_path, monkeypatch):

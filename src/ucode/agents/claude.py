@@ -3189,8 +3189,7 @@ def _reconcile_managed_settings(
             parser=_parse_managed_settings,
         )
     except ManagedFileWriteUnavailable:
-        # `ug configure` must leave the machine-wide file correct, so it never degrades silently.
-        if conflicts or explicit_managed_writes():
+        if conflicts or (explicit_managed_writes() and not relay_mods_only):
             raise
         print_warning(
             f"Claude Code OS-managed settings could not be updated at {path}; continuing with "
