@@ -2659,6 +2659,7 @@ def setup_mcp_clients(
     clients.extend(
         client for client in MCP_CLIENTS if client in explicit_direct and client not in clients
     )
+    eligible = set(clients)
     if agents is not None:
         missing = sorted(a for a in agents if a not in clients)
         if missing:
@@ -2674,7 +2675,7 @@ def setup_mcp_clients(
         )
     configured_tools = set(state.get("available_tools") or [])
     missing_clients = [
-        client for client in MCP_CLIENTS if client in configured_tools and client not in clients
+        client for client in MCP_CLIENTS if client in configured_tools and client not in eligible
     ]
 
     profile = state.get("profile")

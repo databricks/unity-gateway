@@ -6425,6 +6425,21 @@ def test_setup_mcp_clients_user_messages_name_ug_not_ucode(monkeypatch, capsys):
         mcp.setup_mcp_clients({}, "Add MCP Servers")
 
 
+def test_setup_mcp_clients_does_not_warn_for_installed_unselected_agent(monkeypatch, capsys):
+    monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)
+    monkeypatch.setattr(mcp, "available_mcp_clients", lambda: ["claude", "codex"])
+
+    state = {"workspace": WS, "available_tools": ["claude", "codex", "gemini"]}
+    _, _, clients = mcp.setup_mcp_clients(
+        state, "Add MCP Servers", require_auth=False, agents={"codex"}
+    )
+
+    out = _unwrap(capsys.readouterr().out)
+    assert clients == ["codex"]
+    assert "Claude Code is configured in ug but not installed" not in out
+    assert "Gemini CLI is configured in ug but not installed" in out
+
+
 def test_setup_mcp_clients_names_vs_code_for_copilot(monkeypatch, capsys):
     """VS Code reads the MCP file ug writes for Copilot CLI, so registering names both."""
     monkeypatch.setattr(mcp, "purge_cross_workspace_mcp_residue", lambda *a, **k: None)

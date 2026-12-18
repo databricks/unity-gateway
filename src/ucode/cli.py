@@ -3051,7 +3051,8 @@ def mcp_add(
         )
         add_mcp_command(location=location, services=selected, agents=scope)
         added = True
-        _sync_claude_cowork_plugin()
+        if not requested_agents or "claude" in (scope or ()):
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
