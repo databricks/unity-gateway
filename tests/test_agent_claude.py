@@ -6589,7 +6589,33 @@ class TestServerSideWebSearchOptIn:
         settings, _ = launched.call_args.kwargs["compose_settings"](args)
         return settings, warnings
 
-    @pytest.fixture(params=["_normal", "_routing"])
+    @staticmethod
+    def _relayed(monkeypatch, state=None, args=None):
+        """The settings a subscription-relayed launch hands to Claude Code, and its warnings."""
+        launched: list[dict] = []
+        warnings: list[str] = []
+
+        def popen(argv):
+            # The relayed settings file is temporary, so read it while Claude would be running.
+            value = argv[argv.index("--settings") + 1]
+            launched.append(
+                json.loads(value) if value.startswith("{") else json.loads(Path(value).read_text())
+            )
+            return SimpleNamespace(wait=lambda: 0)
+
+        monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
+        monkeypatch.setattr(claude.subprocess_cross_os, "popen", popen)
+        monkeypatch.setattr(claude, "print_warning", warnings.append)
+        args = (
+            ["--settings", json.dumps(TestServerSideWebSearchOptIn.CALLER)]
+            if args is None
+            else args
+        )
+        with pytest.raises(SystemExit):
+            claude.launch({**(state or {}), "claude_relayed": True}, args, options=LaunchOptions())
+        return launched[0], warnings
+
+    @pytest.fixture(params=["_normal", "_routing", "_relayed"])
     def launch_settings(self, request, monkeypatch):
         monkeypatch.setattr(claude, "header_mod_active", lambda *, require_current=False: True)
         monkeypatch.setattr(claude, "recipe_mod_active", lambda: True)
