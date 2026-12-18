@@ -1509,7 +1509,7 @@ def run(
     source: str | None = None,
     profile: str | None = None,
     token: str | None = None,
-    codex_policy: Callable[[str | None], str] | None = None,
+    codex_policy: Callable[[str | None], str | None] | None = None,
 ) -> None:
     """Rebuild ``agents``' machine-wide files from ``raw``.
 
