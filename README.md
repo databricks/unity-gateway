@@ -832,6 +832,10 @@ Routing requests offer at most 128 models; oversized catalogs prioritize current
 targets or numbered GPT targets for Codex before filling the remaining positions.
 Like any version, the preset overrides individually set routing env vars.
 `--disable-smart-routing` turns routing off for the launch, including over a workspace config.
+On orchestrated delegation turns, the price gate can decline a routed role whose model costs
+at least as much as the session's root model, when both prices are known. It applies only to
+models selected by Unity Gateway; an explicit `model` in a subagent spawn remains the caller's
+choice.
 
 In the Auto flow, an explicit ordinary `--model` starts with routing off. In other
 smart-routing launches, an explicit `--model`, from `ug claude --model` or a launcher

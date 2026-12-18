@@ -254,10 +254,6 @@ REVIEW_ROUTER_FAILURE_REASON = (
     "Smart Router could not select a reviewer; the fallback would use this session's root model. "
     "Review the task in this session."
 )
-REVIEW_NO_ROUTE_DECLINE_REASON = (
-    "The requested reviewer would not be cheaper than this session's root model. "
-    "Review the task in this session."
-)
 
 
 def feature_enabled(env: Mapping[str, str] | None = None, *, agent: str) -> bool:
@@ -662,6 +658,87 @@ def _caller_agent_defined(name: str, cwd: str) -> bool:
     except (OSError, RuntimeError):
         # A filesystem that rejects the lookup answers no; the scan goes on.
         return False
+
+
+def _codex_canonical_trust_path(directory: Path) -> str:
+    path = str(directory.resolve())
+    if path.startswith(("\\\\?\\", "\\\\.\\")):
+        device_path = path[4:]
+        if device_path.startswith("UNC\\"):
+            return "\\\\" + device_path[4:]
+        if re.match(r"[A-Za-z]:[\\/]", device_path):
+            return device_path
+    return path
+
+
+def _codex_caller_agent(name: str, cwd: str) -> bool:
+    from ucode.codex_config import (
+        DEFAULT_CODEX_CONFIG_PATH,
+        codex_config_precedence_paths,
+        codex_managed_config_path,
+    )
+    from ucode.config_io import read_toml_safe
+
+    try:
+        paths = codex_config_precedence_paths(
+            codex_managed_config_path(), DEFAULT_CODEX_CONFIG_PATH
+        )
+        projects: dict[str, str] = {}
+        markers = None
+        for path in paths:
+            config = read_toml_safe(path)
+            agents = config.get("agents")
+            if isinstance(agents, Mapping) and isinstance(agents.get(name), Mapping):
+                return True
+            if markers is None and "project_root_markers" in config:
+                markers = config["project_root_markers"]
+            entries = config.get("projects")
+            if isinstance(entries, Mapping):
+                for key, entry in entries.items():
+                    if isinstance(entry, Mapping) and isinstance(entry.get("trust_level"), str):
+                        projects.setdefault(os.path.normcase(str(key)), entry["trust_level"])
+        if markers is None:
+            markers = [".git"]
+        if not isinstance(markers, list) or not all(isinstance(m, str) for m in markers):
+            return False
+        return _codex_project_caller_agent(name, cwd, projects, markers)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _codex_project_caller_agent(
+    name: str, cwd: str, projects: dict[str, str], markers: list[str]
+) -> bool:
+    from ucode.config_io import read_toml_safe
+
+    start = Path(cwd).absolute()
+    ancestors = (start, *start.parents)
+    root = next((p for p in ancestors if any((p / m).exists() for m in markers)), start)
+    git_root = next((p for p in ancestors if (p / ".git").exists()), None)
+    if git_root is not None and (git_root / ".git").is_file():
+        pointer = (git_root / ".git").read_text(encoding="utf-8").strip()
+        git_dir = (git_root / pointer.removeprefix("gitdir:").strip()).resolve()
+        git_root = (
+            git_dir.parent.parent.parent
+            if pointer.startswith("gitdir:") and git_dir.parent.name == "worktrees"
+            else None
+        )
+
+    def trust(directory: Path) -> str | None:
+        for key in (_codex_canonical_trust_path(directory), str(directory)):
+            if (level := projects.get(os.path.normcase(key))) is not None:
+                return level
+        return None
+
+    for directory in ancestors:
+        level = trust(directory) or trust(root) or (trust(git_root) if git_root else None)
+        if level == "trusted":
+            agents = read_toml_safe(directory / ".codex" / "config.toml").get("agents")
+            if isinstance(agents, Mapping) and isinstance(agents.get(name), Mapping):
+                return True
+        if directory == root:
+            break
+    return False
 
 
 def _spawns_caller_agent(entry: object, cwd: str) -> bool:
@@ -1924,6 +2001,7 @@ def owner_task_digest(payload: dict) -> str | None:
 # agent's native default role, is also the owner: roots often omit the role, and
 # re-routing that spawn would undo the prompt-time pick.
 _OWNER_ROLES = ("worker", "reviewer")
+_UG_ROLES = frozenset({"worker", "explorer", "researcher", "tester", "reviewer"})
 _UNNAMED_ROLES = {AGENT_CLAUDE: ("general-purpose",), AGENT_CODEX: ("default",)}
 _OWNER_NAMESPACE = "ug-smart-router"
 
@@ -2561,12 +2639,31 @@ def _blended(prices: dict, model: str):
 
 
 def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
-    """A reviewer pick at or above the root's rate is the root's own model, so the
-    root reviews natively instead of paying for a second copy. Other spawns are never declined.
+    """Decline a routed UG role when its price is at least the root's rate.
+
+    Caller agents, skills, native turns and explicit model choices keep their spawns.
     """
-    if "reviewer" not in spawn_roles(payload) or installed_skill_active(payload):
-        # A skill invoked mid-turn owns the session's spawns; its reviewer is never
-        # declined for price while the skill's delegation rules supersede orchestration.
+    from ucode.smart_routing import routing
+
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    cwd = payload.get("cwd") or os.getcwd()
+    if routing.explicit_spawn_model(tool_input.get("model")) is not None:
+        return None
+    role_names = [
+        role.strip()
+        for field in ("subagent_type", "agent_type")
+        if isinstance(role := tool_input.get(field), str)
+    ]
+    if any(
+        not role.startswith(_OWN_PLUGIN_PREFIX)
+        and (":" in role or (agent == AGENT_CLAUDE and _caller_agent(role, cwd)))
+        for role in role_names
+    ):
+        return None
+    roles = spawn_roles(payload)
+    if not roles or any(role not in _UG_ROLES for role in roles) or installed_skill_active(payload):
         return None
     if not _delegating_turn(payload, agent):
         return None
@@ -2582,6 +2679,8 @@ def selective_decline(payload: dict, model: str, *, agent: str) -> str | None:
     if child is None or root_cost is None:
         return None
     if child < root_cost:
+        return None
+    if agent == AGENT_CODEX and any(_codex_caller_agent(role, cwd) for role in role_names):
         return None
     return SELECTIVE_DECLINE_REASON
 
