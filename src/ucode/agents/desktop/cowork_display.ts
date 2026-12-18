@@ -189,17 +189,16 @@ async function logs($: any, decision?: string) {
   return {text};
 }
 
-async function runUsageCommand($: any, flags: string[], stdin?: string, sessionId?: string) {
+async function runUsageCommand($: any, flags: string[], sessionId: string, stdin?: string) {
   const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  const session = sessionId ?? await $.session.id();
   return $.process.run([...config.usageCommand, '--config', `${$.plugin.root}/cowork-routing.json`,
-    '--session', session, ...flags], {stdin, timeoutMs: 45000});
+    '--session', sessionId, ...flags], {stdin, timeoutMs: 45000});
 }
 
 async function startUsage($: any, state: UsageState): Promise<void> {
   try {
     state.sessionId = await $.session.id();
-    const result = await runUsageCommand($, ['--load'], undefined, state.sessionId);
+    const result = await runUsageCommand($, ['--load'], state.sessionId);
     if (result.exitCode !== 0 || result.isStdoutTruncated) throw new Error('Usage load failed');
     if (result.stdout.trim()) restoreUsage(JSON.parse(result.stdout), state);
   } catch { state.loadFailed = true; }
@@ -210,7 +209,7 @@ async function usageReport($: any, state: UsageState) {
     await state.ready;
     if (state.loadFailed) throw new Error('Usage unavailable');
     state.sessionId ??= await $.session.id();
-    const result = await runUsageCommand($, [], JSON.stringify(usageSnapshot(state.sessionId, state)), state.sessionId);
+    const result = await runUsageCommand($, [], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
     const text = result.stdout.trimEnd();
     if (result.isStdoutTruncated || result.exitCode !== 0 || !text) throw new Error('Usage unavailable');
     return {text};
@@ -223,7 +222,7 @@ function flushUsage($: any, state: UsageState): void {
   state.writes = state.writes.then(async () => {
     await state.ready;
     if (state.loadFailed || !state.sessionId) return;
-    await runUsageCommand($, ['--save'], JSON.stringify(usageSnapshot(state.sessionId, state)), state.sessionId);
+    await runUsageCommand($, ['--save'], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
   }).catch(() => {});
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
@@ -318,14 +317,9 @@ export function register(on: On): void {
       guards.set(event.agentId ?? '', guard);
       // Desktop draws only the call's own description, so under server review that field alone changes;
       // Desktop 7.37095.0 / agent 2.1.331 runs the relabelled call.
-      if (guard !== 'rewrite-allowed' && guard !== 'server-review') {
-        track.forwarded = true;
-        const result = yield* next(event);
-        try { track.recorded = await recordUsage(usage, $, event, result) || track.recorded; } catch {}
-        return result;
-      }
-      const header = guard === 'server-review';
       track.forwarded = true;
+      if (guard !== 'rewrite-allowed' && guard !== 'server-review') return yield* next(event);
+      const header = guard === 'server-review';
       const source = next(event);
       const held: any[] = [];
       const calls = new Map<number, {tool: string; id: string; json: string}>();
@@ -360,7 +354,6 @@ export function register(on: On): void {
           const item = await source.next();
           if (item.done) {
             yield* release();
-            try { track.recorded = await recordUsage(usage, $, event, item.value) || track.recorded; } catch {}
             return item.value;
           }
           const chunk = item.value;
@@ -376,7 +369,9 @@ export function register(on: On): void {
     };
     usage.pending += 1;
     try {
-      return yield* step();
+      const result = yield* step();
+      try { track.recorded = await recordUsage(usage, $, event, result); } catch {}
+      return result;
     } finally {
       usage.pending -= 1;
       if (track.forwarded && !track.recorded) usage.incomplete = true;

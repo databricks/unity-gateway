@@ -881,6 +881,13 @@ def test_cowork_logs_list_and_detail_remain_readable_after_off(configured, monke
 
 
 def usage_snapshot(**overrides):
+    child = {
+        "agent": "child-1",
+        "served": HAIKU,
+        "baseline": SONNET,
+        "routed": True,
+        "usage": {"input_tokens": 50, "output_tokens": 5},
+    }
     snapshot = {
         "version": 2,
         "session_id": "session",
@@ -893,26 +900,9 @@ def usage_snapshot(**overrides):
                 "baseline": SONNET,
                 "usage": {"input_tokens": 100, "output_tokens": 10},
             },
-            {
-                "agent": "child-1",
-                "served": HAIKU,
-                "baseline": SONNET,
-                "routed": True,
-                "usage": {"input_tokens": 50, "output_tokens": 5},
-            },
+            child,
         ],
-        "requests": [
-            {
-                "entry": {
-                    "agent": "child-1",
-                    "served": HAIKU,
-                    "baseline": SONNET,
-                    "routed": True,
-                    "usage": {"input_tokens": 50, "output_tokens": 5},
-                },
-                "at": 1700000000.0,
-            }
-        ],
+        "requests": [{"entry": child.copy(), "at": 1700000000.0}],
         "request_history_complete": True,
         "incomplete_usage": False,
         "pending_steps": 0,
@@ -958,80 +948,54 @@ def test_cowork_usage_report_prices_routed_children_without_refreshing_cached_ra
 
 
 def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, monkeypatch):
-    import time
+    from decimal import Decimal
 
     from markdown_it import MarkdownIt
 
-    from ucode.smart_routing import savings
+    from ucode.smart_routing import pricing
 
-    model = "main-bugbash-bedrock_mps-us-anthropic-claude-opus-5-5"
-    long_model = model + "_extended_identifier" * 4
-    costs = ("0.4207", "0.1233", "0.1465")
-    summary = {
-        "savings": {"saved": True, "amount": "$0.00", "percent": "0%"},
+    model = "team.schema." + "model_with_underscores_" * 4
+    entry = {
+        "agent": "main",
+        "served": model,
+        "baseline": model,
         "usage": {
-            "actual": "0.6904",
-            "baseline": "0.6904",
-            "requests": [
-                {
-                    "at": time.time(),
-                    "model": model,
-                    "baseline_model": model,
-                    "baseline": cost,
-                    "actual": cost,
-                    "saved": "0",
-                }
-                for cost in costs
-            ]
-            + [
-                {
-                    "at": time.time(),
-                    "model": long_model,
-                    "baseline_model": long_model,
-                    "baseline": "0",
-                    "actual": "0",
-                    "saved": "0",
-                }
-            ],
-            "request_history_complete": True,
-            "models": [
-                {
-                    "model": model,
-                    "cost": "0.6904",
-                    "tokens": {
-                        "input": 21530,
-                        "output": 226,
-                        "cache_read": 39819,
-                        "cache_write_5m": 66133,
-                        "cache_write_1h": 0,
-                    },
-                }
-            ],
+            "input_tokens": 21530,
+            "output_tokens": 226,
+            "cache_read_input_tokens": 39819,
+            "cache_creation_input_tokens": 66133,
+            "cache_creation": {"ephemeral_5m_input_tokens": 66133},
         },
     }
-    monkeypatch.setattr(savings, "usage_summary", lambda *args, **kwargs: summary)
-    monkeypatch.setattr(cowork_routing, "_refresh_usage_prices", lambda *args: None)
-    report = cowork_routing.usage_report(configured, "session", usage_snapshot())
+    snapshot = usage_snapshot(entries=[entry], requests=[{"entry": entry.copy(), "at": None}])
+    pricing.write_price_cache(
+        cowork_routing._usage_price_cache(configured),
+        {
+            model: pricing.ModelPrice(
+                input=Decimal("2"),
+                output=Decimal("4"),
+                cache_read=Decimal("1"),
+                cache_write_5m=Decimal("3"),
+            )
+        },
+    )
+    monkeypatch.setattr(
+        cowork_routing, "get_databricks_token", lambda *_: pytest.fail("cached rates")
+    )
+    report = cowork_routing.usage_report(configured, "session", snapshot)
     rendered = html.unescape(report)
-    assert "```" not in report
-    assert "$" not in report
-    assert "bedrock&#95;mps" in report
+    assert len(model) > 60
+    assert "```" not in report and "$" not in report
+    assert "model&#95;with&#95;underscores" in report
     assert "| WHEN | MODEL | BASELINE | WOULD COST | ACTUAL | SAVED |" in report
     assert "| MODEL | COST | INPUT | OUTPUT | CACHE READ | CACHE WRITE |" in report
-    for cost in costs:
-        row = f"| just now | {model} | {model} | ${cost} | ${cost} | $0.0000 |"
-        assert row in rendered.splitlines()
-    assert len(long_model) > 60
-    assert (
-        f"| just now | {long_model} | {long_model} | $0.0000 | $0.0000 | $0.0000 |"
-        in rendered.splitlines()
-    )
-    assert f"| {model} | $0.6904 | 21,530 | 226 | 39,819 | 66,133 |" in rendered.splitlines()
+    assert f"| ? | {model} | {model} | $0.2822 | $0.2822 | $0.0000 |" in rendered.splitlines()
+    assert f"| {model} | $0.2822 | 21,530 | 226 | 39,819 | 66,133 |" in rendered.splitlines()
     assert report.split("\n\n")[:5] == [
         "Smart Routing usage",
         "**Est. saved: &#36;0.00 &#40;0%&#41;**",
-        "Actual estimated cost:   &#36;0.6904",
-        "Baseline estimated cost: &#36;0.6904",
+        "Actual estimated cost:   &#36;0.2822",
+        "Baseline estimated cost: &#36;0.2822",
         "**Requests**",
     ]
     assert "Completed turns;" not in report
@@ -1042,7 +1006,7 @@ def test_cowork_usage_report_renders_long_model_in_markdown_tables(configured, m
     assert "<strong>Requests</strong>" in rendered_html
     assert "<strong>Usage by model</strong>" in rendered_html
     assert rendered_html.count("<table>") == 2
-    assert model in rendered_html and long_model in rendered_html
+    assert model in rendered_html
     assert "<em>" not in rendered_html
 
 

@@ -229,6 +229,12 @@ def session_controls_lock() -> AbstractContextManager[None]:
     return claude_config.locked(config_io.APP_DIR / "cowork-routing-sessions.lock")
 
 
+def _token(config: dict) -> str:
+    if config["use_pat"]:
+        ensure_pat_bearer(config["profile"])
+    return get_databricks_token(config["workspace"], config["profile"])
+
+
 def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
     path = _controls_path(controls_config, payload)
     if path is None or payload.get("agent_id"):
@@ -243,9 +249,7 @@ def _control_output(config: dict, payload: dict, controls_config: dict) -> dict:
                 validation.unlink(missing_ok=True)
             config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "1"})
         try:
-            if config["use_pat"]:
-                ensure_pat_bearer(config["profile"])
-            token = get_databricks_token(config["workspace"], config["profile"])
+            token = _token(config)
         except Exception:
             with session_controls_lock():
                 config_io.atomic_write_json(path, {ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
@@ -405,38 +409,17 @@ def _usage_price_cache(config: dict) -> Path:
     return pricing.price_cache_path(config_io.APP_DIR / "price-cache", _usage_workspace_key(config))
 
 
-def _refresh_usage_prices(config: dict, snapshot: dict) -> None:
-    """Warm the workspace price cache the routed launches share, on demand only.
-
-    Cowork has no launch process to refresh rates, so the report itself refreshes
-    the ones its models still lack, reusing the routed launches' refresh and mapping.
-    """
+def _refresh_usage_prices(config: dict, models: list[str | None]) -> None:
+    """Warm the workspace price cache the routed launches share, on demand only."""
     from ucode.smart_routing import pricing, v2
 
-    entries = [
-        *(snapshot.get("entries") or []),
-        *(
-            request.get("entry")
-            for request in (snapshot.get("requests") or [])
-            if isinstance(request, dict)
-        ),
-    ]
-    models: list[str | None] = [
-        model
-        for entry in entries
-        if isinstance(entry, dict)
-        for model in (entry.get("served"), entry.get("baseline"))
-        if isinstance(model, str) and model
-    ]
     services = v2.savings_model_services(models, {})
     cache = _usage_price_cache(config)
     needed = {pricing.model_key(service) for service in services}
     if not needed or needed <= pricing.read_price_cache_keys(cache):
         return
     cache.parent.mkdir(parents=True, exist_ok=True)
-    if config["use_pat"]:
-        ensure_pat_bearer(config["profile"])
-    token = get_databricks_token(config["workspace"], config["profile"])
+    token = _token(config)
     v2.refresh_savings_prices(
         _usage_workspace_key(config),
         token,
@@ -468,6 +451,7 @@ def usage_report(config: dict, session: str, snapshot: dict) -> str:
             *priced["entries"],
             *(row.get("entry") for row in priced.get("requests", []) if isinstance(row, dict)),
         ]
+        models: list[str | None] = []
         for entry in priced_entries:
             if isinstance(entry, dict):
                 for key in ("served", "baseline"):
@@ -475,7 +459,9 @@ def usage_report(config: dict, session: str, snapshot: dict) -> str:
                         entry[key] = routing.unwrap_anthropic_gateway_model(
                             entry[key], hosted_only=False
                         )
-        _refresh_usage_prices(config, priced)
+                        if entry[key]:
+                            models.append(entry[key])
+        _refresh_usage_prices(config, models)
         return codex_savings.render_usage_report(
             savings.usage_summary(priced, price_cache=_usage_price_cache(config)), markdown=True
         )
@@ -527,9 +513,7 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         return {}
     if not config.get("models"):
         return {}
-    if config["use_pat"]:
-        ensure_pat_bearer(config["profile"])
-    token = get_databricks_token(config["workspace"], config["profile"])
+    token = _token(config)
     if not _validated(config, payload, token, controls_config):
         return (
             {
