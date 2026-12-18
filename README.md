@@ -485,8 +485,9 @@ subscription token and Databricks gateway token on macOS, Windows, and Linux.
 
 ## MCP Servers
 
-Use `ug mcp add` to register Databricks MCP servers for coding agents. Cursor
-Agent supports MCP only and requires `cursor-agent` on PATH.
+Use `ug mcp add` to register Databricks MCP servers for coding agents or Claude
+Desktop (`--agents claude-desktop`). Cursor Agent supports MCP only and requires
+`cursor-agent` on PATH.
 
 Run `ug mcp add` without options to browse services by name, UC location,
 and status. ✓ means configured (or managed by the workspace); ✗ means not configured.
@@ -504,6 +505,7 @@ Use `ug mcp add` to add servers without removing existing registrations:
 ug mcp add --location system.ai
 ug mcp add --names system.ai.slack,system.ai.github
 ug mcp add --agents claude,codex --location system.ai
+ug mcp add --agents claude-desktop --names system.ai.github
 ug mcp add --agents cursor --names system.ai.github --workspace https://first.databricks.com
 ug mcp add --agents codex --names system.ai.github --profile DEFAULT
 ```
@@ -513,6 +515,10 @@ Codex work even if their CLI is not on PATH: UG writes their user MCP config
 directly. If that file already exists, UG detects the client without its CLI.
 This works on macOS, Windows, and Linux; other agents need their CLI on PATH.
 Without a CLI, status shows the saved config but cannot check the connection.
+Claude Desktop needs no CLI: UG merges its named entries into `mcpServers` in
+`claude_desktop_config.json`, preserving other servers and preferences. Quit and
+reopen Desktop after adding or removing servers to load the changes. This target
+is separate from the generated gateway profile and Cowork connectors.
 
 `--workspace` or `--profile` selects the workspace on a fresh setup. To switch
 an existing setup, run `ug configure --workspace <url>` first. The switch uses

@@ -105,6 +105,15 @@ When the Code config directory changes, installation in the new directory must s
 before UG removes the old registration or updates the saved root. A failed installation
 keeps the old registration and saved root available for cleanup or retry.
 
+For direct Desktop MCP registration, use
+`ug mcp add --agents claude-desktop --names system.ai.github` and
+`ug mcp remove --agents claude-desktop`. These commands merge only UG's named
+entries into `mcpServers` in `claude_desktop_config.json`, preserving other settings.
+The file lives under `~/Library/Application Support/Claude` on macOS,
+`%APPDATA%\\Claude` on Windows, or `~/.config/Claude` on Linux.
+Quit and reopen Desktop to load changes. This explicit target needs no CLI or
+generated gateway profile and is not enabled automatically by `ug configure`.
+
 MCP-only Claude setup (`ug mcp add --agents claude`) is also eligible for Code
 guidance without model setup. During managed configure, successful MCP reconciliation
 refreshes Code even if skill downloads fail. Native Desktop connectors also sync independently
@@ -196,7 +205,9 @@ in `managedMcpServers`. The plugin contains downloaded user-level and managed sk
 connector guidance, and session hooks. Add skills with `ug skills add`
 (picker, `--names`, or `--location`); omit `--path` to make them available in Cowork.
 Project-level, user-authored, unmanaged Databricks AI Tools, and other-workspace skills
-are not copied. `ug configure --mcp`, `ug mcp add`, and `ug mcp remove` resync the profile and plugin,
+are not copied. `ug configure --mcp`, `ug mcp add`, and `ug mcp remove` resync
+Claude Code's registered connectors into the profile and plugin (direct
+`claude-desktop` registrations live separately in `claude_desktop_config.json`),
 as do downloaded skill additions and removals. Start a new Cowork session
 to use the updated skills. MCP entries run the absolute
 `ug mcp-proxy` executable with the selected workspace and CLI profile; no bearer token is

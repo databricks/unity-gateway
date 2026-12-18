@@ -1034,6 +1034,11 @@ unit checks mock the sudo write. `integration/test_ug_configure_scope.py` covers
 finding an existing config, creating one with `--agents`, and reporting status
 from the file. They also check malformed config errors and stale client choices.
 They use temporary files; real desktop apps remain untested.
+`test_claude_desktop_mcp.py`, `test_cli.py`, and `test_workspace_selection.py` cover
+explicit `claude-desktop` MCP add/remove, preservation of other servers/settings,
+strict JSON validation, atomic locked updates, dry-run/no-op writes, platform paths,
+proxy PATH/profile/workspace selection, config-only status, and restart notes only
+for changed configurations. These component tests do not run native Desktop.
 
 `test_integration_contract.py` checks that isolated test sessions set Antigravity's
 `AGY_CLI_DISABLE_AUTO_UPDATE` to the required literal `true` and the desktop app's

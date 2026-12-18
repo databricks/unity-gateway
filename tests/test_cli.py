@@ -4843,6 +4843,97 @@ class TestMcpAddWorkspace:
         mock_add.assert_not_called()
 
 
+@pytest.mark.parametrize("scope", [None, "--global", "--user"])
+def test_configure_does_not_treat_claude_desktop_as_launchable_agent(tmp_path, monkeypatch, scope):
+    from ucode.agents.desktop import claude_desktop_mcp
+
+    config = tmp_path / "claude_desktop_config.json"
+    contents = '{"mcpServers": {"personal": {"command": "/opt/personal"}}}'
+    config.write_text(contents)
+    monkeypatch.setattr(claude_desktop_mcp, "config_path", lambda: config)
+    result = runner.invoke(
+        app,
+        ["configure", "--agents", "claude-desktop", *([scope] if scope else [])],
+    )
+    assert result.exit_code != 0, result.output
+    assert config.read_text() == contents
+
+
+@pytest.mark.parametrize("entry_missing_at_remove", [False, True])
+def test_claude_desktop_mcp_add_remove_preserves_other_servers(
+    tmp_path, monkeypatch, entry_missing_at_remove
+):
+    from ucode import mcp
+    from ucode.agents.desktop import claude_desktop_mcp
+
+    workspace = "https://desktop.cloud.databricks.com"
+    profile = "desktop-profile"
+    install_profile_token_cli(monkeypatch, tmp_path, profile)
+    monkeypatch.setattr(db_mod, "ug_binary", lambda: str(tmp_path / "ug"))
+    monkeypatch.setattr(state_mod, "save_state", real_save_state)
+    monkeypatch.setattr(cli_mod, "save_state", real_save_state)
+    real_save_state({"workspace": workspace, "profile": profile})
+    config = tmp_path / "claude_desktop_config.json"
+    original = {
+        "mcpServers": {"personal": {"command": "/opt/personal"}},
+        "preferences": {"theme": "dark"},
+    }
+    config.write_text(json.dumps(original))
+    monkeypatch.setattr(claude_desktop_mcp, "config_path", lambda: config)
+    monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda: None)
+    monkeypatch.setattr(mcp, "list_mcp_services", lambda *a, **k: (["system.ai.github"], None))
+    monkeypatch.setattr(
+        mcp, "mcp_service_connection_problem", lambda *a, **k: mcp.McpConnectionCheck(None, None)
+    )
+    notes = []
+    monkeypatch.setattr(mcp, "print_note", notes.append)
+    add_args = [
+        "mcp",
+        "add",
+        "--agents",
+        "claude-desktop",
+        "--workspace",
+        workspace,
+        "--names",
+        "system.ai.github",
+    ]
+    result = runner.invoke(app, add_args)
+    assert result.exit_code == 0, result.output
+    added = json.loads(config.read_text())
+    assert added["preferences"] == original["preferences"]
+    assert added["mcpServers"]["personal"] == original["mcpServers"]["personal"]
+    entry = added["mcpServers"]["system-ai-github"]
+    assert Path(entry["command"]).is_absolute()
+    assert "type" not in entry
+    assert entry["args"] == [
+        "mcp-proxy",
+        "--url",
+        f"{workspace}/ai-gateway/mcp-services/system.ai.github",
+        "--host",
+        workspace,
+        "--profile",
+        profile,
+    ]
+    assert entry["env"]["PATH"].split(os.pathsep)[0] == str(tmp_path)
+    assert len([n for n in notes if "restart" in n.lower() and "Claude Desktop" in n]) == 1
+
+    notes.clear()
+    result = runner.invoke(app, add_args)
+    assert result.exit_code == 0, result.output
+    assert not any("restart" in n.lower() for n in notes)
+    if entry_missing_at_remove:
+        config.write_text(json.dumps(original))
+    notes.clear()
+    monkeypatch.setattr(mcp, "_prompt_for_mcp_removal", lambda servers: ["system-ai-github"])
+    result = runner.invoke(app, ["mcp", "remove", "--agents", "claude-desktop"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(config.read_text()) == original
+    assert len([n for n in notes if "restart" in n.lower() and "Claude Desktop" in n]) == (
+        0 if entry_missing_at_remove else 1
+    )
+    assert not state_mod.load_state().get("mcp_servers")
+
+
 class TestMcpAddWorkspaceState:
     """`ug mcp add --agents` against real (temporary) state, so persisted side effects show."""
 

@@ -20,6 +20,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from ucode.agents import antigravity, claude, codex, copilot, cursor, gemini, genie, kilo, opencode
+from ucode.agents.desktop import claude_desktop_mcp
 from ucode.config_io import read_json_safe, read_toml_safe
 from ucode.constants import MCP_CLEANUP_SCOPES, MCP_USER_SCOPE
 from ucode.databricks import (
@@ -109,6 +110,7 @@ PINNED_CIMD_CLIENT_IDS = {
 }
 
 MCP_CLIENTS = {
+    "claude-desktop": {"display": "Claude Desktop"},
     "claude": {
         "binary": "claude",
         "display": "Claude Code",
@@ -162,6 +164,7 @@ MCP_CLIENTS = {
 # These clients read their user MCP files on every supported OS. UG can write those files
 # directly, including when a desktop app exists without a CLI on PATH.
 CONFIG_WRITABLE_MCP_CLIENTS: dict[str, Callable[[], Path]] = {
+    "claude-desktop": lambda: claude_desktop_mcp.config_path(),
     "claude": lambda: claude.claude_code_config_path(),
     "codex": lambda: codex.user_mcp_config_path(),
     "genie": lambda: genie.config_path(),
@@ -327,7 +330,8 @@ def available_mcp_clients() -> list[str]:
 
 
 def _mcp_cli_available(client: str) -> bool:
-    return shutil.which(str(MCP_CLIENTS[client]["binary"])) is not None
+    binary = MCP_CLIENTS[client].get("binary")
+    return binary is not None and shutil.which(binary) is not None
 
 
 def _config_only_mcp_client(client: str) -> bool:
@@ -2035,6 +2039,7 @@ def _discover_selected_mcp_sources(
 # analogue of `configure_tool`'s per-agent `write_tool_config`). Each module exposes
 # ``write_user_mcp_servers(add, remove)`` and an entry builder used by `_managed_mcp_entry`.
 _MCP_CLIENT_MODULES = {
+    "claude-desktop": claude_desktop_mcp,
     "claude": claude,
     "codex": codex,
     "gemini": gemini,
@@ -2067,6 +2072,10 @@ def _managed_mcp_entry(
     re-fetch authorization metadata per server. HTTP+OAuth applies here only when that client is
     set AND this server's URL is a *connection-backed* mcp-service (:func:`_native_oauth_http_entry`);
     a no-login service (e.g. web_search) or any other URL uses the stdio proxy."""
+    if client == "claude-desktop":
+        return claude_desktop_mcp.build_mcp_server_entry(
+            build_mcp_proxy_argv(url, workspace, profile, use_pat=use_pat)
+        )
     native_client = _native_oauth_http_entry(
         http_client, url, workspace, profile, login_required=login_required
     )
@@ -2768,7 +2777,19 @@ def add_mcp_command(
         # so it's a no-op (and doesn't need --location the way a real subset does).
         print_note("No MCP services given to add (empty --names); nothing to do.")
         return 0
-    return configure_mcp_command(location=location, services=services, append=True, agents=agents)
+    desktop_before = (
+        read_json_safe(claude_desktop_mcp.config_path())
+        if agents is None or "claude-desktop" in agents
+        else None
+    )
+    result = configure_mcp_command(location=location, services=services, append=True, agents=agents)
+    _note_claude_desktop_mcp_change(desktop_before)
+    return result
+
+
+def _note_claude_desktop_mcp_change(before: dict | None) -> None:
+    if before is not None and before != read_json_safe(claude_desktop_mcp.config_path()):
+        print_note("Quit and reopen Claude Desktop (restart) to load the MCP changes.")
 
 
 def _configure_v2_mcp_selectors(
@@ -3154,6 +3175,9 @@ def remove_mcp_command(agents: set[str] | None = None) -> int:
         targets = recorded if agents is None else [c for c in recorded if c in agents]
         if targets:
             removal_view.append({**server, "clients": targets})
+    desktop_before = (
+        read_json_safe(claude_desktop_mcp.config_path()) if "claude-desktop" in clients else None
+    )
     changed = apply_mcp_server_changes(
         removal_view, [], clients, workspace, profile, use_pat=bool(state.get("use_pat"))
     )
@@ -3176,6 +3200,7 @@ def remove_mcp_command(agents: set[str] | None = None) -> int:
         state["mcp_servers"] = new_servers
         save_state(state)
         print_success(_mcp_change_summary([], sorted(remove_names), clients))
+    _note_claude_desktop_mcp_change(desktop_before)
     return 0
 
 
@@ -3378,9 +3403,9 @@ def _run_mcp_list(client: str) -> str | None:
     caller shows configured servers without live status rather than erroring out.
     """
     spec = MCP_CLIENTS.get(client)
-    if not spec:
+    if not spec or not (list_command := spec.get("list_command")):
         return None
-    argv = str(spec["list_command"]).split()
+    argv = list_command.split()
     # Gemini, Kilo and OpenCode read their MCP config from ug's isolated directories.
     if client == "gemini":
         env = _gemini_cli_env()
@@ -3412,7 +3437,10 @@ def query_live_mcp_status(client: str) -> dict[str, str]:
     if config_only:
         # A config-only client has no CLI to probe. Report config presence, not connection
         # health. Codex exposes a local enabled bit; Claude's connection remains unknown.
-        if client == "claude":
+        if client == "claude-desktop":
+            servers = read_json_safe(claude_desktop_mcp.config_path()).get("mcpServers")
+            managed = {}
+        elif client == "claude":
             servers = read_json_safe(claude.claude_code_config_path()).get("mcpServers")
             managed = claude.read_managed_mcp_urls()
         else:

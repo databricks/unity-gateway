@@ -310,6 +310,20 @@ class TestHelperArgv:
         argv = db_mod.build_mcp_proxy_argv(f"{SHARED}/api/2.0/mcp/x", SHARED, "p")
         assert argv[argv.index("--workspace-id") + 1] == WSID
 
+    def test_claude_desktop_mcp_proxy_preserves_workspace(self, selected):
+        entry = mcp._managed_mcp_entry(
+            "claude-desktop",
+            f"{SHARED}/ai-gateway/mcp-services/system.ai.github",
+            SHARED,
+            "desktop-profile",
+            use_pat=False,
+            always_load=False,
+            http_client=None,
+        )
+        assert entry["args"][entry["args"].index("--workspace-id") + 1] == WSID
+        assert entry["args"][entry["args"].index("--profile") + 1] == "desktop-profile"
+        assert entry["args"][entry["args"].index("--host") + 1] == SHARED
+
     def test_genie_mcp_proxy_preserves_workspace(self, selected):
         from ucode.mcp import _managed_mcp_entry
 

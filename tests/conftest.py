@@ -455,6 +455,7 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     from ucode.agents import genie as genie_mod
     from ucode.agents import vscode as vscode_mod
     from ucode.agents.desktop import claude as desktop_mod
+    from ucode.agents.desktop import claude_desktop_mcp as desktop_mcp_mod
     from ucode.agents.desktop import copilot_app as copilot_app_mod
     from ucode.agents.desktop import copilot_app_plugin as copilot_app_plugin_mod
     from ucode.agents.desktop import copilot_app_tracing as copilot_app_tracing_mod
@@ -478,6 +479,16 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
     monkeypatch.setattr(claude_mod, "_explicit_configure", False)
     monkeypatch.setattr(codex_mod, "_explicit_configure", False)
     monkeypatch.setattr(desktop_mod, "APP_DIR", state_dir)
+    desktop_mcp_path = desktop_mcp_mod.config_path
+    monkeypatch.setattr(
+        desktop_mcp_mod,
+        "config_path",
+        lambda **kwargs: (
+            desktop_mcp_path(**kwargs)
+            if kwargs
+            else tmp_path / "Claude" / "claude_desktop_config.json"
+        ),
+    )
     # Nor install a background service, write GitHub Copilot's managed settings or probe a real relay.
     monkeypatch.setattr(
         background_service_mod,

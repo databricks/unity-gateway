@@ -2845,7 +2845,10 @@ def _configure_agents_for_mcp(
     workspace_entries: list[tuple[str, str | None]] | None = None,
 ) -> set[str]:
     """Select MCP clients for one workspace without changing agent model settings."""
-    scope = {a if a in {"cursor", AGENT_GENIE} else normalize_tool(a) for a in requested}
+    scope = {
+        a if a in {"cursor", "claude-desktop", AGENT_GENIE} else normalize_tool(a)
+        for a in requested
+    }
     installed = available_mcp_clients()
     # A named client whose user MCP config UG writes directly needs no CLI on PATH.
     not_installed = sorted(scope - set(installed) - CONFIG_WRITABLE_MCP_CLIENTS.keys())
@@ -2884,7 +2887,13 @@ def _configure_agents_for_mcp(
 
 def _not_installed_message(agents: list[str]) -> str:
     names = ", ".join(
-        f"{MCP_CLIENTS[a]['display']} (`{MCP_CLIENTS[a]['binary']}`)" if a in MCP_CLIENTS else a
+        (
+            f"{MCP_CLIENTS[a]['display']} (`{MCP_CLIENTS[a]['binary']}`)"
+            if MCP_CLIENTS[a].get("binary")
+            else MCP_CLIENTS[a]["display"]
+        )
+        if a in MCP_CLIENTS
+        else a
         for a in agents
     )
     return f"Not installed or not set up: {names}. Install the CLI on PATH, then rerun."
@@ -2958,7 +2967,8 @@ def mcp_add(
         typer.Option(
             "--agents",
             help="Comma-separated coding agents to register the server(s) for (e.g. "
-            "claude,codex,cursor). Claude/Codex user config can be written even without a CLI on "
+            "claude,codex,cursor,claude-desktop). Claude Code, Codex and Claude Desktop user "
+            "config can be written even without a CLI on "
             "PATH. MCP registration is independent of model setup. Without --agents, "
             "the server is registered for every already-configured agent.",
         ),
@@ -3071,7 +3081,7 @@ def mcp_remove(
         typer.Option(
             "--agents",
             help="Comma-separated coding agents to remove the server(s) from (e.g. "
-            "claude,codex). A server registered on several agents is unregistered only "
+            "claude,codex,claude-desktop). A server registered on several agents is unregistered only "
             "from the named ones and kept on the rest. Without --agents, a selected server "
             "is removed from every agent it's on.",
         ),

@@ -444,6 +444,8 @@ and its tests.
 - Without the marker file, a workspace with no agent configuration makes `--global` merge as the
   tables describe.
 
+`ug mcp add/remove --agents claude-desktop` merges only ug's named entries into
+`mcpServers` of `claude_desktop_config.json`, preserving other servers and settings.
 Claude Desktop third-party profiles live under `Claude-3p/configLibrary` in
 `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on current Windows releases,
 and `~/.config` on Linux. Windows can initialize the directory before first launch when Claude's registered MSIX package and executable are present. Linux requires Desktop to have opened once.
