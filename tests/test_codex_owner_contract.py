@@ -503,9 +503,8 @@ def test_subagent_only_codex_prompt_gets_the_delegate_instruction(monkeypatch):
     # is chosen at spawn time, never "already picked" like the routed one.
     assert orchestrator.PROMPT_FULL_BRIEF_CONTEXT[AGENT_CODEX] not in additional
     assert orchestrator.CODEX_ONE_OWNER_NOTE.strip() in additional
-    # The easy-task escape still lets the root answer a trivial prompt directly.
-    for case in ("a greeting", "a one-line factual answer", "an explicit no-subagent request"):
-        assert case in additional
+    # With no route verdict, the root may still handle a bounded task inline.
+    assert orchestrator.INLINE_TASK_GUIDANCE in additional
     # The instruction rides over the standing workflow, never instead of it.
     assert "Smart Router Orchestrator is on for this session" in additional
     # No route ran for this prompt, so the turn claims and pins nothing.

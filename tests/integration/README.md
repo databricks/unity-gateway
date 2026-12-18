@@ -349,6 +349,13 @@ catalog passed native validation and completed the same task with recorded `medi
 External services and provisioned endpoints have no new live coverage.
 Region- and provider-prefixed GPT destination and fallback metadata have component coverage only;
 the prefix normalization has not been validated through live inference.
+All system-service destinations (and their translated native GPT IDs) have offline alias
+coverage in `../test_codex_catalog.py`, including a GPT-6 Luna service with a GPT-5.6 Luna
+fallback. The first alias copies service metadata; additional aliases use known native
+destination metadata or fall back to the service metadata. Tests cover primary/error/budget
+order, inactive/non-system exclusions, visible/first-service precedence, independent copies,
+and bundled menu retention without duplicates. Alias-based tool search has no new live
+Codex inference coverage; configure-scope write behavior is unchanged.
 
 `../test_agent_codex.py::TestCodexManagedConfig` covers managed catalog backup and rollback with
 real backup/revert logic and temporary-file privileged writers: a second user's configure/revert,
@@ -3339,3 +3346,6 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 Cloud Sandbox timing summaries, shell tunnel stderr, and headless Claude permission-setting
 precedence have component regressions in `../test_cloud.py` and
 `../test_claude_launch_settings.py`; live Sandbox/native Claude verification is still outstanding.
+
+Router throttle retries and remaining-timeout accounting have component coverage in
+`../test_codex_routing.py`; these checks do not establish live gateway retry behavior.

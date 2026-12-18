@@ -1251,6 +1251,7 @@ def _route_claude_prompt(
     model_ids: list[str] | None = None,
     *,
     session_id: str | None = None,
+    deadline: float | None = None,
 ) -> routing.RoutingDecision:
     workspace = state.get("workspace")
     if not isinstance(workspace, str):
@@ -1264,9 +1265,18 @@ def _route_claude_prompt(
             )
     # The PTY launch passes the held prompt's session id; a headless first prompt
     # runs before a Claude session exists and passes None.
+    selection_timeout = CLAUDE_ROUTE_SELECTION_TIMEOUT_S
+    if deadline is not None:
+        selection_timeout = min(selection_timeout, deadline - time.monotonic())
+    if selection_timeout <= 0:
+        raise RuntimeError("first-prompt routing deadline expired")
     attachments, selection_timeout = routing_payload_within(
-        CLAUDE_ROUTE_SELECTION_TIMEOUT_S, prompt, session_id, agent=AGENT_CLAUDE
+        selection_timeout, prompt, session_id, agent=AGENT_CLAUDE
     )
+    if deadline is not None:
+        selection_timeout = min(selection_timeout, deadline - time.monotonic())
+    if selection_timeout <= 0:
+        raise RuntimeError("first-prompt routing deadline expired")
     decision, error = request_claude_routing_decision(
         workspace,
         token,
@@ -1438,12 +1448,14 @@ def _route_claude_subagent(
     routing_attempted = False
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
+    explorer_root_fallback = False
 
     def select_spawn(task: str) -> tuple[routing.RoutingDecision | None, str | None]:
-        nonlocal routing_attempted, routing_failure, selected_decision
+        nonlocal routing_attempted, routing_failure, selected_decision, explorer_root_fallback
         pinned = orchestrator.pinned_pick(payload, agent=AGENT_CLAUDE, request_cache=request_cache)
         if pinned is None:
             pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CLAUDE)
+            explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
             return pinned, None
@@ -1483,24 +1495,21 @@ def _route_claude_subagent(
     routing_ms = round((time.monotonic() - started) * 1000)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
-            named_model = (
-                routing.explicit_spawn_model(brief_input.get("model"))
-                if isinstance(brief_input, dict)
-                else None
-            )
-            fallback = named_model or orchestrator._session_root_model(payload, AGENT_CLAUDE)
-            # selective_decline itself checks the reviewer role, an installed skill and a
-            # delegating turn, so its verdict on the fallback prices decides both branches.
-            fallback_decline = orchestrator.selective_decline(payload, fallback, agent=AGENT_CLAUDE)
-            if routing_attempted and fallback_decline:
-                # The router is down, so the pick falls back to the session's root; deny only
-                # when the price gates would decline that fallback anyway. Unknown prices keep
-                # the spawn, exactly as selective_decline treats them.
+            if (
+                routing_attempted
+                and "reviewer" in orchestrator.spawn_roles(payload)
+                and orchestrator.selective_decline(
+                    payload,
+                    orchestrator._session_root_model(payload, AGENT_CLAUDE),
+                    agent=AGENT_CLAUDE,
+                )
+            ):
+                # The router is down, so a reviewer falls back to the session's root; deny only
+                # when the price gates would decline that fallback anyway. Every other role keeps
+                # its spawn: a failed optional router call never blocks the delegation.
                 decline = orchestrator.REVIEW_ROUTER_FAILURE_REASON
             else:
-                decline = fallback_decline if (named_model or routing_attempted) else None
-                if decline == orchestrator.SELECTIVE_DECLINE_REASON:
-                    decline = orchestrator.REVIEW_NO_ROUTE_DECLINE_REASON
+                decline = None
             if decline:
                 return complete(
                     orchestrator.deny_output(decline) if hook_output else {"deny": decline}
@@ -1518,7 +1527,11 @@ def _route_claude_subagent(
                     {"model": selected, "rationale": "", "prompt": tool_input["prompt"]}
                 )
         return complete(None)
-    decline = orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    decline = (
+        None
+        if explorer_root_fallback
+        else orchestrator.selective_decline(payload, route.routed_model, agent=AGENT_CLAUDE)
+    )
     if not decline:
         candidate = replace(
             route.decision,
@@ -1939,8 +1952,12 @@ def launch_claude(
     )
     model_setting = _ClaudeModelSettingGuard(user_settings_path)
 
-    def route_prompt(prompt: str, session_id: str | None = None) -> claude_pty.FirstPromptRoute:
-        decision = _route_claude_prompt(state, token, prompt, model_ids, session_id=session_id)
+    def route_prompt(
+        prompt: str, session_id: str | None = None, deadline: float | None = None
+    ) -> claude_pty.FirstPromptRoute:
+        decision = _route_claude_prompt(
+            state, token, prompt, model_ids, session_id=session_id, deadline=deadline
+        )
         return claude_pty.FirstPromptRoute(
             model=model_name(_unwrapped_claude_model_id(decision.model)),
             display_model=catalog.model_id_to_display_name.get(decision.model, decision.model),

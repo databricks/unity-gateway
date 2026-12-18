@@ -46,6 +46,11 @@ _config_scope = DEFAULT_CONFIG_SCOPE
 # Set by an explicit `ug configure --global`: that run writes machine-wide settings and no per-user
 # agent settings. Not saved; launches and other commands are unaffected.
 _machine_wide_only = False
+# Set by `ug configure --preserve-sessions`: skip writing files that break or disrupt running sessions.
+_preserve_sessions = False
+_preserve_sessions_skips: list[tuple[str, str]] = []
+_preserve_sessions_warned: set[tuple[str, str]] = set()
+_PRESERVE_SESSIONS_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex"}
 MANAGED_BACKUP_DIR = APP_DIR / "managed-backups"
 MANAGED_BACKUP_MANIFEST_PATH = MANAGED_BACKUP_DIR / "manifest.json"
 MANAGED_FINGERPRINT_VERSION = 1
@@ -214,6 +219,85 @@ def machine_wide_only() -> bool:
     Databricks login are still written, since the machine-wide settings rely on them.
     """
     return _machine_wide_only
+
+
+def set_preserve_sessions(enabled: bool) -> None:
+    """Toggle ``ug configure --preserve-sessions`` and clear per-run skip records."""
+    global _preserve_sessions
+    _preserve_sessions = enabled
+    _preserve_sessions_skips.clear()
+    _preserve_sessions_warned.clear()
+
+
+def preserve_sessions() -> bool:
+    """Whether this run skips writing files that can disrupt running agent sessions."""
+    return _preserve_sessions
+
+
+def preserve_sessions_skips() -> list[tuple[str, str]]:
+    """``(agent, target)`` pairs skipped during this ``--preserve-sessions`` run."""
+    return list(_preserve_sessions_skips)
+
+
+def _preserve_sessions_agent_display(agent: str) -> str:
+    return _PRESERVE_SESSIONS_AGENT_DISPLAY.get(agent, agent)
+
+
+def preserve_sessions_skip_message(
+    agent: str, target: str, *, dry_run: bool = False, command: str = "ug configure"
+) -> str:
+    display = _preserve_sessions_agent_display(agent)
+    if dry_run:
+        return (
+            f"Would skip {target}: pending changes would not be written under "
+            f"--preserve-sessions. Re-run `{command}` without --preserve-sessions when no "
+            f"{display} sessions are running to apply."
+        )
+    return (
+        f"Skipped {target}: pending changes were not written under --preserve-sessions. "
+        f"Re-run `{command}` without --preserve-sessions when no {display} sessions are "
+        "running to apply."
+    )
+
+
+def record_preserve_sessions_skip(agent: str, target: str, *, warn: bool = True) -> None:
+    """Record a pending write skipped by ``--preserve-sessions`` and warn once per ``(agent, target)``."""
+    key = (agent, target)
+    if key in _preserve_sessions_warned:
+        return
+    _preserve_sessions_warned.add(key)
+    _preserve_sessions_skips.append((agent, target))
+    if not warn:
+        return
+    command = "ug configure --global" if machine_wide_only() else "ug configure"
+    dry_run = is_dry_run()
+    message = preserve_sessions_skip_message(agent, target, dry_run=dry_run, command=command)
+    print_warning(f"[dry run] {message}" if dry_run else message)
+
+
+def managed_file_has_changes(
+    current_text: str | None, current_doc: dict, desired_doc: dict
+) -> bool:
+    """Whether ``desired_doc`` differs semantically from the file on disk (UA versions masked)."""
+    if current_text is None:
+        return True
+    return not is_semantically_equal(
+        mask_user_agent_versions(current_doc),
+        mask_user_agent_versions(desired_doc),
+    )
+
+
+def privileged_files_have_changes(files: Mapping[Path, str | None]) -> bool:
+    """Whether any allowlisted privileged file differs in bytes from its desired content."""
+    for path, text in files.items():
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        desired = text.encode("utf-8") if text is not None else None
+        if current != desired:
+            return True
+    return False
 
 
 def per_user_paths(paths: list[str]) -> list[str]:

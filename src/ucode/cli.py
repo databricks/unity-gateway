@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -168,10 +169,12 @@ from ucode.managed_files import (
     managed_settings_skipped,
     managed_write_session,
     per_user_paths,
+    preserve_sessions_skips,
     published_agent_config_used,
     request_explicit_managed_writes,
     set_config_scope,
     set_machine_wide_only,
+    set_preserve_sessions,
 )
 from ucode.managed_resolve import (
     OTEL_TRACING_TOOLS,
@@ -1344,6 +1347,17 @@ def _expand_managed_model_sources(
 _FRESH_POLICY_AGENTS = ("claude", "codex", "copilot")
 
 
+def _preserve_sessions_summary_line() -> str | None:
+    skips = preserve_sessions_skips()
+    if not skips:
+        return None
+    targets = ", ".join(target for _, target in skips)
+    return (
+        f"[bold]Deferred (--preserve-sessions):[/bold] [yellow]{escape(targets)} "
+        "(re-run `ug configure` without --preserve-sessions to apply)[/yellow]"
+    )
+
+
 def _setup_single_agent(
     workspace_entries: list[tuple[str, str | None]],
     tool: str,
@@ -1438,11 +1452,16 @@ def _setup_single_agent(
     managed_refreshed = apply_managed and tool in _FRESH_POLICY_AGENTS
     install_databricks_ai_tools_for_agents([tool], state, force_refresh=not managed_refreshed)
     provider_summary = "Databricks" if parent_schema else _provider_summary(tool, state)
+    panel_lines = [
+        f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]",
+        f"[bold]{_summary_label(tool)}:[/bold] [green]configured[/green] "
+        f"[dim](Provider: {provider_summary})[/dim]",
+    ]
+    if deferred_line := _preserve_sessions_summary_line():
+        panel_lines.append(deferred_line)
     console.print(
         Panel(
-            f"[bold]Workspace:[/bold] [cyan]{state['workspace']}[/cyan]\n"
-            f"[bold]{_summary_label(tool)}:[/bold] [green]configured[/green] "
-            f"[dim](Provider: {provider_summary})[/dim]",
+            "\n".join(panel_lines),
             title="Configuration Complete",
             style="green",
             expand=False,
@@ -1986,6 +2005,8 @@ def _configure_workspace_command(
             summary_lines.append(
                 f"[bold]{label}:[/bold] [yellow]not configured (see warnings above)[/yellow]"
             )
+    if deferred_line := _preserve_sessions_summary_line():
+        summary_lines.append(deferred_line)
     console.print(
         Panel(
             "\n".join(summary_lines),
@@ -6699,6 +6720,14 @@ def configure(
             "configuration (the JSON `ug export` writes) produces, instead of the published one.",
         ),
     ] = None,
+    preserve_sessions: Annotated[
+        bool,
+        typer.Option(
+            "--preserve-sessions",
+            help="Skip writing files (and binary updates) that break or disrupt running agent "
+            "sessions, warning only when pending changes were not written.",
+        ),
+    ] = False,
     force_agent_config: ForceAgentConfigOption = False,
 ) -> None:
     """Configure workspace URL and Unity Gateway."""
@@ -6731,6 +6760,7 @@ def configure(
                 "for another principal, never your own per-user settings."
             )
         raise typer.Exit(2)
+    set_preserve_sessions(preserve_sessions)
     request_managed_config_target(principal, groups)
     if global_scope and not user_scope:
         # Raises typer.Exit when the workspace publishes an agent configuration; otherwise the
@@ -6755,6 +6785,7 @@ def configure(
                 },
             )
         except BaseException:
+            set_preserve_sessions(False)
             request_managed_config_target()
             raise
     try:
@@ -7024,6 +7055,7 @@ def configure(
         print_err("Interrupted.")
         raise typer.Exit(130) from None
     finally:
+        set_preserve_sessions(False)
         set_machine_wide_only(False)
         request_mdm_os(None)
         request_managed_config_target()
