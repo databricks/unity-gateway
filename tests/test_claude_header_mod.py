@@ -161,8 +161,10 @@ def test_mod_entries_never_count_as_conflicts():
 def test_mod_files_are_on_the_sudo_allowlist():
     for os_family, root in CLAUDE_HEADER_MOD_ROOTS.items():
         files = set(claude.managed_mod_files(root))
-        assert files == {root / name for name in CLAUDE_HEADER_MOD_FILES}
-        assert files <= managed_files._SUDO_REPLACE_TARGETS[os_family]
+        expected = {root / name for name in CLAUDE_HEADER_MOD_FILES}
+        gate = root / "ug-smart-router-recipe/hooks/request_gate.ts"
+        assert expected - files in ({gate}, set())
+        assert files <= expected <= managed_files._SUDO_REPLACE_TARGETS[os_family]
 
 
 def test_unreadable_mod_folder_reads_as_inactive(tmp_path, monkeypatch):

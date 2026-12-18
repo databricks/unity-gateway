@@ -104,6 +104,7 @@ CLAUDE_HEADER_MOD_FILES = (
     "ug-smart-router-recipe/.claude-plugin/plugin.json",
     "ug-smart-router-recipe/hooks/hooks.json",
     "ug-smart-router-recipe/hooks/register.ts",
+    "ug-smart-router-recipe/hooks/request_gate.ts",
     "ug-smart-router-recipe/hooks/constants.ts",
     "ug-smart-router-recipe/hooks/extra-body.ts",
     "ug-smart-router-recipe/hooks/routing-state.ts",
