@@ -3408,8 +3408,9 @@ system files through the real writer; refresh, withdrawal, revert, reserved gate
 values, failed privileged writes, and MDM/user/platform exclusions are checked with the privileged
 filesystem boundary replaced. Live validation on a clean Linux host is separate.
 Published Codex component tests also cover v0.2.6 hook ownership recovery across repeated
-managed configure, policy replacement and removal, direct withdrawal and revert. Foreign and
-edited hooks survive, as do hooks without matching saved-policy and recorded-path evidence.
+managed configure, policy replacement and removal, direct withdrawal and revert. Foreign,
+edited and surplus identical hooks survive, as do hooks without matching saved-policy and
+recorded-path evidence.
 
 Desktop custom-service aliases have component coverage for static and schema sources,
 neutral/GPT/Claude-like names, literal brackets and Unicode, reconfigure, allowlist order

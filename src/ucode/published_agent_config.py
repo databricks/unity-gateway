@@ -25,6 +25,7 @@ import json
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -882,12 +883,31 @@ def _merge_machine_hooks(path: Path, desired: dict, delivered: dict) -> dict:
         existing = current.get(event, [])
         if not isinstance(existing, list) or not isinstance(requested.get(event, []), list):
             raise ManagedRunError(EXIT_WRITE, f"Cannot merge invalid Codex {event} hooks in {path}")
-        keep = [group for group in existing if _hook_hash(group) not in delivered.get(event, [])]
-        new = [group for group in requested.get(event, []) if group not in keep]
-        if (
-            event == "PreToolUse"
-            and any(HOOK_MARKER in json.dumps(group) for group in new)
-            and any(HOOK_MARKER in json.dumps(group) for group in keep)
+        remaining_owned = Counter(delivered.get(event, []))
+        owned = Counter()
+        keep = []
+        for group in existing:
+            digest = _hook_hash(group)
+            if remaining_owned[digest]:
+                remaining_owned[digest] -= 1
+                owned[digest] += 1
+            else:
+                keep.append(group)
+        available = Counter(_hook_hash(group) for group in keep)
+        new = []
+        for group in requested.get(event, []):
+            digest = _hook_hash(group)
+            if owned[digest]:
+                owned[digest] -= 1
+                new.append(group)
+            elif available[digest]:
+                available[digest] -= 1
+            else:
+                new.append(group)
+        if event == "PreToolUse" and any(
+            HOOK_MARKER in json.dumps(group)
+            and any(HOOK_MARKER in json.dumps(other) and other != group for other in keep)
+            for group in new
         ):
             raise ManagedRunError(
                 EXIT_WRITE, f"An edited routing hook in {path} needs manual review."

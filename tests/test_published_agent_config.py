@@ -1425,6 +1425,83 @@ def legacy_codex_hooks(monkeypatch, writes):
 
 
 class TestLegacyCodexHooks:
+    def test_counts_are_bounded_per_event(self, legacy_codex_hooks):
+        raw, path, policy, hook, _, _ = legacy_codex_hooks
+        requirements = raw["enabled_agents"][0]["config"]["agent_native_config"]["codex"][
+            "requirements"
+        ]
+        requirements["hooks"]["PreToolUse"] = [hook, hook]
+        policy.write_text(json.dumps({"workspace": WS, "config": raw}))
+        path.write_text(
+            tomlkit.dumps({"hooks": {"PreToolUse": [hook, hook, hook], "PostToolUse": [hook]}})
+        )
+        _run(raw, agents=["codex"])
+        _run(raw, agents=["codex"])
+        assert tomllib.loads(path.read_text())["hooks"] == {
+            "PreToolUse": [hook, hook, hook],
+            "PostToolUse": [hook],
+        }
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        assert tomllib.loads(path.read_text())["hooks"] == {
+            "PreToolUse": [hook],
+            "PostToolUse": [hook],
+        }
+
+    def test_identical_native_routing_hook_does_not_block_reconfigure(self, legacy_codex_hooks):
+        from ucode.agents.desktop import codex_routing
+
+        _, path, _, _, _, _ = legacy_codex_hooks
+        hook = codex_routing.managed_group(WS)
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [hook, hook]}}))
+        desired = {"hooks": {"PreToolUse": [hook]}}
+        owned = machine._merge_machine_hooks(
+            path, desired, {"PreToolUse": [machine._hook_hash(hook)]}
+        )
+        assert desired["hooks"]["PreToolUse"] == [hook, hook]
+        assert owned == {"PreToolUse": [machine._hook_hash(hook)]}
+        path.write_text(tomlkit.dumps(desired))
+        remaining = {}
+        machine._merge_machine_hooks(path, remaining, owned)
+        assert remaining["hooks"]["PreToolUse"] == [hook]
+
+        edited = {**hook, "matcher": "edited"}
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [hook, edited]}}))
+        with pytest.raises(machine.ManagedRunError, match="needs manual review"):
+            machine._merge_machine_hooks(path, {"hooks": {"PreToolUse": [hook]}}, owned)
+
+    @pytest.mark.parametrize("reconfigures", [0, 1, 2])
+    @pytest.mark.parametrize("action", ["withdraw", "revert"])
+    def test_identical_foreign_hook_survives_legacy_upgrade(
+        self, legacy_codex_hooks, reconfigures, action
+    ):
+        raw, path, _, hook, foreign, edited = legacy_codex_hooks
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [hook, hook, foreign, edited]}}))
+        for _ in range(reconfigures):
+            _run(raw, agents=["codex"])
+            groups = tomllib.loads(path.read_text())["hooks"]["PreToolUse"]
+            assert groups.count(hook) == 2
+        if action == "withdraw":
+            _run(_raw_config(codex_config={}), agents=["codex"])
+            _run(_raw_config(codex_config={}), agents=["codex"])
+        else:
+            machine.revert_machine()
+        groups = tomllib.loads(path.read_text())["hooks"]["PreToolUse"]
+        assert groups.count(hook) == 1
+        assert foreign in groups
+        assert edited in groups
+
+    def test_matching_unproven_hooks_remain_unowned(self, legacy_codex_hooks):
+        raw, path, policy, hook, foreign, edited = legacy_codex_hooks
+        path.write_text(tomlkit.dumps({"hooks": {"PreToolUse": [hook, hook, foreign, edited]}}))
+        policy.unlink()
+        _run(raw, agents=["codex"])
+        _run(raw, agents=["codex"])
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        groups = tomllib.loads(path.read_text())["hooks"]["PreToolUse"]
+        assert groups.count(hook) == 2
+        assert foreign in groups
+        assert edited in groups
+
     def test_legacy_native_hook_survives_reconfigure_then_is_withdrawn(self, legacy_codex_hooks):
         raw, path, _, _, foreign, edited = legacy_codex_hooks
         _run(raw, agents=["codex"])
