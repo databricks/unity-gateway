@@ -3329,3 +3329,9 @@ precedence have component regressions in `../test_cloud.py` and
 
 Router throttle retries and remaining-timeout accounting have component coverage in
 `../test_codex_routing.py`; these checks do not establish live gateway retry behavior.
+
+Managed Codex hook upgrade/revert and deferred disable/reapply have component coverage in
+`../test_codex_admin_hooks.py` and `../test_published_agent_config.py`, including the published
+revert caller and preservation of external hooks and trust restrictions. These checks use
+isolated files and controlled administrator checks; native regular-user first CLI launch on
+an MDM-provisioned, single-workspace Mac with a completed routed task remains unverified.

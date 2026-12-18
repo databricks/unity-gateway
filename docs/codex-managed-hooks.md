@@ -19,6 +19,13 @@ atomically replacing requirements. Unreadable previous policy or ownership block
 a failed write restores the previous files. A successful rebuild still withdraws settings
 removed from the published configuration.
 
+Upgrade and revert remove the exact hook groups in the protected ownership record,
+including older hook shapes. Interrupted upgrades journal both sets of definitions;
+recorded commands are never executed during cleanup. Only the current fixed hook
+shape qualifies for managed launch routing. Published revert keeps unrelated managed
+hooks and their trust restrictions. When `--preserve-sessions` defers requirements,
+the hook provisioner also leaves that file and its ownership journal unchanged.
+
 If UG cannot write the managed launch session, it warns once and starts Codex with smart
 routing off for that run. It keeps administrator policy in place and injects no user hooks.
 Other launch failures still fail normally.

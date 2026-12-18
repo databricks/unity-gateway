@@ -1732,8 +1732,8 @@ def _restore(snapshot: dict[Path, str | None]) -> None:
 
 
 def revert_machine() -> list[str]:
-    """Remove every machine-wide file a managed run wrote, the saved agent configuration, and the
-    marker file. Returns the removed paths.
+    """Remove published machine files, saved configuration, and marker, retaining external
+    Codex hook policy. Returns the removed paths.
 
     Needs root, ``sudo -n``, or a terminal that can approve sudo on Linux and macOS, or an elevated
     Administrator/SYSTEM process on Windows; raises :class:`ManagedRunError` with exit 3 otherwise.
@@ -1746,9 +1746,23 @@ def revert_machine() -> list[str]:
     for info in (state.get("agents") or {}).values():
         for raw_path in (info or {}).get("paths") or []:
             files[Path(raw_path)] = None
+    from ucode.smart_routing import codex_admin
+
+    codex_path = codex_admin.policy_path()
+    if codex_path in files:
+        codex_admin.revert()
+        retained = codex_admin.snapshot()
+        hook_policy: dict = {}
+        codex_admin._retain_hook_policy(hook_policy, retained)
+        if hook_policy:
+            published = codex_admin._previous_published_policy()
+            if published is not None:
+                codex_admin._remove_published_settings(hook_policy, published)
+            if hook_policy:
+                files[codex_path] = tomlkit.dumps(hook_policy)
     files[managed_files.UNITY_GATEWAY_MANAGED_SETTINGS_PATH] = None
     # Last, so a failed revert leaves the marker and the next revert retries.
     files[managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH] = None
-    existing = [path for path in files if path.exists()]
+    existing = [path for path, text in files.items() if text is None and path.exists()]
     reconcile_privileged_files(files, display="Unity Gateway")
     return [str(path) for path in existing]

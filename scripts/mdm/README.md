@@ -162,10 +162,13 @@ both sets. No background service or extra runtime is installed.
 
 Repeat global setup updates the same entries and ownership journal,
 `ug-routing-hooks.json`, beside `requirements.toml`. Interrupted updates retain both
-runtime identities for retry; old handlers are removed without removing foreign ones.
+hook definitions for retry, including older release shapes; foreign handlers are retained.
 Administrator-run `ug revert` removes the recorded UG handlers and journal. An
 unprivileged revert warns and leaves machine policy for an administrator to remove.
 Removing Codex from a selected published global configuration also removes UG's handlers.
+When `--preserve-sessions` defers requirements, the file and hook journal stay unchanged
+until a subsequent global configure without that option. Published revert retains external
+hooks and their trust restrictions.
 
 Linux native policy discovery and execution have an offline probe in
 `scripts/validate_codex_admin_hooks.py`; see [validation](../../docs/codex-managed-hooks.md).

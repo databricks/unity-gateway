@@ -648,3 +648,69 @@ def test_managed_launch_binding_failure_is_optional_and_scoped(
         warning.assert_not_called()
     if path == "tui" or (platform == "nt" and failure == "disk"):
         processes[0].terminate.assert_called_once()
+
+
+@pytest.mark.parametrize("action", ["upgrade", "revert", "retry", "revert-interrupted"])
+def test_recorded_old_hook_shape_is_removed_without_touching_admin_policy(
+    policy, monkeypatch, action
+):
+    foreign = {"hooks": [{"type": "command", "command": "/opt/security/audit"}]}
+    initial = {
+        "allow_managed_hooks_only": True,
+        "features": {"hooks": False},
+        "feature_requirements": {"hooks": False},
+        "hooks": {"PreToolUse": [foreign], "managed_dir": "/opt/security"},
+    }
+    policy.write_text(tomlkit.dumps(initial))
+    current_groups = codex_admin.hook_groups
+
+    def older_groups(python):
+        groups = current_groups(python)
+        groups["PreToolUse"][0]["matcher"] = "spawn_agent"
+        groups["SessionStart"][0]["hooks"][0]["timeout"] = 20
+        return groups
+
+    monkeypatch.setattr(codex_admin, "hook_groups", older_groups)
+    codex_admin.provision()
+    monkeypatch.setattr(codex_admin, "hook_groups", current_groups)
+    assert not codex_admin.available()
+    if action in ("retry", "revert-interrupted"):
+        writer = codex_admin._write_public
+
+        def fail_policy(path, content):
+            if path == policy:
+                raise OSError("disk full")
+            writer(path, content)
+
+        monkeypatch.setattr(codex_admin, "_write_public", fail_policy)
+        with pytest.raises(OSError, match="disk full"):
+            codex_admin.provision()
+        monkeypatch.setattr(codex_admin, "_write_public", writer)
+    if action in ("upgrade", "retry"):
+        codex_admin.provision()
+        assert codex_admin.available()
+        doc = tomlkit.parse(policy.read_text())
+        assert doc["hooks"]["PreToolUse"] == [
+            foreign,
+            *current_groups("/opt/ug/bin/python")["PreToolUse"],
+        ]
+        for event, groups in current_groups("/opt/ug/bin/python").items():
+            if event != "PreToolUse":
+                assert doc["hooks"][event] == groups
+    codex_admin.revert()
+    assert tomlkit.parse(policy.read_text()) == initial
+    assert not policy.with_name(codex_admin.MANIFEST_NAME).exists()
+
+
+@pytest.mark.parametrize("hooks", [None, [], {}, {"PreToolUse": "invalid"}, {"PreToolUse": [{}]}])
+def test_corrupt_recorded_hooks_are_not_removed(policy, hooks):
+    codex_admin.provision()
+    marker = policy.with_name(codex_admin.MANIFEST_NAME)
+    record = json.loads(marker.read_text())
+    record["hooks"] = hooks
+    marker.write_text(json.dumps(record))
+    original = policy.read_bytes(), marker.read_bytes()
+    for operation in (codex_admin.provision, codex_admin.revert):
+        with pytest.raises(RuntimeError, match="ownership"):
+            operation()
+        assert (policy.read_bytes(), marker.read_bytes()) == original
