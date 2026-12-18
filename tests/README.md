@@ -1158,7 +1158,7 @@ Codex permission cases require no collector dispatch for textual opt-outs; faile
 toggles leave routing on without requesting approval.
 The Omnigent Codex switch adapter is covered for successful and repeated off,
 off/on/off, frozen pre-off context, collection opt-out, missing Isaac, failed writes
-with launcher-access guidance, and non-Omnigent launches.
+and unreadable controls with launcher-access guidance, and non-Omnigent launches.
 These component checks do not establish receiving-side acceptance; see the
 [live acceptance checks](integration/README.md).
 

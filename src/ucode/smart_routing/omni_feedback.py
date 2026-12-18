@@ -26,7 +26,15 @@ def main() -> int:
         parser.error("This command requires an Omnigent session.")
     try:
         changed = False
-        if session_routing_enabled(session_env_path()):
+        controls = session_env_path()
+        try:
+            enabled = session_routing_enabled(controls)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"Could not read Smart Router session controls at {controls}. "
+                "Check that the launcher can access a valid controls file."
+            ) from exc
+        if enabled:
             confirm = queue_routing_off_observation(os.environ)
             changed = disable_session_routing(env=os.environ)
             if changed and confirm is not None:

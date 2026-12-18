@@ -141,6 +141,31 @@ def test_omni_switch_does_not_commit_a_failed_transition(inline_feedback, monkey
     assert [json.loads(kwargs["input"])["stage"] for _, kwargs in calls] == ["prepare"]
 
 
+@pytest.mark.parametrize("failure", ["permission", "invalid"])
+def test_omni_switch_reports_unreadable_controls(inline_feedback, monkeypatch, capsys, failure):
+    controls, run, popen, _ = inline_feedback
+    monkeypatch.setenv("ISAAC_LAUNCH_MODE", "omni")
+    monkeypatch.setattr(sys, "argv", ["omni_feedback"])
+    if failure == "permission":
+        # Simulate filesystem denial consistently on Windows and privileged test runners.
+        def denied(path):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr(session_env, "open_text_read_shared", denied)
+    else:
+        controls.write_text("{")
+    original = controls.read_bytes()
+
+    assert omni_feedback.main() == 1
+    error = capsys.readouterr().err
+    assert str(controls) in error
+    assert "launcher" in error
+    assert "native command approval" not in error
+    assert controls.read_bytes() == original
+    run.assert_not_called()
+    popen.assert_not_called()
+
+
 def test_omni_switch_rejects_other_launches(inline_feedback, monkeypatch):
     controls, run, popen, _ = inline_feedback
     monkeypatch.setattr(sys, "argv", ["omni_feedback"])
