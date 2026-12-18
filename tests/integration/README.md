@@ -3116,15 +3116,20 @@ plugin's extension records that it was not under the app. None of these drive th
 `test_ug_copilot_app.py` (marker `copilot_app`) drives the real GitHub Copilot desktop app on macOS
 and Windows in its own non-blocking lanes, **Full journeys · Copilot app · macOS** and **· Windows**.
 `scripts/run_integration.py` collects it only with `--desktop-app`, because it installs the app.
-The job downloads the pinned 1.7.0 build (the macOS arm64 `.zip`, the Windows x64 NSIS
-`setup.exe`), checks its SHA-256 and caches it under that digest in
-`UG_INTEGRATION_COPILOT_APP_CACHE`; the fixture checks the digest again and installs it (`ditto`
-into `/Applications`, `setup.exe /S` per user). The app has no updater switch outside its
-signed-in UI and installs a newer release on its next launch, so the shared live steps point the
-release-asset hosts (`release-assets.githubusercontent.com`, `objects.githubusercontent.com`) at
-loopback once the toolchain is installed, check the block holds, and every launch asserts the
-pinned version. The app's own `gh` and git are embedded in it, so nothing in the journey downloads
-a release asset.
+Each run tests the latest app release, so the lanes report its compatibility with ug: the job
+resolves `github/app`'s latest release through the GitHub releases API, takes its asset (the
+macOS arm64 `.zip`, the Windows x64 NSIS `setup.exe`) and the SHA-256 `digest` GitHub publishes
+for it (failing when there is none), writes the version and digest to the job summary, downloads
+the asset, checks the digest and caches it under that digest in `UG_INTEGRATION_COPILOT_APP_CACHE`.
+The fixture checks the digest again, installs it (`ditto` into `/Applications`, `setup.exe /S`
+per user), asserts the installed version is the release's and records both in
+`copilot-app-install.json`. A local run without `UG_INTEGRATION_COPILOT_APP_VERSION` and
+`UG_INTEGRATION_COPILOT_APP_SHA256` resolves the latest release itself. The app's own updater
+stays on: with the latest release installed it finds nothing newer, and if a release lands during
+the job, the app may update itself. Every launch asserts the installed app is the release or newer
+and records each version seen (`copilot-app-versions.json`); when the app quits to install an
+update, the driver waits (up to 5 minutes) for the install to settle and reopens the app unless the
+updater already did.
 
 The fixture launches the app signed out and waits for its sign-in wall and its migrated
 `~/.copilot/data.db`, then signs it in by restoring a dedicated test GitHub account's login from
@@ -3150,8 +3155,7 @@ The journey presses "Continue as" and then Skip on "Connect your work", runs
 macOS waits for ug's plugin to restart it once (its `app-restart.log` and the app's pid). On
 Windows nothing the app starts can reopen it, so the plugin posts its restart hint instead (the
 extension's log says the restart is unsupported, and the app's session events hold the hint), and
-the journey quits and reopens the app once more. It asserts the running app is the pinned build,
-`ug status` reports the models registered (with the app's version on macOS only), and the picker's
+the journey quits and reopens the app once more. It asserts `ug status` reports the models registered (with the app's version on macOS only), and the picker's
 Model submenu lists the Databricks rows. UIA sees only the rows the submenu's scrolled list has
 rendered, so on Windows each row is found through the submenu's "Search models" box, and after
 revert a search for each test model must find no Databricks row. The journey opens the picker

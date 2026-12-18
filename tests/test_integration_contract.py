@@ -1162,25 +1162,29 @@ def test_copilot_app_ci_is_its_own_non_blocking_desktop_lane(monkeypatch):
     ]
     assert "continue-on-error: true" in app
     assert "DESKTOP_APP: 'true'" in app
-    driver = (WORKFLOW.parent.parent.parent / "tests/integration/utils/copilot_app.py").read_text()
+    root = WORKFLOW.parent.parent.parent
+    driver = (root / "tests/integration/utils/copilot_app.py").read_text()
+    runner = (root / "scripts/run_integration.py").read_text()
     for os_name, name in (("macos-latest", "MACOS"), ("windows-latest", "WINDOWS")):
         asset = re.search(rf'(?m)^{name}_ASSET = "([^"]+)"$', driver)
-        sha256 = re.search(rf'(?m)^{name}_SHA256 = "([0-9a-f]{{64}})"$', driver)
-        assert asset and sha256, name
-        assert (
-            f"          - os: {os_name}\n            app_asset: {asset.group(1)}\n"
-            f"            app_sha256: {sha256.group(1)}\n"
-        ) in app
-    assert "key: copilot-app-${{ matrix.app_sha256 }}" in app
-    assert "Download the pinned GitHub Copilot app" in app
-    assert "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app" in app
+        assert asset, name
+        assert f"          - os: {os_name}\n            app_asset: {asset.group(1)}\n" in app
+    # Each run tests the latest release, verified against the digest GitHub publishes for it.
+    assert "gh api repos/github/app/releases/latest" in app
+    assert '"$digest" =~ ^sha256:[0-9a-f]{64}$' in app
+    assert "key: copilot-app-${{ steps.app.outputs.sha256 }}" in app
+    assert "Download the GitHub Copilot app release" in app
+    for line in (
+        "UG_INTEGRATION_COPILOT_APP_CACHE: ${{ runner.temp }}/copilot-app",
+        "UG_INTEGRATION_COPILOT_APP_VERSION: ${{ steps.app.outputs.version }}",
+        "UG_INTEGRATION_COPILOT_APP_SHA256: ${{ steps.app.outputs.sha256 }}",
+    ):
+        assert line in app, line
+        assert f'"{line.split(":")[0]}",' in runner, line
     assert LIVE_STEPS_USE in app
     live_steps = LIVE_STEPS.read_text()
     assert (
         'if [[ "${DESKTOP_APP:-}" == true ]]; then\n          args+=(--desktop-app)' in live_steps
-    )
-    assert live_steps.index("Block the GitHub Copilot app's self-update") < live_steps.index(
-        "Run the selected live cases"
     )
     app_cases = _collect_integration_cases(_ci_marker_expression(app, "copilot"))
     assert app_cases == {

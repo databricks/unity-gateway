@@ -1186,6 +1186,8 @@ def isolated_base_environment(environment: Mapping[str, str]) -> dict[str, str]:
         "UG_INTEGRATION_OLD_CODEX_BIN_DIR",
         "UG_INTEGRATION_NPM_CACHE",
         "UG_INTEGRATION_COPILOT_APP_CACHE",
+        "UG_INTEGRATION_COPILOT_APP_VERSION",
+        "UG_INTEGRATION_COPILOT_APP_SHA256",
     )
     return {key: environment[key] for key in keep if key in environment}
 

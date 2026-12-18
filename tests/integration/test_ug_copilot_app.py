@@ -10,11 +10,9 @@ from utils.codex_desktop import configure_databricks_token_profile
 from utils.constants import CLAUDE_TEST_MODEL, COPILOT_GPT_TEST_MODEL
 from utils.copilot_app import (
     APP_LABEL_SUFFIX,
-    PINNED_VERSION,
     app_rows,
     assert_no_credentials_on_disk,
     finish_onboarding,
-    installed_version,
     open_model_rows,
     pick_model,
     row_label,
@@ -128,8 +126,8 @@ def _assert_turn(session, desktop, recorder, label, model, route):
 
 
 def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace, copilot_app):
-    """Scenario: a developer signed in to the GitHub Copilot app (macOS or Windows, the pinned
-    build) opens it, finishes onboarding, runs `ug configure --agents copilot` with a saved token
+    """Scenario: a developer signed in to the GitHub Copilot app (macOS or Windows, the latest
+    release, with its own updater on) opens it, finishes onboarding, runs `ug configure --agents copilot` with a saved token
     profile, then quits and reopens the app as configure tells them. The profile is user-owned
     input: saved with `databricks configure` for the workspace, then pointed at a recording
     forwarder by editing its host in ~/.databrickscfg. They chat on the Databricks Claude test
@@ -141,8 +139,9 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
     reopen, on macOS ug's plugin restarts the app once by itself (its restart log says relaunched
     and the app's pid changes); on Windows, where nothing the app starts can reopen it, the plugin
     posts its restart hint to the chat's timeline instead (a session event the app saves), and the
-    developer quits and reopens the app once more. The running app is the pinned build. `ug status`
-    reports the plugin installed and the models registered (for that app version on macOS, where
+    developer quits and reopens the app once more. Every launch runs the installed release or a
+    newer build the app updated itself to (each version is recorded); an update that quits the app
+    mid-journey is waited out and the app reopened. `ug status` reports the plugin installed and the models registered (for that app version on macOS, where
     ug reads it). The picker's Model submenu lists both test models as "(Databricks)" rows (on
     Windows found through its model search, since UIA sees only the rows it rendered). Each chat
     answers with its random marker; every gateway request of the turn reaches the model's route
@@ -204,15 +203,16 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
         else:
             pid = wait_for_restart(desktop, reopened)
             assert pid in desktop.app_pids(), (pid, desktop.app_pids())
-        assert installed_version() == PINNED_VERSION
         desktop.wait("entry", r"^Message$", 120)
 
         # ug reads the app's version from its bundle on macOS; the Windows install records none.
-        registered = "models registered" + (
-            "" if sys.platform == "win32" else f" (app {PINNED_VERSION})"
-        )
         deadline = time.monotonic() + 120
-        while registered not in (status := _ug_status(session)):
+        while True:
+            registered = "models registered" + (
+                "" if sys.platform == "win32" else f" (app {desktop.current_version()})"
+            )
+            if registered in (status := _ug_status(session)):
+                break
             assert time.monotonic() < deadline, status
             time.sleep(5)
         assert "plugin installed" in status, status
@@ -256,7 +256,7 @@ def test_ug_configure_copilot_app_adds_databricks_models(live_session, workspace
             desktop.key("Escape", "Escape")
             session.record(f"copilot-app-rows-after-revert-{index}.json", after)
             assert not [row for row in after if row_label(row).endswith(APP_LABEL_SUFFIX)], after
-        assert installed_version() == PINNED_VERSION
+        desktop.current_version()
 
     desktop.quit()
     assert_no_credentials_on_disk(
