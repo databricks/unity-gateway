@@ -24,10 +24,10 @@ from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config, cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.constants import (
-    ENABLE_SMART_ROUTING_EFFORT_ENV_VAR,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
+from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
 
@@ -66,6 +66,244 @@ def configured(monkeypatch, tmp_path):
     # Databricks authentication is external; the actual hook and router transport run below.
     monkeypatch.setattr(cowork_routing, "get_databricks_token", lambda *a: "test-token")
     return config
+
+
+@pytest.mark.parametrize(
+    "old_revision", [None, {"invalid": "revision"}], ids=["missing", "malformed"]
+)
+def test_spawn_attachment_payload_follows_the_configured_revision(
+    configured, monkeypatch, tmp_path, old_revision
+):
+    """The revision the cowork config carries drives the attachment payload.
+
+    A config whose revision enables attachment context sends the resolver's
+    payload into the recorded routes:select body through the real gate; a
+    config without a revision sends none.
+    """
+    from ucode.smart_routing import attachment_context
+
+    directory = tmp_path / "resolver-dir"
+    directory.mkdir()
+    (directory / "resolver.py").write_text(
+        "def routing_context(prompt, session_id, parent_session_id=None):\n"
+        "    return {'items': [{'kind': 'file', 'ref': 'input.txt'}]}\n",
+        encoding="utf-8",
+    )
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+    with_revision = {**configured, "attachment_revision": "subagent_orch_v3"}
+    without_revision = {**configured}
+    without_revision.pop("attachment_revision", None)
+    if old_revision is not None:
+        without_revision["attachment_revision"] = old_revision
+
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(spawn(), with_revision)
+        cowork_routing.hook_output(spawn(), without_revision)
+
+    bodies = [
+        json.loads(request.data.decode() if isinstance(request.data, bytes) else request.data)
+        for request, _kwargs in requests
+    ]
+    assert len(bodies) == 2
+    payloads = [
+        b.get("route_selector", {})
+        .get("config", {})
+        .get("smart_router", {})
+        .get("attachment_context")
+        for b in bodies
+    ]
+    assert payloads[0], bodies[0]
+    assert not any(payloads[1:]), bodies[1:]
+
+
+@pytest.mark.parametrize("opted_out", [True, False])
+def test_configuration_stores_the_resolved_attachment_opt_out(opted_out):
+    """Cowork hooks inherit no shell env, so the config carries the opt-out resolved at configure."""
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    state.save_state(saved)
+    config = cowork_routing.configuration(
+        saved, {"inferenceModels": [{"name": HAIKU}]}, attachment_opt_out=opted_out
+    )
+    assert config["attachment_opt_out"] is opted_out
+
+
+def test_status_reports_a_saved_attachment_opt_out(cowork_cli):
+    runner, _, _ = cowork_cli
+    assert "opted out" not in runner.invoke(cli.app, ["cowork-smart-routing", "status"]).output
+    config_io.atomic_write_json(
+        config_io.APP_DIR / cowork.ATTACHMENT_OPT_OUT_FILENAME, {"version": 1}
+    )
+    assert "opted out" in runner.invoke(cli.app, ["cowork-smart-routing", "status"]).output
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [None, "unknown_v99", {"invalid": "revision"}],
+    ids=["missing", "unknown", "malformed"],
+)
+def test_legacy_flag_never_enables_a_cowork_config_without_a_known_revision(
+    configured, monkeypatch, tmp_path, revision
+):
+    """The inherited legacy opt-in plus routing cannot reach the resolver without a known revision."""
+    from ucode.smart_routing import attachment_context
+
+    directory = tmp_path / "resolver-dir"
+    directory.mkdir()
+    calls = tmp_path / "calls"
+    (directory / "resolver.py").write_text(
+        "def routing_context(prompt, session_id, parent_session_id=None):\n"
+        f"    open({str(calls)!r}, 'a').write('x')\n"
+        "    return {'items': []}\n",
+        encoding="utf-8",
+    )
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    config = {**configured, "attachment_revision": revision}
+
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(spawn(), config)
+
+    assert requests
+    assert not calls.exists()
+
+
+def test_spawn_attachment_opt_out_keeps_the_hook_silent(configured, monkeypatch, tmp_path):
+    """A config that captured the opt-out sends no payload from its hooks."""
+    from ucode.smart_routing import attachment_context
+
+    directory = tmp_path / "resolver-dir"
+    directory.mkdir()
+    (directory / "resolver.py").write_text(
+        "def routing_context(prompt, session_id, parent_session_id=None):\n"
+        f"    open({str(tmp_path / 'calls')!r}, 'a').write('x')\n"
+        "    return {'items': []}\n",
+        encoding="utf-8",
+    )
+    directory.chmod(0o700)
+    (directory / "resolver.py").chmod(0o600)
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(directory))
+    # A revision that sends attachments, so only the opt-out keeps the hook silent.
+    opted_out = {
+        **configured,
+        "attachment_revision": "subagent_orch_v3",
+        "attachment_opt_out": True,
+    }
+
+    opener, requests = transport()
+    with patch.object(routing.urllib.request, "urlopen", opener):
+        cowork_routing.hook_output(spawn(), opted_out)
+
+    bodies = [
+        json.loads(request.data.decode() if isinstance(request.data, bytes) else request.data)
+        for request, _kwargs in requests
+    ]
+    assert bodies
+    assert not (tmp_path / "calls").exists()
+    assert not any(
+        b.get("route_selector", {})
+        .get("config", {})
+        .get("smart_router", {})
+        .get("attachment_context")
+        for b in bodies
+    )
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        (None, routing_config.DEFAULT_ENABLED_VERSION),
+        ("unknown_v99", routing_config.DEFAULT_ENABLED_VERSION),
+        ("subagent_orch_v3", "subagent_orch_v3"),
+        (
+            "subagent_orch_savings_v2_blind_subagent_model",
+            routing_config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        ),
+    ],
+    ids=["no-selector", "unknown-selector", "known-selector", "savings-selector"],
+)
+def test_configure_resolves_the_selector_like_the_cli(monkeypatch, selector, expected):
+    """Cowork's configure resolves the selector exactly as the CLI's launches.
+
+    A known name is kept; an absent or unknown one falls back to the default,
+    so a typo cannot silently drop capabilities the CLI would apply.
+    """
+    if selector is None:
+        monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION", raising=False)
+    else:
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", selector)
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    state.save_state(saved)
+    config = cowork_routing.configuration(
+        saved,
+        {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]},
+    )
+    assert config["attachment_revision"] == expected
+
+
+def test_configuration_policy_version_matches_the_revision(monkeypatch):
+    """The captured policy layer follows the shell's preset resolution.
+
+    A selector whose preset carries its own routing-policy version must land
+    that version in the config, not the raw environment's leftover value;
+    `subagent_orch_v0` carries none. A launch with no selector sends no
+    policy: the revision is recorded beside it for the attachment gate, and
+    the policy keeps the resolution a CLI launch already shipped.
+    """
+    for name in (
+        "SMART_ROUTER_CONFIG_VERSION",
+        "ROUTER_POLICIES_VERSION",
+        "ENABLE_SMART_ROUTING_EFFORT",
+        "ENABLE_SMART_ROUTER_PROMPT_ROUTE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    saved = {
+        "workspace": WORKSPACE,
+        "profile": "chosen",
+        cowork_routing.ENABLED_STATE_KEY: True,
+    }
+    state.save_state(saved)
+    profile = {"inferenceModels": [{"name": HAIKU}, {"name": SONNET}]}
+
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    config = cowork_routing.configuration(saved, profile)
+    assert config["attachment_revision"] == "subagent_orch_v0"
+    assert config["policy_version"] == ""
+
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0_router_policies_v2")
+    config = cowork_routing.configuration(saved, profile)
+    assert config["attachment_revision"] == "subagent_orch_v0_router_policies_v2"
+    assert config["policy_version"] == "router-policies-v1"
+
+    # A leftover raw export never overrides `subagent_orch_v0`'s blank policy.
+    monkeypatch.setenv("ROUTER_POLICIES_VERSION", "router-policies-v1")
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v0")
+    config = cowork_routing.configuration(saved, profile)
+    assert config["attachment_revision"] == "subagent_orch_v0"
+    assert config["policy_version"] == ""
+
+    # No selector: the default revision is recorded, and the policy stays the
+    # shell's own blank resolution.
+    monkeypatch.delenv("ROUTER_POLICIES_VERSION")
+    monkeypatch.delenv("SMART_ROUTER_CONFIG_VERSION")
+    config = cowork_routing.configuration(saved, profile)
+    assert config["attachment_revision"] == routing_config.DEFAULT_ENABLED_VERSION
+    assert config["policy_version"] == ""
 
 
 def spawn(**changes):
@@ -396,7 +634,8 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     assert body["route_options"] == [
         {"model": model, "harness": "claude"} for model in (HAIKU, SONNET)
     ]
-    assert options["timeout"] == cowork_routing.ROUTE_TIMEOUT_SECONDS
+    assert cowork_routing.ROUTE_TIMEOUT_SECONDS - 1 <= options["timeout"]
+    assert options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
     records = session_log.read_decisions("cowork", "session")
     assert len(records) == 1
@@ -1081,10 +1320,9 @@ def test_routes_with_provider_schema_and_workspace_context(configured):
     assert request.get_header("X-databricks-workspace-id") == "111"
 
 
-def test_enabled_routed_effort_is_not_claimed_by_cowork_records(configured, monkeypatch):
+def test_routed_effort_is_not_claimed_by_cowork_records(configured, monkeypatch):
     # Cowork rewrites only the spawn model, never the effort, so even an
-    # effort the router returned under the enabled flag is never recorded.
-    monkeypatch.setenv(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "1")
+    # effort the router returned is never recorded.
     opener, _requests = transport(
         body={
             "route_selection": [

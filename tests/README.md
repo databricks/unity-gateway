@@ -216,6 +216,9 @@ validation failures, source/workspace headers, plugin installation and cleanup.
 Generated static/schema profiles keep every model in the profile as a routing candidate,
 including numeric custom Claude and GPT aliases, and keep encoded IDs in router requests and
 hook results.
+Configure saves the resolved revision and the exported attachment opt-out into the config;
+a saved revision that is missing or malformed sends no attachment context, and the captured
+opt-out keeps every hook silent.
 Public on/repeated-on/status/off controls cover custom-only and mixed custom/hosted profiles.
 These are component checks; native Desktop routing through custom services remains unverified.
 One CLI journey covers on/repeated-on/status/off without downloaded skills, connectors,
@@ -3503,3 +3506,6 @@ native Claude behavior.
 retry for other HTTP statuses, and a fake-clock check that HTTP retries receive only
 the timeout left after earlier attempts and backoff. These are component checks.
 Revision capability coverage checks the new preset grid and routed effort read from the launch revision record. Record tests cover round trips, empty and missing records, scoped fallback, and write failures. An unknown selector keeps the legacy effort answer, a session's explicit effort off beats a capable revision for both agents, and a non-capable revision's hook output carries no effort field.
+`test_attachment_context_routing.py` covers the attachment payload's revision gate, the exported-off, session-control-off and unreadable-controls privacy opt-outs on the Claude and Codex spawn hooks, the legacy no-selector opt-in, and the resolver's time coming out of the join budget.
+`test_smart_routing_config.py` covers the retired flag's notices, each shown once per notice kind (opt-out or retired) through a state-dir marker.
+`test_cowork_plugin.py` covers the Cowork attachment opt-out persisting across a routing-off rewrite and a revert removing it.

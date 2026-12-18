@@ -3548,6 +3548,11 @@ def cowork_smart_routing_cmd(
         enabled = cowork_routing.is_enabled(state)
         detail = ", with Smart Router Orchestrator on" if enabled else ""
         print_note(f"Cowork Smart Routing is {'on' if enabled else 'off'}{detail}.")
+        if cowork.attachment_opt_out_saved():
+            print_note(
+                "Attachment context is opted out; `ug revert`, or reconfiguring with "
+                f"{smart_routing_config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR} set to a true value, clears it."
+            )
         return
     if not state.get("workspace") or not state.get("profile"):
         print_err("Run ug configure --agents claude with an explicit profile first.")

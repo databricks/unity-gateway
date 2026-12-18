@@ -89,7 +89,8 @@ export function createIsaacFeedbackState(): FeedbackState {
 }
 
 function validControl(key: string, value: unknown): boolean {
-  return ROUTING_CONTROL_KEYS.includes(key) && typeof value === 'string'
+  // Session controls from older ugs may still hold the retired attachment key.
+  return (ROUTING_CONTROL_KEYS.includes(key) || key === 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT') && typeof value === 'string'
     && (key === ROUTER_POLICIES_VERSION_KEY || value === '0' || value === '1');
 }
 
@@ -106,7 +107,6 @@ function feedbackEnvironmentValues(sessionId: string, values: Record<string, str
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: (values.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI) ?? '',
     ENABLE_SMART_ROUTING_EFFORT: (values.ENABLE_SMART_ROUTING_EFFORT) ?? '',
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: (values.ENABLE_SMART_ROUTER_PROMPT_ROUTE) ?? '',
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: (values.ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT) ?? '',
     ROUTER_POLICIES_VERSION: (values.ROUTER_POLICIES_VERSION) ?? '',
     SMART_ROUTER_NAME: (values.SMART_ROUTER_NAME) ?? '',
     SMART_ROUTER_CONFIG_VERSION: (values.SMART_ROUTER_CONFIG_VERSION) ?? '',
@@ -116,7 +116,8 @@ function feedbackEnvironmentValues(sessionId: string, values: Record<string, str
 
 export function restoreFeedbackEnvironment(value: unknown, sessionId: string): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const stored = value as Record<string, string>;
+  // Captures from before attachment context lost its control carry the retired key; drop it.
+  const { ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: _retired, ...stored } = value as Record<string, string>;
   const env = feedbackEnvironmentValues(sessionId, stored);
   env.UCODE_SESSION_ENV_FILE = stored.UCODE_SESSION_ENV_FILE ?? '';
   const keys = Object.keys(env);
@@ -159,7 +160,6 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: await $.env.get('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
     SMART_ROUTER_NAME: await $.env.get('SMART_ROUTER_NAME'),
     SMART_ROUTER_CONFIG_VERSION: await $.env.get('SMART_ROUTER_CONFIG_VERSION'),
