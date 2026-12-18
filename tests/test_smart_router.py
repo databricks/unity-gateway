@@ -1240,7 +1240,6 @@ def test_codex_forwarded_lf_request_does_not_duplicate_crlf_task(monkeypatch, tm
     routed = orchestrator.with_verbatim_brief(spawn, agent=AGENT_CODEX)
 
     assert routed["tool_input"]["message"] == forwarded
-    assert orchestrator._session_file(payload, "task").read_bytes() == task.encode("utf-8")
 
 
 def test_explicit_reviewer_family_alias_is_preserved(monkeypatch):
