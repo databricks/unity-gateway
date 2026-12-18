@@ -728,6 +728,11 @@
         "run": 450,
         "total": 505
       },
+      "E2E CUJs · CUJ 11 · Opt-in agent config": {
+        "setup": 60,
+        "run": 240,
+        "total": 300
+      },
       "E2E CUJs · CUJ 2 · MPS and named MCP": {
         "setup": 50,
         "run": 455,
@@ -2427,6 +2432,33 @@
           "setup": 27.0,
           "run": 220.0,
           "total": 247.0
+        },
+        "limited_sample": true,
+        "total_only": 0
+      },
+      "integration/dedicated-cuj/E2E CUJs · CUJ 11 · Opt-in agent config": {
+        "samples": 3,
+        "distinct_runs": 3,
+        "source_set": "C2551",
+        "p50": {
+          "setup": 22.0,
+          "run": 44.0,
+          "total": 65.0
+        },
+        "p95": {
+          "setup": 22.0,
+          "run": 44.0,
+          "total": 66.0
+        },
+        "p99": {
+          "setup": 22.0,
+          "run": 44.0,
+          "total": 66.0
+        },
+        "observed_max": {
+          "setup": 22.0,
+          "run": 44.0,
+          "total": 66.0
         },
         "limited_sample": true,
         "total_only": 0
