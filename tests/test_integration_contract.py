@@ -1383,8 +1383,17 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
         assert secret not in _workflow("harness-latest.yml")
     assert (
         "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && "
-        "(inputs.ref || github.event.pull_request.head.sha || github.sha) || '' }}"
+        "(inputs.ref || github.sha) || '' }}"
     ) in job
+    scheduled_cuj = (
+        _workflow("scheduled-flaky-tests.yml")
+        .split("\n  flaky-cuj:\n", 1)[1]
+        .split("\n  flaky-unrouted:\n", 1)[0]
+    )
+    assert (
+        "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && github.sha || '' }}"
+        in scheduled_cuj
+    )
 
 
 def test_latest_harness_is_scheduled_and_opt_in():

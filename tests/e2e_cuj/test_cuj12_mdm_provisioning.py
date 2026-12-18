@@ -138,34 +138,54 @@ class TestCujMdmProvisioning(BaseCujTest):
         print(f"CUJ artifacts: {artifacts}")
         session = UserSession(root, _sudo(), artifacts, bearer(dev_client))
         sudo = str(_sudo())
+
+        def redact(text: str | bytes | None) -> str:
+            if text is None:
+                return ""
+            if isinstance(text, bytes):
+                text = text.decode("utf-8", errors="replace")
+            return text.replace(admin_secret, "<redacted>") if admin_secret else text
+
         try:
             # The script's interface takes the SP secret as an argument; it is redacted from the record.
-            provision = subprocess.run(
-                [
-                    sudo,
-                    "-n",
-                    "env",
-                    f"UG_REF={ref}",
-                    "/bin/bash",
-                    str(PROVISION_SCRIPT),
-                    "_",
-                    "_",
-                    "_",
-                    cls.WORKSPACE_URL,
-                    admin_id,
-                    admin_secret,
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=1500,
-                check=False,
-            )
-
-            def redact(text: str) -> str:
-                return text.replace(admin_secret, "<redacted>")
+            try:
+                provision = subprocess.run(
+                    [
+                        sudo,
+                        "-n",
+                        "env",
+                        f"UG_REF={ref}",
+                        "/bin/bash",
+                        str(PROVISION_SCRIPT),
+                        "_",
+                        "_",
+                        "_",
+                        cls.WORKSPACE_URL,
+                        admin_id,
+                        admin_secret,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=1500,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+                session.record(
+                    "provision.json",
+                    {
+                        "returncode": getattr(exc, "returncode", None),
+                        "stdout": redact(exc.stdout),
+                        "stderr": redact(exc.stderr),
+                    },
+                )
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    message = "MDM provisioning exceeded its 1500-second timeout."
+                else:
+                    message = "MDM provisioning subprocess failed."
+                pytest.fail(message, pytrace=False)
 
             session.record(
                 "provision.json",
@@ -299,7 +319,7 @@ class TestCujMdmProvisioning(BaseCujTest):
 
     @pytest.mark.claude
     def test_claude_headless_inference_uses_published_default(self, mdm, published):
-        session, _ = mdm
+        session, before = mdm
         value = fresh_id()[:6]
         path = self._write_developer_file(session, value)
         expected = Workspace.agent_configs(published)[CodingAgent.CLAUDE_CODE]["default_models"][
@@ -317,10 +337,11 @@ class TestCujMdmProvisioning(BaseCujTest):
             if isinstance(payload, dict) and payload.get("type") == "result"
         ][-1]
         assert value in final["result"], final
+        assert _machine_snapshot() == before
 
     @pytest.mark.codex
     def test_codex_headless_inference_uses_published_default(self, mdm, published, tmp_path):
-        session, _ = mdm
+        session, before = mdm
         value = fresh_id()[:6]
         path = self._write_developer_file(session, value)
         expected = Workspace.agent_configs(published)[CodingAgent.CODEX]["default_models"][
@@ -375,8 +396,4 @@ class TestCujMdmProvisioning(BaseCujTest):
             ["tar", "-xf", str(archive), "-C", str(session.home)], check=True, timeout=120
         )
         assert_completed_task_model(session, CODEX, value, expected)
-
-    def test_machine_files_unchanged_by_developer_runs(self, mdm):
-        """Developer launches write only user files; the machine-wide files stay as provisioned."""
-        session, before = mdm
         assert _machine_snapshot() == before

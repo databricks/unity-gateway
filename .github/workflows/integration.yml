@@ -1172,7 +1172,7 @@ jobs:
       MDM_E2E_CALLER_CLIENT_ID: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_ID || '' }}
       MDM_E2E_CALLER_CLIENT_SECRET: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_SECRET || '' }}
       # CUJ12 runs the real MDM script, which installs ug from this git commit (the code under test).
-      UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && (inputs.ref || github.event.pull_request.head.sha || github.sha) || '' }}
+      UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && (inputs.ref || github.sha) || '' }}
       # Sharded CUJ files: the conftest keeps only this shard's cases and writes the report.
       UG_LIVE_SHARD: ${{ matrix.shard || '' }}
       UG_LIVE_SHARD_LANE: ${{ matrix.shard && format('cuj-{0}', matrix.test) || '' }}
