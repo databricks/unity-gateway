@@ -18,6 +18,8 @@ Offline checks cannot establish actual spend or quality on customer workloads.
 
 Administrator-managed Codex hook coverage is component/offline-native only:
 `../test_codex_admin_hooks.py` and `../../scripts/validate_codex_admin_hooks.py`.
+Published-rebuild rollback/retry and launch-session write failures have component coverage
+only, including routing-off fallback for stdio and TUI; no native fault-injection run is claimed.
 The native probe uses disposable Linux policy mounts and no workspace credentials.
 It verifies managed trust and prompt-hook execution, not a completed model task or
 full public configure workflow. Live routing and native macOS/Windows validation

@@ -233,35 +233,41 @@ def configure(
 
 @contextmanager
 def published_configure(*, enabled: bool):
-    from ucode.ui import print_warning
-
-    previous = None
-    previous_published = None
     eligible = not config_io.is_dry_run() and not managed_files.managed_settings_skipped()
-    if eligible:
-        try:
-            previous = snapshot()
-        except (OSError, RuntimeError, ValueError) as exc:
-            print_warning(f"Cannot preserve existing Codex hook policy: {exc}")
-            eligible = False
-        if eligible:
-            try:
-                previous_published = _previous_published_policy()
-            except (OSError, RuntimeError, ValueError) as exc:
-                print_warning(
-                    f"Cannot identify previously published Codex policy; "
-                    f"will not restore its previous settings: {exc}"
-                )
-                previous = None
-    yield
-    if eligible:
-        configure(enabled=enabled, previous=previous, previous_published=previous_published)
+    if not eligible:
+        yield None
+        return
+    try:
+        previous = snapshot()
+        _manifest()
+        previous_published = _previous_published_policy()
+    except (OSError, RuntimeError, ValueError) as exc:
+        from ucode.published_agent_config import EXIT_WRITE, ManagedRunError
+
+        raise ManagedRunError(
+            EXIT_WRITE, f"Cannot preserve existing Codex hook policy: {exc}"
+        ) from exc
+
+    def compose(text: str | None) -> str:
+        doc = tomlkit.parse(text) if text is not None else {}
+        retained = copy.deepcopy(previous)
+        if previous_published is not None:
+            _remove_published_settings(retained, previous_published)
+        _retain_hook_policy(doc, retained)
+        return tomlkit.dumps(doc)
+
+    yield compose
+    configure(enabled=enabled, previous=previous, previous_published=previous_published)
 
 
 def _previous_published_policy() -> dict | None:
     marker = managed_files.published_agent_config_marker()
     if marker is None:
-        return None
+        try:
+            managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH.lstat()
+        except FileNotFoundError:
+            return None
+        raise RuntimeError("The previous published workspace ownership record is unreadable")
     workspace = marker.get("workspace")
     if not isinstance(workspace, str):
         raise RuntimeError("Published workspace ownership has no workspace key")
@@ -331,23 +337,7 @@ def _reconcile(
         _remove_owned(previous, manifest)
         if previous_published is not None:
             _remove_published_settings(previous, previous_published)
-        table = doc.setdefault("hooks", {})
-        for event, entries in previous.get("hooks", {}).items():
-            if event in _EVENTS or isinstance(entries, list):
-                table[event] = [
-                    *table.get(event, []),
-                    *(entry for entry in entries if entry not in table.get(event, [])),
-                ]
-            elif event not in table:
-                table[event] = entries
-        if "allow_managed_hooks_only" in previous and "allow_managed_hooks_only" not in doc:
-            doc["allow_managed_hooks_only"] = previous["allow_managed_hooks_only"]
-        feature_tables = ("features", "feature_requirements")
-        if not any("hooks" in doc.get(name, {}) for name in feature_tables):
-            for name in feature_tables:
-                if "hooks" in previous.get(name, {}):
-                    doc.setdefault(name, {})["hooks"] = previous[name]["hooks"]
-                    break
+        _retain_hook_policy(doc, previous)
     if enabled:
         python, cli = _runtime()
         groups = hook_groups(python)
@@ -373,6 +363,26 @@ def _reconcile(
         manifest_path.unlink()
     elif next_manifest is not None:
         _write_public(manifest_path, json.dumps(next_manifest))
+
+
+def _retain_hook_policy(doc: dict, previous: dict) -> None:
+    table = doc.setdefault("hooks", {})
+    for event, entries in previous.get("hooks", {}).items():
+        if event in _EVENTS or isinstance(entries, list):
+            table[event] = [
+                *table.get(event, []),
+                *(entry for entry in entries if entry not in table.get(event, [])),
+            ]
+        elif event not in table:
+            table[event] = entries
+    if "allow_managed_hooks_only" in previous and "allow_managed_hooks_only" not in doc:
+        doc["allow_managed_hooks_only"] = previous["allow_managed_hooks_only"]
+    feature_tables = ("features", "feature_requirements")
+    if not any("hooks" in doc.get(name, {}) for name in feature_tables):
+        for name in feature_tables:
+            if "hooks" in previous.get(name, {}):
+                doc.setdefault(name, {})["hooks"] = previous[name]["hooks"]
+                break
 
 
 def _remove_published_settings(previous: dict, published: dict) -> None:

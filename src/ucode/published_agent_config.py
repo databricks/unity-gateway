@@ -1539,6 +1539,7 @@ def run(
     source: str | None = None,
     profile: str | None = None,
     token: str | None = None,
+    codex_policy: Callable[[str | None], str] | None = None,
 ) -> None:
     """Rebuild ``agents``' machine-wide files from ``raw``.
 
@@ -1619,6 +1620,14 @@ def run(
         )
     except ValueError as exc:
         raise ManagedRunError(EXIT_USAGE, str(exc)) from exc
+
+    if codex_policy is not None:
+        from ucode.smart_routing.codex_admin import policy_path
+
+        path = policy_path()
+        for plan in plans:
+            if plan.agent == "codex" and path in plan.files:
+                plan.files[path] = codex_policy(plan.files[path])
 
     marker_path = managed_files.PUBLISHED_AGENT_CONFIG_MARKER_PATH
     actions = {path: file_action(path, text) for plan in plans for path, text in plan.files.items()}
