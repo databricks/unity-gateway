@@ -92,6 +92,7 @@ from ucode.managed_files import (
     machine_wide_only,
     managed_companion_file,
     managed_file_conflicts,
+    managed_file_has_changes,
     managed_file_is_verified,
     managed_file_scope,
     managed_file_snapshots,
@@ -101,11 +102,14 @@ from ucode.managed_files import (
     managed_write_session,
     managed_writes_allowed,
     mark_managed_file_verified,
+    preserve_sessions,
+    privileged_files_have_changes,
     published_agent_config_agent_state,
     published_agent_config_marker,
     published_agent_config_used,
     read_managed_file,
     reconcile_privileged_files,
+    record_preserve_sessions_skip,
     record_settings_passthrough,
     revert_managed_file,
     same_ug_user_agent,
@@ -222,7 +226,7 @@ def _parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def _smart_routing_version_supported(version: str) -> bool:
+def smart_routing_version_supported(version: str) -> bool:
     parsed = _parse_version(version)
     return parsed is not None and (
         parsed > MINIMUM_SMART_ROUTING_CODEX_VERSION
@@ -245,7 +249,7 @@ def minimum_version_error(*, smart_routing_enabled: bool = False) -> str | None:
                 "or newer. Run `codex --version` to check the installation, "
                 "or launch with --disable-smart-routing."
             )
-        if _smart_routing_version_supported(version):
+        if smart_routing_version_supported(version):
             return None
         return (
             f"Codex smart routing requires Codex {MINIMUM_SMART_ROUTING_CODEX_VERSION_TEXT} "
@@ -1473,6 +1477,10 @@ def _prepare_managed_relay(path: Path, state: dict) -> tuple[Path, list[str]] | 
             return policy, conflicts
         migrations.append((policy, tool))
     if migrations:
+        if preserve_sessions():
+            for policy, _tool in migrations:
+                record_preserve_sessions_skip("codex", str(policy))
+            return migrations[0][0], ["model_provider"]
         from ucode.published_agent_config import reconcile_codex_native_config
 
         # Install native defaults before removing the machine-wide selection lock.
@@ -1620,6 +1628,13 @@ def _reconcile_managed_config(
         # Dropping a legacy lock without migrating it to system config.toml removes the shared
         # catalog as a companion so `ug revert` restores both in lockstep.
         companion = (named, None)
+    if preserve_sessions():
+        has_changes = managed_file_has_changes(current_text, managed_before, desired_doc) or (
+            companion is not None and privileged_files_have_changes({companion[0]: companion[1]})
+        )
+        if has_changes:
+            record_preserve_sessions_skip("codex", str(path))
+            return False
     try:
         with managed_companion_file("codex", path, companion, display="Codex"):
             outcome = reconcile_managed_file(
@@ -1998,6 +2013,7 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
     # Nothing managed to clear: never create or rewrite the file just to remove an absent key.
     if not servers and MANAGED_MCP_CONFIG_KEY not in existing:
         return True
+    before = copy.deepcopy(existing)
     if servers:
         table = tomlkit.table()
         for name, entry in servers.items():
@@ -2007,6 +2023,11 @@ def reconcile_managed_mcp(state: dict, servers: dict[str, dict]) -> bool:
         existing[MANAGED_MCP_CONFIG_KEY] = table
     else:
         del existing[MANAGED_MCP_CONFIG_KEY]
+    if (
+        current_text is None or not is_semantically_equal(before, existing)
+    ) and preserve_sessions():
+        record_preserve_sessions_skip("codex", str(path))
+        return False
     try:
         reconcile_managed_file(
             path,
@@ -2271,6 +2292,21 @@ def _requirements_locks_provider() -> bool:
         ):
             return True
     return False
+
+
+def launch_request_tags_supported() -> bool:
+    """Whether a launch can supply request tags without overriding managed policy."""
+
+    def has_request_tags(doc: dict) -> bool:
+        headers = _managed_provider_headers(doc) or {}
+        return any(key.casefold() == AI_GATEWAY_REQUEST_TAGS_HEADER.casefold() for key in headers)
+
+    return not (
+        published_agent_config_used()
+        or _requirements_locks_provider()
+        or has_request_tags(read_toml_safe(CODEX_CONFIG_PATH))
+        or _managed_toml_matches(codex_managed_config_path(), has_request_tags)
+    )
 
 
 def _warn_stale_requirements_provider(overlay: dict) -> None:
@@ -2988,7 +3024,7 @@ def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
     if not is_codex_app_server_launch(tool_args):
         return False
     version = agent_version(SPEC["binary"])
-    return _parse_version(version) is not None and not _smart_routing_version_supported(version)
+    return _parse_version(version) is not None and not smart_routing_version_supported(version)
 
 
 def launch(

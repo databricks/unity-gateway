@@ -299,6 +299,118 @@ test('the hint row lists each running helper with its elapsed time', { options: 
   await row.unmount();
 });
 
+for (const fails of [false, true]) {
+  test(`the hint row shows a helper's in-flight tool and clears it on ${fails ? 'error' : 'completion'}`, { options: ROUTED }, async ($, on) => {
+    const { env } = setup(on);
+    const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];
+    const { tails, clock } = engine(on, env, agents);
+    let finish!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    on('tool.call', async () => {
+      entered();
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (fails) throw new Error('tool failed');
+      return { result: 'done' };
+    });
+    const row = await $.ui.mount({ ...ABOVE_PROMPT, component: 'PromptHint', props: { tail: '' } });
+    const initialRenders = tails.length;
+    const tool = $.tool.call({ tool: 'Bash', command: 'do not display this private command', tool_use_id: 'work', agentId: 'a' });
+    // Attach the rejection handler before letting the controlled tool fail.
+    const outcome = tool.then(() => 'completed', () => 'failed');
+    await started;
+    await row.drawn();
+    expect(tails.length).toBe(initialRenders);
+    await clock.advance(12_000);
+    await row.drawn();
+    const active = String(tails.at(-1));
+    expect(active).toContain('Alpha');
+    expect(active).toContain('Bash');
+    expect(active).toContain('10s');
+    expect(active).not.toContain('private command');
+    const activeRenders = tails.length;
+    finish();
+    expect(await outcome).toBe(fails ? 'failed' : 'completed');
+    await row.drawn();
+    expect(tails.length).toBe(activeRenders);
+    await clock.advance(1000);
+    await row.drawn();
+    expect(String(tails.at(-1))).toContain('Alpha');
+    expect(String(tails.at(-1))).not.toContain('Bash');
+    await row.unmount();
+  });
+}
+
+test('a stopped helper does not retain an unsettled tool when its id returns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];
+  const { tails, clock } = engine(on, env, agents);
+  let finish!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  on('tool.call', async () => {
+    entered();
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { result: 'done' };
+  });
+  const tool = $.tool.call({ tool: 'Bash', command: 'work', tool_use_id: 'work', agentId: 'a' });
+  await started;
+  await clock.advance(1000);
+  expect(String(await hintTail($, tails))).toContain('Bash');
+  agents[0].status = 'killed';
+  await hintTail($, tails);
+  agents[0].status = 'running';
+  expect(String(await hintTail($, tails))).not.toContain('Bash');
+  finish();
+  await tool;
+});
+
+test('a helper stopped before any hint render does not retain an unsettled tool when its id returns', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];
+  const { tails } = engine(on, env, agents);
+  let finish!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  on('tool.call', async () => {
+    entered();
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { result: 'done' };
+  });
+  const tool = $.tool.call({ tool: 'Bash', command: 'work', tool_use_id: 'work', agentId: 'a' });
+  await started;
+  agents[0].status = 'killed';
+  await hintTail($, tails);
+  agents[0].status = 'running';
+  expect(String(await hintTail($, tails))).not.toContain('Bash');
+  finish();
+  await tool;
+});
+
+test('finishing one parallel tool leaves the other helper activity visible', { options: ROUTED }, async ($, on) => {
+  const { env } = setup(on);
+  const agents: AgentInfo[] = [{ id: 'a', description: 'Alpha', type: 'Explore', status: 'running' }];
+  const { tails, clock } = engine(on, env, agents);
+  const finishes = new Map<string, () => void>();
+  on('tool.call', async ($, e) => {
+    await new Promise<void>(resolve => { finishes.set(e.tool_use_id!, resolve); });
+    return { result: 'done' };
+  });
+  const first = $.tool.call({ tool: 'Bash', command: 'first', tool_use_id: 'first', agentId: 'a' });
+  const second = $.tool.call({ tool: 'Bash', command: 'second', tool_use_id: 'second', agentId: 'a' });
+  const root = $.tool.call({ tool: 'Read', file_path: '/private', tool_use_id: 'root' });
+  await clock.advance(1000);
+  expect(String(await hintTail($, tails))).toContain('Bash');
+  expect(String(tails.at(-1))).not.toContain('Read');
+  finishes.get('first')!();
+  await first;
+  expect(String(await hintTail($, tails))).toContain('Bash');
+  finishes.get('second')!();
+  finishes.get('root')!();
+  await Promise.all([second, root]);
+  expect(String(await hintTail($, tails))).not.toContain('Bash');
+});
+
 test('the hint row folds helpers past the width budget into +N more', { options: ROUTED }, async ($, on) => {
   const { env } = setup(on);
   const long = 'N'.repeat(20);

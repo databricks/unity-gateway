@@ -1,0 +1,18 @@
+{
+  "default_value": 3,
+  "default_defined_in": "tinyledger/config/defaults.py",
+  "precedence_highest_first": [
+    "cli",
+    "env",
+    "file",
+    "default"
+  ],
+  "env_vars": [
+    "TINYLEDGER_RETRY__MAX_ATTEMPTS",
+    "TL_RETRIES"
+  ],
+  "legacy_env_var_rule": "TL_RETRIES is used only when the primary variable is absent. A present empty primary is invalid and does not fall back.",
+  "cli_flag": "--retry-max-attempts",
+  "clamp_max": 10,
+  "clamp_defined_in": "tinyledger/retry.py"
+}

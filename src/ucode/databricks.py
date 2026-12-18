@@ -352,7 +352,7 @@ def _network_error_reason(error: object) -> str:
     )
 
 
-def _http_get_retry_delay(retry_after: str | None, retry_index: int) -> float:
+def http_retry_delay(retry_after: str | None, retry_index: int) -> float:
     if retry_after is not None:
         try:
             retry_after_seconds = float(retry_after)
@@ -713,7 +713,7 @@ def _http_get_bytes(
             )
             metrics.annotate(http_status_code=status)
 
-        delay = _http_get_retry_delay(retry_after, attempt)
+        delay = http_retry_delay(retry_after, attempt)
         _debug(
             f"GET {url}",
             f"attempt {attempt + 1} failed: {reason}; retrying in {delay:.2f}s",
@@ -1904,6 +1904,7 @@ def ensure_databricks_auth(
     *,
     quiet: bool = False,
     workspace_id: str | None = None,
+    on_login: Callable[[], None] | None = None,
 ) -> None:
     """Check auth and login only if needed (used by launch path).
 
@@ -1917,6 +1918,8 @@ def ensure_databricks_auth(
         if not quiet:
             print_success(f"Databricks auth already available for {workspace}")
         return
+    if on_login is not None:
+        on_login()
     run_databricks_login(workspace, profile, workspace_id=workspace_id)
 
 
@@ -4273,14 +4276,22 @@ def _model_service_fallback_destinations(service: dict) -> list | None:
     fallback = routing.get("fallback") or {}
     if not isinstance(fallback, dict) or not isinstance(fallback.get("destinations", []), list):
         return None
-    destinations = list(fallback.get("destinations", []))
+    # A zero-share fallback never serves a request, so every consumer skips it:
+    # billing resolution, the pay-per-token-only check, and relay detection.
+    destinations = [
+        destination
+        for destination in fallback.get("destinations", [])
+        if not (isinstance(destination, dict) and destination.get("traffic_percentage") == 0)
+    ]
     budget_fallbacks = routing.get("budget_fallbacks") or []
     if not isinstance(budget_fallbacks, list):
         return None
     for entry in budget_fallbacks:
         if not isinstance(entry, dict):
             return None
-        destinations.append(entry.get("destination"))
+        destination = entry.get("destination")
+        if not (isinstance(destination, dict) and destination.get("traffic_percentage") == 0):
+            destinations.append(destination)
     return destinations
 
 
@@ -5650,6 +5661,37 @@ def _codex_listing(
     except RuntimeError as exc:
         return [], str(exc)
     return catalog_slugs(catalog), None
+
+
+def probe_model_usage(
+    workspace: str, token: str, *, harness: str, model: str, provider: str | None, output_limit: int
+) -> str | None:
+    """Send one billable inference request and return the reason if usage cannot be verified."""
+    base = build_tool_base_url(harness, workspace_origin(workspace))
+    headers = {MODEL_PROVIDER_SERVICE_HEADER: provider} if provider else {}
+    if harness == "claude":
+        headers["anthropic-version"] = "2023-06-01"
+        body = {
+            "model": model,
+            "max_tokens": output_limit,
+            "messages": [{"role": "user", "content": "Say OK."}],
+        }
+        path = "/v1/messages"
+    elif harness == "codex":
+        body = {
+            "model": model,
+            "max_output_tokens": output_limit,
+            "input": "Say OK.",
+        }
+        path = "/responses"
+    else:
+        raise ValueError(f"Unsupported probe harness: {harness}")
+    payload, reason = _http_post_json(base + path, token, body, headers=headers, timeout=45)
+    if reason:
+        return reason
+    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
+        return "Probe returned no inference usage."
+    return None
 
 
 def list_anthropic_provider_models(

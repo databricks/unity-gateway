@@ -200,6 +200,13 @@ def test_smart_routing_switch_message_wraps_to_fixed_width():
     assert "│ line without making the routing box wider.                                │" in lines
 
 
+def test_only_the_root_hint_tells_it_to_close_returned_children():
+    # Completed children hold a concurrency slot, so the root must close them before respawning;
+    # a child's tool set and slot budget are its own, so its hint must not mention closing.
+    assert "close_agent" in v2.CODEX_V2_ROOT_SLOT_GUIDANCE
+    assert "close_agent" not in v2.CODEX_V2_COLLABORATION_GUIDANCE
+
+
 class TestLaunchCodex:
     @pytest.mark.parametrize(
         ("installed_version", "accept_upgrade", "upgraded_version", "auto_upgrade"),
@@ -724,6 +731,8 @@ class TestLaunchCodex:
             )
             assert hint.startswith(role)
             assert v2.CODEX_V2_COLLABORATION_GUIDANCE in hint
+            assert (v2.CODEX_V2_ROOT_SLOT_GUIDANCE in hint) == (key == "root_agent_usage_hint_text")
+            assert ("close_agent" in hint) == (key == "root_agent_usage_hint_text")
             assert native_overrides[key] == hint
         assert user_config.read_bytes() == saved_config
         assert (
@@ -846,6 +855,7 @@ class TestLaunchCodex:
     def test_app_server_launch_runs_the_given_command_with_routing_settings(
         self, monkeypatch, managed_model, platform_name, app_server_args
     ):
+        monkeypatch.setattr(v2, "selected_version", lambda: "subagent_orch_v0")
         launches = []
         validations = []
         # Windows waits on the spawned app-server, so only there does the background check survive.
@@ -861,6 +871,8 @@ class TestLaunchCodex:
         )
 
         def hand_off(argv):
+            controls = Path(os.environ[session_env.SESSION_ENV_VAR])
+            assert session_env.revision_record_path(controls).read_text() == "subagent_orch_v0"
             launches.append(argv)
             raise SystemExit(0)
 
@@ -3337,3 +3349,56 @@ def test_skip_env_var_gates_the_routing_catalog_fallback(
     assert bool(calls) is (custom or builds)
     if calls:
         assert calls[0][0][1] == (custom_catalog if custom else None)
+
+
+def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
+    from ucode.smart_routing import codex_statusline
+    from ucode.smart_routing.session_env import SESSION_ENV_VAR
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(codex_interposer.time, "time", lambda: clock["now"])
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    session = codex_interposer._Session(target_model=None, log=lambda _: None)
+    session.session_controls = controls
+    state = {"thread": {"id": "root"}}
+    start = {
+        "method": "thread/started",
+        "params": {
+            "thread": {
+                "id": "child",
+                "parentThreadId": "root",
+                "agentNickname": "Scout",
+                "model": "child-model",
+            }
+        },
+    }
+    session.on_engine_frame(json.dumps(start))
+    clock["now"] = 10.0
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    clock["now"] = 40.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "turn"}}}
+        )
+    )
+    assert "Scout" not in json.dumps(codex_statusline.render(state))
+    clock["now"] = 120.0
+    session.on_engine_frame(
+        json.dumps(
+            {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn2"}}}
+        )
+    )
+    clock["now"] = 150.0
+    rendered = json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in rendered
+    assert "30s" in rendered
+    assert "2m" not in rendered

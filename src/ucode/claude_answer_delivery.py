@@ -136,6 +136,13 @@ def _is_root(event: dict, session_id: str) -> bool:
     )
 
 
+def _is_hand_back_pointer(text: str, agent_id: str) -> bool:
+    return text.removesuffix("\n") == (
+        f'This agent\'s report was delivered to you as a message from "{agent_id}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here."
+    )
+
+
 def _resolve_child(
     agent_id: str, events: list[dict], calls: dict[str, dict], session_id: str
 ) -> tuple[str, dict]:
@@ -169,7 +176,7 @@ def _resolve_child(
     tool_id = root_tool_id
     pending_resume = None
     resumed, started, failed = False, True, False
-    answer = child_text = None
+    answer = child_text = hand_back = None
     source = ""
 
     for event in events[start_index + 1 :]:
@@ -183,7 +190,7 @@ def _resolve_child(
                     and block["input"].get("to") == agent_id
                 ):
                     pending_resume = block["id"]
-                    answer = child_text = None
+                    answer = child_text = hand_back = None
                     resumed, started, background = True, False, True
         if event.get("type") == "system" and event.get("task_id") == agent_id:
             if event.get("subtype") == "task_started":
@@ -194,7 +201,7 @@ def _resolve_child(
                 ):
                     raise ValueError("selected child resume is not an owned root SendMessage")
                 tool_id, pending_resume = pending_resume, None
-                answer = child_text = None
+                answer = child_text = hand_back = None
                 started, failed = True, False
             elif (
                 event.get("subtype") == "task_notification"
@@ -205,16 +212,20 @@ def _resolve_child(
                     answer, failed = None, True
                 elif background and not failed:
                     summary = event.get("summary")
-                    if (
-                        not started
-                        or not isinstance(summary, str)
-                        or not summary
-                        or summary != child_text
-                    ):
+                    if not started or not isinstance(summary, str) or not summary:
                         raise ValueError(
                             "task_notification summary does not match the complete child final text"
                         )
-                    answer, source = summary, "background_task_notification"
+                    if summary == child_text:
+                        answer, source = summary, "background_task_notification"
+                    elif hand_back is not None and _is_hand_back_pointer(summary, agent_id):
+                        # A child that reports through SubagentHandback gets a notice that
+                        # points at the hand-back message instead of repeating it.
+                        answer, source = hand_back, "background_subagent_handback"
+                    else:
+                        raise ValueError(
+                            "task_notification summary does not match the complete child final text"
+                        )
         if event.get("type") == "user":
             result = event.get("tool_use_result")
             if not isinstance(result, dict) or result.get("agentId") != agent_id:
@@ -257,15 +268,30 @@ def _resolve_child(
             if not answer:
                 raise ValueError("selected foreground result is empty")
             source = "foreground_tool_result"
+            if hand_back is not None and _is_hand_back_pointer(answer, agent_id):
+                # A foreground child that reports through SubagentHandback returns a pointer to
+                # the hand-back message instead of repeating it.
+                answer, source = hand_back, "foreground_subagent_handback"
         if (
             event.get("type") == "assistant"
             and event.get("session_id") == session_id
             and event.get("parent_tool_use_id") == root_tool_id
-            and background
             and started
         ):
-            if (text := _text(event)) is not None:
+            if background and (text := _text(event)) is not None:
                 child_text, answer = text, None
+            for block in _content(event):
+                tool_input = block.get("input")
+                if (
+                    block.get("type") == "tool_use"
+                    and block.get("name") == "SubagentHandback"
+                    and isinstance(tool_input, dict)
+                    and isinstance(tool_input.get("message"), str)
+                    and tool_input["message"]
+                ):
+                    hand_back = tool_input["message"]
+                    if background:
+                        answer = None
     if failed or not answer:
         raise ValueError("selected child has no successfully completed answer")
     return answer, {
@@ -411,6 +437,15 @@ def stream_arguments(arguments: list[str]) -> tuple[list[str], str, bool]:
     return rewritten, output_format, verbose
 
 
+def _empty_notification_turn(result: dict) -> bool:
+    origin = result.get("origin")
+    return (
+        isinstance(origin, dict)
+        and origin.get("kind") == "task-notification"
+        and result.get("result") == ""
+    )
+
+
 def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     """Resolve the terminal answer from one parsed transcript, then rewrite its output."""
     events = [json.loads(line) for line in stdout.splitlines() if line.strip()]
@@ -424,6 +459,21 @@ def deliver_events(stdout: str) -> tuple[list[dict], list[dict], bool]:
     terminal = events[result_index]
     if terminal.get("is_error"):
         return events, [], True
+    if _empty_notification_turn(terminal):
+        # The root already answered; a background child's later completion notice started a
+        # turn with no text, which would otherwise hand the user an empty answer.
+        answered = next(
+            (
+                event
+                for event in reversed(events[:result_index])
+                if event.get("type") == "result"
+                and event.get("session_id") == terminal.get("session_id")
+                and not _empty_notification_turn(event)
+            ),
+            None,
+        )
+        if answered is not None and not answered.get("is_error"):
+            terminal["result"] = answered.get("result")
     final_text, session_id = terminal.get("result"), terminal.get("session_id")
     if not isinstance(final_text, str):
         raise ValueError("Claude terminal result is missing its answer text")
