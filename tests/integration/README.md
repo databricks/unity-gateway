@@ -3301,8 +3301,9 @@ a recorded VM reinstall, both immediately and while waiting for rendered output.
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
 
-The managed Codex fallback journey checks the generated 1M catalog entry, its `medium`
-reasoning default, and the native model picker. This suite has no live fallback
+The managed Codex fallback journey checks the generated 1M catalog entry, its cleared
+`comp_hash`, a compaction limit within the window, its `medium` reasoning default, and the
+native model picker. This suite has no live fallback
 compaction-boundary or `comp_hash` model-switch journey; provider overflow for services with
 smaller windows and reasoning-effort rejections from non-reasoning backends remain unverified.
 See [component coverage](../README.md) for the fallback defaults.

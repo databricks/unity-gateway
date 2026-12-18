@@ -211,6 +211,8 @@ def test_ug_configure_managed_codex_catalog_fallback(live_session, workspace, ro
     assert fallback.get("tool_mode") is None, fallback
     assert fallback.get("input_modalities") == ["text"], fallback
     assert fallback.get("context_window") == 1_048_576, fallback
+    assert fallback.get("comp_hash") is None, fallback
+    assert (fallback.get("auto_compact_token_limit") or 0) <= 1_048_576, fallback
     assert fallback.get("default_reasoning_level") == "medium", fallback
     assert fallback.get("supported_reasoning_levels") == [
         {"effort": "low", "description": "Low reasoning"},
