@@ -20,8 +20,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Annotated, Any
 
-import rich.cells
 import typer
+from rich.cells import cell_len
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
@@ -7705,7 +7705,7 @@ def upgrade_cmd(
 
     # rich imports its character-width table on first non-ASCII output; load it now, because
     # the install below replaces rich on disk and the table module may not exist afterwards.
-    rich.cells.cell_len("✔")
+    cell_len("✔")
     print_section("Upgrade")
     print_kv("Source", git_url if from_git else "PyPI (latest release)")
     print_kv("Installed distribution", installed_distribution)

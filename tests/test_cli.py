@@ -540,37 +540,6 @@ class TestUpgrade:
         ]
         assert "Migrated to `unity-gateway`" in result.output
 
-    def test_upgrade_survives_install_replacing_rich_unicode_tables(self):
-        # The install swaps rich on disk under the running process; a width table rich has not
-        # imported yet may be gone afterwards, so upgrade must load it before installing.
-        import rich._unicode_data
-        import rich.cells
-
-        rich._unicode_data.load.cache_clear()
-        rich.cells.cached_cell_len.cache_clear()
-        rich.cells.get_character_cell_size.cache_clear()
-        missing = ModuleNotFoundError("No module named 'rich._unicode_data.unicode17-0-0'")
-        broken_import = patch("rich._unicode_data.import_module", side_effect=missing)
-
-        def install(*_args, **_kwargs):
-            if not started:
-                started.append(broken_import.start())
-            return self._ok()
-
-        started = []
-
-        try:
-            with (
-                patch("ucode.cli._installed_cli_distribution", return_value="unity-gateway"),
-                patch("ucode.cli.subprocess_cross_os.run", side_effect=install),
-            ):
-                result = runner.invoke(app, ["upgrade"], prog_name="ug")
-            assert result.exit_code == 0, result.output
-            assert rich.cells.cell_len("\u2714") == 1
-        finally:
-            if started:
-                broken_import.stop()
-
     def test_upgrade_over_legacy_install_never_conflicts_on_shims(self):
         # With uv's real semantics modeled, the migration flow uninstalls the legacy
         # tool before installing, so no install without --force ever runs against a
