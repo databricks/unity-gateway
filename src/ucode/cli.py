@@ -2039,7 +2039,9 @@ def _apply_kilo_native_config_machine_wide(managed: dict, state: dict) -> bool:
     from ucode.published_agent_config import reconcile_kilo_native_config
 
     try:
-        reconcile_kilo_native_config(resolve_state(managed, state, "kilo"))
+        # The model allow-list written here must name the expanded wildcards, as the per-user write does.
+        expanded, _ = _expand_managed_model_sources(managed, state, "kilo")
+        reconcile_kilo_native_config(resolve_state(expanded, state, "kilo"))
     except RuntimeError as exc:
         print_warning(f"Could not write managed Kilo Code settings: {exc}")
         return False

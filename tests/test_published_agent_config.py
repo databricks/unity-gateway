@@ -2404,6 +2404,33 @@ class TestOrdinaryKiloNativeConfig:
         assert json.loads(self.path().read_text()) == {"share": "disabled"}
         assert not user_config.exists()
 
+    def test_global_expands_wildcards_before_writing_the_allow_list(self, monkeypatch):
+        # A wildcard left unexpanded would drop out of the buckets, so the allow-list would name
+        # fewer models than the admin selected.
+        import ucode.databricks as db_mod
+        from ucode.agents import model_sources
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(
+            model_sources,
+            "list_model_service_entries",
+            lambda *_a, **_k: ([db_mod.ModelServiceEntry("main.default.gpt-5-5")], None),
+        )
+        managed = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_KILO",
+                        "config": {"models": {"sources": ["main.default.*"]}},
+                    }
+                ]
+            }
+        )
+        assert cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text())["provider"]["databricks-openai"] == {
+            "whitelist": ["main.default.gpt-5-5"]
+        }
+
     def test_global_reports_a_failed_write(self, monkeypatch, capsys):
         def fail(*_a, **_k):
             raise RuntimeError("sudo refused")
@@ -2417,6 +2444,89 @@ class TestOrdinaryKiloNativeConfig:
         monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
         assert not machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
         assert not self.path().exists()
+
+    @staticmethod
+    def listed_state(sources: list[str], managed_config: dict | None = None) -> dict:
+        """The state for a managed config whose Kilo model list is ``sources``."""
+        config = {"models": {"sources": sources}}
+        if managed_config is not None:
+            config["agent_native_config"] = {"kilo": {"managed_config": managed_config}}
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {"agent": "CODING_AGENT_KILO", "config": config},
+                ]
+            }
+        )
+        return {"workspace": WS, "kilo_native_config_manifest": manifest}
+
+    LISTED = [
+        "system.ai.claude-sonnet-5-5",
+        "system.ai.gpt-5-5",
+        "system.ai.gemini-3-1-pro",
+        "system.ai.kimi-k3-1-pro",
+    ]
+
+    def test_the_admin_list_is_written_as_each_providers_whitelist(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
+                "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
+
+    def test_a_provider_the_admin_left_out_is_whitelisted_empty(self):
+        # An empty whitelist hides that provider's models; leaving the key out would show them all.
+        machine.reconcile_kilo_native_config(self.listed_state(["system.ai.gpt-5-5"]))
+        provider = json.loads(self.path().read_text())["provider"]
+        assert provider["databricks-google"] == {"whitelist": []}
+        assert provider["databricks-openai"] == {"whitelist": ["system.ai.gpt-5-5"]}
+
+    def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
+
+    def test_the_allow_list_is_withdrawn_when_kilo_is_no_longer_enabled(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        cli_mod._withdraw_kilo_native_config()
+        assert not self.path().exists()
+
+    def test_revert_removes_the_allow_list_ug_wrote(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        assert machine.revert_kilo_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_the_allow_list_does_not_count_as_an_overriding_admin_file(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        assert machine.kilo_system_config_overrides_gateway() is False
+
+    def test_a_provider_entry_with_more_than_the_allow_list_still_overrides(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "provider": {
+                        "databricks-anthropic": {
+                            "whitelist": ["system.ai.claude-sonnet-5-5"],
+                            "options": {"baseURL": "https://elsewhere"},
+                        }
+                    }
+                }
+            )
+        )
+        assert machine.kilo_system_config_overrides_gateway() is True
+
+    def test_a_reserved_key_outside_providers_still_overrides(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"model": "databricks-anthropic/system.ai.claude-sonnet-5-5"}))
+        assert machine.kilo_system_config_overrides_gateway() is True
 
 
 class TestGlobalKilo:

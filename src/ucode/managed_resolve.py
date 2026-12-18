@@ -42,6 +42,18 @@ _CLAUDE_FAMILY_SLOTS = {
     "default_fable_model": "fable",
 }
 
+# Agents whose workspace model list is bucketed by provider (see `_bucket_by_provider`).
+PROVIDER_BUCKET_TOOLS = ("opencode", "kilo")
+
+# The provider bucket each `_bucket_by_provider` key lands in, and the Kilo/OpenCode provider id
+# ug writes for it.
+_BUCKET_PROVIDER_IDS = {
+    "anthropic": "databricks-anthropic",
+    "gemini": "databricks-google",
+    "oss": "databricks-oss",
+    "openai": "databricks-openai",
+}
+
 # Agents whose writers support the per-agent managed OTLP tracing flag.
 OTEL_TRACING_TOOLS = ("claude", "codex", "copilot")
 
@@ -148,9 +160,35 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
     if tool == "codex":
         if isinstance(_agent_entry(managed, tool).get("codex"), dict):
             overrides["codex_native_config_manifest"] = managed
-    if tool == "kilo" and isinstance(_agent_entry(managed, tool).get("kilo"), dict):
+    if tool == "kilo" and (
+        isinstance(_agent_entry(managed, tool).get("kilo"), dict)
+        or kilo_provider_allow_lists(managed)
+    ):
+        # Written to Kilo's machine-wide file, so the admin's keys and the model allow-lists ride
+        # along with the manifest.
         overrides["kilo_native_config_manifest"] = managed
     return overrides
+
+
+def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
+    """Each Databricks provider's model allow-list for Kilo, or None when the config sets none.
+
+    Kilo's machine-wide file carries these as `provider.<id>.whitelist`, so only the admin's models
+    are usable through any Databricks provider, whatever a developer adds to their own config.
+    Every provider gets an entry once there is a list, even an empty one: an empty whitelist hides
+    that provider's models, which is what an admin who selected none for it means. None when the
+    list buckets into nothing, the same case in which `managed_state_overrides` leaves the
+    developer's models alone.
+    """
+    models = _manifest_models(managed, "kilo")
+    if not isinstance(models, list):
+        return None
+    buckets = _bucket_by_provider(models)
+    if not buckets:
+        return None
+    return {
+        provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
+    }
 
 
 def managed_unservable_models(managed: dict, tool: str) -> list[str]:
@@ -194,6 +232,12 @@ def _manifest_models(managed: dict, tool: str) -> dict | list | None:
             if model:
                 slots[family] = model
         return slots or None
+    if tool in PROVIDER_BUCKET_TOOLS:
+        # The admin's static list (`sources`/`model_services`) is the current shape; the legacy
+        # `models` key is still read for configs published before it.
+        listed = static_model_list(model_config)
+        if listed:
+            return listed
     manifest_models = model_config.get("models")
     if isinstance(manifest_models, list):
         listed = [model for model in (_str(item) for item in manifest_models) if model]
@@ -264,6 +308,11 @@ def managed_supplies_models(managed: dict | None, tool: str) -> bool:
     """
     model_config = _agent_model_config(managed or {}, tool)
     if _str(model_config.get("model_provider_service")) or _str(model_config.get("default_model")):
+        return True
+    if tool in PROVIDER_BUCKET_TOOLS and _bucket_by_provider(
+        _manifest_models(managed or {}, tool) or []
+    ):
+        # A list that buckets into at least one provider is complete for OpenCode and Kilo.
         return True
     models = model_config.get("models")
     if isinstance(models, dict):
