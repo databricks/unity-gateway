@@ -1,0 +1,30 @@
+--- a/tinyledger/reports.py
++++ b/tinyledger/reports.py
+@@ -29,12 +29,18 @@
+ ) -> list[dict[str, Any]]:
++    sql = """
++        SELECT i.*, a.name AS customer_name,
++            (SELECT SUM(quantity * unit_price) FROM line_items l
++             WHERE l.invoice_id=i.invoice_id) AS subtotal,
++            (SELECT COALESCE(SUM(amount),0) FROM refunds r
++             WHERE r.invoice_id=i.invoice_id) AS refunded
++        FROM invoices i JOIN accounts a ON i.customer_id=a.customer_id
++        WHERE (? IS NULL OR i.customer_id=?) AND (? IS NULL OR i.status=?)
++            AND (? OR i.status!='void')
++        ORDER BY i.issued_on, i.invoice_id
++    """
+     result = []
+-    for invoice in store.list_invoices(customer_id=customer_id, status=status):
+-        if invoice.status == "void" and not include_void:
+-            continue
+-        account = store.get_account(invoice.customer_id)
+-        refunded = store.refund_total(invoice.invoice_id)
+-        row = invoice.to_dict(include_items=False)
+-        row["customer_name"] = account.name
+-        row["refunded"] = refunded
+-        row["net_total"] = invoice.total - refunded
++    for record in store._read(sql, (customer_id,customer_id,status,status,include_void)):
++        row = dict(record)
++        row["total"] = row["subtotal"] - row["discount_minor"] + row["tax_minor"]
++        row["net_total"] = row["total"] - row["refunded"]
+         result.append(row)

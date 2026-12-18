@@ -1,0 +1,12 @@
+--- a/tinyledger/reports.py
++++ b/tinyledger/reports.py
+@@ -56,3 +56,3 @@
+         group["refunded"] += row["refunded"]
+-        group["net"] += row["net_total"]
++        group["net"] += row["total"]
+     return [totals[currency] for currency in sorted(totals)]
+@@ -87,3 +87,3 @@
+         "open_balance": sum(row["total"] for row in rows if row["status"] == "open"),
+-        "paid_total": sum(row["net_total"] for row in rows if row["status"] == "paid"),
++        "paid_total": sum(row["total"] for row in rows if row["status"] == "paid"),
+     }

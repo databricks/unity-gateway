@@ -632,7 +632,8 @@ main() {
   if [ "$purge" -eq 1 ] && [ "$machine_revert_ok" -eq 0 ]; then
     # Inspect and purge only fully UG-owned shared policy files BEFORE removing plugin/catalog/ownership dependencies.
     for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
-      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml; do
+      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml \
+      '/Library/Application Support/kilo/kilo.json'; do
       [ -e "$shared" ] || [ -L "$shared" ] || continue
       if policy_file_fully_owned_by_ug "$shared" "$agents_state_snapshot"; then
         remove "$shared"
@@ -661,7 +662,8 @@ main() {
     fi
   elif [ "$machine_fallback" -eq 1 ] || [ "$skip" -eq 1 ]; then
     for shared in '/Library/Application Support/ClaudeCode/managed-settings.json' \
-      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml; do
+      /etc/codex/managed_config.toml /etc/codex/requirements.toml /etc/codex/config.toml \
+      '/Library/Application Support/kilo/kilo.json'; do
       if [ -e "$shared" ] || [ -L "$shared" ]; then
         warn "Leaving shared policy file $shared (revert did not run or failed; remove manually or re-run with --purge-agent-settings)."
         retained_machine_state=1

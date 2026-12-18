@@ -13,13 +13,13 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
 from ucode import metrics
-from ucode.config_io import atomic_write_json
+from ucode.config_io import atomic_write_json, atomic_write_text
 from ucode.constants import (
     CLAUDE_ORCHESTRATOR_EPOCH_ENV_VAR,
     ENABLE_SMART_ROUTING_ENV_VAR,
@@ -165,6 +165,84 @@ def prune_stale_codex_app_server_sessions() -> None:
             logging.getLogger(__name__).warning("Could not remove a stale app-server session")
 
 
+REVISION_RECORD_SUFFIX = ".revision"
+
+
+def _retry_shared_read[ReadT](path: Path, read: Callable[[Path], ReadT]) -> ReadT:
+    """One shared, retrying read: a plain read races the atomic replace on Windows."""
+    attempts = CONTROLS_READ_ATTEMPTS
+    while True:
+        try:
+            return read(path)
+        except PermissionError:
+            attempts -= 1
+            if not attempts:
+                raise
+            time.sleep(CONTROLS_READ_RETRY_SECONDS)
+
+
+def revision_record_path(controls: Path) -> Path:
+    """The revision record, a per-session sibling of its controls file."""
+    return controls.with_suffix(REVISION_RECORD_SUFFIX)
+
+
+def _read_text(path: Path) -> str:
+    with open_text_read_shared(path) as handle:
+        return handle.read()
+
+
+def _read_record(path: Path) -> str:
+    """The revision record, read with the same shared-retry read as the controls."""
+    return _retry_shared_read(path, _read_text)
+
+
+def record_session_revision(name: str, *, env: Mapping[str, str] | None = None) -> None:
+    """Record the revision this session's launch selected, beside its controls.
+
+    The routing hooks read this record to gate revision-scoped behaviors. It is
+    a private launch record — not a control, never in any environment — so a
+    child launch can never reapply a preset over a session's overrides.
+    """
+    try:
+        path = session_env_path(env)
+    except RuntimeError:
+        return
+    try:
+        # Atomic: a hook may already be reading the record, and a partial name
+        # would silently drop the session's capabilities.
+        atomic_write_text(revision_record_path(path), name)
+    except (OSError, RuntimeError):
+        # A missing record leaves revision-scoped behaviors off, never broken.
+        pass
+
+
+def session_revision(env: Mapping[str, str] | None = None) -> str:
+    """The revision this session runs.
+
+    The launch's record beside the controls comes first; a live selector is
+    visible only before the launch consumes it; the launch's scoped context
+    (``selected_version``) covers the window after the consume and before the
+    record exists. Hook subprocesses see none of those, so the record is theirs.
+    """
+    source = os.environ if env is None else env
+    try:
+        path = session_env_path(source)
+        recorded = _read_record(revision_record_path(path)).strip()
+        if recorded:
+            return recorded
+    except (RuntimeError, OSError, UnicodeError):
+        pass
+    from ucode.smart_routing.config import SMART_ROUTER_CONFIG_VERSION_ENV_VAR, selected_version
+
+    # Fallback for the window before the record exists: the launch may still
+    # hold a live selector or its scoped selection.
+    selector = (
+        source.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR)
+        or os.environ.get(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "")
+    ).strip()
+    return selector or selected_version()
+
+
 def session_env_path(env: Mapping[str, str] | None = None) -> Path:
     source = os.environ if env is None else env
     value = source.get(SESSION_ENV_VAR, "").strip()
@@ -194,15 +272,7 @@ def _read(path: Path) -> dict[str, str]:
 
 
 def _read_with_retry(path: Path) -> dict[str, str]:
-    attempts_remaining = CONTROLS_READ_ATTEMPTS
-    while True:
-        try:
-            return _read(path)
-        except PermissionError:
-            attempts_remaining -= 1
-            if not attempts_remaining:
-                raise
-            time.sleep(CONTROLS_READ_RETRY_SECONDS)
+    return _retry_shared_read(path, _read)
 
 
 def session_routing_enabled(path: Path, *, retry: bool = True) -> bool:
@@ -289,7 +359,11 @@ def validation_warning(result: dict[str, Any] | None) -> str | None:
 
 
 def effective_environment(
-    env: Mapping[str, str] | None = None, *, agent: str, strict: bool = False
+    env: Mapping[str, str] | None = None,
+    *,
+    agent: str,
+    strict: bool = False,
+    retry: bool = True,
 ) -> dict[str, str]:
     """Overlay the latest session controls on the hook process environment."""
     effective = resolve_environment(env, agent=agent)
@@ -298,7 +372,7 @@ def effective_environment(
     except RuntimeError:
         return effective
     try:
-        effective.update(_read_with_retry(path))
+        effective.update(_read_with_retry(path) if retry else _read(path))
     except (OSError, UnicodeError, ValueError) as exc:
         logging.getLogger(__name__).debug(
             "Smart Router could not read session controls at %s: %s", path, exc

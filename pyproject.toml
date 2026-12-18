@@ -58,6 +58,10 @@ Documentation = "https://docs.databricks.com/aws/en/ai-gateway/coding-agent-ug-c
 Issues = "https://github.com/databricks/unity-gateway/issues"
 Releases = "https://github.com/databricks/unity-gateway/releases"
 
+[tool.hatch.build]
+# Demo content is fetched at the installed release tag, never shipped in artifacts.
+exclude = ["/demo/**"]
+
 [tool.hatch.build.targets.wheel]
 # Keep the Python module and existing ~/.ucode configuration paths compatible.
 packages = ["src/ucode"]

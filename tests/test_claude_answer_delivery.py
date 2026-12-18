@@ -170,6 +170,111 @@ def test_requires_unique_child_and_complete_matching_background_notification():
     assert _deliver(_transcript(children))[2]
 
 
+def _hand_back_child(agent="a", report="hand-back report"):
+    """A background child that reports through SubagentHandback, as Claude Code 2.1.325 emits it."""
+    children = _child(agent, background=True)
+    children[2] = _message(
+        "assistant",
+        [
+            {
+                "type": "tool_use",
+                "id": "hb-1",
+                "name": "SubagentHandback",
+                "input": {"message": report},
+            }
+        ],
+        parent_tool_use_id=f"tool-{agent}",
+    )
+    children[3]["summary"] = (
+        f'This agent\'s report was delivered to you as a message from "{agent}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here.\n"
+    )
+    return children
+
+
+def test_delivers_a_background_childs_subagent_handback_report():
+    events, receipts, failed = _deliver(_transcript(_hand_back_child()))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "background_subagent_handback"
+    assert receipts[0]["answer_sha256"] == hashlib.sha256(b"hand-back report").hexdigest()
+
+
+def test_rejects_a_handback_pointer_without_its_own_report():
+    foreign = _hand_back_child()
+    foreign[3]["summary"] = foreign[3]["summary"].replace('"a"', '"b"')
+    assert _deliver(_transcript(foreign))[2]
+    unreported = _hand_back_child()
+    del unreported[2]
+    assert _deliver(_transcript(unreported))[2]
+    resumed = _hand_back_child() + _child(resume=True)[:3]
+    assert _deliver(_transcript(resumed))[2]
+
+
+def _foreground_hand_back_child(agent="a", report="hand-back report"):
+    """A foreground child that reports through SubagentHandback: its tool result is a pointer."""
+    call, start, notice, result = _child(agent)
+    hand_back = _message(
+        "assistant",
+        [
+            {
+                "type": "tool_use",
+                "id": "hb-1",
+                "name": "SubagentHandback",
+                "input": {"message": report},
+            }
+        ],
+        parent_tool_use_id=f"tool-{agent}",
+    )
+    pointer = (
+        f'This agent\'s report was delivered to you as a message from "{agent}" (its '
+        "SubagentHandback call). Read it there; it is not repeated here."
+    )
+    result["tool_use_result"]["content"] = [{"type": "text", "text": pointer}]
+    return [call, start, hand_back, notice, result]
+
+
+def test_delivers_a_foreground_childs_subagent_handback_report():
+    events, receipts, failed = _deliver(_transcript(_foreground_hand_back_child()))
+    assert not failed and events[-1]["result"] == "hand-back report"
+    assert receipts[0]["source"] == "foreground_subagent_handback"
+
+
+def test_a_foreground_pointer_to_another_agent_is_not_replaced():
+    children = _foreground_hand_back_child()
+    text = children[-1]["tool_use_result"]["content"][0]
+    text["text"] = text["text"].replace('"a"', '"b"')
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and receipts[0]["source"] == "foreground_tool_result"
+    assert events[-1]["result"] == text["text"]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        'Full report. The key "a" was renamed.',
+        'Full report. SubagentHandback for "a" completed.',
+        'Full report. This agent\'s report was delivered to you as a message from "a" (its '
+        "SubagentHandback call). Read it there; it is not repeated here. End of report.",
+    ],
+)
+def test_a_foreground_report_quoting_its_agent_id_is_not_replaced(report):
+    children = _foreground_hand_back_child()
+    children[-1]["tool_use_result"]["content"][0]["text"] = report
+    events, receipts, failed = _deliver(_transcript(children))
+    assert not failed and receipts[0]["source"] == "foreground_tool_result"
+    assert events[-1]["result"] == report
+
+
+@pytest.mark.parametrize(
+    "summary",
+    ['Full report. The key "a" was renamed.', 'Full report. SubagentHandback for "a" completed.'],
+)
+def test_a_background_summary_quoting_its_agent_id_is_not_a_handback_pointer(summary):
+    children = _hand_back_child()
+    children[-1]["summary"] = summary
+    assert _deliver(_transcript(children))[2]
+
+
 def test_recognizes_a_foreground_call_that_was_launched_asynchronously():
     children = _child(background=True)
     children[0]["message"]["content"][0]["input"]["run_in_background"] = False
@@ -205,6 +310,51 @@ def test_ordinary_final_answer_and_native_errors_are_preserved():
     assert not failed and receipts == [] and events[-1] == source[-1]
     error = _event("result", is_error=True, errors=["API error"], result="")
     assert _deliver([error]) == ([error], [], True)
+
+
+def _notification_turn(**fields):
+    return _event("result", result="", origin={"kind": "task-notification"}, **fields)
+
+
+def test_an_empty_notification_turn_keeps_the_roots_earlier_answer():
+    events, receipts, failed = _deliver(
+        _transcript(final="ordinary answer") + [_notification_turn()]
+    )
+    assert not failed and receipts == [] and events[-1]["result"] == "ordinary answer"
+
+
+def test_two_empty_notification_turns_keep_the_roots_earlier_answer():
+    events, receipts, failed = _deliver(
+        _transcript(final="ordinary answer") + [_notification_turn(), _notification_turn()]
+    )
+    assert not failed and receipts == [] and events[-1]["result"] == "ordinary answer"
+
+
+def test_an_empty_notification_turn_keeps_a_delivered_selection():
+    events, receipts, failed = _deliver(
+        _transcript(_child(background=True)) + [_notification_turn()]
+    )
+    assert not failed and events[-1]["result"] == "answer a"
+    assert receipts[0]["status"] != "rejected"
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        _event("result", result="", origin={"kind": "peer"}),
+        _event("result", result="", origin={"kind": "task-notification"}, session_id="other"),
+        _event("result", result="new answer", origin={"kind": "task-notification"}),
+    ],
+)
+def test_other_final_turns_are_not_replaced(last):
+    events, _, _ = _deliver(_transcript(final="ordinary answer") + [last])
+    assert events[-1]["result"] == last["result"]
+
+
+def test_a_failed_earlier_turn_is_not_carried_forward():
+    error = _event("result", is_error=True, errors=["API error"], result="")
+    events, _, _ = _deliver([error, _notification_turn()])
+    assert events[-1]["result"] == ""
 
 
 def test_unfinished_helpers_reports_children_without_a_terminal_event():

@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  sessionId?: string; effort?: string
+  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
@@ -685,6 +685,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
+        ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
+        ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
         seconds,
         sessionId,
         ...(effort ? { effort } : {}),
@@ -834,10 +836,13 @@ export const registerSubagentRouting = (
       agent_id: record.spawned.agentId,
       selected_model: record.model,
       launched_model: record.spawned.model ?? null,
+      ...(record.explanationSummary ? { explanation_summary: record.explanationSummary } : {}),
+      ...(record.decisionId ? { decision_id: record.decisionId } : {}),
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `
-      + 'this child. Report only that model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.',
+      + 'this child. Report only the launched_model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.'
+      + (record.explanationSummary ? ' The explanation_summary describes why selected_model was chosen.' : ''),
     ] }
   })
 

@@ -21,7 +21,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -30,7 +30,9 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.config import routed_effort_accepted
 from ucode.smart_routing.routing import RoutingDecision
+from ucode.smart_routing.session_env import session_revision
 
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
@@ -114,9 +116,12 @@ def request_routing_decision(
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
-    environment = session_env.effective_environment(agent=AGENT_CODEX)
-    effort_enabled = (
-        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a codex select accepts an effort level
+    # only on a revision that enables it (a routed session only), and a
+    # session's explicit effort off beats the revision.
+    revision = session_revision()
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
     )
     return routing.select_route(
         workspace,
@@ -127,7 +132,7 @@ def request_routing_decision(
         timeout=timeout,
         attribution_headers=attribution_headers,
         attachment_context=attachment_context,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         **({"provider": provider} if provider else {}),
         **(
             {
@@ -161,6 +166,8 @@ def route_pre_tool_use(
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
     record = None
+    decision_id = None
+    explanation = None
     decline: str | None = None
     attribution = routing.attribution_headers(
         "codex",
@@ -173,6 +180,7 @@ def route_pre_tool_use(
         started = time.monotonic()
 
         def record(payload, task, decision, requested):
+            nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
                 replace(decision, rationale="(declined) " + decision.rationale)
@@ -188,7 +196,7 @@ def route_pre_tool_use(
                 else None,
             )
             # The decisions file is the pending store subagent starts reconcile
-            # against, and a declined reviewer never starts: writing its pick
+            # against, and a declined agent never starts: writing its pick
             # would leave a decision pending that a later spawn in the session
             # gets attributed to. The declined pick and the router call it cost
             # stay visible in the session log, marked "(declined)".
@@ -196,7 +204,8 @@ def route_pre_tool_use(
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
                 )
-            session_log.append_decision(
+            explanation = logged.explanation
+            decision_id = session_log.append_decision(
                 AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
             )
 
@@ -214,9 +223,11 @@ def route_pre_tool_use(
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
         nonlocal decline
-        pinned = orchestrator.pinned_pick(
-            payload, agent=AGENT_CODEX
-        ) or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+        explorer_root_fallback = False
+        if pinned is None:
+            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+            explorer_root_fallback = pinned is not None
         if pinned is not None:
             decision, reason = pinned, None
         else:
@@ -242,7 +253,7 @@ def route_pre_tool_use(
         # a failed router call likewise leaves the original delegation unchanged.
         decline = (
             orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None
+            if decision is not None and not explorer_root_fallback
             else None
         )
         return decision, reason
@@ -257,7 +268,24 @@ def route_pre_tool_use(
         ),
         record_decision=record,
     )
-    return orchestrator.deny_output(decline) if decline else output
+    if decline:
+        return orchestrator.deny_output(decline)
+    if output is not None:
+        fields = session_log.receipt_fields(explanation, decision_id)
+        if fields:
+            # Like the Claude receipt, this names the model the rewrite
+            # launched, so "report only that model" stays unambiguous when the
+            # launched and requested models differ.
+            receipt = {
+                "launched_model": output["hookSpecificOutput"]["updatedInput"].get("model"),
+                **fields,
+            }
+            output["hookSpecificOutput"]["additionalContext"] = (
+                f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "
+                "ordinary updates and answers; do not compare it with the requested model unless "
+                "the user asks about the difference."
+            )
+    return output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:
