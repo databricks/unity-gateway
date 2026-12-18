@@ -2261,6 +2261,25 @@ def test_one_conversation_is_listed_once_whatever_terminal_holds_it(fake, monkey
     assert list(displayed) == [live]
 
 
+def test_live_codex_bookmark_hides_older_bookmarks_with_the_same_conversation(fake, monkeypatch):
+    interactive(monkeypatch)
+    row = _persistent(stopped=False)
+    fake.rows = [row]
+    live = _open_session(fake, "codex")
+    _bookmark(fake, row, "codex", "Retry policy", terminal=live)
+    _bookmark(fake, row, "codex", "Retry policy (older)")
+    session = next(iter(fake.bookmarks.values()))["session"]
+    for record in fake.bookmarks.values():
+        record["session"] = session
+    fake.terminal_states = {live: "agent:0:Retry policy"}
+    fake.terminal_metadata[live] = (
+        json.dumps(["codex", cloud.DEFAULT_DIRECTORY, None]).encode().hex()
+    )
+    displayed = _picker(monkeypatch, None)
+    assert invoke("--profile", "test", "resume").exit_code == 0
+    assert list(displayed) == [live]
+
+
 def test_saved_conversation_without_a_live_copy_is_listed_once(fake, monkeypatch):
     interactive(monkeypatch)
     row = _persistent()
@@ -2340,7 +2359,10 @@ def test_losing_a_concurrent_restart_waits_for_the_sandbox(fake, monkeypatch):
     row, bookmark, session, claim = _saved_codex(fake)
     fake.transcripts[f"*-{session}.jsonl"] = "/saved/conversation.jsonl"
     _start_failing(
-        fake, monkeypatch, message="sandbox is already starting", then="SANDBOX_STATE_PENDING"
+        fake,
+        monkeypatch,
+        message="Sandbox 'existing' is already active (state: PENDING); call GetSandbox",
+        then="SANDBOX_STATE_PENDING",
     )
     fake.sandbox_states = ["SANDBOX_STATE_PENDING", "SANDBOX_STATE_RUNNING"]
     monkeypatch.setattr(cloud.time, "sleep", lambda _: None)
@@ -2362,6 +2384,24 @@ def test_a_restart_refused_for_quota_keeps_its_error_and_starts_nothing(fake, mo
     _picker(monkeypatch, bookmark)
     result = invoke("--profile", "test", "resume")
     assert result.exit_code == 1 and "quota exceeded" in result.output
+    assert fake.session_argv is None and fake.remote_commands == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "PERMISSION_DENIED: cannot start this Sandbox",
+        "RESOURCE_EXHAUSTED: Sandbox quota exceeded",
+        "INTERNAL_ERROR: provisioning failed",
+    ],
+)
+def test_a_restart_error_is_not_hidden_by_another_start(fake, monkeypatch, message):
+    interactive(monkeypatch)
+    row, bookmark, session, claim = _saved_codex(fake)
+    _start_failing(fake, monkeypatch, message=message, then="SANDBOX_STATE_PENDING")
+    _picker(monkeypatch, bookmark)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 1 and message in plain(result.output)
     assert fake.session_argv is None and fake.remote_commands == []
 
 
@@ -2392,6 +2432,7 @@ def test_exact_codex_resume_keeps_its_native_id_for_the_printed_shortcut(fake, m
     assert f"resume {session}" in fake.session_argv[-1] and "--last" not in fake.session_argv[-1]
 
 
+@_POSIX_ONLY
 def test_a_vanished_project_directory_fails_instead_of_being_recreated(tmp_path):
     t = cloud.Target(WORKSPACE, None, None, str(tmp_path / "gone"))
     command = cloud.remote_command(t, ["true"], tty=False, require_directory=True)

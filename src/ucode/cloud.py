@@ -503,21 +503,23 @@ def _sandbox_state(row: Any) -> str | None:
 
 
 def _start_stopped_sandbox(t: Target, sid: str) -> None:
-    """Start a stopped Sandbox. A start another computer won is waited on; real errors stay.
-
-    Two computers can restart the same Sandbox together, so the loser's request may be refused
-    because the Sandbox is already starting. Quota and permission errors leave it stopped.
-    """
+    """Start a stopped Sandbox, reconciling a conflicting or timed-out start."""
     typer.echo(f"Restarting Sandbox {sid}...", err=True)
     try:
         checked(t, t.cli("start", sid), timeout=630)
     except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        # A different caller may win after our stopped-state read. Do not mistake an unrelated
+        # denial or quota failure for that race just because its start is now visible.
+        if isinstance(exc, RuntimeError) and not any(
+            marker in str(exc).lower()
+            for marker in ("is already active (state:", "start raced; refetch and retry")
+        ):
+            raise
         try:
             row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), {})
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
             raise exc from None
-        state = _sandbox_state(row)
-        if state in {None, SANDBOX_STOPPED_STATE, *SANDBOX_STOPPED_STATES}:
+        if _sandbox_state(row) not in {"SANDBOX_STATE_PENDING", SANDBOX_RUNNING}:
             raise
         wait_until_running(t, sid, row)
 
@@ -3105,6 +3107,12 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
             for saved, _ in choices.values()
             if saved.get("session")
         }
+        # A fresh Codex terminal does not know its native ID until its hook writes a bookmark.
+        # Learn that identity before considering older bookmarks for the same conversation.
+        for saved, _ in records:
+            live = choices.get(f"{saved['sandbox']}:{saved['terminal']}")
+            if live and all(live[0].get(k) == saved[k] for k in ("agent", "directory")):
+                seen.add((saved["key"], saved["agent"], saved["session"]))
         for saved, state in sorted(records, key=lambda item: item[1].created, reverse=True):
             sid = saved["sandbox"]
             if sid in failed or (filter_directory and saved["directory"] != t.directory):
