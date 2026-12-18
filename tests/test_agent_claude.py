@@ -6365,6 +6365,16 @@ class TestBuildClaudeArgv:
         argv = claude._build_claude_argv("claude", [])
         assert "Stop" in json.loads(argv[argv.index("--settings") + 1])["hooks"]
 
+    def test_settings_inspection_keeps_inherited_marker_consumed(self, monkeypatch, tmp_path):
+        marker = "hook:" + "a" * 32 + "/" + "b" * 32
+        monkeypatch.setenv(claude.cloud_saved.RECORD_ENV, marker)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "native_settings_paths", lambda **kwargs: ())
+        claude.effective_launch_settings()
+        assert os.environ[claude.cloud_saved.RECORD_ENV] == marker
+        assert claude.cloud_saved.hooks() == {}
+
     def test_no_caller_settings_uses_ucode_file(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"apiKeyHelper": "u"})
         argv = claude._build_claude_argv("claude", ["-p", "hi"])
