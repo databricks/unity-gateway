@@ -177,6 +177,32 @@ def _revoke_with_retries(token_id, deadline, progress):
     ) from None
 
 
+def record_revoke_timeout(state, worker, attempt):
+    # Keep only code locations: locals, source lines and paths may contain credentials.
+    diagnostic = {"event": "desktop_pat_revoke_timeout", "attempt": attempt, "frames": []}
+    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        value = os.environ.get(key, "")
+        diagnostic[key.lower()] = (
+            value if value.isascii() and value.isdecimal() and len(value) <= 20 else None
+        )
+    try:
+        frame = sys._current_frames().get(worker.ident)
+        while frame is not None and len(diagnostic["frames"]) < 16:
+            diagnostic["frames"].append(
+                {"function": frame.f_code.co_name[:80], "line": frame.f_lineno}
+            )
+            frame = frame.f_back
+        diagnostic["truncated"] = frame is not None
+    except Exception:
+        diagnostic["capture_failed"] = True
+    try:
+        state.with_name(state.name + ".diagnostics.json").write_text(
+            json.dumps(diagnostic), encoding="utf-8"
+        )
+    except Exception:
+        pass  # Diagnostic collection must not replace the revocation failure.
+
+
 def revoke(state):
     if not state.exists():
         return
@@ -202,6 +228,7 @@ def revoke(state):
     worker.start()
     worker.join(max(0, deadline - time.monotonic()))
     if worker.is_alive():
+        record_revoke_timeout(state, worker, progress[0])
         raise RuntimeError(
             f"Revoking the Desktop PAT failed after {progress[0]} attempt(s): TimeoutError (deadline)"
         )

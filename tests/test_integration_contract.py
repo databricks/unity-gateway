@@ -5058,6 +5058,23 @@ def test_macos_cowork_evidence_upload_runs_after_probe_failure():
     assert "path: ${{ runner.temp }}/macos-cowork-evidence/" in upload
 
 
+def test_cowork_pat_timeout_upload_excludes_token_state():
+    jobs = _cowork_jobs()
+    upload = jobs["cowork-inference-windows"].split("      - &pat-diagnostics\n", 1)[1]
+    upload = upload.split("      - &budget-check", 1)[0]
+    paths = re.findall(r"^          path: (.+)$", upload, re.MULTILINE)
+    assert paths == ["${{ runner.temp }}/cowork-pat-id.diagnostics.json"]
+    assert "if: always()" in upload and "if-no-files-found: ignore" in upload
+    assert "${{ github.job }}-${{ strategy.job-index }}" in upload
+    for job in jobs.values():
+        if "      - name: Revoke the Desktop PAT\n" in job:
+            assert job.index("      - name: Revoke the Desktop PAT\n") < job.index(
+                "pat-diagnostics"
+            )
+        else:
+            assert "pat-diagnostics" not in job
+
+
 def test_cowork_tasks_enable_expected_response_model_checks():
     jobs = _cowork_jobs()
     for name in ("cowork-inference-windows", "cowork-inference-macos"):

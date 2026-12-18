@@ -347,6 +347,15 @@ jobs:
             ${{ runner.temp }}/cowork-inference/routing-on/
             ${{ runner.temp }}/cowork-inference/routing-off/
           if-no-files-found: warn
+      - &pat-diagnostics
+        name: Upload PAT revocation diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: cowork-pat-revoke-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/cowork-pat-id.diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 3
       - &budget-check
         name: Check this job's time budget
         if: ${{ github.event_name == 'pull_request' && !cancelled() }}
@@ -801,6 +810,7 @@ jobs:
           retention-days: 3
           path: ${{ runner.temp }}/macos-cowork-evidence/
           if-no-files-found: warn
+      - *pat-diagnostics
       - *budget-check
 
   cowork-inference-staging:
@@ -1080,4 +1090,5 @@ jobs:
             ${{ runner.temp }}/cowork-inference/skill/
             ${{ runner.temp }}/cowork-inference/mcp/
           if-no-files-found: warn
+      - *pat-diagnostics
       - *budget-check

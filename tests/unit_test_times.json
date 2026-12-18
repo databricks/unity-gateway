@@ -245,6 +245,10 @@
     0.17,
     23
    ],
+   "tests/test_cowork_pat_diagnostics.py": [
+    45.35,
+    3
+   ],
    "tests/test_cowork_plugin.py": [
     0.29,
     42
@@ -753,6 +757,7 @@
    "tests/test_claude_smart_routing_v2.py::TestPtyFlow::test_direct_switch_restore_and_replay": 2.26,
    "tests/test_codex_savings.py::test_footer_write_failure_recovers_without_losing_valid_usage[legacy]": 3.01,
    "tests/test_codex_savings.py::test_footer_write_failure_recovers_without_losing_valid_usage[v2]": 3.01,
+   "tests/test_cowork_pat_diagnostics.py::test_real_revoke_deadline_preserves_state_and_retains_private_safe_evidence": 45.17,
    "tests/test_cowork_routing.py::test_routes_when_classifier_takes_longer_than_ten_seconds": 11.12,
    "tests/test_databricks.py::test_gateway_catalog_refresh_is_bounded_when_request_stalls": 2.0,
    "tests/test_e2e_cuj_helpers.py::test_claude_waits_for_background_task_completion_before_exit[completed]": 3.27,
@@ -1064,6 +1069,10 @@
    "tests/test_cowork_hooks.py": [
     0.68,
     23
+   ],
+   "tests/test_cowork_pat_diagnostics.py": [
+    47.52,
+    3
    ],
    "tests/test_cowork_plugin.py": [
     2.38,
@@ -1623,6 +1632,7 @@
    "tests/test_copilot_relay.py::TestOtelExport::test_metrics_get_an_empty_success_and_go_nowhere": 2.03,
    "tests/test_copilot_relay.py::TestOtelExport::test_needs_the_session_secret[traces]": 2.06,
    "tests/test_copilot_relay.py::TestOtelExport::test_other_otel_calls_go_through_the_github_gate": 2.04,
+   "tests/test_cowork_pat_diagnostics.py::test_real_revoke_deadline_preserves_state_and_retains_private_safe_evidence": 46.44,
    "tests/test_cowork_routing.py::test_cli_controls_without_workspace_skills_or_connectors[single-model]": 3.26,
    "tests/test_cowork_routing.py::test_routes_when_classifier_takes_longer_than_ten_seconds": 12.05,
    "tests/test_custom_oauth.py::TestConfigureCustomOAuth::test_configure_without_custom_options_resets_custom_oauth": 3.56,
