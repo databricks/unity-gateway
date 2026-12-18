@@ -1090,7 +1090,8 @@ def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed:
 
     A missing tmux socket alone proves nothing: the server can be killed or its socket removed
     while the agent still writes to the conversation. Only the pane's exit record proves the
-    agent ended, and only a launch that never wrote its start record is known not to have run.
+    agent ended. A launch is known not to have run only when it could have written its start
+    record, in a state directory that exists and is writable, and did not.
     """
     check = shlex.join([*_tmux(terminal), "has-session", "-t", "=agent"])
     probe = f"""
@@ -1098,7 +1099,8 @@ def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed:
 if {check} >/dev/null 2>&1; then echo live
 elif [ -e {_terminal_record(terminal, "exit")} ]; then echo ended
 elif [ -e {_terminal_record(terminal, "started")} ]; then echo unconfirmed
-else echo never
+elif [ -d "$TMUX_TMPDIR" ] && [ -w "$TMUX_TMPDIR" ]; then echo never
+else echo unconfirmed
 fi
 """
     # Transport failures must propagate. Trying transcript resume after a broken probe could
@@ -1272,8 +1274,8 @@ def remote_command(
             # The probe passed, so this fallback is a launch-time surprise. Leave the start
             # record, best effort, so a failed run is not mistaken for one that never started.
             steps.append(
-                f'{{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")});'
-                " } 2>/dev/null || true"
+                f'{{ {{ (umask 077 && mkdir -p -- "$TMUX_TMPDIR" && : > {_terminal_record(terminal, "started")}); }}'
+                " 2>/dev/null || true; }"
             )
             # The fallback agent ends with its SSH session, so the shell's own exit, including a
             # hangup, is the exit record that keeps a later resume from failing closed.
@@ -2107,8 +2109,9 @@ def _unconfirmed_terminal(t: Target, agent: str, sid: str, session: str | None, 
     path = session_path(t, agent)
     if state == "never":
         return (
-            f"The agent never started in Sandbox {sid}. Start a new conversation with {fresh}, "
-            f"or remove {path} to forget this shortcut."
+            f"The agent never started in Sandbox {sid}. If its conversation exists, reopen it with "
+            f"{_explicit_resume_command(t, sid, agent, session)}; otherwise start a new one with "
+            f"{fresh}, or remove {path} to forget this shortcut."
         )
     return (
         f"The saved terminal is gone from Sandbox {sid} but never recorded that the agent exited, "
@@ -2145,13 +2148,22 @@ def _backup_shortcut(t: Target, agent: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _restore_shortcut(t: Target, agent: str, deleted_sid: str, previous: dict) -> None:
-    """This run's Sandbox is gone, so its shortcut must not replace one that still works."""
+def _restore_shortcut(
+    t: Target, agent: str, sid: str, terminal: str | None, previous: dict
+) -> None:
+    """A launch that never started must not leave its shortcut over one that still works.
+
+    Only a shortcut still naming this launch's Sandbox and terminal is replaced, so a newer
+    launch's pointer is never overwritten with an older backup.
+    """
     path = session_path(t, agent)
     try:
+        current = read_json_safe(path)
+        if current.get("sandbox") != sid or current.get("terminal") != terminal:
+            return
         if previous:
             atomic_write_json(path, previous)
-        elif read_json_safe(path).get("sandbox") == deleted_sid:
+        else:
             path.unlink(missing_ok=True)
     except (RuntimeError, OSError):
         pass
@@ -2553,17 +2565,19 @@ def _run(
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
             if (
-                owned
-                and terminal
+                terminal
                 and not attach
                 and not terminated
                 and 0 < wait_code < 255
                 and _never_started(t, endpoint, terminal, managed=managed)
             ):
-                # The terminal failed before the agent ran, so this run's Sandbox holds nothing
-                # worth keeping and nothing to resume.
-                handed_off = False
-                _say("The agent never started in the new Sandbox.")
+                # The terminal failed before the agent ran. A Sandbox this run created holds
+                # nothing worth keeping; a reused one keeps what it had, and so does its shortcut.
+                if owned:
+                    handed_off = False
+                elif shortcut_written:
+                    _restore_shortcut(t, agent, sid, terminal, previous_shortcut)
+                _say("The agent never started in the Sandbox.")
             else:
                 _start_hints()
                 if wait_code == 255 or wait_code < 0:
@@ -2592,7 +2606,7 @@ def _run(
                 with timer.phase("delete"):
                     deleted = _delete_owned(t, owned)
                 if deleted and shortcut_written:
-                    _restore_shortcut(t, agent, owned, previous_shortcut)
+                    _restore_shortcut(t, agent, owned, terminal, previous_shortcut)
                 exit_code = exit_code or (0 if deleted else 1)
             elif sid and sid != owned and not session_hints:
                 if reached:

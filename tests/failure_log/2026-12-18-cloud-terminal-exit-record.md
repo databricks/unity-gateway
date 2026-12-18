@@ -14,3 +14,10 @@ shell with the launch's PATH, so it cannot pass where the launch would fall back
 directory that exists but is not writable falls back; a launch-time fallback leaves its start
 record so a failed run is not deleted as one that never started; and the shortcut a deleted new
 Sandbox replaced is restored.
+
+Second review round: the fallback's best-effort record write was joined with `&&` and a bare
+`|| true`, which also swallowed a failed `mkdir` or `cd` and started the agent in the login
+directory. The write is grouped now, with a regression for an uncreatable project directory.
+A missing start record only counts as "never started" when the state directory exists and is
+writable, a reused Sandbox that never started its agent keeps its shortcut, and a rollback only
+replaces a shortcut that still names its own Sandbox and terminal.
