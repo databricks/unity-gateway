@@ -114,8 +114,9 @@ or a new session can validate again. Automatic recovery is outside this change.
 Explicit on authentication failures leave persisted controls off for OAuth and PAT;
 child routing stays disabled until a later explicit on succeeds.
 These are controlled component/native-host checks; live Desktop/gateway verification is pending.
-The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
-HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
+The slow-classifier case reuses the request recorder to confirm the prompt and offered
+models reach the router; the response arrives after the budget, so no decision is recorded.
+Its upstream is controlled, not a live gateway.
 
 Cowork logs reuse the local history reader with Markdown tables and detail fields
 returned through native command output. CLI terminal tables keep their existing format.
@@ -225,9 +226,9 @@ One CLI journey covers on/repeated-on/status/off without downloaded skills, conn
 routing authentication or validation, for single and multiple candidates whose eligibility
 is left to Desktop. Session checks cover
 unsupported models and validation timeouts disabling both routing and subsequent prompt/
-compaction orchestration, while another valid session stays active. Shared validator tests
+compaction orchestration, while another valid session stays active. A validation the spawn budget cut short persists nothing. Shared validator tests
 retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
-A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline.
+A real loopback HTTP classifier slower than a shortened spawn budget falls back without a model; a fake-clock test pins the ten-second budget. The 60 s hook timeout is unchanged.
 Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
 is selected. Routing hooks remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, recorded parent or completed-child API errors,

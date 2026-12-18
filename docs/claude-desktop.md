@@ -467,9 +467,8 @@ for Cowork, including side-panel and fullscreen views. This plugin's local comma
 do not open an MCP App. A connector-backed log viewer would need a separate integration
 and verification that it can read the current task's local history.
 
-Routing failures preserve normal delegation. Classifier requests use the shared
-30-second router deadline; the native hook allows 60 seconds for authentication,
-validation, and selection. Selection failures silently preserve the original
+Routing failures preserve normal delegation. Classifier requests and the spawn share the
+10-second routing budget, which covers authentication, validation, and selection. Selection failures silently preserve the original
 delegation. Hook stderr records safe timeout, HTTP status and connectivity diagnostics,
 and the exception type of unexpected hook failures,
 without tokens or backend response bodies. Startup validates the configured

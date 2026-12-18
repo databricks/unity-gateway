@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple, NoReturn, TextIO
+from typing import Any, NamedTuple, NoReturn, TextIO
 
 import ucode.smart_routing.pricing as pricing
 import ucode.smart_routing.savings as savings
@@ -122,6 +122,7 @@ from ucode.smart_routing.config import (
     routed_effort_accepted,
     selected_version,
 )
+from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.session_env import (
     SESSION_ENV_VAR,
     SESSION_PYTHON_ENV_VAR,
@@ -1461,6 +1462,18 @@ def _denied_by_installed_skill(payload: dict) -> bool:
     return installed and routed
 
 
+def note_mod_attempt(payload: dict) -> None:
+    """Mark that the native mod handled this call, so a retained legacy hook skips it.
+
+    Only an explicit False (the mod verified no legacy hook) skips the dedupe marker; a
+    missing flag cannot vouch, so the marker is written. The marker must not depend on the
+    orchestrator feature: routing stays on with the orchestrator off, and a legacy hook would
+    then route the spawn twice.
+    """
+    if payload.get("_legacy_hook_registered") is not False:
+        orchestrator.note_mod_route(payload)
+
+
 def route_claude_subagent(
     payload: dict,
     *,
@@ -1470,7 +1483,12 @@ def route_claude_subagent(
     provider: str | None = None,
     audit_decision: bool = False,
     hook_output: bool = False,
+    deadline: float | None = None,
 ) -> dict | None:
+    """Route one spawn through the shared client. ``deadline`` is the spawn's absolute
+    routing deadline; the hook passes the one it started before fetching ``token``."""
+    if deadline is None:
+        deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
     with orchestrator.spawn_state_cache():
         return _route_claude_subagent(
             payload,
@@ -1480,6 +1498,7 @@ def route_claude_subagent(
             provider=provider,
             audit_decision=audit_decision,
             hook_output=hook_output,
+            deadline=deadline,
         )
 
 
@@ -1492,6 +1511,7 @@ def _route_claude_subagent(
     provider: str | None = None,
     audit_decision: bool = False,
     hook_output: bool = False,
+    deadline: float,
 ) -> dict | None:
     """Return the spawn-ready model and UI details using the shared Python client.
 
@@ -1510,14 +1530,13 @@ def _route_claude_subagent(
         return None
     orchestrator.note_spawn(payload, agent=AGENT_CLAUDE)
 
-    def complete(output: dict | None) -> dict | None:
-        # Only an explicit False (the mod verified no legacy hook) skips the dedupe
-        # marker; a missing flag cannot vouch, so the marker is written. The marker
-        # must not depend on the orchestrator feature: routing stays on with the
-        # orchestrator off, and a legacy hook would then route the spawn twice.
-        if not hook_output and payload.get("_legacy_hook_registered") is not False:
-            orchestrator.note_mod_route(payload)
-        return output
+    accepted = False
+
+    def complete(output: dict | None, *, refusal: bool = False) -> dict | None:
+        if not hook_output:
+            note_mod_attempt(payload)
+        # A refusal and an accepted pick are never dropped late; other outcomes need the budget.
+        return output if refusal or accepted else commit(deadline, lambda: output)
 
     request_cache: dict[str, str | None] = {}
     payload = orchestrator.with_verbatim_brief(
@@ -1542,6 +1561,8 @@ def _route_claude_subagent(
     )
     user_instruction = routing.capped_user_instruction(latest_request) if latest_request else None
     routing_attempted = False
+    # Filled once the router answers, so a timed-out check is told apart from a router failure.
+    answered: list[bool] = []
     routing_failure: str | None = None
     selected_decision: routing.RoutingDecision | None = None
     explorer_root_fallback = False
@@ -1554,18 +1575,22 @@ def _route_claude_subagent(
             explorer_root_fallback = pinned is not None
         if pinned is not None:
             selected_decision = pinned
+            answered.append(True)
             return pinned, None
         routing_attempted = True
         # The spawn's own task text drives the attachment payload; the child's
         # session id does not exist yet, so the parent's session supplies the
-        # inherited items. The resolver's time comes out of the selection timeout.
-        attachments, selection_timeout = routing_payload_within(
-            CLAUDE_ROUTE_SELECTION_TIMEOUT_S,
+        # inherited items. The resolver and the selection share what the deadline has left.
+        attachments, _ = routing_payload_within(
+            max(0.0, deadline - time.monotonic()),
             task,
             None,
             payload.get("session_id"),
             agent=AGENT_CLAUDE,
         )
+        selection_timeout = deadline - time.monotonic()
+        if selection_timeout <= 0:
+            return routing.BUDGET_SPENT
         decision, routing_failure = request_claude_routing_decision(
             workspace,
             token,
@@ -1580,6 +1605,9 @@ def _route_claude_subagent(
             timeout=selection_timeout,
         )
         selected_decision = decision
+        # A selector that finishes after the budget is not an answer, so it cannot
+        # turn a timed-out spawn into a reviewer refusal.
+        commit(deadline, lambda: answered.append(True))
         return decision, routing_failure
 
     route = routing.resolve_spawn_route(
@@ -1587,12 +1615,16 @@ def _route_claude_subagent(
         is_spawn_agent=claude_routing.is_spawn_agent_tool,
         decision_fn=select_spawn,
         model_id_mapper=lambda model: model,
+        deadline=deadline,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
+    if route is None and routing_attempted and not answered:
+        # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
+        return complete(None)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
             if (
-                routing_attempted
+                answered
                 and "reviewer" in orchestrator.spawn_roles(payload)
                 and orchestrator.selective_decline(
                     payload,
@@ -1608,7 +1640,8 @@ def _route_claude_subagent(
                 decline = None
             if decline:
                 return complete(
-                    orchestrator.deny_output(decline) if hook_output else {"deny": decline}
+                    orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+                    refusal=True,
                 )
             tool_input = payload.get("tool_input")
             if (
@@ -1648,6 +1681,7 @@ def _route_claude_subagent(
             task_sha256=owner_task_sha256,
             request_cache=request_cache,
             persist_guarded=payload.get("tool_input") is not brief_input,
+            deadline=deadline,
         )
         if pinned is not None:
             explicit_effort = any(
@@ -1695,24 +1729,39 @@ def _route_claude_subagent(
                 raw_rationale=None,
                 explanation=None,
             )
-        routing.write_decision_record(
-            claude_routing.DECISIONS_PATH,
-            payload,
-            audit_task or "",
-            logged,
-            route.routed_model,
-        )
-        explanation = logged.explanation
-        decision_id = session_log.append_decision(
-            AGENT_CLAUDE,
-            payload,
-            audit_task or "",
-            logged,
-            route.routed_model,
-            routing_ms=routing_ms,
-        )
+
+        def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
+            routing.write_decision_record(
+                claude_routing.DECISIONS_PATH,
+                payload,
+                audit_task or "",
+                logged,
+                route.routed_model,
+            )
+            return logged.explanation, session_log.append_decision(
+                AGENT_CLAUDE,
+                payload,
+                audit_task or "",
+                logged,
+                route.routed_model,
+                routing_ms=routing_ms,
+                deadline=deadline_s,
+            )
+
+        if decline:
+            explanation, decision_id = audit(None)
+        else:
+            # Accept inside the budget first; the audit row then waits no longer than the budget left.
+            audited: list[tuple[dict[str, Any] | None, str | None]] = []
+            if commit(deadline, lambda: True, record=lambda _, t: audited.append(audit(t))) is None:
+                return complete(None)
+            accepted = True
+            explanation, decision_id = audited[0]
     if decline:
-        return complete(orchestrator.deny_output(decline) if hook_output else {"deny": decline})
+        return complete(
+            orchestrator.deny_output(decline) if hook_output else {"deny": decline},
+            refusal=True,
+        )
     if hook_output:
         updated_input = {
             **{key: value for key, value in route.tool_input.items() if key != "model"},
