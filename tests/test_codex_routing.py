@@ -981,9 +981,15 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
     (logged,) = session_log.read_decisions("codex", "s1")
     assert logged["explanation"] == explanation
     context = output["hookSpecificOutput"]["additionalContext"]
-    assert explanation["summary"] in context
-    assert logged["decision_id"] in context
-    assert str(session_log.session_log_path("codex", "s1")) in context
+    # The receipt is the only JSON object in the context; comparing the parsed
+    # object keeps the file path exact on Windows, where json.dumps escapes
+    # the backslashes a substring match would miss.
+    receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
+    assert receipt == {
+        "explanation_summary": explanation["summary"],
+        "decision_id": logged["decision_id"],
+        "decision_file": str(session_log.session_log_path("codex", "s1")),
+    }
     assert "do not compare" in context
     assert "Best fit." not in context
     assert "systemMessage" not in output
