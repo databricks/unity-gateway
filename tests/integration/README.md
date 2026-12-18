@@ -1034,7 +1034,7 @@ manual check with the released Isaac skill and existing capture/retry CLI:
    is turned off. A session launched without routing uses the existing feedback
    skill without loading the router plugin.
 
-See the [component coverage](../README.md#routing-off-feedback-coverage) for
+See the [component coverage](../README.md#routing-off-feedback) for
 controlled feedback lifecycle and race checks. Those checks and the gateway
 toggle journey do not establish native form behavior or receiving-side task attribution.
 
