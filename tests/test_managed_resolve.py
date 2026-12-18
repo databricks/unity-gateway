@@ -990,13 +990,16 @@ class TestKiloOpenCodeStaticModelList:
             "openai": ["system.ai.gpt-5-5"],
         }
 
-    def test_static_list_with_only_unservable_models_leaves_the_developers_models(self):
-        # Same rule as the legacy key: nothing to serve means nothing to replace.
+    def test_static_list_with_only_unservable_models_keeps_the_developers_state(self):
+        # Nothing buckets, so no provider view replaces the developer's own models in their state.
+        # The machine-wide allow-list is what hides those models: it is still written from the
+        # manifest, with every Databricks provider emptied (see TestKiloProviderAllowLists).
         managed = _static_kilo(["mystery-model"])
         state = _state(opencode_models={"anthropic": ["local-opus"]})
         assert managed_state_overrides(managed, "kilo") == {
             "kilo_default_model": "system.ai.claude-sonnet-5-5",
             "kilo_static_models": ["mystery-model"],
+            "kilo_native_config_manifest": managed,
         }
         assert resolve_state(managed, state, "kilo")["opencode_models"] == {
             "anthropic": ["local-opus"]
@@ -1040,8 +1043,16 @@ class TestKiloProviderAllowLists:
         assert kilo_provider_allow_lists({}) is None
         assert kilo_provider_allow_lists({"enabled_agents": {"kilo": {}}}) is None
 
-    def test_unservable_only_list_means_no_allow_list(self):
-        assert kilo_provider_allow_lists(_static_kilo(["mystery-model"])) is None
+    @pytest.mark.parametrize("unservable", [["mystery-model"], ["system.ai.gpt-oss-120b"]])
+    def test_unservable_only_list_denies_every_databricks_provider(self, unservable):
+        # Fails closed: a non-empty list that no Kilo provider serves hides every Databricks model
+        # rather than dropping the filter. gpt-oss is a real admin choice Kilo has no provider for.
+        assert kilo_provider_allow_lists(_static_kilo(unservable)) == {
+            "databricks-anthropic": [],
+            "databricks-google": [],
+            "databricks-oss": [],
+            "databricks-openai": [],
+        }
 
     def test_opencode_gets_no_allow_list(self):
         # Only Kilo's machine-wide file carries the allow-list; OpenCode has no machine-wide file.

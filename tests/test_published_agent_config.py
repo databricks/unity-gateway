@@ -2494,6 +2494,56 @@ class TestOrdinaryKiloNativeConfig:
             "whitelist": ["system.ai.gpt-5-5"]
         }
 
+    def test_single_agent_configure_keeps_the_installed_allow_list(self, monkeypatch):
+        # A bare `ug configure` installs the allow-list from the state it resolves for Kilo. The
+        # single-agent `ug configure --agent kilo` path must resolve the same managed config, or
+        # its native write withdraws the list the bare run installed.
+        import ucode.agents as agents_mod
+        from ucode.agents import opencode_family
+        from ucode.managed_resolve import resolve_state
+
+        # `ug configure` is the only run that writes the machine file, and it sets this flag first.
+        monkeypatch.setattr(managed_files_mod, "_explicit_managed_command", "ug configure")
+        manifest = self.listed_state(self.LISTED)["kilo_native_config_manifest"]
+        machine.reconcile_kilo_native_config(resolve_state(manifest, {"workspace": WS}, "kilo"))
+        installed = self.path().read_text()
+        assert json.loads(installed)["provider"]["databricks-openai"] == {
+            "whitelist": ["system.ai.gpt-5-5"]
+        }
+
+        # The developer's own discovered models, as an earlier configure left them in state.
+        developer_state = {
+            "workspace": WS,
+            "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
+        }
+        monkeypatch.setattr(
+            cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [developer_state]
+        )
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a, **k: None)
+        monkeypatch.setattr(agents_mod, "check_gateway_endpoint", lambda *a, **k: True)
+        # Only the per-user Kilo config is stubbed; the machine-wide reconcile runs for real.
+        monkeypatch.setattr(
+            opencode_family, "write_tool_config", lambda _settings, state, *a, **k: (state, "token")
+        )
+        cli_mod._setup_single_agent([(WS, None)], "kilo", apply_managed=True)
+
+        assert self.path().read_text() == installed
+
+    def test_unsupported_only_list_replaces_an_installed_list_with_deny_all(self):
+        # A non-empty list no provider can serve must not leave an earlier restrictive filter
+        # standing, or the developer's Databricks models would be usable again.
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        machine.reconcile_kilo_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+        assert json.loads(self.path().read_text())["provider"] == {
+            "databricks-anthropic": {"whitelist": []},
+            "databricks-google": {"whitelist": []},
+            "databricks-oss": {"whitelist": []},
+            "databricks-openai": {"whitelist": []},
+        }
+
     def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
         machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
         machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))

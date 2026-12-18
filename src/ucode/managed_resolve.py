@@ -131,7 +131,8 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
             # OpenCode and Kilo select `provider/model`, so their state is bucketed by provider
             # rather than flat; Kilo reads OpenCode's `opencode_models` view. No override when
             # nothing buckets: an empty dict would replace the developer's own models, leaving the
-            # agent with none at all.
+            # agent with none at all. Kilo's machine-wide allow-list still denies those models
+            # (see `kilo_provider_allow_lists`).
             buckets = _bucket_by_provider(models)
             if buckets:
                 overrides["opencode_models"] = buckets
@@ -171,21 +172,19 @@ def managed_state_overrides(managed: dict, tool: str) -> dict[str, object]:
 
 
 def kilo_provider_allow_lists(managed: dict) -> dict[str, list[str]] | None:
-    """Each Databricks provider's model allow-list for Kilo, or None when the config sets none.
+    """Each Databricks provider's model allow-list for Kilo, or None when the config sets no list.
 
     Kilo's machine-wide file carries these as `provider.<id>.whitelist`, so only the admin's models
     are usable through any Databricks provider, whatever a developer adds to their own config.
     Every provider gets an entry once there is a list, even an empty one: an empty whitelist hides
-    that provider's models, which is what an admin who selected none for it means. None when the
-    list buckets into nothing, the same case in which `managed_state_overrides` leaves the
-    developer's models alone.
+    that provider's models, which is what an admin who selected none for it means. A non-empty list
+    that buckets into nothing (say, only gpt-oss, which no Kilo provider serves) yields all-empty
+    whitelists rather than no filter, so the list fails closed: no Databricks model stays usable.
     """
     models = _manifest_models(managed, "kilo")
     if not isinstance(models, list):
         return None
     buckets = _bucket_by_provider(models)
-    if not buckets:
-        return None
     return {
         provider_id: buckets.get(bucket, []) for bucket, provider_id in _BUCKET_PROVIDER_IDS.items()
     }
@@ -195,9 +194,10 @@ def managed_unservable_models(managed: dict, tool: str) -> list[str]:
     """The models the manifest names for ``tool`` when it has no provider to serve any of them.
 
     Only non-empty when *every* named model is unservable, which is when the translation yields
-    nothing and the developer's own models stand — so the caller can say why the admin's list had no
-    effect. opencode leaves out gpt-oss and pi has no OSS provider, so each can be handed a valid
-    model FQN it cannot route, and copilot serves only Claude and GPT.
+    nothing, so the caller can say why the admin's list had no effect. opencode leaves out gpt-oss
+    and pi has no OSS provider, so each can be handed a valid model FQN it cannot route, and copilot
+    serves only Claude and GPT. For Kilo the developer's own Databricks models are then denied by the
+    machine-wide allow-list, not left usable.
     """
     if tool == "copilot":
         from ucode.agents.copilot import classify_copilot_model
