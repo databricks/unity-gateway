@@ -35,8 +35,11 @@ def tmux_argv(terminal: str) -> list[str]:
     return ["tmux", "-u", "-L", f"ug-cloud-{terminal}", "-f", "/dev/null"]
 
 
-def agent_title(saved: dict, title: str) -> str:
-    """Sanitize a display title. Never pass it to a shell or use it for selection."""
+def agent_title(saved: dict, title: str, *, clip: bool = True) -> str:
+    """Sanitize a display title. Never pass it to a shell or use it for selection.
+
+    Search matches the full title; ``clip`` shortens it for display only.
+    """
     if not title.isprintable():
         return ""
     directory = Path(saved["directory"]).name
@@ -47,4 +50,4 @@ def agent_title(saved: dict, title: str) -> str:
     if title in {"Claude Code", "Codex", directory}:
         return ""
     title = redact(title)
-    return title if len(title) <= 64 else title[:63] + "…"
+    return title[:63] + "…" if clip and len(title) > 64 else title

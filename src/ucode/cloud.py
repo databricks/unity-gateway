@@ -949,25 +949,42 @@ def claude_trust_prelude(directory: str) -> str:
     return f"{{ python3 -c {snippet} {shlex.quote(directory)} 2>/dev/null || true; }}"
 
 
-def _live_terminal(t: Target, endpoint: SSHEndpoint, terminal: str) -> bool:
+# Sockets and exit records live in one private directory instead of tmux's default /tmp socket
+# directory, which a tmpfiles cleaner can empty while the agent is still running.
+_TERMINAL_STATE_DIR = ".ug-cloud"
+_TERMINAL_ENV = f'export TMUX_TMPDIR="$HOME/{_TERMINAL_STATE_DIR}"'
+
+
+def _terminal_record(terminal: str, kind: str) -> str:
+    """A shell word for one of the launch's records: ``started`` or ``exit``."""
+    return f'"$TMUX_TMPDIR/{terminal}.{kind}"'
+
+
+def _terminal_state(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed: bool) -> str:
+    """``live``, ``ended`` (the agent recorded its exit), ``unconfirmed`` or ``never``.
+
+    A missing tmux socket alone proves nothing: the server can be killed or its socket removed
+    while the agent still writes to the conversation. Only the pane's exit record proves the
+    agent ended, and only a launch that never wrote its start record is known not to have run.
+    """
     check = shlex.join([*tmux_argv(terminal), "has-session", "-t", "=agent"])
-    # Transport failures must propagate. Trying transcript resume after a broken probe could
-    # start a second writer against a live conversation.
     probe = f"""
-if error=$(LC_ALL=C {check} 2>&1); then
-    echo live
-elif [[ $? == 1 ]]; then
-    case "$error" in
-        "no server running on "*|"error connecting to "*" (No such file or directory)") echo ended ;;
-    esac
+{_TERMINAL_ENV}
+if {check} >/dev/null 2>&1; then echo live
+elif [ -e {_terminal_record(terminal, "exit")} ]; then echo ended
+elif [ -e {_terminal_record(terminal, "started")} ]; then echo unconfirmed
+else echo never
 fi
 """
-    result = remote_checked(t, endpoint, login_shell(probe))
-    if result.strip() not in {"live", "ended"}:
+    # Transport failures must propagate. Trying transcript resume after a broken probe could
+    # start a second writer against a live conversation. A login banner can precede the answer.
+    lines = remote_checked(t, endpoint, login_shell(probe, managed=managed)).strip().splitlines()
+    state = lines[-1].strip() if lines else ""
+    if state not in {"live", "ended", "unconfirmed", "never"}:
         raise RuntimeError(
             "Could not determine whether the remote agent is still running. Check tmux on the Sandbox and retry."
         )
-    return result.strip() == "live"
+    return state
 
 
 # Sandbox SSH provides pipes. util-linux script translates a closed input pipe into
@@ -985,8 +1002,11 @@ try:
     status = pty.spawn(sys.argv[1:], stdin_read=read_input)
 except BrokenPipeError:
     raise SystemExit(0)
-code = os.waitstatus_to_exitcode(status)
-raise SystemExit(code if code >= 0 else 128 - code)
+if os.WIFEXITED(status):
+    code = os.WEXITSTATUS(status)
+else:
+    code = 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else 1
+raise SystemExit(code)
 """
 
 
@@ -995,8 +1015,16 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
     if attach:
         return [*tmux, "attach-session", "-d", "-t", "=agent"]
     # A tmux client normally exits with zero. Report the agent's status to whichever
-    # client is attached when it finishes, without writing session output to disk.
-    pane = f'{launch}; rc=$?; tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    # client is attached when it finishes. Only the status is written to disk, never the
+    # session's output; resume needs it to tell an exited agent from a vanished terminal.
+    started = _terminal_record(terminal, "started")
+    record = _terminal_record(terminal, "exit")
+    script = (
+        f": > {started}; {launch}; rc=$?; "
+        f'echo "$rc" > {record}.tmp && mv -f {record}.tmp {record}; '
+        f'tmux detach-client -s agent -E "exit $rc"; exit "$rc"'
+    )
+    pane = shlex.join(["sh", "-c", script])
     # Configure the server before the first pane starts. The outer TERM describes the
     # client, while the pane needs a terminfo entry for the terminal tmux emulates.
     options = [
@@ -1035,7 +1063,28 @@ def _terminal_client(terminal: str, launch: str, attach: bool, metadata: str) ->
     ]
 
 
-_TERMINAL_TOOLS = "command -v tmux >/dev/null && command -v python3 >/dev/null"
+# Everything the live terminal needs, checked before any pane starts: the tools, a Python whose
+# pty module returns a wait status (3.6+), terminfo for the pane's TERM and a writable private
+# state directory whose socket path fits a Unix socket address.
+_TERMINAL_TOOLS = (
+    "command -v tmux >/dev/null && command -v python3 >/dev/null"
+    " && python3 -I -c 'import pty, sys; sys.exit(sys.version_info < (3, 6))' 2>/dev/null"
+    " && infocmp screen-256color >/dev/null 2>&1"
+    f' && [ "${{#HOME}}" -le 36 ] && (umask 077 && mkdir -p -- "$HOME/{_TERMINAL_STATE_DIR}")'
+)
+
+
+def _client_term() -> str:
+    """The shell steps that export a TERM the Sandbox has terminfo for.
+
+    The local terminal may be one the image does not know (xterm-ghostty, for one), which
+    makes tmux and most agents refuse to start.
+    """
+    term = shlex.quote(os.environ.get("TERM") or "xterm-256color")
+    return (
+        f'{{ term={term}; if command -v infocmp >/dev/null && ! infocmp "$term" >/dev/null 2>&1; '
+        'then term=xterm-256color; fi; export TERM="$term"; }'
+    )
 
 
 def remote_command(
@@ -1063,9 +1112,10 @@ def remote_command(
     if tty:
         columns, rows = shutil.get_terminal_size((120, 40))
         size = f"stty rows {rows} cols {columns}"
+        term_step = _client_term()
+        steps.append(term_step)
         env = [
             "env",
-            f"TERM={os.environ.get('TERM') or 'xterm-256color'}",
             *[
                 f"{key}={os.environ[key]}"
                 for key in ("COLORTERM", "COLORFGBG", "TERM_PROGRAM", "TERM_PROGRAM_VERSION")
@@ -1096,13 +1146,17 @@ def remote_command(
                     *client,
                 ]
             )
+            steps.append(_TERMINAL_ENV)
             if attach:
                 # Never start a second agent when the session disappears during attach.
                 # The pane already has its working directory. Don't recreate a moved project.
-                return login_shell(f"exec {cmd}", managed=managed)
+                return login_shell(
+                    " && ".join([term_step, _TERMINAL_ENV, f"exec {cmd}"]), managed=managed
+                )
             steps.append(f"if {_TERMINAL_TOOLS}; then exec {cmd}; fi")
             steps.append(
-                "echo 'Live resume unavailable: install tmux and python3 in the Sandbox image. "
+                "echo 'Live resume unavailable: the Sandbox image needs tmux, python3 (3.6 or "
+                "newer), terminfo for screen-256color and a writable home. "
                 "A disconnect may interrupt this task.' >&2"
             )
         launch = shlex.join(
@@ -1318,6 +1372,15 @@ def _directory_scope(t: Target) -> list[str]:
     return [] if t.directory == DEFAULT_DIRECTORY else ["--directory", t.directory]
 
 
+def _explicit_resume_command(t: Target, sid: str, agent: str, session: str | None) -> str:
+    resume = (
+        (["--resume", session] if session else ["--continue"])
+        if agent == "claude"
+        else ["resume", "--last"]
+    )
+    return ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent, *resume)
+
+
 def resume_instructions(
     t: Target,
     sid: str,
@@ -1327,15 +1390,10 @@ def resume_instructions(
     shortcut: bool = True,
     live: bool = False,
 ) -> str:
-    resume = (
-        (["--resume", session] if session else ["--continue"])
-        if agent == "claude"
-        else ["resume", "--last"]
-    )
     if shortcut or live:
         command = ug_cloud_command(t, *_directory_scope(t), "resume", *([] if live else [agent]))
     else:
-        command = ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent, *resume)
+        command = _explicit_resume_command(t, sid, agent, session)
     return (
         f"Sandbox retained: {sid}\nResume: {command}\n"
         f"Shell: {ug_cloud_command(t, 'shell', sid)}\nDelete: {ug_cloud_command(t, 'delete', sid)}"
@@ -1928,6 +1986,33 @@ def _reconcile_created(t: Target, name: str) -> str | None:
             return None
 
 
+def _unconfirmed_terminal(t: Target, agent: str, sid: str, session: str | None, state: str) -> str:
+    """Why resume stops when the live terminal's fate is unknown, and what to do instead."""
+    shell = ug_cloud_command(t, "shell", sid)
+    fresh = ug_cloud_command(t, "--id", sid, *_directory_scope(t), agent)
+    path = session_path(t, agent)
+    if state == "never":
+        return (
+            f"The agent never started in Sandbox {sid}. Start a new conversation with {fresh}, "
+            f"or remove {path} to forget this shortcut."
+        )
+    return (
+        f"The saved terminal is gone from Sandbox {sid} but never recorded that the agent exited, "
+        "so it may still be running or may have been stopped mid-task. Resuming the transcript "
+        f"now could start a second writer. Check with {shell} (look for the agent process). Once "
+        f"you know it is stopped, reopen the saved conversation with "
+        f"{_explicit_resume_command(t, sid, agent, session)}, or start a new one with {fresh}."
+    )
+
+
+def _never_started(t: Target, endpoint: SSHEndpoint, terminal: str, *, managed: bool) -> bool:
+    """Whether a failed launch left no terminal and no start record; any doubt answers no."""
+    try:
+        return _terminal_state(t, endpoint, terminal, managed=managed) == "never"
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _delete_owned(t: Target, sid: str) -> bool:
     """Delete first, then report: after a terminal hangup even a stderr write can raise."""
     try:
@@ -2173,7 +2258,12 @@ def _run(
             status = ensure_remote_auth(t, endpoint, agent, status, managed=managed)
         with timer.phase("policy-verify"):
             _verify_sandbox_policy(local_receipt, status, managed=managed)
-        attach = terminal is not None and _live_terminal(t, endpoint, terminal)
+        attach = False
+        if terminal is not None:
+            state = _terminal_state(t, endpoint, terminal, managed=managed)
+            if state in {"unconfirmed", "never"}:
+                raise RuntimeError(_unconfirmed_terminal(t, agent, sid, session, state))
+            attach = state == "live"
         if t.selected is not None and not t.selected.get("saved") and not attach:
             raise RuntimeError(
                 "The selected session has ended. Run ug cloud resume to refresh the list."
@@ -2204,13 +2294,38 @@ def _run(
         forked = _forks_session(agent, region)
         if not headless and not forked and not attach:
             if status.live_terminal:
-                terminal = terminal or uuid.uuid4().hex
+                # A fresh ID per tmux server: the exit record of an earlier launch must not
+                # make this one look ended.
+                terminal = uuid.uuid4().hex
             else:
                 terminal = None
                 ui.print_warning_err(
-                    "Live resume unavailable: install tmux and python3 in the Sandbox image. "
+                    "Live resume unavailable: the Sandbox image needs tmux, python3 (3.6 or newer), "
+                    "terminfo for screen-256color and a writable home. "
                     "A disconnect may interrupt this task."
                 )
+        # A forked conversation has its own ID, which the launcher cannot read back, so the
+        # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
+        shortcut = not forked
+        if not headless and not forked:
+            # Saved before the agent starts, so a launch that dies early still has a pointer.
+            try:
+                atomic_write_json(
+                    session_path(t, agent),
+                    {
+                        "sandbox": sid,
+                        "agent": agent,
+                        "directory": t.directory,
+                        "session": session,
+                        "terminal": terminal,
+                        "opened_at": datetime.now(UTC).isoformat(timespec="microseconds"),
+                    },
+                )
+            except (RuntimeError, OSError) as exc:
+                _say(f"Could not save the resume shortcut: {exc}")
+                # The live terminal stays reachable: the picker finds it from the Sandbox's own
+                # terminal metadata, not from this shortcut.
+                shortcut = False
         # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
         onboarding = (
             claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
@@ -2218,7 +2333,9 @@ def _run(
         if attach and terminal:
             # Never fall through to transcript resume if the session disappears during attach.
             typer.echo("Reconnecting to the running agent...", err=True)
-            remote = remote_command(t, [], tty=True, terminal=terminal, attach=True)
+            remote = remote_command(
+                t, [], tty=True, managed=managed, terminal=terminal, attach=True
+            )
         elif status.protocol >= cloud_probe.MODERN_LAUNCH_PROTOCOL:
             # A headless run's stderr is a pipe, so the remote Rich output would wrap at 80 columns.
             # Interactive sessions already size the remote terminal with stty.
@@ -2264,25 +2381,10 @@ def _run(
             if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
                 _say(excerpt)
         else:
-            # A forked conversation has its own ID, which the launcher cannot read back, so the
-            # saved pointer keeps the earlier conversation instead of pointing at the wrong one.
-            shortcut = not forked
-            if not forked:
-                try:
-                    saved = {
-                        "sandbox": sid,
-                        "agent": agent,
-                        "directory": t.directory,
-                        "session": session,
-                        "terminal": terminal,
-                    }
-                    atomic_write_json(session_path(t, agent), saved)
-                except (RuntimeError, OSError) as exc:
-                    _say(f"Could not save the resume shortcut: {exc}")
-                    shortcut = False
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
+            terminated = False
             with timer.phase("agent"), _session_terminal():
                 try:
                     session_process = popen(endpoint.argv(remote, tty=True))
@@ -2300,28 +2402,42 @@ def _run(
                         session_process.terminate()
                     wait_code = session_process.wait()
                     exit_code = 128 + exc.signum
+                    terminated = True
                 else:
                     exit_code = 128 - wait_code if wait_code < 0 else wait_code
-            _start_hints()
-            lost = wait_code == 255 or wait_code < 0
-            if lost:
-                _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
-                if excerpt := _log_excerpt(endpoint):
-                    _say(excerpt)
-            # The agent prints its own resume hint with remote-only paths; ours is the one
-            # that works from this machine.
-            _say("To continue from this machine:")
-            _say(
-                resume_instructions(
-                    t,
-                    sid,
-                    agent,
-                    None if forked else session,
-                    shortcut=shortcut,
-                    live=lost and terminal is not None,
+            if (
+                owned
+                and terminal
+                and not attach
+                and not terminated
+                and 0 < wait_code < 255
+                and _never_started(t, endpoint, terminal, managed=managed)
+            ):
+                # The terminal failed before the agent ran, so this run's Sandbox holds nothing
+                # worth keeping and nothing to resume.
+                handed_off = False
+                _say("The agent never started in the new Sandbox.")
+            else:
+                _start_hints()
+                lost = wait_code == 255 or wait_code < 0
+                if lost:
+                    _say("The connection to the Sandbox was lost; the Sandbox keeps running.")
+                    if excerpt := _log_excerpt(endpoint):
+                        _say(excerpt)
+                # The agent prints its own resume hint with remote-only paths; ours is the one
+                # that works from this machine.
+                _say("To continue from this machine:")
+                _say(
+                    resume_instructions(
+                        t,
+                        sid,
+                        agent,
+                        None if forked else session,
+                        shortcut=shortcut,
+                        live=lost and terminal is not None,
+                    )
                 )
-            )
-            session_hints = True
+                session_hints = True
     except subprocess.TimeoutExpired as exc:
         # A TimeoutExpired's str carries the whole ssh argv, ProxyCommand included.
         _say(_error_line(f"Sandbox command {_brief(exc)}."))
@@ -2404,10 +2520,13 @@ class _TerminalState:
 # The title is the last field because agents can include colons in their titles.
 _DISCOVER_TERMINALS = r"""
 command -v tmux >/dev/null || exit 0
-for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/ug-cloud-*; do
+state="$HOME/.ug-cloud"
+for sock in "$state/tmux-$(id -u)"/ug-cloud-*; do
     [[ -S $sock && -O $sock && ! -L $sock ]] || continue
     name=${sock##*/}
     [[ $name =~ ^ug-cloud-[0-9a-f]{32}$ ]] || continue
+    # An exit record means the agent is done and its pane is about to close.
+    [[ ! -e $state/${name#ug-cloud-}.exit ]] || continue
     line=$(tmux -u -S "$sock" -f /dev/null list-panes -t '=agent' -F \
         '#{session_name}:#{session_attached}:#{session_created}:#{@ug_cloud}:#{?#{==:#{pane_title},#{host}},,#{pane_title}}' \
         2>/dev/null) || continue
@@ -2606,31 +2725,73 @@ def _saved_sessions(t: Target, rows: list[dict]) -> tuple[list[tuple[dict, _Term
     return records, failed
 
 
-def _most_recent_agent(t: Target, rows: list[dict]) -> str:
-    """The agent whose saved conversation for this workspace, profile and directory is newest.
+def _opened_at(path: Path, saved: dict) -> float:
+    """When a shortcut was last opened. Records from before ``opened_at`` fall back to mtime."""
+    try:
+        opened = datetime.fromisoformat(str(saved["opened_at"]))
+        return (opened if opened.tzinfo else opened.replace(tzinfo=UTC)).timestamp()
+    except (KeyError, ValueError):
+        pass
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _local_shortcuts(t: Target, rows: list[dict]) -> list[tuple[str, str]]:
+    """``(agent, sandbox)`` of each saved conversation for this workspace, profile and directory,
+    newest first.
 
     A pointer whose Sandbox no longer exists is skipped (and dropped, like `choose_previous`
     does), so resume falls back to the other agent instead of failing on a stale pointer.
     """
     existing = {sandbox_id(row) for row in rows}
-    newest: tuple[str, str] | None = None
+    found = []
     for agent in _AGENTS:
-        saved = read_json_safe(session_path(t, agent))
+        path = session_path(t, agent)
+        saved = read_json_safe(path)
         sid = saved.get("sandbox")
         if not isinstance(sid, str):
             continue
         if sid not in existing:
-            session_path(t, agent).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             continue
-        opened = str(saved.get("opened_at") or "")
-        if newest is None or opened > newest[0]:
-            newest = (opened, agent)
-    if newest is None:
-        raise RuntimeError(
-            "No active cloud sessions or saved shortcuts for this workspace, profile and directory. "
-            "Run ug cloud claude or ug cloud codex to start one."
+        found.append((_opened_at(path, saved), agent, sid))
+    return [(agent, sid) for _, agent, sid in sorted(found, reverse=True)]
+
+
+def _most_recent_agent(t: Target, rows: list[dict]) -> str:
+    """The agent whose saved conversation for this workspace, profile and directory is newest."""
+    if shortcuts := _local_shortcuts(t, rows):
+        return shortcuts[0][0]
+    raise RuntimeError(
+        "No active cloud sessions or saved shortcuts for this workspace, profile and directory. "
+        "Run ug cloud claude or ug cloud codex to start one."
+    )
+
+
+def _offer_local_shortcut(t: Target, rows: list[dict], failed: list[str]) -> str | None:
+    """Incomplete discovery with nothing found: let the user choose a local shortcut or stop.
+
+    Opening a shortcut is safe without knowing the unreachable Sandboxes' sessions, because the
+    launch itself checks that Sandbox's terminal before it starts anything.
+    """
+    shortcuts = _local_shortcuts(t, rows)
+    unreachable = ", ".join(failed)
+    if not shortcuts:
+        raise RuntimeError(f"Could not check sessions in {unreachable}. Check SSH and retry.")
+    options = [
+        (
+            agent,
+            f"Reopen the latest {'Claude Code' if agent == 'claude' else 'Codex'} "
+            f"conversation saved on this computer ({sid})",
         )
-    return newest[1]
+        for agent, sid in shortcuts
+    ]
+    return ui.prompt_for_selection(
+        f"Could not check sessions in {unreachable}; a running session there is not listed",
+        options,
+    )
 
 
 def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
@@ -2670,10 +2831,9 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         if unavailable:
             _say("Some saved sessions could not be read. Check access to your workspace home.")
     if failed:
-        message = f"Could not check sessions in {', '.join(failed)}. Check SSH and retry."
         if not choices:
-            raise RuntimeError(message)
-        _say(message)
+            return _offer_local_shortcut(t, rows, failed)
+        _say(f"Could not check sessions in {', '.join(failed)}. Check SSH and retry.")
     if not choices:
         return _most_recent_agent(t, rows)
     recent = sorted(
@@ -2686,10 +2846,12 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         reverse=True,
     )
     counts = Counter(saved["sandbox"] for saved, _ in choices.values())
-    options = []
+    options: list[tuple[str, str]] = []
     for key in recent:
         saved, state = choices[key]
-        options.append((key, _session_label(saved, state, shared=counts[saved["sandbox"]] > 1)))
+        label = _session_label(saved, state, shared=counts[saved["sandbox"]] > 1)
+        full_title = agent_title(saved, state.title, clip=False)
+        options.append((key, ui.SearchableLabel(label, full_title)))
     selected = ui.prompt_for_selection("Resume a cloud session", options, searchable=True)
     return choices[selected][0] if selected is not None else None
 

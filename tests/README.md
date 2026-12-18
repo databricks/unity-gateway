@@ -3410,14 +3410,18 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
-refusing to relaunch on a failed terminal probe. Without tmux or python3, ug warns and runs
-the original `script` terminal.
+refusing to relaunch on a failed terminal probe, and failing closed when a terminal vanished
+without an exit record. Without tmux, python3 (3.6 or newer), terminfo for screen-256color or a
+writable home, ug warns and runs the original `script` terminal. An unknown client TERM is
+replaced by xterm-256color.
 The session picker tests cover discovery from an empty client cache, stale and invalid
 metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH failures, live
 Claude Code and Codex titles, renames, title redaction, duplicate titles, directory filters,
 cancellation and a terminal exiting during selection. The real terminal test also discovers
 the detached session without a local record and transfers a connected client while another
-terminal stays attached. Bare resume falls back to the latest local shortcut only on an empty
+terminal stays attached. Search matches a full title that display clips, an unreachable
+Sandbox offers the local shortcut instead of blocking it, and bare resume orders shortcuts by
+their real launch times, falling back to file time. Bare resume falls back to the latest local shortcut only on an empty
 list, never on cancellation or a failed lookup.
 Saved session coverage includes cancellation without starting compute, restarting a selected
 Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,

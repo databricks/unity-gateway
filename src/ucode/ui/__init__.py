@@ -691,6 +691,24 @@ def prompt_for_percentage(prompt: str, *, default: float | None = None) -> float
         print_err("Please enter a number between 0 and 100.")
 
 
+class SearchableLabel(str):
+    """A choice label that questionary's type-to-filter matches against longer text.
+
+    The picker filters on ``Choice.title.lower()``. A label clipped for display would otherwise
+    hide the rest of a long title from search.
+    """
+
+    search_text: str
+
+    def __new__(cls, label: str, search_text: str) -> SearchableLabel:
+        obj = super().__new__(cls, label)
+        obj.search_text = f"{label} {search_text}"
+        return obj
+
+    def lower(self) -> str:
+        return self.search_text.lower()
+
+
 def prompt_for_selection(
     prompt: str, options: list[tuple[str, str]], *, searchable: bool = False
 ) -> str | None:

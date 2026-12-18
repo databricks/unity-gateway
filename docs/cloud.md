@@ -11,7 +11,8 @@ Requirements: Linux or macOS, OpenSSH, Databricks CLI 1.29.0 or newer, and a San
 provides the agent on its PATH, `uv` for the ug install the default falls back to when the
 image's own ug is too old (see [ug version in the Sandbox](#ug-version-in-the-sandbox)), and the
 Sandbox's service-mounted Databricks credential. Windows and shared-host workspace selection are
-not supported yet. For [live resume](#resume), include `tmux`, Python 3 and `stty` in the image.
+not supported yet. For [live resume](#resume), include `tmux`, Python 3.6 or newer, `stty` and terminfo for
+`screen-256color` in the image.
 
 ## Command boundary
 
@@ -98,6 +99,9 @@ Redirect stdout to a local file or use `--id` to keep results in an existing San
 Run `ug cloud resume` on any computer signed in to the same Databricks workspace with your
 account. Type part of a Claude Code or Codex title and press Enter. To limit the list to a
 project, run `ug cloud --directory /path/to/project resume`.
+A computer that has never used ug needs a configured ug workspace (`ug configure`) or
+`--profile` or `--workspace` before `resume`. Search matches the whole title, including words
+past where the list clips it.
 
 | Status | What happens when you select the session |
 |---|---|
@@ -111,12 +115,17 @@ A stop ends the agent process. **Review the last response and ask the agent to c
 UG never resubmits a prompt for you. If the conversation is missing, UG stops instead of
 opening a different task in the same directory.
 
+If a running Sandbox can't be reached over SSH, the list says so. When nothing else is found,
+UG asks whether to reopen a conversation saved on this computer instead of stopping.
+
 Running sessions appear first. UG reads their live terminal titles over SSH. If two titles
 match, use the short terminal ID to tell them apart. The picker uses that ID to reconnect
 and the agent's own conversation ID to reopen saved history. A live session appears only once.
 
 With `tmux` and `python3` in the Sandbox, each interactive session except a forked Claude
-session (`--fork-session`) has its own remote terminal. If your
+session (`--fork-session`) has its own remote terminal. The terminal's socket and exit
+record live in `~/.ug-cloud` in the Sandbox. A local terminal type the image has no terminfo for,
+such as `xterm-ghostty`, runs as `xterm-256color`. If your
 connection drops, you can reconnect to watch the agent work or read its result. A running
 agent keeps its original options. Omit additional agent arguments when reconnecting.
 
@@ -142,9 +151,14 @@ When no running or saved sessions are listed, UG reopens the latest local conver
 To skip the picker, use `ug cloud resume claude` or `ug cloud resume codex`. These shortcuts
 use the last conversation saved **on this computer** for that agent and remote directory.
 If the agent has exited, the shortcut reopens its saved conversation. Claude uses the session ID
-from the original launch and Codex uses `resume --last`. Sessions created by older launchers
-also use this path. Images missing either tool show a warning and use the original `script` terminal
-where a disconnect can interrupt the task. Resuming a conversation doesn't retry interrupted
+from the original launch and Codex uses `resume --last`. UG only treats the agent as exited
+when the terminal recorded its exit. If the terminal is gone without one, which can follow a
+killed tmux server, resume stops and prints the commands to inspect the Sandbox, reopen the
+conversation once you know the agent is stopped, or start a new one, so two agents never write
+to the same conversation. Sessions created by older launchers also use this path. Images
+missing a requirement, or runs where the shortcut cannot be saved, show a warning and use the
+original `script` terminal where a disconnect can interrupt the task. A new Sandbox is deleted
+if its terminal fails before the agent starts. Resuming a conversation doesn't retry interrupted
 work. Resume is interactive only and cannot be combined with `--id` or native resume arguments.
 
 Live resume works only while the Sandbox and terminal are running. Check the inactivity
