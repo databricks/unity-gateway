@@ -78,6 +78,7 @@ _HOSTED_DEFAULTS = {
     "additional_speed_tiers": [],
     "service_tiers": [],
     "availability_nux": None,
+    "comp_hash": None,
     "upgrade": None,
 }
 

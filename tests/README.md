@@ -394,7 +394,9 @@ Custom Codex model-service metadata has component coverage in `test_codex_catalo
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
 Fallback metadata without a known model profile uses a 200,000-token window, `low`/`medium`/`high`
 reasoning efforts with `medium` as the default (pre-reasoning GPT-3/4 models retain `none`-only),
-and conservative tool defaults, retaining any explicit baseline compaction limit. Native metadata
+clears the baseline's `comp_hash` so switching between GPT and fallback/hosted models does not
+trigger `CompHashChanged` auto-compaction, and keeps conservative tool defaults while retaining any
+explicit baseline compaction limit. Native metadata
 and known hosted-model profiles retain their model-specific windows and reasoning levels. Explicit Gemini 4
 Argon, Carbon, Hydrogen, and Neon profiles use 1,048,576 tokens and text and image inputs.
 Argon, Carbon, and Neon support low, medium, high, and xhigh reasoning with medium as the

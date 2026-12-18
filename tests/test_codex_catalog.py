@@ -715,9 +715,11 @@ def test_gemini_3_5_flash_uses_supported_efforts_with_fallback_window(bundled, p
 )
 def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, name):
     bundled[0]["auto_compact_token_limit"] = 175_000
+    bundled[0]["comp_hash"] = "2911"
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["context_window"] == model["max_context_window"] == 200_000
     assert model["auto_compact_token_limit"] == 175_000
+    assert model["comp_hash"] is None
     assert model["input_modalities"] == ["text"]
     assert model["default_reasoning_level"] == "medium"
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == [
@@ -726,6 +728,19 @@ def test_fallback_uses_200k_window_without_changing_tool_capabilities(bundled, n
         "high",
     ]
     assert model["supports_search_tool"] is False
+
+
+def test_gemini_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
+    bundled[0]["comp_hash"] = "2911"
+    bundled[2]["comp_hash"] = "3000"
+    models = {
+        model["slug"]: model
+        for model in catalog.build_codex_catalog(
+            bundled, ["system.ai.gpt-6-astra", "system.ai.gemini-4-neon"]
+        )["models"]
+    }
+    assert models["system.ai.gpt-6-astra"]["comp_hash"] == "3000"
+    assert models["system.ai.gemini-4-neon"]["comp_hash"] is None
 
 
 def test_hosted_modalities_and_efforts_share_exact_keys():
