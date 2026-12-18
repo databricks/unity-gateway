@@ -176,6 +176,13 @@ COMPACT_WORKFLOW = """Workflow (compact):
 - Read the full workflow file named above only for a situation these rules do not cover."""
 # One prompt-time routing decision picks the session's path before the root runs.
 PROMPT_ROUTE_MIN_SHARE = Decimal("0.5")
+# Every delegation text closes with the same acceptance check, so a root never relays an
+# owner's summary on bare file existence: it confirms the artifacts, inspects the edit
+# diffs and cited evidence itself, then relays what it accepted.
+ACCEPTANCE_RELAY_INSTRUCTION = (
+    "When it returns, confirm required artifacts exist, inspect edit diffs and cited "
+    "evidence, then relay the accepted result to the user faithfully and in full."
+)
 # The attach instruction is Claude-only: Codex keeps native permission review when
 # routing is skipped, so its root always writes the owner's full brief itself.
 # The routed texts carry only the narrow easy-task escape — a greeting, a known one-line
@@ -195,9 +202,8 @@ PROMPT_DELEGATE_CONTEXT = {
         "subagent_type ug-smart-router:reviewer for a code review, otherwise "
         'ug-smart-router:worker, and prompt "Do the task." Smart Router attaches the task '
         "verbatim and has already picked the owner's model. For delegated work, do not "
-        "read files first. When it returns, confirm required artifacts exist, inspect edit "
-        "diffs and cited evidence, then relay the accepted result to the user faithfully and "
-        "in full."
+        "read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
 }
 # Server review never runs a rewritten brief unreviewed, telemetry opt-outs keep UG from
@@ -214,9 +220,8 @@ PROMPT_FULL_BRIEF_CONTEXT = {
         "ug-smart-router:worker. Smart Router has already picked the owner's model, and this "
         "launch never edits a spawned brief, so write the owner's prompt yourself in full, "
         "starting from the user's request preserved in your own prompt. For delegated work, "
-        "do not read files first. When it returns, confirm required artifacts exist, inspect "
-        "edit diffs and cited evidence, then relay the accepted result to the user faithfully "
-        "and in full."
+        "do not read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
     "codex": (
         "Smart Router: delegate this whole task now. "
@@ -225,9 +230,8 @@ PROMPT_FULL_BRIEF_CONTEXT = {
         'with agent_type "reviewer" for a code review, otherwise "worker". Smart Router has '
         "already picked the owner's model, and this launch never edits a spawned brief, so "
         "write the owner's message yourself in full, starting from the user's request "
-        "preserved in your own prompt. For delegated work, do not read files first. When it "
-        "returns, confirm any required output file exists, then relay the owner's result to "
-        "the user faithfully and in full."
+        "preserved in your own prompt. For delegated work, do not read files first. "
+        f"{ACCEPTANCE_RELAY_INSTRUCTION}"
     ),
 }
 # The unrouted Codex variant: no route has run for this prompt, so the owner's model
@@ -240,8 +244,7 @@ UNROUTED_DELEGATE_CONTEXT = (
     "the owner's model when you spawn it, and this launch never edits a spawned brief, so "
     "write the owner's message yourself in full, starting from the user's request "
     "preserved in your own prompt. For delegated work, do not read files first. "
-    "When it returns, confirm any required output file exists, then relay the owner's result "
-    "to the user faithfully and in full."
+    f"{ACCEPTANCE_RELAY_INSTRUCTION}"
 )
 # A native prompt verdict supersedes the standing delegation guidance for its turn only;
 # the standing owner contract stays so later turns brief owners as before.
