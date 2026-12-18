@@ -325,7 +325,7 @@ def _validate_models(
 
 def _validated(
     config: dict, payload: dict, token: str, controls_config: dict, timeout: float | None = None
-) -> bool:
+) -> bool | None:
     path = _validation_path(controls_config, payload)
     inputs = _validation_path(config, payload)
     if path is None or inputs is None:
@@ -336,13 +336,15 @@ def _validated(
         verdict = _validate_models(config, token, retry_on_timeout=retry, timeout=timeout)
         # A check the spawn's budget cut short says nothing about the models: it caches and
         # disables nothing, so the next spawn can check again.
-        truncated = timeout is not None and timeout < route_validation.VALIDATION_TIMEOUT_SECONDS
+        truncated = (
+            timeout is not None and timeout < route_validation.VALIDATION_TIMEOUT_SECONDS / 2
+        )
         if (
             truncated
             and verdict.get("validation_failure_reason")
             == route_validation.TIMED_OUT_FAILURE_REASON
         ):
-            return False
+            return None
         verdict = {**verdict, "routing_inputs_key": inputs.stem}
         config_io.atomic_write_json(path, verdict)
         _prune_cache(path.parent)
@@ -426,10 +428,12 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
     if not config.get("models"):
         return {}
 
-    def authorize(timeout: float | None = None) -> tuple[str, bool]:
+    def authorize(deadline: float | None = None) -> tuple[str, bool | None]:
         if config["use_pat"]:
             ensure_pat_bearer(config["profile"])
         token = get_databricks_token(config["workspace"], config["profile"])
+        # Validation takes what authentication left of the spawn's budget, measured after it.
+        timeout = None if deadline is None else max(0.001, deadline - time.monotonic())
         return token, _validated(config, payload, token, controls_config, timeout)
 
     if event == "SessionStart":
@@ -439,10 +443,9 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         started = time.monotonic()
         deadline = started + ROUTE_TIMEOUT_SECONDS
         # Validation takes only the budget auth left, so it cannot outlive the spawn.
-        checked = routing.run_within(
-            deadline, lambda: authorize(max(0.001, deadline - time.monotonic()))
-        )
-        if checked is None:
+        checked = routing.run_within(deadline, lambda: authorize(deadline))
+        # A validation the budget cut short is the spawn's timeout, not a model-list failure.
+        if checked is None or checked[1] is None:
             with metrics.subagent_routing():
                 routing.report_spawn_timeout(started)
             return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)

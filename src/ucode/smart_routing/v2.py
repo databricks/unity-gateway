@@ -1608,13 +1608,14 @@ def _route_claude_subagent(
         deadline=deadline,
     )
     routing_ms = round((time.monotonic() - started) * 1000)
-    if route is None and routing_attempted and time.monotonic() >= deadline:
+    attempted = routing_attempted
+    if route is None and attempted and time.monotonic() >= deadline:
         # Routing that ran out of time keeps the original spawn; no fallback denial follows it.
         return complete(None)
     if route is None:
         if claude_routing.is_spawn_agent_tool(payload.get("tool_name")):
             if (
-                routing_attempted
+                attempted
                 and "reviewer" in orchestrator.spawn_roles(payload)
                 and orchestrator.selective_decline(
                     payload,
@@ -1670,6 +1671,7 @@ def _route_claude_subagent(
             task_sha256=owner_task_sha256,
             request_cache=request_cache,
             persist_guarded=payload.get("tool_input") is not brief_input,
+            deadline=deadline,
         )
         if pinned is not None:
             explicit_effort = any(

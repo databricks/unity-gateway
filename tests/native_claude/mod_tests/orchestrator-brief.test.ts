@@ -2110,9 +2110,13 @@ for (const [name, finishedAt, applied] of [
 ] as const) {
   test(name, async () => {
     let hook: any;
+    let spawn: any;
     let now = 0;
     const logs: string[] = [];
-    registerSubagentRouting(((event: string, ...args: any[]) => { if (event === 'tool.call') hook = args.at(-1); }) as any,
+    registerSubagentRouting(((event: string, ...args: any[]) => {
+      if (event === 'tool.call') hook = args.at(-1);
+      if (event === 'agent.spawn') spawn = args.at(-1);
+    }) as any,
       { routeCommand: ['/bin/ug'] } as any, undefined,
       async () => { now = 5000; });
     const engine = {
@@ -2128,6 +2132,11 @@ for (const [name, finishedAt, applied] of [
     await hook(engine, { tool: 'Agent', tool_use_id: 'tool-1', prompt: 'inspect', subagent_type: 'worker' },
       async () => ({ result: 'original spawn' }));
     expect(logs.some((text) => text.includes('could not route'))).toBe(!applied);
+    // The child's launch receives the routed model only when the pick was applied.
+    let child: any;
+    await spawn(engine, { tool_use_id: 'tool-1', parentModel: 'root', resume: false, tool_input: { prompt: 'inspect' } },
+      async (input: any) => { child = input; return { agentId: 'child-1' }; });
+    expect(child.model).toBe(applied ? 'sonnet' : undefined);
   });
 }
 

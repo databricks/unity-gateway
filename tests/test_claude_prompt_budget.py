@@ -326,3 +326,20 @@ def test_worker_ended_by_a_base_exception_fails_open():
         raise SystemExit(1)
 
     assert routing_deadline.run_with_deadline(call, time.monotonic() + 5, message=None) is None
+
+
+def test_hook_budget_keeps_a_margin_before_the_native_cutoff():
+    """The reply is written before the native cutoff, so the hook's budget stops one margin
+    early; a cutoff already past leaves no budget at all."""
+    import time
+
+    from ucode.smart_routing import prompt_route
+
+    now_ms = time.time() * 1000
+    ahead = prompt_route.hook_budget_s({"_routing_cutoff_epoch_ms": now_ms + 5000}, default_s=10.0)
+    assert 4.0 < ahead <= 4.5 + 0.1
+    assert (
+        prompt_route.hook_budget_s({"_routing_cutoff_epoch_ms": now_ms - 1000}, default_s=10.0)
+        == 0.0
+    )
+    assert prompt_route.hook_budget_s({}, default_s=10.0) == 10.0

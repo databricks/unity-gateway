@@ -68,6 +68,25 @@ def refresh_deadline(deadline: float) -> float:
     return deadline - KILL_RESERVE_S
 
 
+# The reply is written and the hook exits before the native cutoff, so the hook's own cutoff
+# is this much earlier.
+CUTOFF_EMISSION_MARGIN_S = 0.5
+
+
+def hook_budget_s(payload: dict, default_s: float) -> float:
+    """The routing budget a spawn hook may use, from the mod's remaining time and its cutoff."""
+    budget = default_s
+    remaining_ms = payload.get("_routing_timeout_ms")
+    if isinstance(remaining_ms, (int, float)) and not isinstance(remaining_ms, bool):
+        budget = min(budget, mod_spawn_budget_s(remaining_ms))
+    # The native caller's absolute cutoff: a pick that would land after it is never requested,
+    # however long interpreter startup took.
+    cutoff_ms = payload.get("_routing_cutoff_epoch_ms")
+    if isinstance(cutoff_ms, (int, float)) and not isinstance(cutoff_ms, bool):
+        budget = min(budget, max(0.0, cutoff_ms / 1000 - time.time() - CUTOFF_EMISSION_MARGIN_S))
+    return budget
+
+
 def mod_spawn_budget_s(remaining_ms: float) -> float:
     """The spawn budget left once the mod's process limit keeps the hook's emission margin."""
     return max(0.0, remaining_ms / 1000 - EMISSION_MARGIN_S)

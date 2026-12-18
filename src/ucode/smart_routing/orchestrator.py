@@ -2175,8 +2175,12 @@ def record_owner_pick(
     task_sha256: str | None = None,
     request_cache: dict[str, str | None] | None = None,
     persist_guarded: bool = False,
+    deadline: float | None = None,
 ) -> RoutingDecision | None:
     """Publish one complete owner pick, replacing only a verified obsolete task's pick.
+
+    ``deadline`` bounds the wait for the pick lock: a contended lock past the spawn's
+    deadline publishes nothing, so no record outlives the pick the caller discards.
 
     ``persist_guarded`` stores the pick without the decision's request-derived
     text — a composed brief's rationale and explanation — while the returned
@@ -2195,7 +2199,10 @@ def record_owner_pick(
         return None
     try:
         with path.with_name(path.name + ".lock").open("a+") as lock:
-            acquire_exclusive_file_lock(lock)
+            acquire_exclusive_file_lock(
+                lock,
+                timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
+            )
             try:
                 if task_sha256 is not None and task_sha256 != owner_task_digest(payload):
                     return None

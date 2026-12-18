@@ -583,31 +583,25 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
 
 
 def test_late_pick_does_not_deny_the_spawn(monkeypatch):
-    monkeypatch.setattr(
-        codex_routing,
-        "request_routing_decision",
-        lambda *args, **kwargs: (
-            codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol"),
-            None,
-        ),
-    )
+    import time
+
+    def late_decision(*_args, **_kwargs):
+        # The router answers after the spawn's real deadline, so the boundary settles without it.
+        time.sleep(0.4)
+        return codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol"), None
+
+    monkeypatch.setattr(codex_routing, "request_routing_decision", late_decision)
     monkeypatch.setattr(
         codex_routing.orchestrator,
         "selective_decline",
         lambda *args, **kwargs: "declined",
     )
-
-    def discard_late_result(_deadline, decision_fn):
-        decision_fn()
-        return None
-
-    monkeypatch.setattr(codex_routing.routing, "run_within", discard_late_result)
     output = codex_routing.route_pre_tool_use(
         {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
         workspace=WS,
         token="token",
         available_models=["system.ai.gpt-5-6-sol"],
-        deadline=10**9,
+        deadline=time.monotonic() + 0.1,
     )
     assert output is None
 
