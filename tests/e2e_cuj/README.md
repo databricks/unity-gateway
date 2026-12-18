@@ -395,3 +395,20 @@ Claude/Codex wire inference through `TuiRequestRecorder`.
 uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
   --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj10_overrides.py -v
 ```
+
+## CUJ 11 · Opt-in agent config
+
+`test_cuj11_opt_in_config.py` uses a dedicated workspace whose only `CodingAgentConfig` sets
+`opt_in_only: true` and enables Claude Code (`system.ai.claude-haiku-4-5` default, plus
+`system.ai.claude-sonnet-4-6`) and Codex (`system.ai.gpt-5-6-sol` default, plus
+`system.ai.gpt-6-luna`). The CUJ service principal needs workspace access and `CAN_QUERY` on
+those models. Without `--force-agent-config`, `ug configure --user` and launches ignore the
+config and write no machine-wide files. With the flag (or `UG_FORCE_AGENT_CONFIG=1`), a
+launch applies it to that run only, and dropping the flag rolls back. An admin
+`ug configure --global --force-agent-config` installs the machine-wide files, after which
+unforced launches use the installed config.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj11_opt_in_config.py -v
+```

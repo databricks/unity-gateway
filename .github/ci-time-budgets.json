@@ -728,6 +728,11 @@
         "run": 450,
         "total": 505
       },
+      "E2E CUJs · CUJ 11 · Opt-in agent config": {
+        "setup": 60,
+        "run": 900,
+        "total": 960
+      },
       "E2E CUJs · CUJ 2 · MPS and named MCP": {
         "setup": 50,
         "run": 455,
