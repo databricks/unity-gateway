@@ -541,7 +541,7 @@ def test_running_subagents_show_elapsed_and_respect_model_visibility(
     monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
     monkeypatch.setattr(statusline.time, "time", lambda: 100)
     labels = _labels(statusline.render({"thread": {"id": "root"}}))
-    assert "1 subagents: Scout" in labels
+    assert "1 subagent: Scout" in labels
     assert "30s" in labels
     assert ("child-model" in labels) == (visible == "1")
     assert "subagents" not in _labels(statusline.render({"thread": {"id": "other"}}))

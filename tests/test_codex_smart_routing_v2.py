@@ -3378,7 +3378,7 @@ def test_child_frame_lifecycle_updates_footer(tmp_path, monkeypatch):
             {"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "turn"}}}
         )
     )
-    assert "1 subagents: Scout" in json.dumps(codex_statusline.render(state))
+    assert "1 subagent: Scout" in json.dumps(codex_statusline.render(state))
     session.on_engine_frame(
         json.dumps(
             {"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "turn"}}}

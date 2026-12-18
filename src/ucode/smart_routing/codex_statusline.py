@@ -193,7 +193,8 @@ def _subagents_indicator(controls: Path, thread_id: object) -> dict | None:
             parts.append(f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m")
             entries.append(" ".join(parts))
         if entries:
-            return _text(f"{len(entries)} subagents: {', '.join(entries)}", "primary")
+            noun = "subagent" if len(entries) == 1 else "subagents"
+            return _text(f"{len(entries)} {noun}: {', '.join(entries)}", "primary")
     except (OSError, UnicodeError, ValueError, TypeError, OverflowError):
         pass
     return None
