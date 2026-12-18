@@ -942,6 +942,74 @@ class TestDiscoverModelServices:
         assert len(results) == 2
         assert all(entries and reason is None for entries, reason in results)
 
+    def test_concurrent_gateway_listings_share_a_failed_request(self, monkeypatch):
+        entered = threading.Event()
+        release = threading.Event()
+        requests: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            requests.append(url)
+            entered.set()
+            release.wait(timeout=5)
+            return None, "HTTP 503 Service Unavailable"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        results: list[tuple] = []
+        first = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        second = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        first.start()
+        assert entered.wait(timeout=5)
+        second.start()
+        # A waiter that sent its own request after a failure would repeat the leader's retries.
+        time.sleep(0.2)
+        release.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+
+        assert len(requests) == 1
+        assert results == [([], "HTTP 503 Service Unavailable")] * 2
+        # The failure ends with its request, so a later caller tries again.
+        assert db_mod.list_gateway_model_entries(WS, "token") == (
+            [],
+            "HTTP 503 Service Unavailable",
+        )
+        assert len(requests) == 2
+
+    @pytest.mark.parametrize("gateway_lists_models", [True, False])
+    def test_cold_listing_reports_the_uc_refusal_with_the_fallback_outcome(
+        self, monkeypatch, metrics_recorder, gateway_lists_models
+    ):
+        # A direct listing (such as a `system.ai.*` wildcard expansion) runs outside discovery's
+        # measurement, so the recovery has to come from the listing itself. Stubbing below
+        # `_http_get_bytes` keeps the page helper's own failure reporting in the path.
+        def fake_urlopen(request, timeout=None):
+            if "/ai-gateway/v1/models" in request.full_url and gateway_lists_models:
+                return _FakeResponse(
+                    {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}
+                )
+            raise TestHttpGetJsonRetries._http_error(
+                403, "Forbidden", "Invalid scope, required scopes: unity-catalog"
+            )
+
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token")
+
+        assert bool(entries) is gateway_lists_models
+        assert (reason is None) is gateway_lists_models
+        uc_failures = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == "model_services_list"
+        ]
+        assert [labels["error_code"] for labels in uc_failures] == ["http_403"]
+        assert uc_failures[0]["continued_with_fallback"] is gateway_lists_models
+
     def test_forbidden_listing_keeps_uc_reason_when_gateway_listing_fails(self, monkeypatch):
         uc_reason = "HTTP 403: Missing Unity Catalog grants"
         monkeypatch.setattr(
@@ -5153,35 +5221,15 @@ class TestProbeUnityGatewayCapabilities:
         assert calls.count(uc_probe) == 1
         assert set(calls) <= {uc_probe, f"https://{WS_HOST}/ai-gateway/v1/models"}
 
-    def test_uc_forbidden_falls_back_to_gateway_model_listing(self, monkeypatch, metrics_recorder):
-        calls: list[str] = []
-
-        def fake_get(url, token, **kwargs):
-            calls.append(url)
-            if "/ai-gateway/v1/models" in url:
-                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
-            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
-
-        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
-
-        probe = db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
-
-        assert probe.reachable and probe.resource_available and probe.listed_by_gateway
-        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
-        assert calls.count(uc_probe) == 1
-        uc_failures = [
-            labels
-            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
-            if labels["operation"] == metrics.api_operation(uc_probe)
-        ]
-        assert uc_failures and all(labels["continued_with_fallback"] for labels in uc_failures)
-
     @pytest.mark.parametrize("gateway_lists_models", [True, False])
     def test_probe_reports_the_uc_refusal_with_the_fallback_outcome(
         self, monkeypatch, metrics_recorder, gateway_lists_models
     ):
         # Stubbing below `_http_get_bytes` keeps its own failure reporting in the path.
+        calls: list[str] = []
+
         def fake_urlopen(request, timeout=None):
+            calls.append(request.full_url)
             if "/ai-gateway/v1/models" in request.full_url and gateway_lists_models:
                 return _FakeResponse(
                     {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}
@@ -5193,13 +5241,15 @@ class TestProbeUnityGatewayCapabilities:
         monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
         monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
 
+        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
         if gateway_lists_models:
-            assert db_mod.probe_unity_gateway_capabilities(WS, "fake-token").listed_by_gateway
+            probe = db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+            assert probe.reachable and probe.resource_available and probe.listed_by_gateway
+            assert calls.count(uc_probe) == 1
         else:
             with pytest.raises(RuntimeError):
                 db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
 
-        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
         uc_failures = [
             labels
             for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)

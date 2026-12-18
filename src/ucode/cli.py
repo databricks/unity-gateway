@@ -655,7 +655,7 @@ def _start_in_background[T](fn: Callable[..., T], *args: object) -> Future[T]:
 GATEWAY_VERIFICATION_STATE_KEY = "gateway_verified"
 GATEWAY_VERIFICATION_TTL_SECONDS = 7 * 24 * 60 * 60
 
-# Workspaces whose gateway-listing note this process has shown. A second configure in the same
+# Workspace keys whose gateway-listing warning this process has shown. A second configure in the same
 # process (`ug codex` configures for auto-setup and again to launch) reuses the cached probe.
 _GATEWAY_LISTING_NOTED: set[str] = set()
 
@@ -948,9 +948,9 @@ def configure_shared_state(
     if model_service_probe is not None:
         if model_service_probe.resource_available:
             print_success("Unity Gateway connected")
-            if model_service_probe.listed_by_gateway and workspace not in _GATEWAY_LISTING_NOTED:
-                _GATEWAY_LISTING_NOTED.add(workspace)
-                print_note(
+            if model_service_probe.listed_by_gateway and key not in _GATEWAY_LISTING_NOTED:
+                _GATEWAY_LISTING_NOTED.add(key)
+                print_warning(
                     "Unity Catalog refused the model-services listing (HTTP 403), so models were "
                     "listed through Unity Gateway. Skills, MCP services, and custom model services "
                     "call Unity Catalog and may not work."

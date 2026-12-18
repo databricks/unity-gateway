@@ -847,6 +847,12 @@ def without_measurement() -> Iterator[None]:
         _scope.reset(token)
 
 
+def continuing_with_fallback() -> bool:
+    """Whether the enclosing measurement continues with a fallback when its requests fail."""
+    current = _scope.get() or {}
+    return bool(current.get("fallback", False))
+
+
 def attempt_number(default: int) -> int:
     return _http_attempt.get() or default
 
@@ -865,11 +871,10 @@ def http_result(fn: Callable):
                 and not _http_failure_reported_by_caller.get()
             ):
                 params = signature.bind(*args, **kwargs).arguments
-                current = _scope.get() or {}
                 failure(
                     api_operation(params["url"]),
                     result[-1],
-                    continued_with_fallback=current.get("fallback", False),
+                    continued_with_fallback=continuing_with_fallback(),
                 )
         return result
 

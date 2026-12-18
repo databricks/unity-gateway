@@ -2780,8 +2780,8 @@ _INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
 # does; older ones list every service the caller can read.
 _GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
 # One budget for every caller, as short as the probe's own UC request: the configure probe can
-# wait on discovery's request for the same listing. Failures aren't memoized, so a caller that
-# waited on a failed request then sends its own.
+# wait on discovery's request for the same listing. A caller that waited on a request shares its
+# result, failure included; only successes outlive the request.
 _GATEWAY_MODELS_TIMEOUT = 10
 _GATEWAY_MODELS_MAX_RETRIES = 2
 # Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
@@ -2958,13 +2958,21 @@ _MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
 # the metastore-wide one, so they must not share an entry.
 _MODEL_PROVIDER_SERVICES_CACHE: dict[tuple[str, str], list[dict]] = {}
 
+
+@dataclass
+class _GatewayModelListingFlight:
+    done: threading.Event = field(default_factory=threading.Event)
+    entries: list[ModelServiceEntry] = field(default_factory=list)
+    reason: str | None = "Unity Gateway model listing failed"
+
+
 # Successful Unity Gateway model listings, keyed by ``(workspace, token)`` like the gateway probe
 # cache. Configure runs the gateway probe and model discovery in parallel, and both fall back to
-# this listing on the same UC refusal, so a per-key single-flight lock lets the second caller reuse
-# the first one's request.
+# this listing on the same UC refusal, so a caller arriving while a request for its key is in flight
+# waits for that request's result instead of sending its own.
 _GATEWAY_MODEL_LISTING_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 _GATEWAY_MODEL_LISTING_LOCK = threading.Lock()
-_GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], threading.Lock] = {}
+_GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlight] = {}
 
 
 def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
@@ -3051,7 +3059,29 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    # A first-page refusal the gateway listing may work around is reported once that fallback's
+    # outcome is known, so the report says whether the listing recovered.
+    deferred_failure_url: str | None = None
     service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
+
+    def get_page(url: str) -> tuple[dict | list | None, str | None]:
+        nonlocal deferred_failure_url
+        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA:
+            return _get_model_services_page(url, token)
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _get_model_services_page(url, token)
+        deferred_failure_url = None
+        if payload is None:
+            if _gateway_listing_may_work_around(reason):
+                deferred_failure_url = url
+            else:
+                metrics.failure(
+                    metrics.api_operation(url),
+                    reason or "unknown error",
+                    continued_with_fallback=metrics.continuing_with_fallback(),
+                )
+        return payload, reason
+
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
@@ -3062,7 +3092,7 @@ def list_model_service_entries(
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
-        payload, reason = _get_model_services_page(url, token)
+        payload, reason = get_page(url)
         if (
             payload is None
             and service_filter
@@ -3081,7 +3111,7 @@ def list_model_service_entries(
             del params["filter"]
             service_filter = None
             url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
-            payload, reason = _get_model_services_page(url, token)
+            payload, reason = get_page(url)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
@@ -3110,6 +3140,12 @@ def list_model_service_entries(
         and _gateway_listing_may_work_around(last_reason)
     ):
         listed, gateway_reason = list_gateway_model_entries(workspace, token, use_cache=use_cache)
+        if deferred_failure_url is not None:
+            metrics.failure(
+                metrics.api_operation(deferred_failure_url),
+                last_reason or "unknown error",
+                continued_with_fallback=bool(listed) or metrics.continuing_with_fallback(),
+            )
         if listed:
             metrics.failure(
                 metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
@@ -3135,25 +3171,35 @@ def list_gateway_model_entries(
     registry, so they can differ from UC's ``supported_api_types``, and a model missing from that
     registry has none. Successful results are memoized per workspace and token for the life of the
     process; pass ``use_cache=False`` to send a fresh request, whose result refreshes the memo.
+    A caller arriving while a request for the same key is in flight gets that request's result.
     """
     key = (workspace, token)
     with _GATEWAY_MODEL_LISTING_LOCK:
-        in_flight = _GATEWAY_MODEL_LISTING_IN_FLIGHT.setdefault(key, threading.Lock())
-    with in_flight:
-        with _GATEWAY_MODEL_LISTING_LOCK:
+        in_flight = _GATEWAY_MODEL_LISTING_IN_FLIGHT.get(key)
+        if in_flight is None:
             cached = _GATEWAY_MODEL_LISTING_CACHE.get(key)
-        if cached is not None and use_cache:
-            return list(cached), None
+            if cached is not None and use_cache:
+                return list(cached), None
+            flight = _GATEWAY_MODEL_LISTING_IN_FLIGHT[key] = _GatewayModelListingFlight()
+        else:
+            flight = in_flight
+    if in_flight is not None:
+        flight.done.wait()
+        return list(flight.entries), flight.reason
+    try:
         # Callers report this request's outcome through the refused UC request's
         # `continued_with_fallback`. Reporting its failure here too would de-duplicate that
         # report away when both fail with the same status. Detached, it also leaves the caller's
         # `http_status_code` label describing the UC request, whichever thread sends this one.
         with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
-            entries, reason = _fetch_gateway_model_entries(workspace, token)
-        if entries:
-            with _GATEWAY_MODEL_LISTING_LOCK:
-                _GATEWAY_MODEL_LISTING_CACHE[key] = list(entries)
-        return entries, reason
+            flight.entries, flight.reason = _fetch_gateway_model_entries(workspace, token)
+    finally:
+        with _GATEWAY_MODEL_LISTING_LOCK:
+            if flight.entries:
+                _GATEWAY_MODEL_LISTING_CACHE[key] = list(flight.entries)
+            del _GATEWAY_MODEL_LISTING_IN_FLIGHT[key]
+        flight.done.set()
+    return list(flight.entries), flight.reason
 
 
 def _gateway_listing_may_work_around(reason: str | None) -> bool:
