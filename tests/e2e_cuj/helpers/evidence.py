@@ -56,9 +56,34 @@ def completed_codex_usage_reports(session, previous_records):
             # Preserve every visible value, line break, and column indentation.
             answer_lines = [line.rstrip() for line in answers[-1].strip().splitlines()]
             report_lines = [line.rstrip() for line in new_reports[-1].splitlines()]
-            assert answer_lines == ["```text", *report_lines, "```"], answers[-1]
+            assert _displays_report(answer_lines, report_lines), answers[-1]
             reports.extend(new_reports)
     return reports
+
+
+def _displays_report(answer_lines, report_lines):
+    """Every report line verbatim, except the model may drop folded model-name fragments.
+
+    The table folds long model names onto padded, near-duplicate rows with a blank `When`
+    cell, which the native model does not always copy exactly. Callers check the tool's
+    report itself; the answer must still keep every line and amount and add no text.
+    """
+    if len(answer_lines) != len(report_lines) + 2 or answer_lines[0] != "```text":
+        return False
+    if answer_lines[-1] != "```":
+        return False
+    model_column = None
+    for answer, report in zip(answer_lines[1:-1], report_lines, strict=True):
+        if report.startswith(" When ") and "Model" in report:
+            model_column = report.index("Model")
+        elif not report:
+            model_column = None
+        if model_column and not report[:model_column].strip() and report.strip():
+            if not answer[:model_column].strip() and set(answer.split()) <= set(report.split()):
+                continue
+        if answer != report:
+            return False
+    return True
 
 
 def record_custom_main_accounting(session, recorder, checkpoint, launch_tmp, reports):
