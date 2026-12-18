@@ -503,3 +503,78 @@ def test_codex_mcp_inventory_waits_for_native_split_response(clock, split_before
     assert len(pty.enters) == 1
     assert clock.elapsed >= pty.enters[0] + 10
     assert _inventory_actions(terminal) == [{"reason": "codex-mcp-inventory", "screen": inventory}]
+
+
+# Claude Code 2.1.353 renamed its workspace-trust dialog header and still defaults the
+# selection to "No, exit"; captured in CI run 50398361083. Emulated with a real pty so boot
+# must navigate to "Yes, I trust this folder" instead of accepting the default.
+_TRUST_EMULATOR = """
+import os, sys, termios, tty
+
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+options = ["No, exit", "Yes, I trust this folder"]
+selected = 0
+
+
+def render(markers):
+    sys.stdout.write(
+        "\\x1b[2J\\x1b[H"
+        + "\\r\\n".join(
+            [
+                "✔ Starting Claude Code",
+                " Trust this folder?",
+                f" {os.getcwd()}",
+                " Files here can run code without asking.",
+                f" {markers[0]} {options[0]}",
+                f" {markers[1]} {options[1]}",
+                " enter to confirm · esc to cancel",
+                "",
+            ]
+        )
+    )
+    sys.stdout.flush()
+
+
+render(["❯", " "])
+try:
+    buffer = b""
+    while True:
+        buffer += sys.stdin.buffer.read(1)
+        while buffer:
+            if buffer.startswith(b"\\x1b[B"):
+                buffer = buffer[3:]
+                selected = min(selected + 1, len(options) - 1)
+                render([" ", "❯"])
+            elif buffer.startswith(b"\\r"):
+                buffer = buffer[1:]
+                if selected == 0:
+                    sys.exit(3)
+                render([" ", " "])
+                sys.stdout.write(
+                    "\\x1b[2J\\x1b[H" + "\\r\\n".join([" Claude Code", " ❯ ", ""])
+                )
+                sys.stdout.flush()
+            elif buffer in (b"\\x1b", b"\\x1b["):
+                break  # wait for the rest of the escape sequence
+            else:
+                buffer = buffer[1:]
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+"""
+
+
+def test_boot_answers_claude_2_1_353_folder_trust_instead_of_the_default(tmp_path):
+    root = tmp_path / "session"
+    root.mkdir()
+    (tmp_path / "project").mkdir()
+    session = UserSession(root, tmp_path / "project", Path(sys.executable), tmp_path / "artifacts")
+    with AgentTerminal(
+        session, "claude", [sys.executable, "-c", _TRUST_EMULATOR], "trust-boot"
+    ) as tui:
+        tui.boot()
+    reasons = [action["reason"] for action in tui.actions]
+    assert "move towards Yes, I trust this folder" in reasons
+    assert "choose Yes, I trust this folder" in reasons
+    assert "No, exit" not in tui.visible
