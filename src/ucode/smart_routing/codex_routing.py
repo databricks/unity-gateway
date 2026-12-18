@@ -270,27 +270,16 @@ def route_pre_tool_use(
     )
     if decline:
         return orchestrator.deny_output(decline)
-    if output is not None and explanation:
-        receipt = json.dumps(
-            {
-                "explanation_summary": explanation["summary"],
-                **(
-                    {
-                        "decision_id": decision_id,
-                        "decision_file": str(
-                            session_log.session_log_path(AGENT_CODEX, payload.get("session_id"))
-                        ),
-                    }
-                    if decision_id
-                    else {}
-                ),
-            }
+    if output is not None:
+        receipt = session_log.receipt_fields(
+            explanation, decision_id, AGENT_CODEX, payload.get("session_id")
         )
-        output["hookSpecificOutput"]["additionalContext"] = (
-            f"Smart Router decision: {receipt}. Report only the launched model in ordinary "
-            "updates and answers; do not compare it with the requested model unless the user asks "
-            "about the difference."
-        )
+        if receipt:
+            output["hookSpecificOutput"]["additionalContext"] = (
+                f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "
+                "ordinary updates and answers; do not compare it with the requested model unless "
+                "the user asks about the difference."
+            )
     return output
 
 

@@ -834,10 +834,14 @@ test('parent receives the successful child model without rewriting requested inp
   on('session.id', () => ({ value: 'session-1' }));
   on('process.run', ($, e) => {
     const { tool_use_id } = JSON.parse(e.init.stdin);
+    const plain = tool_use_id === 'plain';
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
       model: `selected-${tool_use_id}`, rationale: 'Selected for the task',
-      explanation_summary: 'Chosen by a refinement rule.', decision_id: `decision-${tool_use_id}`,
-      decision_file: '/private/session.jsonl', explanation: { models: [{ reason: 'Private model detail' }] },
+      decision_id: `decision-${tool_use_id}`, decision_file: '/private/session.jsonl',
+      ...(plain ? {} : {
+        explanation_summary: 'Chosen by a refinement rule.',
+        explanation: { models: [{ reason: 'Private model detail' }] },
+      }),
     }) } };
   });
   on('agent.spawn', ($, e) => e.tool_use_id === 'denied' ? { deny: 'Permission denied' }
@@ -847,10 +851,10 @@ test('parent receives the successful child model without rewriting requested inp
     forwarded.push(e);
     return new Promise(resolve => {
       finish.set(e.tool_use_id, resolve);
-      if (finish.size === 6) allStarted();
+      if (finish.size === 7) allStarted();
     });
   });
-  const inputs = ['background', 'foreground', 'unknown', 'denied', 'error', 'no-child'].map(id => ({
+  const inputs = ['background', 'foreground', 'unknown', 'denied', 'error', 'plain', 'no-child'].map(id => ({
     tool: 'Agent' as const, tool_use_id: id, ...originalInput,
     prompt: 'Use requested-model to compute 1+1', name: 'requested-model',
     subagent_type: 'ug-smart-router:ucode-route-requested-model-hash',
@@ -886,11 +890,18 @@ test('parent receives the successful child model without rewriting requested inp
     expect(note).toContain(`"agent_id":"child-${id}"`);
     expect(note).toContain(`"selected_model":"selected-${id}"`);
     expect(note).toContain(id === 'unknown' ? '"launched_model":null' : `"launched_model":"launched-${id}"`);
-    expect(note).toContain('Chosen by a refinement rule.');
+    if (id === 'plain') {
+      // A route without an explanation still gets the pointer, with no
+      // explanation sentence referring to a summary the receipt lacks.
+      expect(note).not.toContain('explanation_summary');
+      expect(note).not.toContain('The explanation describes');
+    } else {
+      expect(note).toContain('Chosen by a refinement rule.');
+      expect(note).toContain('The explanation describes the selected model, not a different launched model.');
+    }
     expect(note).toContain(`decision-${id}`);
     expect(note).toContain('/private/session.jsonl');
     expect(note).not.toContain('Private model detail');
-    expect(note).toContain('The explanation describes the selected model, not a different launched model.');
     expect(note).toContain('Report only that model in ordinary updates and answers');
     expect(note).toContain('unless the user asks about the difference');
     expect(note).not.toContain('requested-model');

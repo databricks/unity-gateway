@@ -931,10 +931,16 @@ def test_retry_timeout_excludes_the_first_attempt_and_backoff(monkeypatch):
     assert calls == [10.0, 5.0]
 
 
-def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch):
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatch, write_fails):
     decisions = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    if write_fails:
+        # A failed record write keeps the summary but never claims a pointer.
+        monkeypatch.setattr(
+            session_log, "_append", lambda *_a: (_ for _ in ()).throw(OSError("disk full"))
+        )
     explanation = {
         "selected_model": "gpt-5-6-sol",
         "summary": "Chosen by a refinement rule.",
@@ -978,18 +984,21 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
     )
     record = json.loads(decisions.read_text())
     assert "explanation" not in record
-    (logged,) = session_log.read_decisions("codex", "s1")
-    assert logged["explanation"] == explanation
     context = output["hookSpecificOutput"]["additionalContext"]
     # The receipt is the only JSON object in the context; comparing the parsed
     # object keeps the file path exact on Windows, where json.dumps escapes
     # the backslashes a substring match would miss.
     receipt = json.loads(context[context.index("{") : context.rindex("}") + 1])
-    assert receipt == {
-        "explanation_summary": explanation["summary"],
-        "decision_id": logged["decision_id"],
-        "decision_file": str(session_log.session_log_path("codex", "s1")),
-    }
+    if write_fails:
+        assert receipt == {"explanation_summary": explanation["summary"]}
+    else:
+        (logged,) = session_log.read_decisions("codex", "s1")
+        assert logged["explanation"] == explanation
+        assert receipt == {
+            "explanation_summary": explanation["summary"],
+            "decision_id": logged["decision_id"],
+            "decision_file": str(session_log.session_log_path("codex", "s1")),
+        }
     assert "do not compare" in context
     assert "Best fit." not in context
     assert "systemMessage" not in output

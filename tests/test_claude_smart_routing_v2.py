@@ -187,6 +187,9 @@ def test_explanation_roundtrip_does_not_change_subagent_selection(
     else:
         assert "explanation" not in record
         assert "explanation" not in session_record
+        # The discarded explanation drops the summary, never the pointer.
+        assert "explanation_summary" not in result
+        assert result["decision_id"] == session_record["decision_id"]
     assert ("Discarded routing explanation" in caplog.text) == (
         explanation is not None and not retained
     )

@@ -2156,7 +2156,7 @@ def pinned_pick(
     return routing.RoutingDecision(
         model=model,
         rationale=str(pick.get("rationale") or ""),
-        explanation=pick.get("explanation") if isinstance(pick.get("explanation"), dict) else None,
+        explanation=routing.stored_explanation(pick.get("explanation"), payload),
         route_options=route_options,
         reasoning_effort=effort,
     )

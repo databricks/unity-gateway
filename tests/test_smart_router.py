@@ -3770,12 +3770,19 @@ def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
     monkeypatch.setattr(orchestrator, "installed_skill_active", lambda _payload: False)
     payload = {"session_id": "s1", "tool_input": {"agent_type": "worker"}}
     explanation = {"summary": "Chosen by a refinement rule."}
-    orchestrator._session_file(payload, "pick").write_text(
+    pick = orchestrator._session_file(payload, "pick")
+    pick.write_text(json.dumps({"model": "owner-model", "explanation": explanation}))
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == explanation
+    # A pick read as plain state re-checks the explanation: a missing summary or
+    # identities naming another request drop it instead of crashing the receipt.
+    pick.write_text(json.dumps({"model": "owner-model", "explanation": {"models": []}}))
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
+    pick.write_text(
         json.dumps(
             {
                 "model": "owner-model",
-                "explanation": explanation,
+                "explanation": {"summary": "Chosen by a refinement rule.", "session_id": "other"},
             }
         )
     )
-    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation == explanation
+    assert orchestrator.pinned_pick(payload, agent=AGENT_CODEX).explanation is None
