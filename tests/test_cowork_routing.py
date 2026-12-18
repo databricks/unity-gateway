@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,7 @@ from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
 from ucode.smart_routing import config as routing_config
 from ucode.smart_routing import orchestrator, route_validation, routing, session_log
 from ucode.workspace import activate_state, selector_headers, workspace_key
@@ -608,7 +610,8 @@ def test_status_uses_current_candidates_after_enabling(configured, tmp_path, mon
 
 @pytest.mark.parametrize("tool", ["Agent", "Task"])
 @pytest.mark.parametrize("selected", [HAIKU, SONNET])
-def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool):
+@pytest.mark.parametrize("log_held", [False, True])
+def test_hook_routes_preserves_assignment_and_records_model(configured, selected, tool, log_held):
     payload = spawn(tool_name=tool)
     payload["display"] = {
         "phase": "selected",
@@ -622,8 +625,16 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
             "rationale": "Clear task target.",
         }
     )
-    with patch.object(routing.urllib.request, "urlopen", opener):
+    log = session_log.session_log_path("cowork", "session")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.touch()
+    with log.open("a") as held, patch.object(routing.urllib.request, "urlopen", opener):
+        # A held session log skips its writes inside the budget; the in-time pick still replies.
+        if log_held:
+            acquire_exclusive_file_lock(held)
+        started = time.monotonic()
         output = cowork_routing.hook_output(payload, configured)
+        assert time.monotonic() - started < cowork_routing.ROUTE_TIMEOUT_SECONDS
 
     assert output["model"] == selected
     assert output["rationale"] == "Clear task target."
@@ -637,6 +648,9 @@ def test_hook_routes_preserves_assignment_and_records_model(configured, selected
     ]
     assert 0 < options["timeout"] <= cowork_routing.ROUTE_TIMEOUT_SECONDS
     assert request.get_header("X-claude-code-session-id") == "session"
+    if log_held:
+        assert session_log.read_decisions("cowork", "session") == []
+        return
     records = session_log.read_decisions("cowork", "session")
     assert len(records) == 1
     assert records[0]["selected_model"] == selected

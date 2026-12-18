@@ -519,7 +519,7 @@ def test_decision_duration_starts_at_the_selection(metrics_recorder):
     assert duration == 2000
 
 
-@pytest.mark.parametrize("crossed_by", ["selection", "action_blocks", "slow_log"])
+@pytest.mark.parametrize("crossed_by", ["selection", "action_blocks", "slow_log", "two_appends"])
 def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_path, monkeypatch):
     """A wait that outlives the spawn's budget, in the selection, an action or a held log, has no effect."""
     from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
@@ -529,8 +529,9 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
     deadline = time.monotonic() + 0.05
     visible: list[str] = []
 
-    if crossed_by == "slow_log":
-        # A held decision log is skipped inside the budget: the accepted pick is returned, unrecorded.
+    if crossed_by in ("slow_log", "two_appends"):
+        # A held log skips each write within the budget, so two writes never stretch the reply.
+        writes = 2 if crossed_by == "two_appends" else 1
         monkeypatch.setattr(session_log, "LOG_DIR", tmp_path)
         log = session_log.session_log_path("claude", "s1")
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -541,18 +542,21 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
             result = commit(
                 deadline,
                 lambda: "applied",
-                record=lambda _r, t: session_log.append_decision(
-                    "claude",
-                    {"session_id": "s1", "tool_use_id": "t1"},
-                    "task",
-                    routing.RoutingDecision(model="model-a"),
-                    "model-a",
-                    routing_ms=1,
-                    lock_timeout=t,
-                ),
+                record=lambda _r, dl: [
+                    session_log.append_decision(
+                        "claude",
+                        {"session_id": "s1", "tool_use_id": "t1"},
+                        "task",
+                        routing.RoutingDecision(model="model-a"),
+                        "model-a",
+                        routing_ms=1,
+                        deadline=dl,
+                    )
+                    for _ in range(writes)
+                ],
             )
         assert result == "applied"
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 0.5
         assert session_log.read_decisions("claude", "s1") == []
         return
     elif crossed_by == "action_blocks":
@@ -563,7 +567,8 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
             time.sleep(0.1)
             return "decision"
 
-        assert commit(deadline, blocking_write) is None
+        # The intended outcome: the write runs, and the caller never sees its late result.
+        assert commit(deadline, blocking_write) is None, "a late action is withheld"
         assert visible == ["write"]
         return
     else:

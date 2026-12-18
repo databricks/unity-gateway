@@ -1730,7 +1730,7 @@ def _route_claude_subagent(
                 explanation=None,
             )
 
-        def audit(lock_timeout: float | None) -> tuple[dict[str, Any] | None, str | None]:
+        def audit(deadline_s: float | None) -> tuple[dict[str, Any] | None, str | None]:
             routing.write_decision_record(
                 claude_routing.DECISIONS_PATH,
                 payload,
@@ -1745,7 +1745,7 @@ def _route_claude_subagent(
                 logged,
                 route.routed_model,
                 routing_ms=routing_ms,
-                lock_timeout=lock_timeout,
+                deadline=deadline_s,
             )
 
         if decline:

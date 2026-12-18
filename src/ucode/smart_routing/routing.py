@@ -1238,9 +1238,9 @@ def route_spawn_tool(
         output["permissionDecisionReason"] = routing_message
         result["systemMessage"] = routing_message
 
-    def record(_result: dict[str, Any], lock_timeout: float | None) -> None:
+    def record(_result: dict[str, Any], deadline_s: float | None) -> None:
         if record_decision is not None:
-            record_decision(payload, route.task, route.decision, route.routed_model, lock_timeout)
+            record_decision(payload, route.task, route.decision, route.routed_model, deadline_s)
 
     # The native caller discards a pick past the cutoff, so the hook records and prints nothing
     # for one that lands after its own deadline either.

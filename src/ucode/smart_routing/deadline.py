@@ -92,17 +92,15 @@ def commit[T](
     action: Callable[[], T],
     *,
     record: Callable[[T, float | None], None] | None = None,
-    clock: Callable[[], float] = time.monotonic,
 ) -> T | None:
-    """The only path to a visible effect of a bounded call: accept inside the budget, then record
-    with the budget left as the log lock timeout, so a held log skips its record."""
-    if deadline is not None and clock() >= deadline:
+    """The only path to a visible effect of a bounded call: accept in budget, then record."""
+    if deadline is not None and time.monotonic() >= deadline:
         return None
     result = action()
-    if deadline is not None and clock() >= deadline:
+    if deadline is not None and time.monotonic() >= deadline:
         return None
     if record is not None:
-        record(result, None if deadline is None else max(0.0, deadline - clock()))
+        record(result, deadline)
     return result
 
 

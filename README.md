@@ -1231,9 +1231,8 @@ tool input (for example `model: "opus"`) keeps that model. Blank values and `inh
 route.
 
 Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
-- A pick that arrives late is dropped, and the spawn keeps its original settings.
-- With no answer by the deadline, the spawn keeps its original settings.
-- In Claude Code, a late refusal is still enforced. Codex and Cowork have no late refusal: a decline that arrives after the budget leaves the spawn unchanged, like any other late pick.
+- A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings.
+- A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code, which blocks the spawn. Codex and Cowork do not enforce a late refusal; the spawn keeps its original settings.
 - The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
 - A Claude Code call whose mod cannot read a start time cannot check arrival. It gets a flat five-second routing window after its root wait, and it keeps a late pick.
 
