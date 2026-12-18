@@ -1,0 +1,26 @@
+schema_version = 1
+name = "fixture-demo"
+project_dir = "project"
+python_min = "3.10"
+project_check = ["{python}", "-I", "-m", "compileall", "-q", "."]
+default_tasks = ["fix"]
+[harness.claude]
+expected_route_models = ["system.ai.cheap"]
+[harness.codex]
+expected_route_models = []
+[[tasks]]
+id = "fix"
+title = "Fix the answer"
+size = "S"
+kind = "fix"
+timeout_seconds = 10
+max_turns = 5
+estimate_usd = 0.01
+[[tasks]]
+id = "trace"
+title = "Trace the answer"
+size = "S"
+kind = "read-only"
+timeout_seconds = 10
+max_turns = 2
+estimate_usd = 0.005

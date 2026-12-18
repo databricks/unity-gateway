@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import pty
 import re
@@ -25,6 +26,7 @@ import time
 import tty
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from ucode import metrics
@@ -34,6 +36,7 @@ from ucode.smart_routing.claude_hooks import (
     held_prompt_digest,
     held_prompt_record,
 )
+from ucode.smart_routing.prompt_route import run_with_deadline
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -43,6 +46,7 @@ MODEL_PERSIST_TIMEOUT_S = 2.0
 READY_QUIET_S = 0.75
 SELECT_TIMEOUT_S = 0.2
 PASTE_SUBMIT_DELAY_S = 0.3
+FIRST_PROMPT_REPLY_MARGIN_S = 0.1
 # Covers the hook CLI cold start (~1.4s measured) before it reports the submit.
 SUBMIT_VERIFY_S = 4.0
 MAX_SUBMIT_ATTEMPTS = 3
@@ -211,18 +215,25 @@ def request_first_prompt_route(path: Path, payload: dict, *, timeout: float = 5.
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         return None
+    from ucode.smart_routing.prompt_route import CLAUDE_PROMPT_ROUTE_BUDGET_S
+
+    timeout = min(timeout, CLAUDE_PROMPT_ROUTE_BUDGET_S)
+    deadline = time.monotonic() + timeout
     request = {
         "method": "route_first_prompt",
         "prompt": prompt,
         "session_id": payload.get("session_id"),
+        "deadline": deadline,
     }
     try:
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(timeout)
         with client:
             client.connect(str(path))
+            client.settimeout(max(0, deadline - time.monotonic()))
             client.sendall((json.dumps(request) + "\n").encode())
             with client.makefile("rb") as stream:
+                client.settimeout(max(0, deadline - time.monotonic()))
                 raw = stream.readline()
         response = json.loads(raw) if raw else None
     except (OSError, ValueError):
@@ -264,7 +275,7 @@ def _retire_hold(path: Path) -> None:
 
 def serve_first_prompt_socket(
     path: Path,
-    route_prompt: Callable[[str, str | None], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None, float | None], FirstPromptRoute],
     on_blocked_prompt: Callable[[str, str], None],
     stop: threading.Event,
     *,
@@ -324,13 +335,26 @@ def serve_first_prompt_socket(
                             isinstance(request, dict)
                             and request.get("method") == "route_first_prompt"
                         )
+                        deadline = request.get("deadline") if is_route else None
+                        valid_deadline = deadline is None or (
+                            type(deadline) in (int, float) and math.isfinite(deadline)
+                        )
+                        expired = not valid_deadline or (
+                            deadline is not None and time.monotonic() >= deadline
+                        )
                         is_command = isinstance(prompt, str) and prompt.lstrip().startswith("/")
+                        routable = (
+                            isinstance(prompt, str) and bool(prompt.strip()) and not is_command
+                        )
+                        if is_route and routable and expired and not attempted:
+                            attempted = True
+                            _publish_hold_record(path, HOLD_FAILED)
                         if (
                             is_route
                             and not attempted
+                            and not expired
+                            and routable
                             and isinstance(prompt, str)
-                            and prompt.strip()
-                            and not is_command
                         ):
                             attempted = True
                             try:
@@ -340,21 +364,31 @@ def serve_first_prompt_socket(
                                 except OSError as exc:
                                     log(f"[ERR] first-prompt claim record: {exc!r}")
                                 session_id = request.get("session_id")
-                                routed = route_prompt(
-                                    prompt, session_id if isinstance(session_id, str) else None
+                                cutoff = (
+                                    deadline - FIRST_PROMPT_REPLY_MARGIN_S
+                                    if deadline is not None
+                                    else None
                                 )
-                                model = routed.model
-                                display_model = routed.display_model
-                                rationale = routed.rationale
-                                if valid_model_name(model):
+                                routed = run_with_deadline(
+                                    partial(
+                                        route_prompt,
+                                        prompt,
+                                        session_id if isinstance(session_id, str) else None,
+                                        cutoff,
+                                    ),
+                                    cutoff,
+                                    message="first-prompt routing timed out before the hook deadline",
+                                    clock=time.monotonic,
+                                )
+                                if routed is not None and valid_model_name(routed.model):
                                     claimed = True
                                     response = {
                                         "action": "block",
-                                        "model": model,
-                                        "rationale": rationale,
+                                        "model": routed.model,
+                                        "rationale": routed.rationale,
+                                        "display_model": routed.display_model,
                                     }
-                                    response["display_model"] = display_model
-                                    blocked = (prompt, model)
+                                    blocked = (prompt, routed.model)
                             finally:
                                 if not claimed:
                                     try:
@@ -383,8 +417,13 @@ def serve_first_prompt_socket(
                                     server.close()
                     except Exception as exc:  # noqa: BLE001 - hooks must fail open
                         log(f"[ERR] first-prompt request: {exc!r}")
-                    stream.write((json.dumps(response) + "\n").encode())
-                    stream.flush()
+                    try:
+                        stream.write((json.dumps(response) + "\n").encode())
+                        stream.flush()
+                    except OSError:
+                        with contextlib.suppress(OSError):
+                            stream.close()
+                        break
                     if blocked is not None:
                         on_blocked_prompt(*blocked)
                     if submitted is not None:
@@ -431,7 +470,7 @@ def sync_winsize(master_fd: int, stdin_fd: int = 0) -> None:
 def run_claude_pty(
     argv: list[str],
     *,
-    route_prompt: Callable[[str, str | None], FirstPromptRoute],
+    route_prompt: Callable[[str, str | None, float | None], FirstPromptRoute],
     socket_path: Path,
     prepare_model_switch: Callable[[str], None] = lambda _model: None,
     model_switch_persisted: Callable[[], bool] = lambda: True,
