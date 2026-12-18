@@ -170,8 +170,7 @@ def _subagents_indicator(controls: Path, thread_id: object) -> dict | None:
         records = json.loads(controls.with_suffix(".subagents.json").read_text(encoding="utf-8"))
         if not isinstance(records, dict):
             return None
-        visible = subagent_model_visible(effective_environment(agent=AGENT_CODEX, strict=True))
-        entries = []
+        rows = []
         for child in records.values():
             if (
                 not isinstance(child, dict)
@@ -187,12 +186,21 @@ def _subagents_indicator(controls: Path, thread_id: object) -> dict | None:
             ):
                 continue
             elapsed = max(0, int(time.time() - started))
-            parts = [" ".join(name.split())[:24]]
-            if visible and isinstance(model, str) and model:
-                parts.append(" ".join(model.split())[:80])
-            parts.append(f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m")
-            entries.append(" ".join(parts))
-        if entries:
+            rows.append(
+                (
+                    " ".join(name.split())[:24],
+                    " ".join(model.split())[:80] if isinstance(model, str) and model else "",
+                    f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m",
+                )
+            )
+        if rows:
+            visible = subagent_model_visible(
+                effective_environment(agent=AGENT_CODEX, strict=True, retry=False)
+            )
+            entries = [
+                " ".join(filter(None, (name, model if visible else "", elapsed)))
+                for name, model, elapsed in rows
+            ]
             noun = "subagent" if len(entries) == 1 else "subagents"
             return _text(f"{len(entries)} {noun}: {', '.join(entries)}", "primary")
     except (OSError, UnicodeError, ValueError, TypeError, OverflowError):

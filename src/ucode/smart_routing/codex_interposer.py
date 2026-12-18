@@ -416,7 +416,10 @@ class _Session:
             child = params.get("threadId")
             if not isinstance(child, str) or child not in self.subagents:
                 return
-            self.subagents[child]["running"] = method == TURN_STARTED
+            record = self.subagents[child]
+            record["running"] = method == TURN_STARTED
+            if method == TURN_STARTED:
+                record["started"] = time.time()
         else:
             return
         try:
