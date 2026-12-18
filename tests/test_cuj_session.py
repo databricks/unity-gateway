@@ -96,6 +96,29 @@ def test_copilot_app_login_must_carry_every_field():
             parse_login(broken)
 
 
+def test_copilot_app_download_with_the_wrong_digest_is_not_cached(tmp_path, monkeypatch):
+    import hashlib
+    import io
+
+    from tests.integration.utils import copilot_app
+
+    body = b"inert app build"
+    release = {"version": "1.8.0", "asset": "app.zip", "sha256": hashlib.sha256(body).hexdigest()}
+    monkeypatch.setattr(
+        copilot_app.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"truncated")
+    )
+    with pytest.raises(AssertionError, match="not the release's"):
+        copilot_app._download(tmp_path, release)
+    assert not (tmp_path / f"{release['sha256']}-app.zip").exists()
+
+    monkeypatch.setattr(
+        copilot_app.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(body)
+    )
+    path, downloaded = copilot_app._download(tmp_path, release)
+    assert downloaded and path.read_bytes() == body
+    assert copilot_app._download(tmp_path, release) == (path, False)
+
+
 @pytest.mark.parametrize("name", ["DATABRICKS_BEARER", "UG_INTEGRATION_CODEX_ACCESS_TOKEN"])
 @pytest.mark.parametrize("padding", ["", " \t\r\n"])
 def test_integration_session_redacts_credentials_from_runner_env(

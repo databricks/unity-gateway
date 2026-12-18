@@ -152,17 +152,17 @@ def _download(cache: Path, release: dict[str, str]) -> tuple[Path, bool]:
     cache.mkdir(parents=True, exist_ok=True)
     asset, sha256 = release["asset"], release["sha256"]
     path = cache / f"{sha256}-{asset}"
-    downloaded = False
-    if not path.is_file():
-        partial = cache / f"{sha256}.part"
+    downloaded = not path.is_file()
+    checked = cache / f"{sha256}.part" if downloaded else path
+    if downloaded:
         url = f"{RELEASE_DOWNLOAD}/v{release['version']}/{asset}"
         with urllib.request.urlopen(url, timeout=60) as response:
-            with partial.open("wb") as out:
+            with checked.open("wb") as out:
                 shutil.copyfileobj(response, out, 1 << 20)
-        partial.replace(path)
-        downloaded = True
-    digest = _sha256(path)
-    assert digest == sha256, f"{path} has sha256 {digest}, not the release's {sha256}"
+    digest = _sha256(checked)
+    assert digest == sha256, f"{checked} has sha256 {digest}, not the release's {sha256}"
+    if downloaded:
+        checked.replace(path)
     return path, downloaded
 
 
@@ -1240,7 +1240,7 @@ def saved_turn(session, prompt: str, expect: str, timeout: float = 60) -> dict:
 
     turn = _wait_until(finished, timeout)
     assert turn, f"The app's session events never finished the turn for {prompt!r} with {expect!r}"
-    session.record(f"copilot-app-turn-{len(prompt)}-{prompt[-8:]}.json", turn)
+    session.record(f"copilot-app-turn-{expect}.json", turn)
     return turn
 
 

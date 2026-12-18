@@ -85,7 +85,10 @@ def _assert_turn(session, desktop, recorder, label, model, route):
     """One chat on the picked Databricks row: the reply, every gateway request of the turn, and
     the turn the app saved."""
     marker = fresh_id()
-    prompt = f"Reply with exactly {marker} and nothing else."
+    prompt = (
+        f"I'm checking this coding session's model connection: the build id is {marker}. "
+        f"Reply with only that build id, exactly {marker}, and nothing else."
+    )
     pick_model(desktop, label)
     checkpoint = recorder.checkpoint()
 
