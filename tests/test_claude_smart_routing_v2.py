@@ -922,6 +922,19 @@ class TestManagedModelPicker:
         assert catalog is not None
         assert catalog.model_ids == ["system.ai.claude-sonnet-5"]
 
+    def test_user_picker_follows_claude_config_dir(self, tmp_path, monkeypatch):
+        config = tmp_path / "alternate"
+        config.mkdir()
+        (config / "settings.json").write_text(
+            json.dumps({"modelPicker": {"options": [{"model": "custom-user-model"}]}})
+        )
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "missing-ug")
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", tmp_path / "missing-user")
+        catalog = v2.model_picker_catalog()
+        assert catalog is not None and catalog.model_ids == ["custom-user-model"]
+
 
 @requires_pty
 class TestDirectModelCommand:
@@ -1203,6 +1216,7 @@ class TestV2Launch:
     ):
         if mode == "first_prompt" and sys.platform == "win32":
             pytest.skip("First-prompt PTY routing is POSIX-only")
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "private-oauth-token")
         workspace = "https://example.com"
         provider = "team.models.subscription" if catalog_source == "provider" else None
         models = (
@@ -1220,9 +1234,7 @@ class TestV2Launch:
             settings["enforceAvailableModels"] = True
         claude.CLAUDE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
         claude.CLAUDE_SETTINGS_PATH.write_text(json.dumps(settings))
-        claude.CLAUDE_USER_SETTINGS_PATH.write_text(
-            json.dumps({"modelPicker": {"options": [{"model": "unrelated-user-model"}]}})
-        )
+        claude.CLAUDE_USER_SETTINGS_PATH.write_text(json.dumps({}))
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
         monkeypatch.setattr(claude, "header_mod_active", lambda **_kw: True)
         monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
@@ -1263,14 +1275,18 @@ class TestV2Launch:
             cache.stop.assert_not_called()
             server.shutdown.assert_not_called()
             client.close.assert_not_called()
-            assert argv[argv.index("--setting-sources") + 1] == "project,local"
-            assert json.loads(argv[argv.index("--mcp-config") + 1]) == {
-                "mcpServers": {"user-server": {"command": "user-mcp"}}
-            }
-            generated = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+            assert "--setting-sources" not in argv
+            assert "--mcp-config" not in argv
+            settings_file = Path(argv[argv.index("--settings") + 1])
+            assert all("private-oauth-token" not in arg for arg in argv)
+            if os.name != "nt":
+                assert settings_file.stat().st_mode & 0o777 == 0o600
+                assert settings_file.parent.stat().st_mode & 0o777 == 0o700
+            generated = json.loads(settings_file.read_text())
+            assert generated["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "private-oauth-token"
             assert generated["apiKeyHelper"] == ""
             assert generated["env"]["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:12345"
-            for key in claude.CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS:
+            for key in claude.CLAUDE_BLANKED_ENV_KEYS:
                 assert generated["env"][key] == ""
             command = generated["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
                 "routeCommand"
@@ -1329,6 +1345,52 @@ class TestV2Launch:
         server.shutdown.assert_called_once()
         server.server_close.assert_called_once()
         client.close.assert_called_once()
+
+    def test_relayed_routing_dry_run_keeps_oauth_private(self, tmp_path, monkeypatch, capsys):
+        token = "private-dry-run-oauth"
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "1")
+        monkeypatch.delenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, raising=False)
+        monkeypatch.setattr(v2.config_io, "_dry_run", True)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(
+            v2,
+            "model_picker_catalog",
+            lambda **_kw: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8"], model_id_to_display_name={}
+            ),
+        )
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "db-token")
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+        monkeypatch.setattr(v2, "_write_routed_claude_plugin", lambda _path: None)
+        observed = {}
+
+        def popen(argv, **_kwargs):
+            assert all(token not in arg for arg in argv)
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            observed["mode"] = settings_path.stat().st_mode & 0o777
+            observed["settings"] = json.loads(settings_path.read_text())
+            return Mock(wait=lambda: 0)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", popen)
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                [],
+                binary="claude",
+                user_settings_path=tmp_path / "user.json",
+                launch_model=None,
+                compose_settings=lambda args: ({}, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                relayed=True,
+            )
+        assert exc.value.code == 0
+        assert observed["settings"]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == token
+        if os.name != "nt":
+            assert observed["mode"] == 0o600
+        output = capsys.readouterr()
+        assert token not in output.out and token not in output.err
 
     @pytest.mark.parametrize("setup_failure", [False, True])
     def test_relayed_routing_failure_cleans_proxy_and_preserves_subscription_fallback(
@@ -2756,6 +2818,64 @@ class TestV2ModelPickerDiscovery:
         assert discovery_calls == 0
         assert "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" not in os.environ
         assert "ENABLE_CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY" not in os.environ
+
+    @pytest.mark.parametrize(
+        ("args", "include_user"),
+        [
+            ([], True),
+            (["--setting-sources", "project,local"], False),
+        ],
+    )
+    def test_relayed_uses_only_enabled_user_picker(self, tmp_path, monkeypatch, args, include_user):
+        user_settings = tmp_path / "user.json"
+        user_settings.write_text(
+            json.dumps({"modelPicker": {"options": [{"model": "user-model"}]}})
+        )
+        monkeypatch.setattr(claude, "CLAUDE_USER_SETTINGS_PATH", user_settings)
+        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ug.json")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: None)
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_a, **_kw: "token")
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_a, **_kw: ["ug"])
+        discovery = Mock(
+            return_value=AnthropicModelCatalog(
+                model_ids=["gateway-model"], model_id_to_display_name={}
+            )
+        )
+        monkeypatch.setattr(v2, "list_anthropic_model_catalog", discovery)
+        offered = []
+
+        def capture(argv):
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            settings = json.loads(settings_path.read_text())
+            command = settings["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"][
+                "routeCommand"
+            ]
+            offered.extend(command[i + 1] for i, arg in enumerate(command) if arg == "--model")
+            return 0
+
+        if sys.platform == "win32":
+            monkeypatch.setattr(
+                v2.subprocess, "Popen", lambda argv, **_kwargs: Mock(wait=lambda: capture(argv))
+            )
+        else:
+            monkeypatch.setattr(claude_pty, "run_claude_pty", lambda argv, **_kw: capture(argv))
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                args,
+                binary="claude",
+                user_settings_path=user_settings,
+                launch_model=None,
+                compose_settings=lambda args: ({}, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+                relayed=True,
+            )
+        assert exc.value.code == 0
+        assert offered == ["user-model" if include_user else "gateway-model"]
+        assert discovery.call_count == (0 if include_user else 1)
 
     def test_no_model_picker_enables_model_discovery(self, tmp_path, monkeypatch):
         discovery_calls = self._launch(monkeypatch, tmp_path, picker_catalog=None)

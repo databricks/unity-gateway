@@ -195,6 +195,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.ANTHROPIC_API_KEY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so a credential in the shell can't replace the gateway sign-in. |
 | `env.CLAUDE_CODE_USE_BEDROCK` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `env.CLAUDE_CODE_USE_VERTEX` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_FOUNDRY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_AWS` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_MANTLE` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `awsAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `awsCredentialExport` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `gcpAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_VERTEX` is blank. |
