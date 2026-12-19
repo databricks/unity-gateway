@@ -584,25 +584,21 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
     assert "Review the parser" not in caplog.text
 
 
-def test_late_pick_does_not_deny_the_spawn(monkeypatch):
+def test_late_refusal_still_denies_the_spawn(monkeypatch):
     declined = threading.Event()
 
     def late_decline(*_args, **_kwargs):
-        # The decline check runs past the spawn's deadline, after the pick settled in time.
+        # The classifier's pick settled in time, and the gate's check it earned runs past
+        # the spawn's deadline: the refusal is enforced once the check lands.
         time.sleep(0.3)
         declined.set()
         return "declined"
-
-    def parked_boundary(*_args, **_kwargs):
-        # Park the boundary until the worker assigned decline, so the guard reads it set.
-        declined.wait(5)
 
     decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
     monkeypatch.setattr(
         codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
     )
     monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
-    monkeypatch.setattr(codex_routing.routing, "report_spawn_timeout", parked_boundary)
     output = codex_routing.route_pre_tool_use(
         {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
         workspace=WS,
@@ -610,9 +606,101 @@ def test_late_pick_does_not_deny_the_spawn(monkeypatch):
         available_models=["system.ai.gpt-5-6-sol"],
         deadline=time.monotonic() + 0.1,
     )
-    assert output is None
+    assert output == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "declined",
+        }
+    }
     # The worker finishes inside the test, so no thread outlives the monkeypatch.
     assert declined.wait(5)
+
+
+def test_stalled_late_refusal_fails_open(monkeypatch):
+    release = threading.Event()
+
+    def stalled_decline(*_args, **_kwargs):
+        # The gate's check hangs past the grace, as on stuck file or lock I/O.
+        release.wait(5)
+        return "declined"
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", stalled_decline)
+    monkeypatch.setattr(codex_routing, "LATE_DECLINE_GRACE_S", 0.2)
+    started = time.monotonic()
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.1,
+    )
+    release.set()
+    assert time.monotonic() - started < 2
+    assert (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
+    def late_decline(*_args, **_kwargs):
+        time.sleep(0.3)
+        return "declined"
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol", rationale="root cost")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "late-session",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # A declined spawn never starts, so nothing is left pending for a later spawn.
+    assert not decisions.exists()
+    (record,) = session_log.read_decisions("codex", "late-session")
+    assert record["rationale"] == "(declined) root cost"
+
+
+def test_late_pick_keeps_the_spawn(monkeypatch):
+    decided = threading.Event()
+
+    def slow_classifier(*_args, **_kwargs):
+        # The classifier itself answers after the spawn's deadline: its pick is no answer,
+        # so the refusal it earns is not enforced either.
+        time.sleep(0.2)
+        decided.set()
+        return decision, None
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(codex_routing, "request_routing_decision", slow_classifier)
+    monkeypatch.setattr(
+        codex_routing.orchestrator, "selective_decline", lambda *_a, **_k: "declined"
+    )
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.05,
+    )
+    assert output is None
+    # The worker finishes inside the test, so no thread outlives the monkeypatch.
+    assert decided.wait(5)
 
 
 def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):

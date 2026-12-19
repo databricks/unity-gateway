@@ -1166,6 +1166,27 @@ timeout; a missing, failing or slow resolver leaves the field out. The retired
 `ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT` flag enables it only on a launch with no known selector
 and routing on; an exported off value, or an off value stored in the session controls, always opts the process out. Remove the resolver or select a revision without attachment
 context for a durable opt-out. Earlier revisions and the managed default send no attachment context.
+On POSIX hosts the resolver loads only when the file, every ancestor up to `/`, every symlink
+on the path and in its chains (file and directory hops, each hop's target and holder) pass these
+checks, as ssh's StrictModes walks, on mode bits only (POSIX ACLs are not read). A symlink
+itself is checked for its owner only. Windows skips these checks and loads the resolver as before.
+
+- Owned by the current user or root.
+- Not world-writable, except root-owned sticky directories such as `/tmp`.
+- Not group-writable, unless the group follows the user-private-group convention, which needs
+  no account enumeration: its gid is your uid, it is named after you, and only you are listed
+  in it. Fedora and RHEL's default 0775 `~/.local/share/attachment-context` passes; a group
+  with another listed member, or one whose gid is not your uid (`users`, macOS's `staff`),
+  refuses. An account an admin gave your uid as its primary gid is not detected.
+
+A refusal drops only attachment context and prints one notice, once, until fixed, naming the
+path and a command (`chmod go-w`, with `sudo` for a root-owned one, or `chown`). It appears at launch, or at `ug configure` for
+Cowork, where a resolver changed later needs a reconfigure to show it again. Desktop hooks get
+no shell environment, so Cowork checks the default `~/.local/share/attachment-context`, not
+`ATTACHMENT_CONTEXT_DIR`.
+A resolver that is missing, a dangling link or a loop is skipped without a notice; a path or
+symlink chain the walk cannot read or verify refuses with a notice naming the component it was
+examining.
 Cowork saves its revision and opt-out whenever it is configured, including MCP and skill
 refreshes and `cowork-smart-routing on`; a later configure with the flag unset keeps a saved
 opt-out, and exporting a true value clears it; `ug revert` removes the saved opt-out, and `ug cowork-smart-routing status` reports it. Older Cowork configurations without a
@@ -1233,7 +1254,7 @@ route.
 
 Claude Code, Codex and Cowork limit each spawn's routing wait to ten seconds, except as noted below. That wait covers authentication, model validation and attachment lookup in all three; in Claude Code it also covers root publication.
 - A pick that arrives late, or no answer by the deadline, leaves the spawn with its original settings.
-- A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code, which blocks the spawn. Codex does not enforce a late refusal, and Cowork has no price gate; the spawn keeps its original settings.
+- A refusal (the price gate denying a spawn) that lands late is enforced in Claude Code and Codex, which block the spawn. Codex enforces it only when the pick arrived in time and the gate's check lands within one more second; otherwise the spawn keeps its original settings. Cowork has no price gate; the spawn keeps its original settings.
 - The Claude Code mod releases the spawn at the cutoff, even while its hook is still starting.
 - A Claude Code call whose mod cannot read a start time cannot check arrival. It gets a flat five-second routing window after its root wait, and it keeps a late pick.
 

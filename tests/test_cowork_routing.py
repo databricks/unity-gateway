@@ -26,6 +26,7 @@ from ucode.agents.desktop import claude as desktop
 from ucode.agents.desktop import claude_config, cowork, cowork_routing
 from ucode.agents.desktop import setup as desktop_setup
 from ucode.constants import (
+    AGENT_CLAUDE,
     MODEL_PROVIDER_SERVICE_HEADER,
     MODEL_SERVICE_PARENT_SCHEMA_HEADER,
 )
@@ -690,6 +691,25 @@ def test_auth_timeout_reports_the_spawn_budget_before_selection(
         release.set()
 
 
+def test_timeout_after_routing_turned_off_reports_nothing(configured, monkeypatch):
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
+    release = Event()
+    controls = cowork_routing._controls_path(configured, spawn())
+
+    def disable_and_stall_auth(*args, **kwargs):
+        # Routing is turned off while the spawn's auth is still running.
+        config_io.atomic_write_json(controls, {cowork_routing.ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"})
+        release.wait(5)
+        return "token"
+
+    monkeypatch.setattr(cowork_routing, "get_databricks_token", disable_and_stall_auth)
+    try:
+        # Like the selection path, a timeout that finds routing off is a quiet skip.
+        assert cowork_routing.hook_output(spawn(), configured) == {}
+    finally:
+        release.set()
+
+
 def test_classifier_slower_than_spawn_budget_falls_back(configured, monkeypatch):
     # Long enough for the request to reach the recorder on a loaded CI runner; the
     # classifier still blocks until teardown, so the spawn falls back.
@@ -748,6 +768,58 @@ def test_classifier_slower_than_spawn_budget_falls_back(configured, monkeypatch)
     assert "model" not in output
     assert "timed out" in output["systemMessage"]
     assert not session_log.read_decisions("cowork", "session")
+
+
+def test_classifier_within_spawn_budget_records_the_decision(configured, monkeypatch):
+    # A real HTTP 200 that arrives inside the budget routes the spawn and records the
+    # decision; the recorder confirms the prompt and offered models reached the router.
+    class Classifier(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("routes:validate"):
+                body = json.dumps({"is_supported": True}).encode()
+            else:
+                body = json.dumps(
+                    {"route_selection": [{"route_option": {"model": SONNET, "harness": "claude"}}]}
+                ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Classifier)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    payload = spawn()
+    try:
+        with TuiRequestRecorder(f"http://127.0.0.1:{server.server_port}") as recorder:
+            configured["workspace"] = recorder.url
+            saved = state.load_state()
+            saved["workspace"] = recorder.url
+            state.save_state(saved)
+            output = cowork_routing.hook_output(payload, configured)
+            requests = recorder.requests_after(0)
+            assert requests
+            for request in requests:
+                assert request.path.endswith(("/routes:select", "/routes:validate"))
+                if request.path.endswith("/routes:select"):
+                    assert request.payload["task"]["prompt"] == payload["tool_input"]["prompt"]
+                    assert {option["model"] for option in request.payload["route_options"]} == {
+                        HAIKU,
+                        SONNET,
+                    }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert output["model"] == SONNET
+    (record,) = session_log.read_decisions("cowork", "session")
+    assert record["selected_model"] == SONNET
+    assert record["tool_use_id"] == "spawn-1"
 
 
 @pytest.mark.parametrize("agent_type", ["Explore", "Plan", "foreign:custom"])
@@ -2114,3 +2186,54 @@ def test_cowork_reports_a_reason_only_if_it_settles_before_the_deadline(
     output = cowork_routing.hook_output(spawn(), configured)
     assert expected in output["systemMessage"]
     assert ("timed out" in output["systemMessage"]) is lands_late
+
+
+def test_configure_surfaces_the_resolver_refusal_once_after_the_plugin_installs(
+    configured, monkeypatch, tmp_path, capsys
+):
+    if os.name == "nt":
+        pytest.skip("This case checks POSIX ownership permissions")
+    from ucode.smart_routing import attachment_context
+
+    def resolver_directory(name, mode):
+        directory = tmp_path / name
+        directory.mkdir(mode=0o700)
+        (directory / "resolver.py").write_text("def routing_context(*args): return None")
+        (directory / "resolver.py").chmod(mode)
+        return directory
+
+    # The configure shell's resolver is trusted and already checked; Desktop's is the default one.
+    monkeypatch.setenv(attachment_context.RESOLVER_ENV_VAR, str(resolver_directory("shell", 0o600)))
+    monkeypatch.setattr(
+        attachment_context, "DEFAULT_RESOLVER_DIR", resolver_directory("desktop", 0o666)
+    )
+    monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", "subagent_orch_v3")
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is True
+    account = tmp_path / "account"
+    account.mkdir()
+    monkeypatch.setattr(cowork, "discover_cowork_root", lambda: account)
+    monkeypatch.setattr(cowork, "_workspace_skill_records", lambda *a: [])
+    installs = []
+    monkeypatch.setattr(cowork, "_install_plugin", lambda *a: installs.append(a))
+
+    # Nothing installs without a Cowork sessions root, so no notice is spent.
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: False)
+    assert not cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(cowork, "_cowork_sessions_root_exists", lambda: True)
+    # A saved opt-out keeps every hook from sending a payload, so it draws no notice either.
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "0")
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv("ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT", "1")  # A true value clears it.
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert "not in use" in capsys.readouterr().err
+    assert installs
+    # The surfaces keep separate markers: a trusted shell check does not clear Desktop's,
+    # and Desktop's warning does not mute a later refused shell resolver.
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is True
+    assert cowork.configure_cowork(state.load_state(), [])
+    assert capsys.readouterr().err == ""
+    (tmp_path / "shell" / "resolver.py").chmod(0o666)
+    assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
+    assert "chmod go-w" in capsys.readouterr().err
