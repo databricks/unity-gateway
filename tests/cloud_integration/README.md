@@ -25,8 +25,8 @@ Without `UG_CLOUD_IT_PROFILE` every test is skipped. Other settings:
 
 A whole run creates 6 Sandboxes: one shared by the launch-option tests, and
 one each for the headless round trip, the failed-task cleanup and the lifecycle test, plus one
-per agent for asynchronous submission. The latter read the result with a fresh HOME after
-automatic Sandbox deletion, then remove only their own workspace task record.
+per agent for detached sessions. The last two tests resume from a fresh HOME, verify the
+answer and a follow-up, then use UG to delete the Sandbox and its saved session records.
 
 ## Isolation and cleanup
 

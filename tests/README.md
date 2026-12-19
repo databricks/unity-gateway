@@ -3493,8 +3493,8 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
-`tests/test_cloud_tasks.py` covers task handoff to a detached tmux worker, result capture
-and cleanup after durable publication. Its Workspace API is a local stand-in.
+It covers prompts submitted with and without a local TTY, exact resume by session ID,
+and a real detached tmux pane receiving input after the submitting process exits.
 `tests/test_cloud_saved.py` covers `ucode.cloud_saved` on its own: the in-Sandbox bookmark
 writer, its native-title handling, process-bound Codex discovery, concurrent attempts, and its
 workspace client's use of the mounted credential. Terminal tests cover attempt and boot identity,

@@ -16,7 +16,7 @@ not supported yet. For [live resume](#resume), include `tmux`, Python 3.6 or new
 
 ## Command boundary
 
-Options before the agent name belong to ug. A single quoted prompt submits a task.
+Options before the agent name belong to ug. A quoted prompt starts a session without attaching your terminal.
 Use an explicit agent name to pass agent options. For example,
 
 - `--profile` before `claude` or `codex` selects the Databricks profile. After the agent name it
@@ -27,7 +27,7 @@ Use an explicit agent name to pass agent options. For example,
 `ug cloud` alone, with or without `--profile`, `--workspace`, `--id` or `--directory`, starts the
 default agent exactly like `ug cloud claude` with no agent arguments. Agent arguments need the
 agent name: `ug cloud -p "task"` is rejected, so write `ug cloud claude -p "task"`. Without a
-terminal, `ug cloud` prints its help and creates nothing.
+terminal or prompt, `ug cloud` prints its help and creates nothing.
 
 `--` ends ug cloud's options and everything after it goes to the Sandbox's `ug claude` or `ug codex`, so
 `ug cloud claude -- --help` prints that ug command's help, not the agent's own.
@@ -39,11 +39,11 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
-| `ug cloud "Fix issue #142 in /Workspace/Shared/orders"` | Submit a task to the default agent and print its ID |
-| `ug cloud claude "Review the SQL in /Workspace/Shared/orders"` | Submit a Claude Code task |
-| `ug cloud codex "Review the tests in /Workspace/Shared/orders"` | Submit a Codex task |
-| `ug cloud result TASK_ID` | Read a task's final answer from any computer signed in to the same account and workspace |
-| `ug cloud resume` | Choose a running or saved conversation, or view a submitted task's result |
+| `ug cloud "Fix issue #142 in /Workspace/Shared/orders"` | Start a session with the default agent and print its session ID |
+| `ug cloud claude "Review the SQL in /Workspace/Shared/orders"` | Start a detached Claude Code session |
+| `ug cloud codex "Review the tests in /Workspace/Shared/orders"` | Start a detached Codex session |
+| `ug cloud resume` | Choose a running or saved conversation by title |
+| `ug cloud resume SESSION_ID` | Open a specific session directly |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
 | `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
@@ -63,49 +63,31 @@ Use `--directory /absolute/remote/path` to select a remote project, for the agen
 `ug cloud shell`. Codex global options may precede its command, for example
 `ug cloud codex --model MODEL exec "task"`.
 
-## Submit a task
+## Delegate a task
 
-Include a prompt to run without an interactive terminal. Each command waits for the Sandbox
-to start and the remote worker to accept the task. It prints only the task ID to stdout.
-You can close your laptop after you receive the ID.
+Run `ug cloud` to open the agent in your terminal. Include a prompt to start the same
+kind of session without attaching. UG waits for the remote terminal to start, then prints
+only the session ID to stdout. You can close your laptop once you have the ID.
 
 ```bash
-task=$(ug cloud codex "Check the queries in /Workspace/Shared/orders for duplicate joins.")
-ug cloud result "$task"
+session=$(ug cloud codex "Check the queries in /Workspace/Shared/orders for duplicate joins.")
+ug cloud resume "$session"
 ```
 
-Use `ug cloud "…"` for the workspace default or specify the agent and model, for example
-`ug cloud claude --model sonnet "…"`. Supply the prompt as one argument. To stay in an
-interactive session, start the agent without a prompt and type your instructions there.
-For scripts that need the answer immediately on stdout, `claude -p` and `codex exec` still wait.
+You can omit the agent name or choose a model, for example
+`ug cloud claude --model sonnet "Review the changes"`. Use a single argument for the prompt.
+The agent can pause for approval. Run `ug cloud resume` to check progress, respond or
+give another instruction. The same picker includes sessions you started interactively.
 
-`ug cloud result` exits with code 3 while the task runs, 0 when the answer is ready, and
-1 on failure or interruption. Run it again later or select the task ID in `ug cloud resume`.
-A task runs noninteractively. Selecting it reads its result, without starting another agent.
-
-### Storage and cleanup
-
-The worker needs `tmux` and write access to your workspace home. UG stores the task ID,
-agent, Sandbox ID, status and up to 1 MiB of answer text under
-`/Users/<user>/.ug-cloud-tasks`. The answer can contain sensitive data. Keep prompts and
-outputs free of secrets. Records remain after compute is deleted until you remove them with
-`ug cloud result TASK_ID --delete`.
-
-A new task uses temporary storage with a one-hour inactivity timeout. The worker requests
-Sandbox deletion after saving the result, including on agent failure. Push changes to Git or
-save files to a workspace path or volume before the task ends. Only the answer is captured.
-With `--id`, the worker keeps the existing Sandbox and its inactivity settings.
-
-Stopping a Sandbox ends the task. If interrupted, or if workspace access or cleanup fails,
-check `ug cloud list` and remove any remaining task Sandbox with `ug cloud delete ID`.
-If the final upload fails, check `~/.ug-cloud/tasks/TASK_ID/result.json` in the Sandbox
-before it stops. For a fresh, empty default project only, UG passes Codex
-`--skip-git-repo-check`. For other directories, use a trusted Git checkout.
+A detached launch requires [live terminal support](#resume). Both launch modes keep
+the Sandbox after the agent replies. Save your work and use `ug cloud delete SANDBOX_ID`
+when you're done. For a blocking one-off command with automatic cleanup, use
+`ug cloud claude -p "…"` or `ug cloud codex exec "…"`.
 
 ## Lifecycle
 
-Each interactive launch starts a new conversation in a new Sandbox unless you use
-`--id` or `resume`. UG asks for a persistent home for new interactive Sandboxes, including
+Each interactive or detached launch starts a new conversation in a new Sandbox unless you use
+`--id` or `resume`. UG asks for a persistent home for both kinds of sessions, including
 those created from custom images. Files under `/home/sandbox-agent`, including the default
 project and saved agent conversations, survive a stop and restart. A stop ends running
 processes, so check the last saved result before continuing an interrupted task.
@@ -114,8 +96,8 @@ Only the Sandbox home persists. A Claude config directory (`CLAUDE_CONFIG_DIR`),
 (`CODEX_HOME`) or a project directory (`--directory`) that you point outside
 `/home/sandbox-agent` is lost on a stop, and so are the conversations stored there. Resume
 looks for the Claude conversation under the Sandbox's own `CLAUDE_CONFIG_DIR`, falling back to
-`~/.claude`. Codex uses `resume --last` and finds whatever Codex home the Sandbox's login shell
-sets.
+`~/.claude`. Saved Codex sessions reopen by their exact conversation ID. The local
+`ug cloud resume codex` shortcut can use `resume --last` in the Sandbox’s Codex home.
 
 Sandbox is in Beta and is not currently charged. Once charges apply,
 [home storage is billed until you delete the Sandbox](https://docs.databricks.com/aws/en/compute/serverless/sandbox#usage-costs),
@@ -156,6 +138,11 @@ ephemeral storage. UG deletes a Sandbox it created for the task on success or fa
 Redirect stdout to a local file or use `--id` to keep results in an existing Sandbox.
 
 ## Resume
+
+To open a session directly, run `ug cloud resume SESSION_ID` with the full 32-character
+ID printed at launch. Interactive launches show it on stderr when live resume is available.
+The session ID identifies a conversation. Use the separate Sandbox ID for `--id`, `shell`
+and `delete`.
 
 Run `ug cloud resume` on any computer signed in to the same Databricks workspace with your
 account. Type part of a Claude Code or Codex title and press Enter. To limit the list to a
@@ -428,7 +415,7 @@ Interactive sessions and Codex are unaffected.
 
 ## Claude onboarding and folder trust
 
-Only in a Sandbox, and only for an interactive `ug cloud claude` run, ug writes Claude's onboarding
+For interactive and detached Claude sessions in a Sandbox, ug writes Claude's onboarding
 flag and folder-trust flag before Claude starts. It trusts the launch directory (`--directory`, by
 default `/home/sandbox-agent/project`) and no other: not your home directory, not `/`, and no other
 project. The edit goes to `$CLAUDE_CONFIG_DIR/.claude.json`, or `~/.claude.json`, inside the
