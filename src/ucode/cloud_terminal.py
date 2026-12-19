@@ -6,9 +6,11 @@ from pathlib import Path
 # Keys like `client_secret=…`, `DATABRICKS_TOKEN=…` or `"access_token": "…"`. `\b` never
 # matches after an underscore and a JSON key is quoted, so match the whole identifier ending
 # in the secret word (with optional quotes) and stop the value at its closing quote.
+# Start only at an identifier boundary. Retrying the entire suffix at every character
+# makes redacting a long unbroken task answer quadratic.
 _SECRET_KEY_VALUE = re.compile(
     r"""(?ix)
-    ( ["']? [\w.-]* (?:token|secret|password|session) ["']? \s* [:=] \s* )
+    ( ["']? (?<![\w.-]) [\w.-]* (?:token|secret|password|session) ["']? \s* [:=] \s* )
     ( " [^"\r\n]* " | ' [^'\r\n]* ' | \S+ )
     """
 )

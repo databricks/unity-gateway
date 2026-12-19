@@ -85,10 +85,24 @@ def test_do_not_delete_unowned_or_unsaved_task(tmp_path, monkeypatch, change):
         assert json.loads((tmp_path / "result.json").read_text())["output"] == "answer" + os.linesep
 
 
-def test_worker_caps_output_and_redacts_tokens(monkeypatch):
-    monkeypatch.setattr(cloud_tasks, "MAX_OUTPUT", 48)
-    result = cloud_tasks._execute([sys.executable, "-c", "print('token=private ' + 'x'*80)"])
-    assert result["truncated"] and "private" not in result["output"]
+@pytest.mark.parametrize("extra", [0, 1])
+def test_worker_caps_output_and_redacts_tokens(extra):
+    prefix = "token=private123 "
+    size = cloud_tasks.MAX_OUTPUT - len(prefix) + extra
+    result = cloud_tasks._execute(
+        [sys.executable, "-c", f"print({prefix!r} + 'x' * {size}, end='')"]
+    )
+    assert result["truncated"] is bool(extra)
+    assert result["output"] == "token=<redacted> " + "x" * (size - extra)
+
+
+def test_worker_caps_saved_utf8_after_redaction(monkeypatch):
+    monkeypatch.setattr(cloud_tasks, "MAX_OUTPUT", 18)
+    result = cloud_tasks._execute(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write('token=x 訂'.encode())"]
+    )
+    assert result["truncated"]
+    assert result["output"] == "token=<redacted> "
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")

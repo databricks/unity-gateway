@@ -52,11 +52,13 @@ def _execute(argv: list[str]) -> dict:
         result = run(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
         output.seek(0)
         data = output.read(MAX_OUTPUT + 1)
+    # Redaction and UTF-8 replacement can expand a short value. Bound the saved text too.
+    clean = redact(data[:MAX_OUTPUT].decode("utf-8", errors="replace")).encode("utf-8")
     return {
         "state": "completed" if result.returncode == 0 else "failed",
         "exit_code": result.returncode,
-        "output": redact(data[:MAX_OUTPUT].decode("utf-8", errors="replace")),
-        "truncated": len(data) > MAX_OUTPUT,
+        "output": clean[:MAX_OUTPUT].decode("utf-8", errors="ignore"),
+        "truncated": len(data) > MAX_OUTPUT or len(clean) > MAX_OUTPUT,
     }
 
 
