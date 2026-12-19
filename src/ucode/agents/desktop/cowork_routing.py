@@ -447,6 +447,10 @@ def hook_output(payload: object, config: dict, controls_config: dict | None = No
         if checked is None or checked[1] is None:
             with metrics.subagent_routing():
                 routing.report_spawn_timeout(started)
+            # The selection path rechecks the same control: routing turned off mid-check
+            # is a quiet skip, not a timeout the user is told about.
+            if not _enabled(controls_config, payload):
+                return {}
             return _selection_failure(routing.SPAWN_ROUTE_TIMED_OUT_REASON)
         token, validated = checked
     if not validated:

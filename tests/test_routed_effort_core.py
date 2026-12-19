@@ -510,9 +510,9 @@ def test_decision_duration_starts_at_the_selection(metrics_recorder):
     assert duration == 2000
 
 
-@pytest.mark.parametrize("crossed_by", ["selection", "action_blocks", "slow_log", "two_appends"])
+@pytest.mark.parametrize("crossed_by", ["selection", "slow_log", "two_appends"])
 def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_path, monkeypatch):
-    """A wait that outlives the spawn's budget, in the selection, an action or a held log, has no effect."""
+    """A wait that outlives the spawn's budget, in the selection or a held log, has no effect."""
     from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock
     from ucode.smart_routing import claude_routing, session_log
     from ucode.smart_routing.deadline import commit
@@ -551,20 +551,6 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
         assert time.monotonic() - started < 0.5
         assert session_log.read_decisions("claude", "s1") == []
         return
-    elif crossed_by == "action_blocks":
-
-        def blocking_write():
-            # The write is made, then blocks on its own lock past the budget: its result is withheld.
-            visible.append("write")
-            time.sleep(0.1)
-            return "decision"
-
-        # The intended outcome: the write runs, and the caller never sees its late result.
-        assert commit(time.monotonic() + budget_s, blocking_write) is None, (
-            "a late action is withheld"
-        )
-        assert visible == ["write"]
-        return
     else:
 
         def late_decide(_task):
@@ -582,3 +568,19 @@ def test_work_that_crosses_the_budget_leaves_no_visible_effect(crossed_by, tmp_p
         )
         assert result is None
     assert visible == []
+
+
+def test_late_action_result_is_withheld():
+    """A write that runs past the budget is made, and the caller never sees its late result."""
+    from ucode.smart_routing.deadline import commit
+
+    visible: list[str] = []
+
+    def blocking_write():
+        # The write is made, then blocks on its own lock past the budget: its result is withheld.
+        visible.append("write")
+        time.sleep(0.1)
+        return "decision"
+
+    assert commit(time.monotonic() + 0.05, blocking_write) is None, "a late action is withheld"
+    assert visible == ["write"]

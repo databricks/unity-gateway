@@ -116,7 +116,8 @@ child routing stays disabled until a later explicit on succeeds.
 These are controlled component/native-host checks; live Desktop/gateway verification is pending.
 The slow-classifier case reuses the request recorder to confirm the prompt and offered
 models reach the router; the response arrives after the budget, so no decision is recorded.
-Its upstream is controlled, not a live gateway.
+A companion recorder case delivers a real HTTP 200 inside the budget and records the decision.
+Their upstream is controlled, not a live gateway.
 
 Cowork logs reuse the local history reader with Markdown tables and detail fields
 returned through native command output. CLI terminal tables keep their existing format.
