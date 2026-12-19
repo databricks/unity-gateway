@@ -20,8 +20,11 @@ def test_ci_git_transfers_have_a_stall_deadline(workflow):
     environment = source.split("\nenv:\n", 1)[1].split("\n\n", 1)[0]
     settings = dict(re.findall(r"(?m)^  (GIT_HTTP_LOW_SPEED_\w+): ['\"]?(\d+)", environment))
     assert int(settings["GIT_HTTP_LOW_SPEED_LIMIT"]) == 1
-    # Checkout's three existing fetch attempts must fit in the five-minute plan job.
-    assert 0 < int(settings["GIT_HTTP_LOW_SPEED_TIME"]) <= 60
+    stall_seconds = int(settings["GIT_HTTP_LOW_SPEED_TIME"])
+    assert stall_seconds > 0
+    shortest_job_minutes = min(map(int, re.findall(r"(?m)^    timeout-minutes: (\d+)$", source)))
+    # Three fetch attempts and two maximum backoffs leave 30s for setup/cleanup.
+    assert 3 * stall_seconds + 2 * 20 + 30 < shortest_job_minutes * 60
 
 
 @pytest.mark.parametrize("stalled", [False, True])
@@ -34,9 +37,10 @@ def test_git_stall_deadline_preserves_healthy_fetches(tmp_path, stalled):
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_HTTP_LOW_SPEED_LIMIT": "1",
-        # Exercise Git's actual transfer deadline without adding a minute to the suite.
+        # Exercise Git's actual transfer deadline without adding 30s to the suite.
         "GIT_HTTP_LOW_SPEED_TIME": "1",
         "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
     }
     remote = tmp_path / "remote"
     checkout = tmp_path / "checkout"

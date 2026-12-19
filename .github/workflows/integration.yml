@@ -99,7 +99,7 @@ concurrency:
 env:
   # Let checkout's existing fetch retries recover a stalled connection before the job expires.
   GIT_HTTP_LOW_SPEED_LIMIT: '1'
-  GIT_HTTP_LOW_SPEED_TIME: '60'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   EXPECTED_WORKSPACE: https://eng-ml-inference-team-us-east-1.cloud.databricks.com
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
