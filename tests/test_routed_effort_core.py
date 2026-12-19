@@ -395,13 +395,22 @@ def test_malformed_catalog_entry_falls_through_to_the_next_catalog(tmp_path, mon
     assert routing.codex_catalog_efforts("gpt-6-1-terra") == ("low", "high")
 
 
-@pytest.mark.parametrize("model", ["system.ai.glm-5-2", "system.ai.kimi-k3"])
-def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model):
+@pytest.mark.parametrize(
+    ("model", "codex_level"),
+    [
+        ("system.ai.glm-5-2", "max"),
+        ("system.ai.kimi-k3", "max"),
+        ("system.ai.gemini-4-neon", "xhigh"),
+        ("system.ai.databricks-gemini-4-neon-fast", "xhigh"),
+        ("system.ai.gemini-3-5-flash", "high"),
+    ],
+)
+def test_claude_route_clamps_hosted_levels_to_proven_spawn_levels(model, codex_level):
     # Claude Code's routed spawns are only proven on low, medium and high.
     assert (
         routing.routed_effort_level("max", model, read_catalog=False, claude_route=True) == "high"
     )
-    assert routing.routed_effort_level("max", model) == "max"
+    assert routing.routed_effort_level("max", model) == codex_level
 
 
 @pytest.mark.parametrize(
