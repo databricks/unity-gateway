@@ -163,6 +163,42 @@ class TestToolsCallErrors:
         assert responses[0]["error"]["code"] == -32602
 
 
+class TestDroppedSearchTool:
+    """The gateway echoes the tools it ran; a model that can't search gets `tools: []`."""
+
+    @staticmethod
+    def _call(monkeypatch, payload: dict) -> dict:
+        monkeypatch.setattr(mcp_web_search, "_call_responses_api", lambda q: payload)
+        responses = _drive(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/call",
+                    "params": {"name": "web_search", "arguments": {"query": "latest kernel"}},
+                }
+            ]
+        )
+        return responses[0]["result"]
+
+    @staticmethod
+    def _answer(**fields: Any) -> dict:
+        message = {"type": "message", "content": [{"type": "output_text", "text": "From memory."}]}
+        return {"model": "gpt-oss-120b-080525", "output": [message], **fields}
+
+    def test_answer_without_the_search_tool_is_an_error(self, monkeypatch):
+        result = self._call(monkeypatch, self._answer(tools=[]))
+        assert result["isError"] is True
+        assert "From memory." not in result["content"][0]["text"]
+        assert "gpt-oss-120b" in result["content"][0]["text"]
+
+    @pytest.mark.parametrize("tool_type", ["web_search", "web_search_preview"])
+    def test_answer_with_the_search_tool_is_returned(self, monkeypatch, tool_type):
+        result = self._call(monkeypatch, self._answer(tools=[{"type": tool_type}]))
+        assert "isError" not in result
+        assert result["content"] == [{"type": "text", "text": "From memory."}]
+
+
 class TestProtocolErrors:
     def test_unknown_method(self):
         responses = _drive([{"jsonrpc": "2.0", "id": 8, "method": "frobnicate"}])
