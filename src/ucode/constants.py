@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from typing import NamedTuple
 
 TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
@@ -77,15 +78,39 @@ SMART_ROUTING_CONFIG_KEYS = (
 
 MODEL_PROVIDER_SERVICE_HEADER = "Databricks-Model-Provider-Service"
 
-# Reasoning efforts hosted models accept, keyed by canonical family prefix
-# (see match_codex_hosted_model and agents/codex_catalog.py). Suffixed variants
-# inherit their longest matching family key; models outside it keep Codex's native GPT levels.
-CODEX_HOSTED_MODEL_EFFORTS = {
-    "glm-5-2": ("high", "max"),
-    "glm-5-3": ("low", "high", "max"),
-    "glm-5-3-flash": ("low", "high", "max"),
-    "kimi-k3": ("low", "high", "max"),
-    "deepseek-v4-1-flash": ("low", "high", "xhigh", "max"),
+
+class HostedModelProfile(NamedTuple):
+    efforts: tuple[str, ...]
+    default_effort: str
+    modalities: tuple[str, ...]
+    context_window: int = 1_048_576
+
+
+# Known hosted models, keyed by canonical family prefix (see match_codex_hosted_model),
+# following universe#2591694. Routing reads their reasoning efforts; the Codex catalog reads
+# the whole profile. Suffixed variants inherit their longest matching family key; models
+# outside it keep Codex's native GPT levels.
+CODEX_HOSTED_MODELS = {
+    "glm-5-2": HostedModelProfile(("high", "max"), "max", ("text",)),
+    "glm-5-3": HostedModelProfile(("low", "high", "max"), "max", ("text",)),
+    "glm-5-3-flash": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "kimi-k3": HostedModelProfile(("low", "high", "max"), "max", ("text", "image")),
+    "deepseek-v4-1-flash": HostedModelProfile(
+        ("low", "high", "xhigh", "max"), "max", ("text", "image")
+    ),
+    "gemini-3-5-flash": HostedModelProfile(("low", "high"), "low", ("text",), 200_000),
+    "gemini-4-argon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-carbon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-hydrogen": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
+    "gemini-4-neon": HostedModelProfile(
+        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    ),
 }
 
 # Fallback reasoning efforts for gateway GPT models no catalog lists natively;

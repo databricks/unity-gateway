@@ -504,6 +504,12 @@ the shared catalog passed native validation and completed the hidden-file task w
 on the wire. The mixed primary/error/budget-fallback regression failed against the previous
 implementation (`none` instead of shared `high`).
 
+Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon, Carbon, Hydrogen, and Neon
+(1,048,576 tokens, text and image inputs, `low`/`medium`/`high`/`xhigh` reasoning with `medium` as
+the default, including the suffixed `gemini-4-neon-fast`) and Gemini 3.5 Flash (200,000 tokens, text-only input,
+`low`/`high` with `low` as the default). Native metadata takes precedence. Provider acceptance is
+not established by these component checks.
+
 `mdm/windows-provision.Tests.ps1` checks Windows provisioning helpers without running the installer.
 On Windows it also repairs a temporary package file with a protected ACL, requiring Users read/execute
 but no write access, preserved owner access, and failure on an invalid target. These checks do not

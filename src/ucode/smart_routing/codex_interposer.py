@@ -17,7 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from ucode.config_io import atomic_write_json
-from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
+from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODELS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.codex_auto import CodexAutoPicker
@@ -592,7 +592,8 @@ class _Session:
         listed = self.model_efforts.get(model)
         if listed is not None:
             return listed
-        return match_codex_hosted_model(model, CODEX_HOSTED_MODEL_EFFORTS)
+        hosted = match_codex_hosted_model(model, CODEX_HOSTED_MODELS)
+        return hosted.efforts if hosted else None
 
     def turn_frame_after_apply(self, frame: str) -> str:
         """The turn frame to forward once its apply has settled. A rejected apply left
