@@ -213,11 +213,13 @@ class FakeCloud:
         self.created_persistence.append(persistent)
         if self.create_failures:
             raise self.create_failures.pop(0)
-        self.rows = (self.rows or []) + [{"name": "sandboxes/test-sbx", "display_name": name}]
+        sid = name if t.task else "test-sbx"
+        self.rows = (self.rows or []) + [{"name": f"sandboxes/{sid}", "display_name": name}]
         return json.dumps(
             {
-                "name": "sandboxes/test-sbx",
+                "name": f"sandboxes/{sid}",
                 "display_name": name,
+                "create_time": "2026-12-17T01:00:00Z",
                 "status": {"state": "SANDBOX_STATE_RUNNING"},
             }
         )
@@ -284,6 +286,10 @@ class FakeCloud:
             name = parts[parts.index("-name") + 1]
             self.find_names.append(name)
             return _ok(self.transcripts.get(name, ""))
+        if "ucode.cloud_tasks submit" in command:
+            self.child_commands.append(command)
+            self.request = json.load(kwargs["stdin"])
+            return _ok(self.request["task"] + "\n", returncode=self.child_returncode)
         if "mkdir -p -- " in command:
             self.child_commands.append(command)
             self.child_stdin = kwargs.get("stdin")
@@ -382,6 +388,9 @@ class FakeCloud:
                     ]
                 )
             )
+        if args[1:3] == ["workspace", "delete"]:
+            del self.bookmarks[args[3]]
+            return _ok()
         if args[1:3] == ["workspace", "export"]:
             return _ok(json.dumps(self.bookmarks[args[3]]))
         if args[1:3] == ["sandbox", "start"]:
@@ -3953,7 +3962,15 @@ def test_picker_uses_sandbox_id_for_generic_or_unsafe_title(title):
 
 def test_picker_does_not_save_prompts_or_show_secrets_in_titles(fake, monkeypatch):
     interactive(monkeypatch)
-    result = invoke("--profile", "test", "--id", "existing", "claude", "private-prompt")
+    result = invoke(
+        "--profile",
+        "test",
+        "--id",
+        "existing",
+        "claude",
+        "--append-system-prompt",
+        "private-prompt",
+    )
     assert result.exit_code == 0, result.output
     terminal = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["terminal"]
     fake.rows = [_running("existing")]
@@ -4104,8 +4121,7 @@ def test_codex_options_before_command_keep_headless_transport(fake, monkeypatch,
     "args",
     [
         ["--model", "exec"],
-        ["--model", "example-model", "Explain exec"],
-        ["--profile", "review", "Explain this code"],
+        ["--profile", "review"],
         ["--model", "example-model", "--", "review"],
     ],
 )
@@ -6754,3 +6770,115 @@ def test_image_ug_version_without_ug_refuses_clearly(fake, headless_launch):
     message = plain(result.stderr)
     assert "must provide ug" in message and "--ug-version auto" in message
     assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+@pytest.mark.parametrize(
+    ("args", "default", "agent", "prefix"),
+    [
+        ([], None, "claude", ["-p"]),
+        ([], "codex", "codex", ["exec"]),
+        (["claude"], "codex", "claude", ["-p"]),
+        (["codex"], None, "codex", ["exec"]),
+        (["claude", "--model", "sonnet"], None, "claude", ["--model", "sonnet", "-p"]),
+        (["codex", "--profile", "review"], None, "codex", ["--profile", "review", "exec"]),
+        (
+            ["codex", "--model", "example-model"],
+            None,
+            "codex",
+            ["--model", "example-model", "exec"],
+        ),
+    ],
+)
+@pytest.mark.parametrize("tty", [True, False])
+def test_submit_prompt(fake, monkeypatch, args, default, agent, prefix, tty):
+    interactive(monkeypatch, tty)
+    _managed_default(monkeypatch, default)
+    fake.probe["async_tasks"] = True
+    prompt = "Explain exec and review #142; $(echo do-not-expand)\nsecond line"
+    result = invoke("--profile", "test", *args, prompt)
+    assert result.exit_code == 0, result.output
+    assert re.fullmatch(r"task-[0-9a-f]{32}\n", result.stdout)
+    assert fake.request["task"] == result.stdout.strip()
+    assert fake.request["agent"] == agent
+    assert fake.request["argv"][-len(prefix) - 1 :] == [*prefix, prompt]
+    assert prompt not in result.output and prompt not in fake.child_commands[-1]
+    assert fake.created_persistence == [False]
+    assert fake.session_argv is None and not fake.deleted
+
+
+@pytest.mark.parametrize("code", [1, 75, 255])
+def test_submission_failure_cleans_only_definitive_failures(fake, code):
+    fake.probe["async_tasks"] = True
+    fake.child_returncode = code
+    result = invoke("--profile", "test", "claude", "test task")
+    assert result.exit_code != 0 and not result.stdout
+    if code == 1:
+        assert fake.deleted == fake.created_names
+    else:
+        assert not fake.deleted and fake.request["task"] in result.stderr
+
+
+def test_reused_task_never_owns_sandbox(fake):
+    fake.probe["async_tasks"] = True
+    result = invoke("--profile", "test", "--id", "existing", "codex", "Fix issue #142")
+    assert result.exit_code == 0, result.output
+    assert not fake.request["created"] and not fake.request["empty_project"]
+    assert not fake.created_names and not fake.deleted
+
+
+def test_task_without_worker_fails_before_handoff(fake):
+    result = invoke("--profile", "test", "claude", "test task")
+    assert result.exit_code != 0 and "--ug-version local" in result.output
+    assert fake.deleted == fake.created_names and not fake.child_commands
+
+
+@pytest.mark.parametrize("state", ["completed", "failed", "interrupted", "running"])
+def test_task_result_uses_workspace_not_local_session_cache(fake, state):
+    task = "task-" + uuid.uuid4().hex
+    path = f"/Users/test@example.org/.ug-cloud-tasks/{task}.json"
+    fake.bookmarks[path] = {
+        "state": "running" if state == "interrupted" else state,
+        "agent": "codex",
+        "sandbox": "existing",
+        "task": task,
+        "output": "answer\n",
+        "exit_code": int(state == "failed"),
+    }
+    fake.rows = [_running("existing")] if state == "running" else []
+    fake.terminal_status = _ok("running\n")
+    result = invoke("--profile", "test", "result", task)
+    assert (
+        result.exit_code == {"running": 3, "completed": 0, "failed": 1, "interrupted": 1}[state]
+    ), result.output
+    if state in ("completed", "failed"):
+        assert result.stdout == "answer\n"
+        assert invoke("--profile", "test", "result", task, "--delete").exit_code == 0
+        assert path not in fake.bookmarks
+    else:
+        assert state in result.stderr and not result.stdout
+    assert not fake.created_names and not fake.deleted and not fake.started
+
+
+def test_reject_task_path_traversal(fake):
+    assert invoke("--profile", "test", "result", "../other", "--delete").exit_code == 2
+    assert not fake.created_names and not fake.deleted
+
+
+def test_resume_can_find_a_task_after_sandbox_deletion(fake, monkeypatch):
+    interactive(monkeypatch)
+    fake.rows = []
+    task = "task-" + uuid.uuid4().hex
+    path = f"/Users/test@example.org/.ug-cloud-tasks/{task}.json"
+    fake.bookmarks[path] = {
+        "agent": "claude",
+        "task": task,
+        "state": "completed",
+        "output": "Answer 42",
+        "sandbox": "deleted",
+    }
+    shown = _stub_pick(monkeypatch, task)
+    result = invoke("--profile", "test", "resume")
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "Answer 42"
+    assert task in dict(shown["options"]) and "Answer 42" not in str(shown["options"])
+    assert fake.session_argv is None and not fake.created_names

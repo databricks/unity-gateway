@@ -16,8 +16,8 @@ not supported yet. For [live resume](#resume), include `tmux`, Python 3.6 or new
 
 ## Command boundary
 
-Options before the agent name belong to ug. Everything after the agent name, or after `--`, goes
-to the agent unchanged. Two flags therefore mean different things by position:
+Options before the agent name belong to ug. A single quoted prompt submits a task.
+Use an explicit agent name to pass agent options. For example,
 
 - `--profile` before `claude` or `codex` selects the Databricks profile. After the agent name it
   is the agent's own profile option.
@@ -39,7 +39,11 @@ terminal, `ug cloud` prints its help and creates nothing.
 | `ug cloud` | Start a new Claude conversation, like `ug cloud claude`; a saved workspace agent configuration whose default agent is Codex starts Codex instead. Needs a terminal |
 | `ug cloud claude` | Start a new Claude conversation in a new Sandbox; no session picker |
 | `ug cloud codex` | Start a new Codex conversation in a new Sandbox; no session picker |
-| `ug cloud resume` | Choose a running or saved Claude Code or Codex session across directories |
+| `ug cloud "Fix issue #142 in /Workspace/Shared/orders"` | Submit a task to the default agent and print its ID |
+| `ug cloud claude "Review the SQL in /Workspace/Shared/orders"` | Submit a Claude Code task |
+| `ug cloud codex "Review the tests in /Workspace/Shared/orders"` | Submit a Codex task |
+| `ug cloud result TASK_ID` | Read a task's final answer from any computer signed in to the same account and workspace |
+| `ug cloud resume` | Choose a running or saved conversation, or view a submitted task's result |
 | `ug cloud resume claude` | Resume the last Claude conversation in its retained Sandbox |
 | `ug cloud resume codex` | Resume the latest Codex conversation in the last retained Sandbox |
 | `ug cloud --image-uri main.agents.agent-base:v1 claude` | Start a new Claude conversation in a new Sandbox created from that image |
@@ -58,6 +62,45 @@ always the agent's option (for Codex, its sandbox policy).
 Use `--directory /absolute/remote/path` to select a remote project, for the agent and for
 `ug cloud shell`. Codex global options may precede its command, for example
 `ug cloud codex --model MODEL exec "task"`.
+
+## Submit a task
+
+Include a prompt to run without an interactive terminal. Each command waits for the Sandbox
+to start and the remote worker to accept the task. It prints only the task ID to stdout.
+You can close your laptop after you receive the ID.
+
+```bash
+task=$(ug cloud codex "Check the queries in /Workspace/Shared/orders for duplicate joins.")
+ug cloud result "$task"
+```
+
+Use `ug cloud "…"` for the workspace default or specify the agent and model, for example
+`ug cloud claude --model sonnet "…"`. Supply the prompt as one argument. To stay in an
+interactive session, start the agent without a prompt and type your instructions there.
+For scripts that need the answer immediately on stdout, `claude -p` and `codex exec` still wait.
+
+`ug cloud result` exits with code 3 while the task runs, 0 when the answer is ready, and
+1 on failure or interruption. Run it again later or select the task ID in `ug cloud resume`.
+A task runs noninteractively. Selecting it reads its result, without starting another agent.
+
+### Storage and cleanup
+
+The worker needs `tmux` and write access to your workspace home. UG stores the task ID,
+agent, Sandbox ID, status and up to 1 MiB of answer text under
+`/Users/<user>/.ug-cloud-tasks`. The answer can contain sensitive data. Keep prompts and
+outputs free of secrets. Records remain after compute is deleted until you remove them with
+`ug cloud result TASK_ID --delete`.
+
+A new task uses temporary storage with a one-hour inactivity timeout. The worker requests
+Sandbox deletion after saving the result, including on agent failure. Push changes to Git or
+save files to a workspace path or volume before the task ends. Only the answer is captured.
+With `--id`, the worker keeps the existing Sandbox and its inactivity settings.
+
+Stopping a Sandbox ends the task. If interrupted, or if workspace access or cleanup fails,
+check `ug cloud list` and remove any remaining task Sandbox with `ug cloud delete ID`.
+If the final upload fails, check `~/.ug-cloud/tasks/TASK_ID/result.json` in the Sandbox
+before it stops. For a fresh, empty default project only, UG passes Codex
+`--skip-git-repo-check`. For other directories, use a trusted Git checkout.
 
 ## Lifecycle
 
@@ -98,7 +141,7 @@ Startup shows brief progress and the Sandbox ID. Routine remote ug setup message
 Warnings and prompts remain visible. The launcher diagnostics go to stderr, so a headless run's
 stdout carries only the agent's output.
 
-The local ug process waits for its SSH client. When the connection ends, ug restores the
+For interactive launches, the local ug process waits for its SSH client. When the connection ends, ug restores the
 terminal and prints commands to resume, open a shell or delete the Sandbox. If you exit the
 agent normally, ug returns its exit code. Losing SSH can leave the remote agent running.
 
@@ -223,7 +266,7 @@ In `ug cloud shell`, run `~/.local/bin/ug` to use the matching build.
 
 | Value | Sandbox ug |
 |---|---|
-| `auto` (default) | Use the image's ug when it supports the launch. Fall back to `local` if a required capability is missing. One-off tasks don't require session saving. |
+| `auto` (default) | Use the image's ug when it supports the launch. Fall back to `local` if a required capability is missing. Submitted tasks require a ug with task worker support. One-off tasks don't require session saving. |
 | `local` | Your build, always installed — for testing unreleased code. A clean checkout or `ug upgrade` install whose commit is on GitHub installs that exact commit from `github.com/databricks/unity-gateway`. A plain release installed from a package index (`uv tool install unity-gateway`, see PYPI.md) installs that release's tag from GitHub. A checkout with uncommitted or unpushed changes, or an install from a file, is built locally with `uv build --wheel` and streamed to the Sandbox over SSH. |
 | `image` | The Sandbox image's ug only. An image whose ug predates `ug cloud-probe` uses the compatibility startup, and a launch is refused when this machine applies a config the image's ug cannot report. A reused Sandbox that got a managed ug earlier still runs the image's: `ug cloud` removes `~/.local/bin` from the PATH of its own probe, configure and launch commands. |
 | `0.2.1` | Exactly that release (tag `v0.2.1`) from GitHub. |
@@ -406,7 +449,7 @@ terminal.
 Set `UG_CLOUD_TIMING=1` to print one stderr line with how long each launch phase took (also when the
 launch fails), for example `Timings: resolve 0.1s · create 12.3s · ... · total 39.4s`.
 
-This preview doesn't support live resize, starting a detached job, shared-host workspace
+This preview doesn't support live resize, shared-host workspace
 routing, automatic project sync or Windows.
 
 ## Live integration tests

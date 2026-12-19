@@ -241,3 +241,33 @@ def test_ug_cloud_kept_sandbox_lifecycle(cloud, ledger):
     deleted = cloud("delete", sandbox_id, "--yes", timeout=300)
     assert deleted.returncode == 0, deleted.tail()
     assert sandbox_id not in ledger.listing()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_prompt_returns_task_and_survives_compute_deletion(cloud, agent, ledger, tmp_path, profile):
+    """Submit without a TTY, then read the saved answer under an empty second HOME."""
+    import time
+    from pathlib import Path
+
+    from .support import cloud_environment
+
+    a, b = secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
+    submitted = cloud(agent, f"Compute {a} + {b}. Reply only ANSWER=<number>. Do not use tools.")
+    assert submitted.returncode == 0, submitted.tail()
+    task = submitted.stdout.strip()
+    assert re.fullmatch(r"task-[0-9a-f]{32}", task), submitted.tail()
+    created = REPORTED_SANDBOX.search(submitted.stderr)
+    assert created and created[1] == "ug-cloud-" + task
+    source = Path(os.getenv("UG_CLOUD_IT_DATABRICKS_CONFIG") or "~/.databrickscfg").expanduser()
+    env = cloud_environment(tmp_path, profile, source)
+    try:
+        deadline = time.monotonic() + 180
+        while created[1] in ledger.listing() and time.monotonic() < deadline:
+            time.sleep(3)
+        assert created[1] not in ledger.listing(), "Task Sandbox was not automatically deleted"
+        result = cloud("result", task, env=env, timeout=60)
+        assert result.returncode == 0, result.tail()
+        assert f"ANSWER={a + b}" in result.stdout
+    finally:
+        removed = cloud("result", task, "--delete", timeout=60)
+        assert removed.returncode == 0, removed.tail()

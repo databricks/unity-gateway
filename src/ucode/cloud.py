@@ -30,7 +30,7 @@ import typer
 from typer import _click
 from typer.core import TyperCommand, TyperGroup
 
-from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
+from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_tasks, cloud_version, ui
 from ucode.cloud_terminal import agent_title, redact, tmux_argv
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
 from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
@@ -61,6 +61,14 @@ AGENT_ARGUMENTS_HINT = 'Put agent arguments after the agent name: ug cloud claud
 class _CloudGroup(TyperGroup):
     """`ug cloud` alone launches an agent, so an option it does not know is an agent argument."""
 
+    def resolve_command(self, ctx: _click.Context, args: list[str]):
+        # A single positional argument other than a known command is a default-agent
+        # prompt. Don't reinterpret malformed multi-argument commands or unknown flags.
+        if len(args) == 1 and not args[0].startswith("-") and not self.get_command(ctx, args[0]):
+            ctx.meta["cloud_default_prompt"] = True
+            return super().resolve_command(ctx, ["claude", *args])
+        return super().resolve_command(ctx, args)
+
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         try:
             return super().parse_args(ctx, args)
@@ -75,8 +83,8 @@ app = typer.Typer(
     help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
     epilog=(
         "ug cloud alone starts the default agent (Claude unless your workspace's agent "
-        "configuration names Codex). Options before the agent name belong to ug cloud; "
-        "everything after it goes to the agent."
+        "configuration names Codex). Add a quoted prompt to submit a task, for example "
+        'ug cloud "Fix the failing tests". Read the answer with ug cloud result TASK_ID.'
     ),
     invoke_without_command=True,
 )
@@ -137,6 +145,7 @@ class Target:
     # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
     selected: dict | None = None
     bookmark_key: str | None = None
+    task: str | None = None
 
     @property
     def key(self) -> str:
@@ -381,7 +390,7 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     delete work unchanged.
     """
     spec: dict[str, Any] = {
-        "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
+        "compute": {"inactivity_timeout": "3600s" if t.task else INACTIVITY_TIMEOUT},
         "storage": {"persistence_enabled": persistent},
     }
     if t.image_uri is not None:
@@ -1789,6 +1798,7 @@ class RemoteStatus:
     wrapper_saved_sessions: bool = False
     python_executable: str | None = None
     live_terminal: bool = True
+    async_tasks: bool = False
 
 
 def _probe_command(host: str, *, managed: bool = False, terminal: bool = True) -> str:
@@ -1897,6 +1907,7 @@ def _status(
     ug_version = payload.get("version")
     python_executable = payload.get("python_executable")
     return RemoteStatus(
+        async_tasks=payload.get("async_tasks") is True,
         live_terminal=live_terminal,
         protocol=protocol if isinstance(protocol, int) else default_protocol,
         credential_available=payload.get("credential_available") is True,
@@ -2272,7 +2283,70 @@ def launch(
         if t is None:
             with timer.phase("resolve"):
                 t = resolve(ctx)
+        if getattr(ctx, "meta", {}).get("cloud_default_prompt"):
+            agent = _default_agent(t)
         _start(ctx, agent, t, timer)
+
+
+def _task_args(agent: str, args: list[str], *, default_prompt: bool) -> list[str] | None:
+    """Recognize an unambiguous prompt without guessing the arity of arbitrary native flags."""
+    if not args or args[-1].startswith("-"):
+        return None
+    prompt = args[-1]
+    options = args[:-1]
+    if not default_prompt:
+        if agent == "codex":
+            if _codex_command_index(args) != len(options) or prompt in {
+                "exec",
+                "e",
+                "review",
+                "resume",
+                "fork",
+                "login",
+                "logout",
+                "mcp",
+                "mcp-server",
+                "app",
+                "app-server",
+                "completion",
+                "sandbox",
+                "debug",
+                "apply",
+                "cloud",
+                "features",
+                "help",
+                "update",
+                "doctor",
+                "plugin",
+                "remote-control",
+            }:
+                return None
+        else:
+            if prompt in {
+                "auth",
+                "agents",
+                "doctor",
+                "install",
+                "mcp",
+                "plugin",
+                "setup-token",
+                "update",
+                "upgrade",
+                "help",
+                "config",
+                "logs",
+                "attach",
+                "remote-control",
+            }:
+                return None
+            if options and not (
+                (len(options) == 2 and options[0] in ("--model", "-m"))
+                or (len(options) == 1 and options[0].startswith("--model="))
+            ):
+                return None
+    if not prompt.strip():
+        raise typer.BadParameter("Supply a non-empty task prompt.")
+    return [*options, "exec" if agent == "codex" else "-p", prompt]
 
 
 def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> None:
@@ -2286,12 +2360,21 @@ def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> Non
         )
     if any(a.split("=", 1)[0] in _NESTED_LAUNCH_FLAGS for a in region):
         raise typer.BadParameter(
-            "Detached and nested cloud launches are not supported by ug cloud yet."
+            'Nested agent launches are not supported. To submit a task, use ug cloud "prompt".'
         )
     headless = (
         agent == "claude"
         and any(a in ("-p", "--print") or a.startswith("--print=") for a in region)
     ) or (agent == "codex" and codex_command(region) in {"exec", "e", "review"})
+    default_prompt = getattr(ctx, "meta", {}).get("cloud_default_prompt", False)
+    if default_prompt or (
+        not headless and not t.resume and not native_session_requested(agent, region)
+    ):
+        task_args = _task_args(agent, args, default_prompt=default_prompt)
+        if task_args is not None:
+            args = task_args
+            t.task = f"task-{uuid.uuid4().hex}"
+            headless = True
     if t.resume and headless:
         raise typer.BadParameter(
             "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
@@ -2430,6 +2513,7 @@ def _run(
     saved_local: dict = {}
     resumed = False
     created_name: str | None = None
+    created_at = ""
     downgraded = False  # The service refused persistent storage, so the Sandbox is ephemeral.
     owned: str | None = None  # Created by this run: deleted unless handed to the agent.
     handed_off = False
@@ -2476,7 +2560,11 @@ def _run(
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
         if not sid:
             persistent = not headless and not t.ephemeral
-            created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
+            created_name = (
+                f"{SANDBOX_NAME_PREFIX}-{t.task}"
+                if t.task
+                else f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
+            )
             try:
                 with timer.phase("create"), _status_spinner("Creating Sandbox...", show_progress):
                     try:
@@ -2506,6 +2594,12 @@ def _run(
                     "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
                 )
             owned = sid
+            if t.task:
+                created_at = data.get("create_time") or ""
+                if not created_at or sid != created_name:
+                    raise RuntimeError(
+                        "Cannot confirm the temporary Sandbox identity for task cleanup."
+                    )
             t.bookmark_key = cloud_saved.namespace(data)
             if downgraded:
                 ui.print_warning_err(
@@ -2608,6 +2702,7 @@ def _run(
                 image_status is not None
                 and image_status.protocol >= cloud_probe.CAC_PROTOCOL
                 and (not t.bookmark_key or image_status.wrapper_saved_sessions)
+                and (not t.task or image_status.async_tasks)
             ):
                 status = image_status
             else:
@@ -2632,7 +2727,11 @@ def _run(
                 elif image_status.protocol < cloud_probe.CAC_PROTOCOL:
                     why = f"the image's ug {image_status.version or 'unknown'} predates ug cloud"
                 else:
-                    why = "the image's ug cannot save cloud sessions"
+                    why = (
+                        "the image's ug cannot submit tasks"
+                        if t.task
+                        else "the image's ug cannot save cloud sessions"
+                    )
                 typer.echo(f"Sandbox ug {remote_ug.version} ({how}: {why})", err=True)
                 status = None  # The managed ug, not the image's, must be probed below.
         if status is None:
@@ -2665,6 +2764,12 @@ def _run(
             )
         if not managed:
             typer.echo(f"Sandbox ug {status.version or 'unknown'} (from image)", err=True)
+        if t.task and not (
+            status.async_tasks
+            and status.python_executable
+            and status.python_executable.startswith("/")
+        ):
+            raise RuntimeError("The Sandbox ug cannot submit tasks. Use --ug-version local.")
         if t.bookmark_key and not status.wrapper_saved_sessions:
             ui.print_warning_err(
                 "This Sandbox ug cannot save new sessions across computers. "
@@ -2796,7 +2901,44 @@ def _run(
         onboarding = (
             claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
         )
-        if attach and terminal:
+        if t.task:
+            assert status.python_executable
+            command = remote_command(
+                t,
+                [status.python_executable, "-I", "-m", "ucode.cloud_tasks", "submit"],
+                managed=managed,
+            )
+            argv = modern_launch_argv(
+                agent, args, t.host, status.executable, headless_auto=agent == "claude"
+            )
+            payload = {
+                "task": t.task,
+                "sandbox": sid,
+                "agent": agent,
+                "created": created_at,
+                "argv": argv,
+                "empty_project": bool(
+                    owned and not t.image_uri and t.directory == DEFAULT_DIRECTORY
+                ),
+            }
+            # Hand off via SSH stdin so neither prompts nor agent options appear in the
+            # SSH command, terminal discovery or Workspace records.
+            with tempfile.TemporaryFile(mode="w+b") as request:
+                request.write(json.dumps(payload).encode())
+                request.seek(0)
+                handed_off = True
+                try:
+                    reply = remote_run(t, endpoint, command, stdin=request, timeout=90)
+                    if reply.returncode not in (0, 75, 255):
+                        handed_off = False
+                        _remote_output(endpoint, reply)
+                    if reply.returncode or t.task not in reply.stdout.splitlines():
+                        raise RuntimeError("The Sandbox did not confirm submission.")
+                finally:
+                    if handed_off:
+                        _say(f"Check the task with {ug_cloud_command(t, 'result', t.task)}")
+            typer.echo(t.task)
+        elif attach and terminal:
             # Never fall through to transcript resume if the session disappears during attach.
             typer.echo("Reconnecting to the running agent...", err=True)
             remote = remote_command(
@@ -2839,7 +2981,7 @@ def _run(
                 require_directory=resumed,
                 require_live_terminal=bool(claim and not fresh_session),
             )
-        if headless:
+        if headless and not t.task:
             handed_off = True
             # Stay alive to clean up after the child exits; interactive launches run a session.
             # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
@@ -2852,7 +2994,7 @@ def _run(
                 ).returncode
             if exit_code == 255 and (excerpt := _log_excerpt(endpoint)):
                 _say(excerpt)
-        else:
+        elif not headless:
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
@@ -2925,7 +3067,7 @@ def _run(
         cleanup.close()
         # A second signal must not abort the delete or the Sandbox hints.
         with _cleanup_signals():
-            if owned and (headless or not handed_off):
+            if owned and ((headless and not t.task) or not handed_off):
                 with timer.phase("delete"):
                     deleted = _delete_owned(t, owned)
                 if deleted and shortcut_written:
@@ -2943,10 +3085,10 @@ def _run(
 def _agent_help(command: str, display: str) -> str:
     """One string per paragraph, so Rich wraps it to the terminal instead of breaking lines."""
     return (
-        f"Launch {display}. Remaining arguments are forwarded to the Sandbox's ug {command}.\n\n"
+        f"Launch {display} interactively or add a quoted prompt to submit a task.\n\n"
         "Shared options (--profile, --workspace, --id, --directory) go before the agent name; "
         "see `ug cloud --help`.\n\n"
-        f"Everything after the agent name, or after `--`, goes to the Sandbox's ug {command}. "
+        f"Agent options after the name go to the Sandbox's ug {command}. "
         f"`ug cloud {command} -- --help` therefore prints that ug command's help, not "
         f"{display}'s own."
     )
@@ -3336,6 +3478,28 @@ def _offer_local_shortcut(t: Target, rows: list[dict], problem: str) -> str | No
     )
 
 
+def _task_choices(t: Target) -> list[tuple[str, str]]:
+    """Discover task IDs without fetching prompts, results or starting compute."""
+    deadline = time.monotonic() + 6
+    try:
+        root = cloud_tasks.folder(_workspace_user(t, deadline=deadline))
+        files = json.loads(
+            _workspace_cli(t, "workspace", "list", root, "-o", "json", deadline=deadline)
+        )
+        tasks = []
+        for entry in files or []:
+            path = entry.get("path") if isinstance(entry, dict) else None
+            if not isinstance(path, str) or entry.get("object_type") != "FILE":
+                continue
+            task = path.removeprefix(root + "/").removesuffix(".json")
+            if path == f"{root}/{task}.json" and cloud_tasks.TASK_ID.fullmatch(task):
+                tasks.append((int(entry.get("modified_at") or 0), task))
+        return [(task, f"Task result · {task}") for _, task in sorted(tasks, reverse=True)]
+    except _BOOKMARK_ERRORS:
+        # No task folder yet or workspace files disabled. Live discovery remains available.
+        return []
+
+
 def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
     """Return a selected terminal, a local shortcut's agent, or None on cancellation."""
     rows = list_sandboxes(t)
@@ -3348,6 +3512,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         ThreadPoolExecutor(max_workers=4) as pool,
     ):
         bookmarks = pool.submit(_saved_sessions, t, rows)
+        task_lookup = None if filter_directory else pool.submit(_task_choices, t)
         probes = {
             sid: pool.submit(_discover_sessions, t, sid)
             for row in rows
@@ -3365,6 +3530,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
                 if not filter_directory or saved["directory"] == t.directory:
                     choices[f"{sid}:{saved['terminal']}"] = (saved, state)
         records, unavailable = bookmarks.result()
+        tasks = task_lookup.result() if task_lookup else []
         generation = {sandbox_id(row): cloud_saved.namespace(row) for row in rows}
         # A conversation is one task whatever terminal ID holds it: a live terminal hides the
         # saved records of its own conversation, and the newest saved record hides older ones.
@@ -3391,7 +3557,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         if unavailable:
             _say("Some saved sessions could not be read. Check access to your workspace home.")
     if failed or unavailable:
-        if not choices:
+        if not choices and not tasks:
             return _offer_local_shortcut(
                 t,
                 rows,
@@ -3401,7 +3567,7 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
             )
         if failed:
             _say(f"Could not check sessions in {', '.join(failed)}. Check SSH and retry.")
-    if not choices:
+    if not choices and not tasks:
         return _most_recent_agent(t, rows)
     recent = sorted(
         choices,
@@ -3419,7 +3585,10 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
         label = _session_label(saved, state, shared=counts[saved["sandbox"]] > 1)
         full_title = agent_title(saved, state.title, clip=False)
         options.append((key, ui.SearchableLabel(label, full_title)))
+    options.extend(tasks)
     selected = ui.prompt_for_selection("Resume a cloud session", options, searchable=True)
+    if selected and cloud_tasks.TASK_ID.fullmatch(selected):
+        return {"task": selected}
     return choices[selected][0] if selected is not None else None
 
 
@@ -3453,6 +3622,8 @@ def resume(ctx: typer.Context) -> None:
         raise typer.Exit(1) from None
     if isinstance(choice, str):
         launch(ctx, choice, t)
+    elif choice is not None and "task" in choice:
+        _task_result(t, choice["task"])
     elif choice is not None:
         t.selected = choice
         t.directory = choice["directory"]
@@ -3517,3 +3688,87 @@ def delete(
     if code:
         raise typer.Exit(code)
     _remove_bookmarks(t, key)
+
+
+def _task_result(t: Target, task: str, *, delete: bool = False) -> None:
+    """Read the signed-in user's saved output, including after compute has gone away."""
+    try:
+        path = cloud_tasks.result_path(_workspace_user(t), task)
+
+        def read() -> dict:
+            data = json.loads(_workspace_cli(t, "workspace", "export", path, "--format", "AUTO"))
+            if (
+                not isinstance(data, dict)
+                or data.get("task") != task
+                or data.get("agent") not in _AGENTS
+                or data.get("state") not in ("running", "completed", "failed")
+                or not isinstance(data.get("sandbox"), str)
+                or not SANDBOX_ID_RE.fullmatch(data["sandbox"])
+            ):
+                raise ValueError("Invalid task record.")
+            return data
+
+        data = read()
+        sid = data["sandbox"]
+        if data["state"] == "running":
+            # A stopped Sandbox cannot still be executing. Never restart it to check.
+            row = next((r for r in list_sandboxes(t) if sandbox_id(r) == sid), None)
+            running = False
+            if _sandbox_state(row) == SANDBOX_RUNNING:
+                endpoint = ssh_endpoint(t, sid)
+                check = shlex.join([*tmux_argv(task), "has-session", "-t", "task"])
+                status = remote_checked(
+                    t,
+                    endpoint,
+                    login_shell(f"if {check} 2>/dev/null; then echo running; else echo ended; fi"),
+                    timeout=15,
+                )
+                running = "running" in status.splitlines()
+            if running:
+                _say(f"Task {task} is running in Sandbox {sid}.")
+                raise typer.Exit(3)
+            # The result may have been published between the first read and cleanup.
+            data = read()
+            if data["state"] == "running" and not delete:
+                _say(
+                    f"Task {task} was interrupted or could not save its result. Check Sandbox {sid} "
+                    f"for ~/.ug-cloud/tasks/{task}/result.json before deleting it."
+                )
+                raise typer.Exit(1)
+        if delete:
+            _workspace_cli(t, "workspace", "delete", path)
+            _say(f"Deleted result for {task}.")
+            return
+        output = data.get("output")
+        if not isinstance(output, str):
+            raise ValueError("Invalid task output.")
+        typer.echo(output, nl=False)
+        if data.get("truncated"):
+            _say("Task output was truncated to 1 MiB.")
+        if data["state"] == "failed":
+            code = data.get("exit_code")
+            _say(
+                f"Task {task} failed (agent exit code {code if isinstance(code, int) else 'unknown'})."
+            )
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except _BOOKMARK_ERRORS as exc:
+        _say(
+            f"Could not read task {task}. Check the ID, workspace and account. {redact(_brief(exc))}"
+        )
+        raise typer.Exit(1) from None
+
+
+@app.command("result")
+def result_command(
+    ctx: typer.Context,
+    task_id: str,
+    delete: bool = typer.Option(
+        False, "--delete", help="Remove the saved result from your workspace home."
+    ),
+) -> None:
+    """Print a submitted task's answer. Exit 3 while running, 0 on success or 1 on failure."""
+    if not cloud_tasks.TASK_ID.fullmatch(task_id):
+        raise typer.BadParameter("Use the task ID printed by ug cloud.")
+    _task_result(resolve(ctx), task_id, delete=delete)

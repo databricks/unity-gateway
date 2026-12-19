@@ -105,6 +105,7 @@ def status(host: str) -> dict[str, Any]:
         "executable": executable,
         "quiet_startup": True,
         "wrapper_saved_sessions": True,
+        "async_tasks": True,
         "python_executable": sys.executable,
         "credential_available": credential,
         "configured": configured,
