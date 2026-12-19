@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-A failed settings read was cached and omitted custom-route attribution. Failed reads are retried, and the known route proceeds ungated.
+A user-hook Fable alias lost UC attribution. It now uses the coordinated unclassified writer.

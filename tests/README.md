@@ -114,8 +114,10 @@ or a new session can validate again. Automatic recovery is outside this change.
 Explicit on authentication failures leave persisted controls off for OAuth and PAT;
 child routing stays disabled until a later explicit on succeeds.
 These are controlled component/native-host checks; live Desktop/gateway verification is pending.
-The delayed-HTTP case reuses the request recorder to correlate prompt, offered models,
-HTTP 200 response and decision identity; its upstream is controlled, not a live gateway.
+The slow-classifier case reuses the request recorder to confirm the prompt and offered
+models reach the router; the response arrives after the budget, so no decision is recorded.
+A companion recorder case delivers a real HTTP 200 inside the budget and records the decision.
+Their upstream is controlled, not a live gateway.
 
 Cowork logs reuse the local history reader with Markdown tables and detail fields
 returned through native command output. CLI terminal tables keep their existing format.
@@ -225,9 +227,9 @@ One CLI journey covers on/repeated-on/status/off without downloaded skills, conn
 routing authentication or validation, for single and multiple candidates whose eligibility
 is left to Desktop. Session checks cover
 unsupported models and validation timeouts disabling both routing and subsequent prompt/
-compaction orchestration, while another valid session stays active. Shared validator tests
+compaction orchestration, while another valid session stays active. A validation the spawn budget cut short persists nothing. Shared validator tests
 retain HTTP errors, malformed responses and the CLI-compatible HTTP 404 behavior.
-A real loopback HTTP response delayed by 11 seconds verifies routing beyond the old ten-second deadline.
+A real loopback HTTP classifier slower than a shortened spawn budget falls back without a model; a fake-clock test pins the ten-second budget. The 60 s hook timeout is unchanged.
 Failure diagnostics omit backend contents; Desktop preserves delegation silently when no model
 is selected. Routing hooks remain silent after off. `test_cowork_session_evidence.py`
 rejects native false passes from silent model fallback, recorded parent or completed-child API errors,
@@ -272,7 +274,7 @@ these controlled AX-boundary tests do not establish a native macOS recovery.
 
 `test_claude_smart_routing_v2.py` covers relayed Claude first-prompt, print-mode,
 and subagent routing with provider catalogs and managed static lists. Component checks
-verify subscription credential precedence, user-scope exclusion, MCP forwarding,
+verify subscription credential and provider isolation, default user-scope and MCP arguments,
 provider-scoped selection, proxy lifetime, and cleanup/fallback after routing errors.
 The three launch modes share provider-catalog coverage; one subagent case also checks the
 managed static catalog.
@@ -458,6 +460,16 @@ catalog when a TUI session-copy write fails. Claude checks cover blank-prompt fa
 
 Custom Codex model-service metadata has component coverage in `test_codex_catalog.py`,
 `test_databricks.py`, `test_agent_codex.py`, and `test_published_agent_config.py`.
+Fallback metadata without native or known hosted-model metadata uses a 200,000-token window,
+offers `low`/`medium`/`high` reasoning with `medium` as the default (pre-reasoning GPT-3/4
+models keep `none` only), and clears the baseline's `comp_hash`, which is intended to keep
+switches between native GPT and fallback models from triggering `CompHashChanged`
+auto-compaction (component checks cover the cleared hash, not a live model switch). Fallback
+and known hosted models, including mixed-destination services, cap an inherited baseline
+`auto_compact_token_limit` at their final window; smaller limits are kept. The 200K window and
+`medium` default are assumptions: custom services with smaller real windows, or backends that
+reject `reasoning.effort`, can fail at the provider; those provider-error cases are not
+live-tested.
 Checks resolve external and pay-per-token destinations using selected credentials;
 preserve service request IDs; inherit native metadata or known-model fallback capabilities;
 intersect mixed-model capabilities; reject incompatible reasoning/input combinations;
@@ -828,7 +840,10 @@ journeys use vendor model IDs.
 
 `test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
-settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
+settings conflicts remain rejected. Default user scope and explicit source selection are covered;
+subscription-status argv uses credential and provider blanks. Process OAuth is pinned in private
+launch settings and excluded from auth-status argv. Native scope loading is not established by
+these component checks.
 Fixed-port subscription relay coverage checks fresh launches after managed-file touches, rewrites,
 and unrelated edits; a changed enterprise base URL remains authoritative. Unmanaged `--user` and
 `UG_SKIP_OS_SETTINGS` launches remain dynamic. `test_gateway_proxy_integration.py` checks the managed
@@ -1091,13 +1106,15 @@ case holds a reader pending while turn completion/status cleanup and foreground/
 proceed, and checks that parallel spawns queue one rerun; resumed/denied spawns and closed panes do
 not trigger reads.
 
-`test_claude_credential_blanks.py` covers the `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` blanks: always in
-the user file (relayed included), written to the managed file by `ug configure` only, a plain launch
-making no privileged write after another writer drops them, skip mode, revert, and admin passthrough
-not overriding them. `native_claude/test_credentials.py` runs the CI-pinned Claude (2.1.290) against a
-fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
+`test_claude_credential_blanks.py` covers credential and Claude provider-switch blanks across
+bare, global, and user configure modes. It checks that a plain launch makes no privileged write
+after another writer drops them, skip mode, revert, and admin passthrough not overriding them.
+`native_claude/test_credentials.py` runs Claude against a fake API with both shell variables set: the blanks make it send the `apiKeyHelper` token, or on the relayed
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
-skips on a machine with Claude managed settings, which would replace the fixture's.
+skips on a machine with Claude managed settings, which would replace the fixture's. The same native suite
+checks relayed user hooks, skills, MCP, headless OAuth pinning, and isolated credentials with a
+local relay and simulated upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.290 and
+2.1.325; this does not establish live gateway or browser OAuth behavior.
 
 `native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
 Claude session. A scripted model has a subagent start a 20 s background build and poll its output file. With
@@ -1113,6 +1130,7 @@ headless configure (installing beside an existing managed file, skipping without
 terminal hint when sudo needs a password), and the Windows install and removal under Program Files. `native_claude/test_mod.py` validates the mod and runs its merge tests
 (`native_claude/header_mod_tests`). `native_claude/recipe_mod_tests/request_gate.test.ts` checks standalone
 gate admission, contention, deadlines and notices independently of request handling.
+`native_claude/recipe_mod_tests/route_classifier.test.ts` checks standalone route and alias classification; `recipe_ownership.test.ts` checks write provenance.
 Claude re-reading `ANTHROPIC_CUSTOM_HEADERS` per request was
 checked by hand on Claude 2.1.304. The existing organization mod reads the effective language and adds shared context only in routed
 sessions, without rewriting Agent inputs or changing HTTP transport. It preserves other context,
@@ -2168,10 +2186,13 @@ duplicate suppression, Omni's already-collected marker, actionable control error
 and frozen routing context. Missing launcher bindings prevent preparation and can be
 restored for a later off. Failed results and rejected control-process promises check the configured deadline,
 preservation of every routing key, fresh capture IDs on retry, and failure after re-enabling.
+Failed feedback target inspection leaves the form closed and never displays stderr;
+an unsupported `--inspect-target` names the fixed cause and suggests `isaac update`.
 `native_claude/mod_tests/auto-validation.test.ts` submits the Auto feedback form
 against a failing control writer while upload is pending. It checks that Auto and
 routing remain enabled, the user gets retry guidance without an off-success reply,
-and feedback upload can still complete.
+and feedback upload can still complete. Failed inspection also keeps routing enabled
+and reports the fixed cause without opening the form.
 That scenario uses a handler adapter because the pinned native runner cannot
 complete the transcript append that opens the Auto form.
 `native_claude/test_mod.py` runs the pinned Claude binary with the real Python
@@ -3472,16 +3493,41 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
-On POSIX hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
+`tests/test_cloud_saved.py` covers `ucode.cloud_saved` on its own: the in-Sandbox bookmark
+writer, its native-title handling, process-bound Codex discovery, concurrent attempts, and its
+workspace client's use of the mounted credential. Terminal tests cover attempt and boot identity,
+parent exit and a real tmux pane closing after its agent exits.
+On Linux hosts with tmux, a real terminal test closes the input pipe, reattaches to the same
 process, and verifies the screen, input, and agent exit code. The launcher tests also cover
 reopening a saved conversation after exit, rejecting extra arguments on live reattach, and
 refusing to relaunch on a failed terminal probe and failing closed when a terminal vanished
 without an exit record. A new shortcut that is dropped with its deleted Sandbox restores the one it
-replaced. When any of these is missing, ug warns and runs the original `script` terminal: tmux,
-python3 (3.6 or newer), terminfo for screen-256color, a writable `~/.ug-cloud`, or a home
-directory of 36 characters or fewer. Each requirement has a case against a control where nothing
-is missing, and the fallback records its own exit so a later resume reopens the transcript. An
-unknown client TERM is replaced by xterm-256color.
+replaced. If tmux, python3 (3.6 or newer), terminfo for screen-256color, or a home directory
+of 36 characters or fewer is unavailable, fresh launches warn and use the original `script`
+terminal. Exact claimed resumes instead refuse to launch, and competing tmux launches cannot
+replace the winner's attempt. If an assigned terminal's records cannot be written, it refuses
+the launch rather than risking a duplicate writer. When used, the fallback records its exit so a later resume can reopen the transcript.
+An unknown client TERM is replaced by xterm-256color.
+The session picker tests cover discovery from an empty client cache, stale and invalid
+metadata, legacy cache scoping, duplicate IDs across Sandboxes, partial SSH failures, live
+Claude Code and Codex titles, renames, title redaction, duplicate titles, directory filters,
+cancellation and a terminal exiting during selection. The real terminal test also discovers
+the detached session without a local record and transfers a connected client while another
+terminal stays attached. Search matches a full title that display clips, an unreachable
+Sandbox offers the local shortcut instead of blocking it, and bare resume orders shortcuts by
+their real launch times, falling back to file time. Bare resume falls back to the latest local shortcut only on an empty
+list, never on cancellation or a failed lookup.
+The saved-session tests also cover one listing per conversation across terminals, one terminal
+per Sandbox generation and conversation, restart races (a lost start waits; quota, permission and
+other refusals remain errors even when another start succeeds), exact Codex IDs kept by the
+printed shortcut, a missing project directory, a bookmark
+client bound to the mounted credential under conflicting ambient settings, and a bounded listing
+whose timed-out CLI workers do not hold process exit. Explicit live resumes point to the picker,
+while failed saved-shortcut lookups preserve the underlying error.
+Saved session coverage includes cancellation without starting compute, restarting a selected
+Sandbox, exact conversation IDs for both agents, missing history, reused Sandbox names,
+title redaction, workspace access errors, concurrent exports, cleanup after confirmed deletion,
+live session deduplication and capability detection. Terminal wrapper checks cover start and exit writes without changing agent hooks.
 It checks that new interactive sessions request persistent homes by default, that
 `--ephemeral` and `UG_CLOUD_EPHEMERAL=1` opt out, that one-off tasks use
 ephemeral storage, and that custom images preserve the same storage policy and idle timeout.

@@ -784,6 +784,26 @@ def routing_trigger() -> str:
 
 
 @contextmanager
+def capture_labels() -> Iterator[dict[str, Any]]:
+    """Collect the labels annotated inside the block, leaving publication to the caller."""
+    parent = _scope.get()
+    values: dict[str, Any] = {}
+    token = _scope.set(
+        {
+            "workspace": parent["workspace"] if parent else None,
+            "labels": values,
+            "fallback": False,
+            "name": None,
+            "parent": parent,
+        }
+    )
+    try:
+        yield values
+    finally:
+        _scope.reset(token)
+
+
+@contextmanager
 def subagent_routing() -> Iterator[None]:
     token = _routing_trigger.set("subagent")
     try:

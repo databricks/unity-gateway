@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import re
@@ -42,6 +43,8 @@ ROUTE_VALIDATION_FIELDS = (
     "routing_disabled",
 )
 LOG_DIR = APP_DIR / "smart-router" / "sessions"
+LOG_LOCK_TIMEOUT_S = 0.1
+logger = logging.getLogger(__name__)
 RETENTION_SECONDS = 30 * 24 * 3600
 PREVIEW_CHARS = 160
 TABLE_MAX_ROWS = 20
@@ -114,6 +117,7 @@ def append_decision(
     routing_ms: int,
     display_model: str | None = None,
     candidate_display_names: Mapping[str, str] | None = None,
+    deadline: float | None = None,
 ) -> str | None:
     """Write a decision without allowing filesystem failures to block routing."""
     try:
@@ -163,13 +167,18 @@ def append_decision(
             "rationale": decision.rationale,
             "raw_rationale": decision.raw_rationale,
         }
-        _append(path, record)
+        _append(path, record, deadline)
         return record["decision_id"]
+    except TimeoutError:
+        # The plain lock cap (no deadline) has always skipped silently; warn only past a budget.
+        if deadline is not None:
+            logger.warning("Smart Router decision log locked past the routing budget; skipped it")
+        return None
     except (OSError, TypeError, ValueError):
         return None
 
 
-def _append(path: Path, record: dict[str, Any]) -> None:
+def _append(path: Path, record: dict[str, Any], deadline: float | None = None) -> None:
     line = (json.dumps(record, ensure_ascii=True) + "\n").encode("utf-8")
     LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -187,7 +196,9 @@ def _append(path: Path, record: dict[str, Any]) -> None:
                         old.unlink()
                 except OSError:
                     pass
-        acquire_exclusive_file_lock(log, timeout=0.1)
+        # Each write waits at most the per-write cap, and no longer than the deadline allows.
+        wait = LOG_LOCK_TIMEOUT_S if deadline is None else deadline - time.monotonic()
+        acquire_exclusive_file_lock(log, timeout=max(0.0, min(LOG_LOCK_TIMEOUT_S, wait)))
         try:
             os.write(log.fileno(), line)
         finally:
@@ -213,7 +224,7 @@ def append_route_validation(harness: str, session_id: str, result: dict[str, Any
     )
 
 
-def append_cowork_display(payload: dict[str, Any]) -> None:
+def append_cowork_display(payload: dict[str, Any], deadline: float | None = None) -> None:
     path = session_log_path(COWORK_HARNESS, payload.get("session_id"))
     tool = payload.get("tool_use_id")
     display = payload.get("display")
@@ -257,7 +268,7 @@ def append_cowork_display(payload: dict[str, Any]) -> None:
         if isinstance(value := display.get(key), bool):
             record[key] = value
     try:
-        _append(path, record)
+        _append(path, record, deadline)
     except (OSError, TypeError, ValueError):
         pass
 

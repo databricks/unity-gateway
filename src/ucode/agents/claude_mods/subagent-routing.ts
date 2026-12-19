@@ -134,12 +134,47 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
   })
 }
 
-async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+// The spawn's routing budget, covering root publication, the settings read and the router.
+const SPAWN_ROUTE_BUDGET_MS = 10000
+// Time to mark a call so a retained legacy hook cannot route it again.
+const ROUTER_MARK_RESERVE_MS = 2000
+// Interpreter startup, which the hook's own clock does not include.
+const HOOK_STARTUP_ALLOWANCE_MS = 3000
+// The longest the settings read may hold a call.
+const SETTINGS_WAIT_CAP_MS = 5000
+// Routing keeps this much time ahead of the settings read.
+const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
+// Shared log text and warning line for a call that falls back.
+const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+const ROUTER_WARNING = /^Smart Router could not route subagent:/m
+
+// Without a start clock every call gets five seconds.
+async function routeBudgetLeft($: any, start: number | undefined): Promise<number> {
+  const current = await now($)
+  if (start === undefined) return SPAWN_ROUTE_BUDGET_MS / 2
+  // A lost clock still leaves the marker reserve.
+  if (current === undefined || current < start) return ROUTER_MARK_RESERVE_MS
+  return Math.max(0, SPAWN_ROUTE_BUDGET_MS - (current - start))
+}
+
+// Whether the budget had ended when the router returned; a lost clock counts as ended.
+async function routeWindowEnded($: any, start: number): Promise<boolean> {
+  const current = await now($)
+  return current === undefined || current - start > SPAWN_ROUTE_BUDGET_MS
+}
+
+// The gate for a routed spawn's visible effects. It is checked after the last await before the
+// effect, so a read that runs past the cutoff cannot show a pick the hook already discarded.
+async function cutoffHolds($: any, start: number | undefined): Promise<boolean> {
+  return start === undefined || !(await routeWindowEnded($, start))
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string, waitMs: number): Promise<boolean> {
   let timer: { cancel: () => void } | undefined
   try {
     if (typeof $.settings?.read !== 'function') return true
     const deadline = new Promise<undefined>((resolve) => {
-      timer = $.clock.after(5000, () => resolve(undefined))
+      timer = $.clock.after(waitMs, () => resolve(undefined))
     })
     const read = Promise.resolve().then(() => $.settings.read())
     const settings = await Promise.race([read, deadline])
@@ -602,7 +637,9 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
+  const budgetStart = await now($)
   await routing.waitForRoot?.($)
+  // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
@@ -654,14 +691,51 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
   try {
     const session_id = await $.session.id()
     sessionId = session_id
-    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
-    const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry }),
-      timeoutMs: 35000,
+    // Without an initial clock the settings read is skipped, so the hook marks the call.
+    const settingsWaitMs = budgetStart === undefined
+      ? 0
+      : Math.min(SETTINGS_WAIT_CAP_MS, await routeBudgetLeft($, budgetStart) - ROUTE_WINDOW_MS)
+    const legacyHookRegistered = settingsWaitMs <= 0 || await legacyHookMayBeRegistered($, tool, settingsWaitMs)
+    const timeoutMs = Math.max(await routeBudgetLeft($, budgetStart), ROUTER_MARK_RESERVE_MS)
+    // The spawn's cutoff as wall-clock time: the hook measures it from its own arrival, after
+    // interpreter startup, so both sides discard a pick at the same moment.
+    const sentAt = await now($)
+    const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
+      ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
+      : undefined
+    const run = $.process.run(command, {
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
+      timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
+    // The spawn is released at its cutoff even if the hook is still starting; the hook's later
+    // answer is then ignored.
+    run.catch(() => {})
+    let releaseTimer: { cancel: () => void } | undefined
+    const released = budgetStart !== undefined && sentAt !== undefined
+      ? new Promise<never>((_resolve, reject) => {
+        releaseTimer = $.clock.after(
+          // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
+          budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
+          () => reject(new Error('Routing released at the cutoff')),
+        )
+      })
+      : undefined
+    let result
+    try {
+      result = released ? await Promise.race([run, released]) : await run
+    } finally {
+      releaseTimer?.cancel()
+    }
     if (result.exitCode !== 0) throw new Error('Router command failed')
+    // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
+    // cannot check arrival, so its pick is kept.
+    const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
-    route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
+    route = late && !lateRefusal ? undefined : parsed
+    // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
+    if (late && !lateRefusal && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -670,6 +744,8 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
+      // The hook got no routing time, so it only marked the call.
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
@@ -678,7 +754,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
     }
   } catch {
     route = undefined
-    $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }
@@ -691,7 +767,7 @@ async function routeCall($: any, e: any, retry: boolean): Promise<string | undef
         ? undefined
         : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
           ? route.effort : undefined
-      records.set(tool_use_id, {
+      if (await cutoffHolds($, budgetStart)) records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
         model: route.model,

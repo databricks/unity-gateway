@@ -3,4 +3,4 @@
 - kind: caught regression
 - PR: #2470
 
-Repeated settings reads delayed steps in one turn. The bounded snapshot is now shared for that turn and refreshed for the next.
+A user mod could rewrite a model to a native alias; the recipe mod now resolves the configured native default first.

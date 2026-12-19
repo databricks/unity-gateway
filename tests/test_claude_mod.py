@@ -16,7 +16,7 @@ from ucode.constants import (
     ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
     SMART_ROUTING_CONFIG_KEYS,
 )
-from ucode.smart_routing import config, route_validation, routing, v2
+from ucode.smart_routing import config, prompt_route, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -35,6 +35,7 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
+        "isaac-cli-errors.ts",
         "isaac-feedback.ts",
         "smart-router-debug.ts",
         "routing-logs.ts",
@@ -101,6 +102,18 @@ def test_the_mods_timeout_reason_matches_route_validation():
     ).read_text(encoding="utf-8")
     match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
+def test_mod_spawn_budget_matches_the_python_hook():
+    source = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    budget = re.search(r"const SPAWN_ROUTE_BUDGET_MS = (\d+)", source)
+    assert budget and int(budget[1]) == routing.SPAWN_ROUTE_BUDGET_S * 1000
+    # The mod's marker reserve is the hook's emission margin: a mismatch leaves the hook
+    # without the budget it needs to write the marker.
+    reserve = re.search(r"const ROUTER_MARK_RESERVE_MS = (\d+)", source)
+    assert reserve and int(reserve[1]) == prompt_route.EMISSION_MARGIN_S * 1000
 
 
 def test_the_mods_marker_matches_the_launch_constant():
