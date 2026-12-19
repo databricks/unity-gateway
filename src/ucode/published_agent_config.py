@@ -34,6 +34,7 @@ from rich.markup import escape
 from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
+from ucode.agents import opencode_family
 from ucode.agents.codex_catalog import prepare_codex_catalog
 from ucode.config_io import is_dry_run
 from ucode.databricks import (
@@ -62,13 +63,13 @@ from ucode.managed_resolve import (
     claude_legacy_settings_ignored,
     claude_native_settings,
     expand_managed_model_sources,
-    kilo_provider_allow_lists,
     managed_claude_family_models,
     managed_default_model,
     managed_otel_tracing_enabled,
     managed_provider_service,
     managed_static_models,
     managed_unity_catalog_location,
+    opencode_family_provider_allow_lists,
 )
 from ucode.managed_resolve import (
     native_config_section as _native,
@@ -79,8 +80,14 @@ from ucode.telemetry import agent_version, ug_version
 from ucode.ui import console, normalize_workspace_url, print_note, print_success, print_warning
 from ucode.workspace import activate, pin, resolve_workspace, split_workspace_key
 
-MANAGED_AGENTS = ("claude", "codex", "kilo")
-_AGENT_DISPLAY = {"claude": "Claude Code", "codex": "Codex", "kilo": "Kilo Code"}
+MANAGED_AGENTS = ("claude", "codex", "kilo", "opencode")
+_OPENCODE_FAMILY_MANAGED_AGENTS = ("kilo", "opencode")
+_AGENT_DISPLAY = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "kilo": "Kilo Code",
+    "opencode": "OpenCode",
+}
 MARKER_VERSION = 1
 # Legacy highest-precedence Codex config; its values outrank user settings, so ug only removes
 # copies it previously wrote.
@@ -699,6 +706,19 @@ def reconcile_codex_native_config(
 
 
 KILO_NATIVE_CONFIG_TOOL = "kilo-native-config"
+OPENCODE_NATIVE_CONFIG_TOOL = "opencode-native-config"
+_OPENCODE_FAMILY_NATIVE_TOOLS = {
+    "kilo": KILO_NATIVE_CONFIG_TOOL,
+    "opencode": OPENCODE_NATIVE_CONFIG_TOOL,
+}
+
+
+def _opencode_family_system_config_path(agent: str) -> Path | None:
+    if agent == "kilo":
+        return managed_files.kilo_system_config_path()
+    if agent == "opencode":
+        return managed_files.opencode_system_config_path()
+    return None
 
 
 def _parse_kilo_managed_config(text: str) -> dict:
@@ -717,7 +737,7 @@ def _is_ug_allow_list(path: tuple[str, ...], node: object) -> bool:
     """True for a ``provider.<id>`` entry holding only the model allow-list ug writes there.
 
     A whitelist filters the models a provider offers without replacing its gateway routing, so it
-    doesn't outrank a developer's own Kilo config the way the reserved keys do.
+    doesn't outrank a developer's own Kilo or OpenCode config the way the reserved keys do.
     """
     return (
         len(path) == 2
@@ -727,14 +747,8 @@ def _is_ug_allow_list(path: tuple[str, ...], node: object) -> bool:
     )
 
 
-def kilo_system_config_overrides_gateway() -> bool:
-    """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
-
-    Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
-    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone, and
-    so does the model allow-list ug writes under each Databricks provider.
-    """
-    path = managed_files.kilo_system_config_path()
+def _opencode_family_system_config_overrides_gateway(agent: str) -> bool:
+    path = _opencode_family_system_config_path(agent)
     text = read_managed_file(path) if path is not None else None
     if text is None:
         return False
@@ -742,7 +756,7 @@ def kilo_system_config_overrides_gateway() -> bool:
         doc = _parse_kilo_managed_config(text)
     except RuntimeError:
         return False
-    table = ownership.load_table("kilo")
+    table = ownership.load_table(agent)
     for entry in ownership.entries_by_class(table.section("managed_config"), ownership.RESERVED):
         node: object = doc
         for key in entry.path:
@@ -752,8 +766,44 @@ def kilo_system_config_overrides_gateway() -> bool:
     return False
 
 
+def kilo_system_config_overrides_gateway() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` sets a key ug's own Kilo config owns.
+
+    Kilo applies that file over user config, so such a key replaces ug's model or gateway provider
+    in user scope. The admin's other keys, such as ``share``, leave the gateway routing alone, and
+    so does the model allow-list ug writes under each Databricks provider.
+    """
+    return _opencode_family_system_config_overrides_gateway("kilo")
+
+
+def opencode_system_config_overrides_gateway() -> bool:
+    """True when OpenCode's machine-wide ``opencode.json`` sets a key ug's own OpenCode config owns.
+
+    OpenCode applies that file over user config, so such a key replaces ug's model or gateway
+    provider in user scope. The admin's other keys, such as ``share``, leave the gateway routing
+    alone, and so does the model allow-list ug writes under each Databricks provider.
+    """
+    return _opencode_family_system_config_overrides_gateway("opencode")
+
+
 def _dump_kilo_managed_config(config: dict) -> str:
     return json.dumps(config, indent=2, sort_keys=True) + "\n"
+
+
+def _compose_opencode_family_native(agent: str, manifest: dict) -> ownership.Composed:
+    allow_lists = opencode_family_provider_allow_lists(manifest, agent)
+    # As ug_values, the ownership table vets the whitelist keys like every other value ug writes.
+    ug_values = (
+        {"provider": {pid: {"whitelist": models} for pid, models in allow_lists.items()}}
+        if allow_lists is not None
+        else {}
+    )
+    return ownership.compose(
+        ownership.load_table(agent).section("managed_config"),
+        native=_native(_agent_entry(manifest, agent), agent, "managed_config"),
+        ug_values=ug_values,
+        features=set(),
+    )
 
 
 def compose_kilo_native(manifest: dict) -> ownership.Composed:
@@ -764,41 +814,62 @@ def compose_kilo_native(manifest: dict) -> ownership.Composed:
     the ``whitelist`` entries. Kilo applies this file over user config, so a developer's own
     Databricks models are filtered to the admin's list; ug sets nothing else under those providers.
     """
-    composed = ownership.compose(
-        ownership.load_table("kilo").section("managed_config"),
-        native=_native(_agent_entry(manifest, "kilo"), "kilo", "managed_config"),
-        ug_values={},
-        features=set(),
-    )
-    allow_lists = kilo_provider_allow_lists(manifest)
-    if allow_lists is not None:
-        providers = composed.doc.get("provider")
-        if not isinstance(providers, dict):
-            providers = composed.doc["provider"] = {}
-        for provider_id, models in allow_lists.items():
-            providers.setdefault(provider_id, {})["whitelist"] = models
-    return composed
+    return _compose_opencode_family_native("kilo", manifest)
 
 
-def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
-    """Write the admin's Kilo managed config into Kilo's machine-wide ``kilo.json``.
+def compose_opencode_native(manifest: dict) -> ownership.Composed:
+    """The machine-wide OpenCode document: the admin's ``managed_config`` without the keys ug owns,
+    plus the model allow-list ug writes under each Databricks provider.
 
-    Merges only the admin's keys into the file, so settings another tool put there stay, and
-    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    ug's providers and model live in its isolated OpenCode config, so the only values ug adds here
+    are the ``whitelist`` entries. OpenCode applies this file over user config; ug sets nothing
+    else under those providers.
     """
-    path = managed_files.kilo_system_config_path()
+    return _compose_opencode_family_native("opencode", manifest)
+
+
+def _opencode_family_allow_list_installed(agent: str) -> bool:
+    path = _opencode_family_system_config_path(agent)
+    try:
+        text = read_managed_file(path) if path is not None else None
+        doc = _parse_kilo_managed_config(text) if text is not None else {}
+    except RuntimeError:
+        return False
+    providers = doc.get("provider")
+    return isinstance(providers, dict) and any(
+        isinstance(providers.get(pid), dict) and "whitelist" in providers[pid]
+        for pid in opencode_family.PROVIDER_IDS
+    )
+
+
+def kilo_allow_list_installed() -> bool:
+    """True when Kilo's machine-wide ``kilo.json`` holds ug's per-provider allow-list."""
+    return _opencode_family_allow_list_installed("kilo")
+
+
+def opencode_allow_list_installed() -> bool:
+    """True when OpenCode's machine-wide ``opencode.json`` holds ug's per-provider allow-list."""
+    return _opencode_family_allow_list_installed("opencode")
+
+
+def _reconcile_opencode_family_native_config(
+    agent: str, state: dict, *, announce: bool = True
+) -> bool:
+    path = _opencode_family_system_config_path(agent)
     if managed_files.managed_settings_skipped() or path is None:
         return False
-    manifest = state.get("kilo_native_config_manifest")
-    composed = compose_kilo_native(manifest if isinstance(manifest, dict) else {})
+    display = _AGENT_DISPLAY[agent]
+    native_tool = _OPENCODE_FAMILY_NATIVE_TOOLS[agent]
+    manifest = state.get(f"{agent}_native_config_manifest")
+    composed = _compose_opencode_family_native(
+        agent, manifest if isinstance(manifest, dict) else {}
+    )
     for item in composed.items:
         if item.outcome == ownership.SKIPPED:
-            print_warning(f"Skipped managed Kilo Code setting {item.path}: {item.note}")
+            print_warning(f"Skipped managed {display} setting {item.path}: {item.note}")
     native = composed.doc
     _prune_empty_dicts(native)
-    snapshots = managed_files.managed_file_snapshots(
-        KILO_NATIVE_CONFIG_TOOL, _parse_kilo_managed_config
-    )
+    snapshots = managed_files.managed_file_snapshots(native_tool, _parse_kilo_managed_config)
     plan = managed_files.plan_settings_passthrough(native, reserved_paths=[])
     if not plan.leaves and not snapshots.settings_passthrough:
         return False
@@ -822,8 +893,8 @@ def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
             and snapshots.last_applied_by_ug is not None
         ):
             managed_files.revert_managed_file(
-                KILO_NATIVE_CONFIG_TOOL,
-                display="Kilo Code",
+                native_tool,
+                display=display,
                 parser=_parse_kilo_managed_config,
                 dumper=_dump_kilo_managed_config,
             )
@@ -831,8 +902,8 @@ def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
         outcome = managed_files._reconcile_managed_file(
             path,
             _dump_kilo_managed_config(desired),
-            tool=KILO_NATIVE_CONFIG_TOOL,
-            display="Kilo Code",
+            tool=native_tool,
+            display=display,
             owned_paths=plan.paths,
             parser=_parse_kilo_managed_config,
             dumper=_dump_kilo_managed_config,
@@ -840,20 +911,47 @@ def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
             quiet=True,
         )
         wrote = outcome in ("created", "written")
-        managed_files.record_settings_passthrough(KILO_NATIVE_CONFIG_TOOL, plan.record())
+        managed_files.record_settings_passthrough(native_tool, plan.record())
     if wrote and announce and not managed_files._managed_write_batch:
-        print_success("Settings configured for Kilo Code")
+        print_success(f"Settings configured for {display}")
     return wrote
+
+
+def reconcile_kilo_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Write the admin's Kilo managed config into Kilo's machine-wide ``kilo.json``.
+
+    Merges only the admin's keys into the file, so settings another tool put there stay, and
+    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    """
+    return _reconcile_opencode_family_native_config("kilo", state, announce=announce)
+
+
+def reconcile_opencode_native_config(state: dict, *, announce: bool = True) -> bool:
+    """Write the admin's OpenCode managed config into OpenCode's machine-wide ``opencode.json``.
+
+    Merges only the admin's keys into the file, so settings another tool put there stay, and
+    reverts them when the admin drops the config. Returns True when the file was created or updated.
+    """
+    return _reconcile_opencode_family_native_config("opencode", state, announce=announce)
+
+
+def _revert_opencode_family_native_config(agent: str) -> str:
+    return managed_files.revert_managed_file(
+        _OPENCODE_FAMILY_NATIVE_TOOLS[agent],
+        display=_AGENT_DISPLAY[agent],
+        parser=_parse_kilo_managed_config,
+        dumper=_dump_kilo_managed_config,
+    )
 
 
 def revert_kilo_native_config() -> str:
     """Remove the admin keys ug merged into Kilo's machine-wide ``kilo.json``."""
-    return managed_files.revert_managed_file(
-        KILO_NATIVE_CONFIG_TOOL,
-        display="Kilo Code",
-        parser=_parse_kilo_managed_config,
-        dumper=_dump_kilo_managed_config,
-    )
+    return _revert_opencode_family_native_config("kilo")
+
+
+def revert_opencode_native_config() -> str:
+    """Remove the admin keys ug merged into OpenCode's machine-wide ``opencode.json``."""
+    return _revert_opencode_family_native_config("opencode")
 
 
 def _prune_empty_dicts(doc: dict) -> None:
@@ -972,8 +1070,8 @@ def agent_paths(agent: str) -> list[Path]:
     if agent == "claude":
         path = claude_agent.managed_settings_path()
         return [path] if path is not None else []
-    if agent == "kilo":
-        path = managed_files.kilo_system_config_path()
+    if agent in _OPENCODE_FAMILY_MANAGED_AGENTS:
+        path = _opencode_family_system_config_path(agent)
         return [path] if path is not None else []
     if managed_files.current_os() is managed_files.OS.WINDOWS:
         return [
@@ -987,8 +1085,8 @@ def _recorded_paths(previous_state: dict | None, agent: str) -> list[Path]:
     """The files the marker says a managed run wrote for ``agent``."""
     info = ((previous_state or {}).get("agents") or {}).get(agent) or {}
     recorded = [Path(raw) for raw in info.get("paths") or [] if isinstance(raw, str)]
-    if agent == "kilo":
-        # Kilo's managed file may be the administrator's own, so remove it only if ug wrote it.
+    if agent in _OPENCODE_FAMILY_MANAGED_AGENTS:
+        # The agent's managed file may be the administrator's own, so remove it only if ug wrote it.
         return recorded
     return recorded or agent_paths(agent)
 
@@ -1026,19 +1124,19 @@ def plan_agents(
             plans.append(plan)
             continue
         plan = AgentPlan(agent, display, "written")
-        if agent == "kilo":
-            # Only the admin's native config is machine-wide; developers launch Kilo with `ug kilo`,
-            # which keeps ug's providers in its isolated config.
-            path = next(iter(agent_paths("kilo")), None)
+        if agent in _OPENCODE_FAMILY_MANAGED_AGENTS:
+            # Only the admin's native config and model allow-list are machine-wide; developers
+            # launch with `ug kilo` / `ug opencode`, which keeps ug's providers in isolated config.
+            path = next(iter(agent_paths(agent)), None)
             if path is None:
                 raise ManagedRunError(
-                    EXIT_USAGE, "This platform has no machine-wide Kilo Code config file."
+                    EXIT_USAGE, f"This platform has no machine-wide {display} config file."
                 )
-            composed = compose_kilo_native(manifest)
+            composed = _compose_opencode_family_native(agent, manifest)
             if composed.doc:
                 plan.files[path] = _dump_kilo_managed_config(composed.doc)
                 plan.reports.append((path, composed))
-            elif path in _recorded_paths(previous_state, "kilo"):
+            elif path in _recorded_paths(previous_state, agent):
                 plan.files[path] = None
             plans.append(plan)
             continue
@@ -1172,6 +1270,9 @@ def parse_agents(raw: str | None) -> list[str]:
         "kilo": "kilo",
         "kilo-code": "kilo",
         "kilo_code": "kilo",
+        "opencode": "opencode",
+        "open-code": "opencode",
+        "open_code": "opencode",
     }
     unknown = [name for name in names if name not in aliases]
     if unknown or not names:
@@ -1571,11 +1672,13 @@ def run(
             agents = list(MANAGED_AGENTS)
 
     enabled = manifest.get("enabled_agents") or {}
-    # Kilo's machine-wide file carries no provider, so only Claude Code and Codex can relay.
+    # Kilo and OpenCode's machine-wide files carry no provider, so only Claude Code and Codex relay.
     provider_agents = [
         agent
         for agent in agents
-        if agent in enabled and agent != "kilo" and managed_provider_service(manifest, agent)
+        if agent in enabled
+        and agent not in _OPENCODE_FAMILY_MANAGED_AGENTS
+        and managed_provider_service(manifest, agent)
     ]
     if token is None and provider_agents and (not dry_run or "claude" in provider_agents):
         token = sign_in(host, profile, require_existing=dry_run)
