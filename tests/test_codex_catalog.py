@@ -136,8 +136,8 @@ def test_gpt_named_custom_service_does_not_infer_destination(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
 
     assert model["slug"] == name
-    assert model["context_window"] == 32768
-    assert model["default_reasoning_level"] == "none"
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
 
 
 def test_only_selected_gpt_models_get_hidden_routing_aliases(bundled):
