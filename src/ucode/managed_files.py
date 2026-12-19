@@ -133,6 +133,11 @@ KILO_SYSTEM_CONFIG_PATHS = {
     OS.LINUX: Path("/etc/kilo/kilo.json"),
     OS.MACOS: Path("/Library/Application Support/kilo/kilo.json"),
 }
+# OpenCode's machine-wide managed config, which OpenCode applies over user and project config.
+OPENCODE_SYSTEM_CONFIG_PATHS = {
+    OS.LINUX: Path("/etc/opencode/opencode.json"),
+    OS.MACOS: Path("/Library/Application Support/opencode/opencode.json"),
+}
 COPILOT_MANAGED_SETTINGS_PATHS = {
     OS.LINUX: Path("/etc/github-copilot/managed-settings.json"),
     OS.MACOS: Path("/Library/Application Support/GitHubCopilot/managed-settings.json"),
@@ -178,6 +183,7 @@ _SUDO_REPLACE_TARGETS = {
             CODEX_SYSTEM_REQUIREMENTS_PATH,
             CODEX_SYSTEM_CONFIG_PATH,
             KILO_SYSTEM_CONFIG_PATHS[OS.LINUX],
+            OPENCODE_SYSTEM_CONFIG_PATHS[OS.LINUX],
             COPILOT_MANAGED_SETTINGS_PATHS[OS.LINUX],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.LINUX] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
@@ -195,6 +201,7 @@ _SUDO_REPLACE_TARGETS = {
             CLAUDE_DESKTOP_MDM_ROOT / "ug",
             CLAUDE_DESKTOP_MDM_ROOT / "otel-headers.sh",
             KILO_SYSTEM_CONFIG_PATHS[OS.MACOS],
+            OPENCODE_SYSTEM_CONFIG_PATHS[OS.MACOS],
             COPILOT_MANAGED_SETTINGS_PATHS[OS.MACOS],
             *(CLAUDE_HEADER_MOD_ROOTS[OS.MACOS] / name for name in CLAUDE_HEADER_MOD_FILES),
         }
@@ -605,6 +612,18 @@ def kilo_system_config_path() -> Path | None:
 def windows_kilo_managed_config_path() -> Path:
     """Kilo Code's machine-wide managed config on Windows: ``%ProgramData%\\kilo\\kilo.json``."""
     return system_cross_os.windows_program_data_dir() / "kilo" / "kilo.json"
+
+
+def opencode_system_config_path() -> Path | None:
+    """OpenCode's machine-wide managed ``opencode.json`` on the current OS, if ug writes one there."""
+    if current_os() is OS.WINDOWS:
+        return windows_opencode_managed_config_path()
+    return OPENCODE_SYSTEM_CONFIG_PATHS.get(current_os())
+
+
+def windows_opencode_managed_config_path() -> Path:
+    """OpenCode's machine-wide managed config on Windows: ``%ProgramData%\\opencode\\opencode.json``."""
+    return system_cross_os.windows_program_data_dir() / "opencode" / "opencode.json"
 
 
 def codex_model_catalog_path(system_config: Path | None = None) -> Path | None:
@@ -2296,6 +2315,7 @@ def _windows_managed_targets() -> tuple[Path, ...]:
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
         _windows_copilot_managed_settings_path(),
         windows_kilo_managed_config_path(),
+        windows_opencode_managed_config_path(),
     )
 
 
@@ -2325,6 +2345,7 @@ def _validate_windows_target(path: Path) -> None:
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
         _windows_copilot_managed_settings_path(),
         windows_kilo_managed_config_path(),
+        windows_opencode_managed_config_path(),
     ):
         if path.parent.is_symlink() or path.parent.is_junction():
             raise RuntimeError(f"Refusing to write managed settings through link {path.parent}")
@@ -2391,6 +2412,7 @@ def _windows_replace(path: Path, desired_text: str) -> None:
         UNITY_GATEWAY_MANAGED_SETTINGS_PATH,
         PUBLISHED_AGENT_CONFIG_MARKER_PATH,
         windows_kilo_managed_config_path(),
+        windows_opencode_managed_config_path(),
     ):
         # A standard user can create a folder under ProgramData first and would keep control of it.
         _secure_windows_leaf_folder(path.parent)
