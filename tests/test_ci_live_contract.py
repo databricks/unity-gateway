@@ -336,6 +336,7 @@ def test_checkouts_fetch_blobs_in_the_checkout_request_not_lazily():
     github = CI.parents[2] / ".github"
     paths = [*github.glob("workflows/*.yml"), *github.glob("workflows/*.yaml")]
     paths += [*github.glob("actions/**/action.yml"), *github.glob("actions/**/action.yaml")]
+    assert paths
     for path in sorted(paths):
         text = path.read_text()
         assert not re.search(r"filter:\s*['\"]?blob:none", text), path
