@@ -163,6 +163,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -341,7 +342,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Verify the existing e2e workspace and credential are configured
@@ -1329,7 +1329,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require every integration job to pass
