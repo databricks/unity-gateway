@@ -6591,6 +6591,12 @@ def genie_cmd(ctx: typer.Context) -> None:
         raise typer.Exit(1) from None
 
 
+_CURSOR_EXPERIMENTAL_WARNING = (
+    "`--experimental` Cursor LLM Gateway support is temporary and may change or be removed "
+    "before general availability."
+)
+
+
 @app.command(
     "cursor",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
@@ -6602,17 +6608,17 @@ def cursor_cmd(
         bool,
         typer.Option(
             "--experimental",
+            hidden=True,
             help="Experimental: configure Cursor's LLM Gateway key helper "
             "(requires Cursor CLI 2026.12.14+).",
         ),
     ] = False,
 ) -> None:
-    """Launch Cursor Agent CLI.
+    """Launch Cursor Agent.
 
-    Without ``--experimental``, keeps the existing MCP-only wrapper over
-    ``cursor-agent`` (Databricks MCP servers live in ``~/.cursor/mcp.json``).
-    Pass ``--experimental`` to wire ``CURSOR_LLM_GATEWAY_API_KEY_HELPER`` for
-    Databricks Unity Gateway model routing (requires Cursor CLI 2026.12.14+).
+    Cursor is MCP-only by default: `cursor-agent` runs models on your own Cursor
+    account, and Databricks MCP servers (in `~/.cursor/mcp.json`) authenticate
+    through `ug mcp-proxy`.
     """
     from ucode.agents import cursor
 
@@ -6625,6 +6631,7 @@ def cursor_cmd(
             )
         print_section("Unity Gateway with Cursor")
         if experimental:
+            print_warning(_CURSOR_EXPERIMENTAL_WARNING)
             print_note(
                 f"Experimental LLM Gateway mode: requires Cursor CLI "
                 f"{cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}+ with LLM Gateway "
@@ -6633,8 +6640,7 @@ def cursor_cmd(
         else:
             print_note(
                 "Cursor runs models on your Cursor account; its Databricks MCP servers "
-                "authenticate through `ug mcp-proxy`. Pass `--experimental` (Cursor CLI "
-                f"{cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}+) for Unity Gateway model routing."
+                "authenticate through `ug mcp-proxy`."
             )
         print_success("Starting Cursor Agent")
         cursor.launch(load_state(), ctx.args, binary=cursor_bin, experimental=experimental)
@@ -6649,6 +6655,7 @@ def cursor_cmd(
 
 @app.command(
     "cursor-ide",
+    hidden=True,
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     rich_help_panel="Launch",
 )
@@ -6658,18 +6665,13 @@ def cursor_ide_cmd(
         bool,
         typer.Option(
             "--experimental",
+            hidden=True,
             help="Required: opt in to experimental Cursor IDE LLM Gateway support "
             "(requires Cursor IDE 3.34+).",
         ),
     ] = False,
 ) -> None:
-    """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper (experimental).
-
-    Requires ``--experimental``, Cursor IDE 3.34 or newer, and LLM Gateway
-    (Client Token Local) enabled in Cursor Team Settings. Sets
-    ``CURSOR_LLM_GATEWAY_API_KEY_HELPER`` and ``CURSOR_LLM_GATEWAY_API_KEY_HELPER_TTL_MS``
-    in Cursor's startup environment.
-    """
+    """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper (experimental)."""
     from ucode.agents.desktop import cursor_ide
 
     try:
@@ -6680,6 +6682,7 @@ def cursor_ide_cmd(
                 "enabled in Cursor Team Settings). Run `ug cursor-ide --experimental`."
             )
         print_section("Unity Gateway with Cursor IDE")
+        print_warning(_CURSOR_EXPERIMENTAL_WARNING)
         print_note(
             f"Experimental LLM Gateway mode: requires Cursor IDE "
             f"{cursor_ide.MINIMUM_GATEWAY_IDE_VERSION_STR}+ with LLM Gateway "

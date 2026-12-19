@@ -7024,7 +7024,7 @@ def test_cursor_launch_uses_unity_gateway_branding():
 
     assert result.exit_code == 0, result.output
     assert "Unity Gateway with Cursor" in result.output
-    assert "2026.12.14" in result.output
+    assert "--experimental" not in result.output
     mock_launch.assert_called_once_with(
         MINIMAL_STATE, [], binary="/usr/local/bin/cursor-agent", experimental=False
     )
@@ -7039,9 +7039,21 @@ def test_cursor_launch_experimental_flag_forwarded():
         result = runner.invoke(app, ["cursor", "--experimental", "--resume"])
 
     assert result.exit_code == 0, result.output
+    assert "temporary" in result.output
+    assert "2026.12.14" in result.output
     mock_launch.assert_called_once_with(
         MINIMAL_STATE, ["--resume"], binary="/usr/local/bin/cursor-agent", experimental=True
     )
+
+
+def test_cursor_ide_and_experimental_flag_are_hidden_from_help():
+    root_help = runner.invoke(app, ["--help"])
+    assert root_help.exit_code == 0
+    assert "cursor-ide" not in root_help.output
+
+    cursor_help = runner.invoke(app, ["cursor", "--help"])
+    assert cursor_help.exit_code == 0
+    assert "--experimental" not in cursor_help.output
 
 
 def test_cursor_ide_requires_experimental_flag():
@@ -7066,6 +7078,7 @@ def test_cursor_ide_launch_uses_unity_gateway_branding():
 
     assert result.exit_code == 0, result.output
     assert "Unity Gateway with Cursor IDE" in result.output
+    assert "temporary" in result.output
     assert "3.34" in result.output
     mock_launch.assert_called_once_with(MINIMAL_STATE, ["/tmp/project"])
 
