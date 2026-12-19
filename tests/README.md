@@ -495,7 +495,7 @@ implementation (`none` instead of shared `high`).
 
 Known hosted profiles in `test_codex_catalog.py` cover Gemini 4 Argon, Carbon, Hydrogen, and Neon
 (1,048,576 tokens, text and image inputs, `low`/`medium`/`high`/`xhigh` reasoning with `medium` as
-the default, including suffixed variants) and Gemini 3.5 Flash (200,000 tokens, text-only input,
+the default, including the suffixed `gemini-4-neon-fast`) and Gemini 3.5 Flash (200,000 tokens, text-only input,
 `low`/`high` with `low` as the default). Native metadata takes precedence. Provider acceptance is
 not established by these component checks.
 
