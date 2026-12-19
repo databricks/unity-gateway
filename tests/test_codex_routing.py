@@ -644,6 +644,38 @@ def test_stalled_late_refusal_fails_open(monkeypatch):
     assert (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
 
 
+def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
+    def late_decline(*_args, **_kwargs):
+        time.sleep(0.3)
+        return "declined"
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol", rationale="root cost")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "late-session",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # A declined spawn never starts, so nothing is left pending for a later spawn.
+    assert not decisions.exists()
+    (record,) = session_log.read_decisions("codex", "late-session")
+    assert record["rationale"] == "(declined) root cost"
+
+
 def test_late_pick_keeps_the_spawn(monkeypatch):
     decided = threading.Event()
 

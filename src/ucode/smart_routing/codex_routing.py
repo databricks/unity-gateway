@@ -177,8 +177,9 @@ def route_pre_tool_use(
     decision_id = None
     explanation = None
     decline: str | None = None
-    answered: list[bool] = []
+    pick_in_budget = threading.Event()
     decided = threading.Event()
+    settled: tuple[str, RoutingDecision] | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -238,7 +239,7 @@ def route_pre_tool_use(
     user_instruction = _latest_user_instruction() if policy_version else None
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
-        nonlocal decline
+        nonlocal decline, settled
         try:
             pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
             explorer_root_fallback = False
@@ -275,10 +276,10 @@ def route_pre_tool_use(
                     attachment_context=attachments,
                     **({"provider": provider} if provider else {}),
                 )
-            # A pick that settles in budget is an answer, so the price-gate refusal it earns
-            # is enforced even when the gate's own check runs past the deadline, as the
-            # Claude route enforces; a pick the budget dropped is no answer.
-            commit(deadline, lambda: answered.append(True))
+            # An in-budget pick is an answer, so its refusal is enforced even if the gate lands late.
+            if commit(deadline, lambda: True):
+                settled = (task, decision) if decision is not None else None
+                pick_in_budget.set()
             # An unknown price does not establish that the pick costs at least the root;
             # a failed router call likewise leaves the original delegation unchanged.
             decline = (
@@ -301,15 +302,15 @@ def route_pre_tool_use(
         record_decision=record,
         deadline=deadline,
     )
-    # The selector can still finish on its worker after a timeout. A refusal whose pick
-    # settled in budget is enforced once the gate's check lands, the way the Claude route
-    # never drops one; a pick the budget dropped is no answer, so its refusal is not.
+    # A late gate check is waited out only for an in-budget pick, and only for a short grace.
     gate_landed = True
-    if output is None and answered and not decided.is_set():
-        # The boundary only waits out the gate's check, never a pick the budget dropped, and
-        # only for a short grace: a check stalled on file or lock I/O fails open.
+    if output is None and pick_in_budget.is_set() and not decided.is_set():
         gate_landed = decided.wait(LATE_DECLINE_GRACE_S)
-    if decline and answered and gate_landed:
+    if decline and pick_in_budget.is_set() and gate_landed:
+        if output is None and record is not None and settled is not None:
+            # The boundary recorded nothing for the timed-out spawn; log the late denial.
+            task, decision = settled
+            record(payload, task, decision, codex_model_id(decision.model), deadline)
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)
