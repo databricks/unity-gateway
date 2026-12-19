@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 env:
+  # Let checkout's existing fetch retries recover a stalled connection before the job expires.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   PYTHONUTF8: 1
 
 concurrency:
