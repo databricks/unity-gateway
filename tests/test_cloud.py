@@ -6859,6 +6859,45 @@ def test_task_result_uses_workspace_not_local_session_cache(fake, state):
     assert not fake.created_names and not fake.deleted and not fake.started
 
 
+def test_task_deletion_requires_worker_to_stop_and_never_restarts_compute(fake):
+    task = "task-" + uuid.uuid4().hex
+    path = f"/Users/test@example.org/.ug-cloud-tasks/{task}.json"
+    fake.bookmarks[path] = {
+        "state": "running",
+        "agent": "claude",
+        "sandbox": "existing",
+        "task": task,
+    }
+    fake.rows = [_persistent(stopped=False)]
+    fake.terminal_status = _ok("running\n")
+    args = ["--profile", "test", "result", task]
+    assert invoke(*args, "--delete").exit_code == 3
+    assert path in fake.bookmarks
+
+    fake.rows = [_persistent(stopped=True)]
+    result = invoke(*args)
+    assert result.exit_code == 1 and "interrupted" in result.stderr and not result.stdout
+    assert invoke(*args, "--delete").exit_code == 0
+    assert path not in fake.bookmarks
+    assert not fake.started and not fake.deleted and not fake.created_names
+
+
+def test_result_published_during_sandbox_lookup_is_not_reported_as_interrupted(fake):
+    task = "task-" + uuid.uuid4().hex
+    path = f"/Users/test@example.org/.ug-cloud-tasks/{task}.json"
+    fake.bookmarks[path] = {
+        "state": "running",
+        "agent": "codex",
+        "sandbox": "existing",
+        "task": task,
+    }
+    fake.rows = []
+    fake.on_list = lambda: fake.bookmarks[path].update(state="completed", output="done")
+    result = invoke("--profile", "test", "result", task)
+    assert result.exit_code == 0 and result.stdout == "done"
+    assert not fake.started and not fake.created_names
+
+
 def test_reject_task_path_traversal(fake):
     assert invoke("--profile", "test", "result", "../other", "--delete").exit_code == 2
     assert not fake.created_names and not fake.deleted
