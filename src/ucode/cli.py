@@ -1670,6 +1670,7 @@ def configure_workspace_command(
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
     genie_client: bool = False,
+    cursor_client: bool = False,
 ) -> int:
     """Configure a workspace while sharing one lazy privileged settings session.
 
@@ -1690,6 +1691,7 @@ def configure_workspace_command(
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
             **({"genie_client": True} if genie_client else {}),
+            **({"cursor_client": True} if cursor_client else {}),
         )
 
 
@@ -1706,6 +1708,7 @@ def _configure_workspace_command(
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
     genie_client: bool = False,
+    cursor_client: bool = False,
 ) -> int:
     if tool is not None and selected_tools is not None:
         raise RuntimeError("Use either --agent or --agents, not both.")
@@ -1757,11 +1760,15 @@ def _configure_workspace_command(
     # for every enabled agent, Claude and Codex included, so an enabled agent's managed file
     # refuses `--user` even when the run names only other agents — leaving nothing behind.
     refuse_user_scope_over_managed_files(managed_tools)
+    extra_mcp_agents = ({AGENT_GENIE} if genie_client else set()) | (
+        {"cursor"} if cursor_client else set()
+    )
     if genie_client:
         from ucode.agents import genie
 
         genie.register_setup()
-        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | {AGENT_GENIE})
+    if extra_mcp_agents:
+        state["mcp_clients"] = sorted(set(state.get("mcp_clients") or []) | extra_mcp_agents)
         save_state(state)
     if "kilo" not in managed_tools:
         _withdraw_kilo_native_config()
@@ -1780,7 +1787,7 @@ def _configure_workspace_command(
             if not managed_tools:
                 if not is_dry_run():
                     _configure_managed_mcp_servers(
-                        managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                        managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
                     )
                     _configure_managed_skills(managed)
                     _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1898,7 +1905,7 @@ def _configure_workspace_command(
         registered_mcps: list[str] = []
         if not is_dry_run():
             resolved_mcps = _configure_managed_mcp_servers(
-                managed, **({"extra_agents": {AGENT_GENIE}} if genie_client else {})
+                managed, **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {})
             )
             skills_configured = _configure_managed_skills(managed)
             _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -1986,11 +1993,11 @@ def _configure_workspace_command(
     )
 
     # Without a published policy, clear the previous workspace's managed content. A policy may
-    # still provide Genie MCPs and skills even when it has no managed model agents.
+    # still provide Genie/Cursor MCPs and skills even when it has no managed model agents.
     if not is_dry_run():
         _configure_managed_mcp_servers(
-            managed if genie_client else None,
-            **({"extra_agents": {AGENT_GENIE}} if genie_client else {}),
+            managed if extra_mcp_agents else None,
+            **({"extra_agents": extra_mcp_agents} if extra_mcp_agents else {}),
         )
         _configure_managed_skills(managed if genie_client else None)
         _restore_mcp_after_workspace_switch(previous_workspace, state)
@@ -2880,7 +2887,12 @@ def _configure_agents_for_mcp(
     workspace_entries: list[tuple[str, str | None]] | None = None,
 ) -> set[str]:
     """Select MCP clients for one workspace without changing agent model settings."""
-    scope = {a if a in {"cursor", AGENT_GENIE} else normalize_tool(a) for a in requested}
+    scope = {
+        "cursor"
+        if a == "cursor-ide"
+        else (a if a in {"cursor", AGENT_GENIE} else normalize_tool(a))
+        for a in requested
+    }
     installed = available_mcp_clients()
     # A named client whose user MCP config UG writes directly needs no CLI on PATH.
     not_installed = sorted(scope - set(installed) - CONFIG_WRITABLE_MCP_CLIENTS.keys())
@@ -4852,7 +4864,10 @@ def _print_budget_panel(recommendation: dict, tool: str, managed: dict | None = 
 
 
 def _configure_managed_mcp_servers(
-    managed: dict | None, *, extra_agents: set[str] | None = None
+    managed: dict | None,
+    *,
+    extra_agents: set[str] | None = None,
+    only_agents: set[str] | None = None,
 ) -> list[dict] | None:
     """Register the managed config's MCP servers for every enabled MCP-client agent.
 
@@ -4865,8 +4880,13 @@ def _configure_managed_mcp_servers(
     generated plugin; state alone can't, since #717 writes some servers to OS-managed files.
     """
     managed = managed or {}
-    agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
-    agents.update(extra_agents or ())
+    if only_agents is not None:
+        agents = set(only_agents)
+    else:
+        agents = {tool for tool in managed_enabled_tools(managed) if tool in MCP_CLIENTS}
+        if "cursor" in (load_state().get("mcp_clients") or []):
+            agents.add("cursor")
+        agents.update(extra_agents or ())
     try:
         registered = reconcile_managed_mcp_servers(managed, agents)
     except McpServiceListingRateLimited:
@@ -5944,7 +5964,7 @@ def _enable_force_agent_config(ctx: typer.Context, enabled: bool) -> None:
 _PROMPT_SUFFIX_KEY = "ucode_explicit_prompt_suffix"
 
 # Subcommands that launch an agent; a bare `ug` launches one too.
-_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", AGENT_GENIE})
+_AGENT_LAUNCH_COMMANDS = frozenset({*TOOL_ALIASES, "cursor", "cursor-ide", AGENT_GENIE})
 
 
 class _PromptAwareCommand(TyperCommand):
@@ -6014,7 +6034,7 @@ def default(
         metrics.start_agent("unknown")
     elif command in TOOL_ALIASES:
         metrics.start_agent(TOOL_ALIASES[command])
-    elif command in {"cursor", AGENT_GENIE}:
+    elif command in {"cursor", "cursor-ide", AGENT_GENIE}:
         metrics.start_agent(command)
     for number, line in enumerate(header or [], 1):
         if parse_header_line(line) is None:
@@ -6571,35 +6591,104 @@ def genie_cmd(ctx: typer.Context) -> None:
         raise typer.Exit(1) from None
 
 
+_CURSOR_EXPERIMENTAL_WARNING = (
+    "`--experimental` Cursor LLM Gateway support is temporary and may change or be removed "
+    "before general availability."
+)
+
+
 @app.command(
     "cursor",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
     rich_help_panel="Launch",
 )
-def cursor_cmd(ctx: typer.Context) -> None:
+def cursor_cmd(
+    ctx: typer.Context,
+    experimental: Annotated[
+        bool,
+        typer.Option(
+            "--experimental",
+            hidden=True,
+            help="Experimental: configure Cursor's LLM Gateway key helper "
+            "(requires Cursor CLI 2026.12.14+).",
+        ),
+    ] = False,
+) -> None:
     """Launch Cursor Agent.
 
-    Cursor is MCP-only: `cursor-agent` runs models on your own Cursor account, so
-    ug configures no models for it. Its Databricks MCP servers (added via
-    `ug mcp add`) run `ug mcp-proxy`, which authenticates itself — so
-    this command is a thin convenience wrapper over `cursor-agent`, kept for
-    symmetry with the other `ug <agent>` launchers.
+    Cursor is MCP-only by default: `cursor-agent` runs models on your own Cursor
+    account, and Databricks MCP servers (in `~/.cursor/mcp.json`) authenticate
+    through `ug mcp-proxy`.
     """
     from ucode.agents import cursor
 
     try:
-        if not shutil.which(cursor.CURSOR_BINARY):
+        cursor_bin = shutil.which(cursor.CURSOR_BINARY)
+        if not cursor_bin:
             raise RuntimeError(
                 f"`{cursor.CURSOR_BINARY}` was not found on PATH. Install Cursor Agent "
                 "(https://cursor.com/cli), then re-run `ug cursor`."
             )
         print_section("Unity Gateway with Cursor")
-        print_note(
-            "Cursor runs models on your Cursor account; its Databricks MCP servers "
-            "authenticate through `ug mcp-proxy`."
-        )
+        if experimental:
+            print_warning(_CURSOR_EXPERIMENTAL_WARNING)
+            print_note(
+                f"Experimental LLM Gateway mode: requires Cursor CLI "
+                f"{cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}+ with LLM Gateway "
+                "(Client Token Local) enabled in Cursor Team Settings; MCP servers use ~/.cursor/mcp.json."
+            )
+        else:
+            print_note(
+                "Cursor runs models on your Cursor account; its Databricks MCP servers "
+                "authenticate through `ug mcp-proxy`."
+            )
         print_success("Starting Cursor Agent")
-        cursor.launch(load_state(), ctx.args)
+        cursor.launch(load_state(), ctx.args, binary=cursor_bin, experimental=experimental)
+    except RuntimeError as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        print_err("Interrupted.")
+        raise typer.Exit(130) from None
+
+
+@app.command(
+    "cursor-ide",
+    hidden=True,
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel="Launch",
+)
+def cursor_ide_cmd(
+    ctx: typer.Context,
+    experimental: Annotated[
+        bool,
+        typer.Option(
+            "--experimental",
+            hidden=True,
+            help="Required: opt in to experimental Cursor IDE LLM Gateway support "
+            "(requires Cursor IDE 3.34+).",
+        ),
+    ] = False,
+) -> None:
+    """Launch Cursor IDE with the Unity Gateway LLM Gateway key helper (experimental)."""
+    from ucode.agents.desktop import cursor_ide
+
+    try:
+        if not experimental:
+            raise RuntimeError(
+                "`ug cursor-ide` is experimental and requires `--experimental` "
+                f"(Cursor IDE {cursor_ide.MINIMUM_GATEWAY_IDE_VERSION_STR}+ with LLM Gateway "
+                "enabled in Cursor Team Settings). Run `ug cursor-ide --experimental`."
+            )
+        print_section("Unity Gateway with Cursor IDE")
+        print_warning(_CURSOR_EXPERIMENTAL_WARNING)
+        print_note(
+            f"Experimental LLM Gateway mode: requires Cursor IDE "
+            f"{cursor_ide.MINIMUM_GATEWAY_IDE_VERSION_STR}+ with LLM Gateway "
+            "(Client Token Local) enabled in Cursor Team Settings; MCP servers use ~/.cursor/mcp.json."
+        )
+        cursor_ide.launch(load_state(), ctx.args)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -6975,7 +7064,7 @@ def configure(
                 else [
                     normalize_tool(name)
                     for name in (raw.strip().lower() for raw in (agents or "").split(","))
-                    if name and name not in {"cursor", AGENT_GENIE}
+                    if name and name not in {"cursor", "cursor-ide", AGENT_GENIE}
                 ]
             )
             _reject_unsupported_model_source(
@@ -6984,8 +7073,8 @@ def configure(
         install_databricks_cli()
         if agent is not None and agents is not None:
             raise RuntimeError("Use either --agent or --agents, not both.")
-        if agent is not None and agent.strip().lower() == AGENT_GENIE:
-            agents, agent = AGENT_GENIE, None
+        if agent is not None and agent.strip().lower() in {AGENT_GENIE, "cursor", "cursor-ide"}:
+            agents, agent = agent.strip().lower(), None
         # --workspaces / --profiles are deprecated aliases of the singular flags.
         if workspace is not None and workspaces is not None:
             raise RuntimeError("Use either --workspace or --workspaces, not both.")
@@ -7050,28 +7139,34 @@ def configure(
             # only agent, do a workspace-only configure so that a later `ug mcp
             # add` run has a current workspace to target.
             requested = [a.strip().lower() for a in agents.split(",") if a.strip()]
-            wants_cursor = "cursor" in requested
+            wants_cursor = "cursor" in requested or "cursor-ide" in requested
             wants_genie = AGENT_GENIE in requested
-            model_agent_names = ",".join(a for a in requested if a not in {"cursor", AGENT_GENIE})
+            model_agent_names = ",".join(
+                a for a in requested if a not in {"cursor", "cursor-ide", AGENT_GENIE}
+            )
             mcp_states = None
             if model_agent_names:
                 selected_tools = _parse_agents_option(model_agent_names)
-                genie_kwargs = {"genie_client": True} if wants_genie else {}
+                client_kwargs: dict[str, bool] = {}
+                if wants_genie:
+                    client_kwargs["genie_client"] = True
+                if wants_cursor:
+                    client_kwargs["cursor_client"] = True
                 if workspace_entries is None:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         **skip_kwargs,
-                        **genie_kwargs,
+                        **client_kwargs,
                     )
                 else:
                     configure_workspace_command(
                         selected_tools=selected_tools,
                         workspaces=workspace_entries,
                         **skip_kwargs,
-                        **genie_kwargs,
+                        **client_kwargs,
                     )
             elif wants_cursor or wants_genie:
-                # Cursor only: establish workspace state without the model picker.
+                # Cursor / Genie only: establish workspace state without the model picker.
                 mcp_states = _configure_shared_workspace_states(
                     workspace_entries or [_prompt_for_configuration(None)],
                     tools=[],
@@ -7085,33 +7180,45 @@ def configure(
                 _parse_agents_option(agents)
             if mcp_states is not None:
                 _restore_mcp_after_workspace_switch(previous_workspace, mcp_states[0])
-            if wants_genie:
-                from ucode.agents import genie
-
+            if (wants_genie or wants_cursor) and not model_agent_names:
                 state = load_state()
-                if not model_agent_names:
+                extra_agents: set[str] = set()
+                if wants_genie:
+                    extra_agents.add(AGENT_GENIE)
+                if wants_cursor:
+                    extra_agents.add("cursor")
+                if state.get("workspace"):
                     managed, _ = _refresh_configured_policy(state, previous_workspace)
-                    # The sync below registers servers and skills for every enabled agent, so
-                    # their managed files refuse here as any other `--user` run.
-                    refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
+                    if wants_genie:
+                        # The Genie sync below registers servers and skills for every enabled agent,
+                        # so their managed files refuse here as any other `--user` run.
+                        refuse_user_scope_over_managed_files(managed_enabled_tools(managed or {}))
                     note_user_scope_over_managed_config(
-                        state.get("workspace"), managed, tools=[AGENT_GENIE]
+                        state.get("workspace"), managed, tools=sorted(extra_agents)
                     )
-                    genie.register_setup()
+                    if wants_genie:
+                        from ucode.agents import genie
+
+                        genie.register_setup()
                     state["mcp_clients"] = sorted(
-                        set(state.get("mcp_clients") or []) | {AGENT_GENIE}
+                        set(state.get("mcp_clients") or []) | extra_agents
                     )
                     save_state(state)
                     if not is_dry_run():
-                        _configure_managed_mcp_servers(managed, extra_agents={AGENT_GENIE})
-                        _configure_managed_skills(managed)
-                if not is_dry_run():
-                    from ucode.skills_download import sync_genie_downloaded_skills
+                        if wants_genie:
+                            _configure_managed_mcp_servers(managed, extra_agents=extra_agents)
+                            _configure_managed_skills(managed)
+                        else:
+                            # Cursor-only configure touches only ~/.cursor/mcp.json, never
+                            # Claude/Codex OS-managed settings.
+                            _configure_managed_mcp_servers(managed, only_agents={"cursor"})
+            if wants_genie and not is_dry_run():
+                from ucode.skills_download import sync_genie_downloaded_skills
 
-                    try:
-                        sync_genie_downloaded_skills(state)
-                    except (OSError, RuntimeError) as exc:
-                        print_warning(f"Could not copy downloaded skills to Genie: {exc}")
+                try:
+                    sync_genie_downloaded_skills(load_state())
+                except (OSError, RuntimeError) as exc:
+                    print_warning(f"Could not copy downloaded skills to Genie: {exc}")
         elif mcp is not None:
             # MCP-only: `--mcp` without --agent(s) (e.g. Cursor, which isn't a
             # model agent, or adding MCP servers to an already-configured setup).
@@ -7502,6 +7609,7 @@ def _require_shared_installation() -> None:
 _PER_USER_AGENT_NAMES = {
     *(name for name, tool in TOOL_ALIASES.items() if tool not in GLOBAL_RUN_TOOLS),
     "cursor",
+    "cursor-ide",
     AGENT_GENIE,
     "vscode",
 }

@@ -7018,12 +7018,69 @@ def test_cursor_launch_uses_unity_gateway_branding():
     with (
         patch("ucode.cli.shutil.which", return_value="/usr/local/bin/cursor-agent"),
         patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
-        patch("ucode.agents.cursor.launch"),
+        patch("ucode.agents.cursor.launch") as mock_launch,
     ):
         result = runner.invoke(app, ["cursor"])
 
     assert result.exit_code == 0, result.output
     assert "Unity Gateway with Cursor" in result.output
+    assert "--experimental" not in result.output
+    mock_launch.assert_called_once_with(
+        MINIMAL_STATE, [], binary="/usr/local/bin/cursor-agent", experimental=False
+    )
+
+
+def test_cursor_launch_experimental_flag_forwarded():
+    with (
+        patch("ucode.cli.shutil.which", return_value="/usr/local/bin/cursor-agent"),
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.cursor.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor", "--experimental", "--resume"])
+
+    assert result.exit_code == 0, result.output
+    assert "temporary" in result.output
+    assert "2026.12.14" in result.output
+    mock_launch.assert_called_once_with(
+        MINIMAL_STATE, ["--resume"], binary="/usr/local/bin/cursor-agent", experimental=True
+    )
+
+
+def test_cursor_ide_and_experimental_flag_are_hidden_from_help():
+    root_help = runner.invoke(app, ["--help"])
+    assert root_help.exit_code == 0
+    assert "cursor-ide" not in root_help.output
+
+    cursor_help = runner.invoke(app, ["cursor", "--help"])
+    assert cursor_help.exit_code == 0
+    assert "--experimental" not in cursor_help.output
+
+
+def test_cursor_ide_requires_experimental_flag():
+    with (
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.desktop.cursor_ide.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor-ide"])
+
+    assert result.exit_code == 1
+    assert "--experimental" in result.output
+    assert "3.34" in result.output
+    mock_launch.assert_not_called()
+
+
+def test_cursor_ide_launch_uses_unity_gateway_branding():
+    with (
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.desktop.cursor_ide.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor-ide", "--experimental", "/tmp/project"])
+
+    assert result.exit_code == 0, result.output
+    assert "Unity Gateway with Cursor IDE" in result.output
+    assert "temporary" in result.output
+    assert "3.34" in result.output
+    mock_launch.assert_called_once_with(MINIMAL_STATE, ["/tmp/project"])
 
 
 @pytest.mark.parametrize(
