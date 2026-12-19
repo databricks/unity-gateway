@@ -33,7 +33,11 @@ from typer.core import TyperCommand, TyperGroup
 from ucode import cloud_compat, cloud_probe, cloud_saved, cloud_version, ui
 from ucode.cloud_terminal import agent_title, redact, tmux_argv
 from ucode.config_io import APP_DIR, atomic_write_json, read_json_safe
-from ucode.constants import CLOUD_HEADLESS_AUTO_ENV_VAR, UG_FORCE_AGENT_CONFIG_ENV_VAR
+from ucode.constants import (
+    AI_GATEWAY_REQUEST_TAGS_ENV_VAR,
+    CLOUD_HEADLESS_AUTO_ENV_VAR,
+    UG_FORCE_AGENT_CONFIG_ENV_VAR,
+)
 from ucode.custom_oauth import state_cli_profile
 from ucode.databricks import databricks_cli_path, list_profile_entries
 from ucode.launcher import exec_or_spawn
@@ -370,6 +374,16 @@ def _create_failure(recent: deque[str], returncode: int) -> str:
     )
 
 
+def _sandbox_spec(t: Target, *, persistent: bool) -> dict[str, Any]:
+    spec: dict[str, Any] = {
+        "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
+        "storage": {"persistence_enabled": persistent},
+    }
+    if t.image_uri is not None:
+        spec["environment"] = {"image_uri": t.image_uri}
+    return spec
+
+
 def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     """The call that creates the Sandbox: the REST request the Databricks CLI makes, plus options.
 
@@ -380,13 +394,7 @@ def _create_argv(t: Target, name: str, *, persistent: bool) -> list[str]:
     object, and the unique `name` is both the display name and the ID, so reconcile-by-name and
     delete work unchanged.
     """
-    spec: dict[str, Any] = {
-        "compute": {"inactivity_timeout": INACTIVITY_TIMEOUT},
-        "storage": {"persistence_enabled": persistent},
-    }
-    if t.image_uri is not None:
-        spec["environment"] = {"image_uri": t.image_uri}
-    body = {"display_name": name, "spec": spec}
+    body = {"display_name": name, "spec": _sandbox_spec(t, persistent=persistent)}
     return [
         databricks_cli_path(),
         "api",
@@ -585,8 +593,8 @@ def sandbox_id(row: Any) -> str | None:
     return value if SANDBOX_ID_RE.fullmatch(value) else None
 
 
-def list_sandboxes(t: Target) -> list[dict]:
-    rows = json.loads(checked(t, t.cli("list", "--json")))
+def list_sandboxes(t: Target, *, timeout: float = 300) -> list[dict]:
+    rows = json.loads(checked(t, t.cli("list", "--json"), timeout=timeout))
     if rows is None:
         return []  # The CLI serializes an empty Sandbox list as null.
     if not isinstance(rows, list):
@@ -1028,6 +1036,55 @@ def modern_launch_argv(
         host,
         *args,
     ]
+
+
+# Existing tags belong to the image, not the client. Merge them inside the Sandbox so they
+# never appear in the SSH command. Older image builds already accept AI_GATEWAY_REQUEST_TAGS.
+_MERGE_REQUEST_TAGS = """
+import json, os, sys
+tags = json.loads(os.environ[sys.argv[1]])
+if not isinstance(tags, dict) or not all(isinstance(v, str) for v in tags.values()):
+    sys.exit(1)
+tags.update(json.loads(sys.argv[2]))
+print(json.dumps(tags, separators=(",", ":")))
+"""
+
+
+def _sandbox_request_tags(sid: str, spec: Any) -> dict[str, str]:
+    """Only send categories, never the image URI or arbitrary local environment values."""
+    source = os.environ.get("UG_CLOUD_LAUNCH_SOURCE")
+    tags = {
+        "ug_execution": "sandbox",
+        "sandbox_id": sid,
+        "sandbox_provider": "databricks",
+        "launch_source": source if source in ("ci", "omnigent") else "ug_cli",
+        "sandbox_image_type": "unknown",
+        "sandbox_persistence": "unknown",
+    }
+    if not isinstance(spec, dict) or not spec:
+        return tags
+    storage = spec.get("storage")
+    persistent = storage.get("persistence_enabled") if isinstance(storage, dict) else None
+    if isinstance(persistent, bool):
+        tags["sandbox_persistence"] = "persistent" if persistent else "ephemeral"
+    # The service omits environment for its default image.
+    environment = spec.get("environment", {})
+    if isinstance(environment, dict):
+        tags["sandbox_image_type"] = "custom" if environment.get("image_uri") else "default"
+    return tags
+
+
+def _request_tags_prelude(sid: str, python: str | None, spec: Any) -> str:
+    """Tag model requests with the resolved Sandbox, including one-off and resumed launches."""
+    name = AI_GATEWAY_REQUEST_TAGS_ENV_VAR
+    tags = json.dumps(_sandbox_request_tags(sid, spec), separators=(",", ":"))
+    merge = shlex.join([python or "python3", "-I", "-S", "-c", _MERGE_REQUEST_TAGS, name, tags])
+    # No interpreter needed on the usual path. Bad image tags must not block the launch.
+    return (
+        f'{{ if [ -n "${{{name}:-}}" ]; then '
+        f"{name}=$({merge} 2>/dev/null) || {name}={shlex.quote(tags)}; "
+        f"else {name}={shlex.quote(tags)}; fi; export {name}; }}"
+    )
 
 
 # Pre-accepts Claude's first-run onboarding and folder-trust prompt for one directory. It is
@@ -2474,6 +2531,7 @@ def _run(
                 args = ["--session-id", session, *args]
         destination = f"Sandbox {sid}" if sid else "a new Sandbox"
         typer.echo(f"Starting {agent.title()} in {destination}...", err=True)
+        sandbox_spec = None
         if not sid:
             persistent = not headless and not t.ephemeral
             created_name = f"{SANDBOX_NAME_PREFIX}-{agent}-{uuid.uuid4().hex[:8]}"
@@ -2506,6 +2564,7 @@ def _run(
                     "Sandbox create returned no valid Sandbox name. Inspect databricks sandbox list."
                 )
             owned = sid
+            sandbox_spec = _sandbox_spec(t, persistent=persistent)
             t.bookmark_key = cloud_saved.namespace(data)
             if downgraded:
                 ui.print_warning_err(
@@ -2541,7 +2600,13 @@ def _run(
             ):
                 wait_until_running(t, sid, data)
         picked = bool(t.selected and t.selected.get("saved"))
-        if not headless and (not owned or (not t.bookmark_key and not t.ephemeral)):
+        if headless and not owned:
+            # A one-off task using --id can run on persistent storage. Missing metadata
+            # must never block the task or trigger the interactive restart path.
+            with contextlib.suppress(RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
+                rows = list_sandboxes(t, timeout=5)
+                sandbox_spec = next((r.get("spec") for r in rows if sandbox_id(r) == sid), None)
+        elif not headless and (not owned or (not t.bookmark_key and not t.ephemeral)):
             # A reused Sandbox keeps its own storage policy. Metadata lookup is optional, except
             # when a saved conversation must still belong to the same Sandbox generation.
             row: dict = {}
@@ -2551,6 +2616,8 @@ def _run(
             except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError):
                 if picked or expected_key:
                     raise
+            if not owned:
+                sandbox_spec = row.get("spec")
             if expected_key and cloud_saved.namespace(row) != expected_key:
                 raise RuntimeError(
                     "The saved Sandbox changed or no longer exists. Refresh ug cloud resume."
@@ -2792,10 +2859,9 @@ def _run(
                 # The live terminal stays reachable: the picker finds it from the Sandbox's own
                 # terminal metadata, not from this shortcut.
                 shortcut = False
-        # Interactive Claude only: a headless run has no prompt to skip, and Codex has its own.
-        onboarding = (
-            claude_trust_prelude(t.directory) if agent == "claude" and not headless else None
-        )
+        prelude = _request_tags_prelude(sid, status.python_executable, sandbox_spec)
+        if agent == "claude" and not headless:
+            prelude += " && " + claude_trust_prelude(t.directory)
         if attach and terminal:
             # Never fall through to transcript resume if the session disappears during attach.
             typer.echo("Reconnecting to the running agent...", err=True)
@@ -2818,7 +2884,7 @@ def _run(
                 ),
                 tty=not headless,
                 managed=managed,
-                prelude=onboarding,
+                prelude=prelude,
                 terminal=terminal,
                 agent=agent,
                 session=session,
@@ -2832,7 +2898,7 @@ def _run(
                 t,
                 cloud_compat.legacy_launch_argv(agent, args, t.host),
                 tty=not headless,
-                prelude=onboarding,
+                prelude=prelude,
                 terminal=terminal,
                 agent=agent,
                 session=session,

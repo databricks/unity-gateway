@@ -366,6 +366,41 @@ local launches do. The `ug cloud` check also asks the workspace for the config o
 refuse a config the Sandbox's ug cannot read. Skills are downloaded only by `ug configure`; a launch refreshes skills already downloaded,
 at most once per update interval.
 
+## Identify Sandbox requests in AI Gateway
+
+For Claude Code and Codex, `ug cloud` adds these custom [request tags](https://docs.databricks.com/aws/en/ai-gateway/usage-tracking#tag-requests-for-usage-tracking)
+to model calls.
+
+| Tag | Value |
+| --- | --- |
+| `ug_execution` | `sandbox` |
+| `sandbox_id` | The ID in `ug cloud list` |
+| `sandbox_provider` | `databricks` |
+| `sandbox_image_type` | `default` or `custom`. The image URI stays private. |
+| `sandbox_persistence` | `persistent` or `ephemeral`, including when a one-off task uses an existing Sandbox |
+| `launch_source` | `ug_cli` by default. A caller can set `UG_CLOUD_LAUNCH_SOURCE=ci` or `UG_CLOUD_LAUNCH_SOURCE=omnigent` before invoking ug. |
+
+Other launch source values fall back to `ug_cli`. If the Sandbox metadata is unavailable,
+image type and persistence are reported as `unknown`. To see usage by Sandbox over the last day, run
+
+```sql
+SELECT request_tags['sandbox_id'] AS sandbox_id,
+       COUNT(*) AS requests, SUM(total_tokens) AS tokens
+FROM system.ai_gateway.usage
+WHERE event_time >= current_timestamp() - INTERVAL 1 DAY
+  AND request_tags['ug_execution'] = 'sandbox'
+GROUP BY request_tags['sandbox_id']
+ORDER BY tokens DESC;
+```
+
+New interactive sessions, one-off tasks and reopened conversations get the tags. Reattaching
+to an existing process keeps its original tags. The launch preserves other string tags from
+`AI_GATEWAY_REQUEST_TAGS` set inside the Sandbox. It does not forward your local tags.
+A workspace policy that sets the request-tags header takes precedence. The Sandbox's ug
+must support request tags. Use `--ug-version local` if the image has an older build.
+
+These are client-supplied labels for usage reporting. They cannot prove where a request ran.
+
 ## Headless Claude permission mode
 
 A headless `ug cloud claude -p "task"` runs Claude with `--permission-mode auto` in the Sandbox. The

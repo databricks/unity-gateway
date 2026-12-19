@@ -3493,6 +3493,9 @@ establish native macOS recovery or identify the observed PAT timeout's network c
 ## Cloud Sandbox launcher
 
 `tests/test_cloud.py` is component coverage for `ug cloud` and does not establish live inference.
+It runs the launch command in a local shell and checks Claude Code and Codex gateway request
+headers for Sandbox identity, image type, persistence and launch source. It covers missing
+metadata, storage fallback, preservation of image tags and isolation from local tags.
 `tests/test_cloud_saved.py` covers `ucode.cloud_saved` on its own: the in-Sandbox bookmark
 writer, its native-title handling, process-bound Codex discovery, concurrent attempts, and its
 workspace client's use of the mounted credential. Terminal tests cover attempt and boot identity,
