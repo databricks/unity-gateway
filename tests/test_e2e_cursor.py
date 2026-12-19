@@ -11,13 +11,19 @@ Live workspace-backed E2E tests run when `UCODE_TEST_WORKSPACE` is set:
 
 from __future__ import annotations
 
+import base64
+import gzip
+import http.server
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -256,6 +262,195 @@ class TestCursorIdeOfflineE2E:
         reverted = _run_ug("revert", home=home)
         assert reverted.returncode == 0, reverted.stdout + reverted.stderr
         assert not cursor.gateway_helper_path(home / ".ucode").exists()
+
+
+def _pb_varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _pb_bytes(field: int, payload: bytes) -> bytes:
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(payload)) + payload
+
+
+def _pb_string(field: int, text: str) -> bytes:
+    return _pb_bytes(field, text.encode("utf-8"))
+
+
+def _pb_bool(field: int, value: bool) -> bytes:
+    return _pb_varint((field << 3) | 0) + _pb_varint(1 if value else 0)
+
+
+def _pb_model_details(model_id: str, display_name: str) -> bytes:
+    return (
+        _pb_string(1, model_id)
+        + _pb_string(3, model_id)
+        + _pb_string(4, display_name)
+        + _pb_string(5, display_name)
+    )
+
+
+def _pb_available_model(name: str) -> bytes:
+    return _pb_string(1, name) + _pb_bool(2, True) + _pb_bool(5, True)
+
+
+def _synthetic_cursor_jwt() -> str:
+    hdr = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT"}').rstrip(b"=").decode("ascii")
+    pay = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {"sub": "auth0|synthetic-cursor-e2e", "exp": int(time.time()) + 3600}
+            ).encode("utf-8")
+        )
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    return f"{hdr}.{pay}.sig"
+
+
+def _read_http_body(rfile, headers) -> bytes:
+    if "chunked" in (headers.get("Transfer-Encoding") or "").lower():
+        chunks: list[bytes] = []
+        while True:
+            line = rfile.readline().strip()
+            if not line:
+                continue
+            size = int(line.split(b";")[0], 16)
+            if size == 0:
+                rfile.readline()
+                break
+            chunks.append(rfile.read(size))
+            rfile.readline()
+        return b"".join(chunks)
+    length = int(headers.get("Content-Length", "0") or "0")
+    return rfile.read(length) if length else b""
+
+
+@contextmanager
+def _synthetic_cursor_loopback_server(expected_gateway_token: str):
+    """Local HTTP/1.1 loopback server implementing Cursor's ConnectRPC model-discovery endpoints.
+
+    Serves pure synthetic protobuf responses for `AvailableModels`, `GetUsableModels`, and
+    `GetDefaultModelForCli`, and records every RPC that carried `expected_gateway_token`
+    (minted by `ug`'s generated `CURSOR_LLM_GATEWAY_API_KEY_HELPER` script).
+    """
+    models = [
+        ("system.ai.claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        ("system.ai.gpt-5-4", "GPT-5.4"),
+    ]
+    canned_proto: dict[str, bytes] = {
+        "/aiserver.v1.AiService/GetDefaultModelForCli": _pb_bytes(
+            1, _pb_model_details("auto", "Auto")
+        ),
+        "/aiserver.v1.AiService/GetUsableModels": b"".join(
+            _pb_bytes(1, _pb_model_details(mid, label)) for mid, label in models
+        ),
+        "/aiserver.v1.AiService/AvailableModels": b"".join(
+            _pb_string(1, mid) + _pb_bytes(2, _pb_available_model(mid)) for mid, _ in models
+        ),
+    }
+    expected_bytes = expected_gateway_token.encode("utf-8")
+    seen: list[dict[str, object]] = []
+    lock = threading.Lock()
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args) -> None:
+            return
+
+        def _handle(self) -> None:
+            body = _read_http_body(self.rfile, self.headers)
+            decoded = body
+            if (self.headers.get("Content-Encoding") or "").lower() == "gzip" and body:
+                decoded = gzip.decompress(body)
+            has_token = expected_bytes in decoded
+            with lock:
+                seen.append({"method": self.command, "path": self.path, "has_token": has_token})
+
+            if self.path == "/auth/exchange_user_api_key":
+                jwt = _synthetic_cursor_jwt()
+                resp = json.dumps({"accessToken": jwt, "refreshToken": jwt}).encode("utf-8")
+                self._write(200, "application/json", resp)
+                return
+            if self.path in canned_proto:
+                if not has_token:
+                    self._write(401, "application/json", b'{"code":"unauthenticated"}')
+                    return
+                self._write(200, "application/proto", canned_proto[self.path])
+                return
+            ct = "application/json" if "Analytics" in self.path else "application/proto"
+            self._write(200, ct, b"{}" if ct == "application/json" else b"")
+
+        def _write(self, status: int, content_type: str, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _handle
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+class TestCursorCliLoopbackE2E:
+    """Real `cursor-agent` binary E2E test against a local synthetic loopback server (no account/network)."""
+
+    def test_real_cursor_cli_sends_ug_helper_token_to_loopback_server(self, tmp_path):
+        cursor_bin = shutil.which(cursor.CURSOR_BINARY)
+        if not cursor_bin:
+            pytest.skip(f"`{cursor.CURSOR_BINARY}` not installed on PATH")
+        version = cursor.cursor_cli_version(cursor_bin)
+        if version is None or version < cursor.MINIMUM_GATEWAY_CLI_VERSION:
+            pytest.skip(
+                f"Requires `{cursor.CURSOR_BINARY}` >= {cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}"
+            )
+
+        home = tmp_path / "home"
+        _write_state(home)
+        synthetic_token = "synthetic-cursor-e2e-token"
+
+        with _synthetic_cursor_loopback_server(synthetic_token) as (endpoint, seen):
+            result = _run_ug(
+                "cursor",
+                "--experimental",
+                "--",
+                "--api-key",
+                "synthetic-cursor-api-key",
+                "--endpoint",
+                endpoint,
+                "models",
+                home=home,
+                extra_env={
+                    "DATABRICKS_BEARER": synthetic_token,
+                    "CURSOR_API_ENDPOINT": endpoint,
+                },
+                timeout=60,
+            )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "system.ai.claude-sonnet-5-5" in result.stdout
+        assert "system.ai.gpt-5-4" in result.stdout
+        token_paths = {entry["path"] for entry in seen if entry["has_token"]}
+        assert "/aiserver.v1.AiService/AvailableModels" in token_paths
+        assert "/aiserver.v1.AiService/GetUsableModels" in token_paths
 
 
 class TestCursorLiveE2E:
