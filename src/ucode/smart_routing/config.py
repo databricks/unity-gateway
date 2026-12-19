@@ -685,9 +685,10 @@ def warn_retired_attachment_flag(env: Mapping[str, str] | None = None) -> None:
     if opted_out:
         from ucode.smart_routing.attachment_context import resolver_path
 
+        where = resolver_path() or "the resolver file"
         notice = (
             f"{ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported} still opts this process out "
-            f"of the attachment-context resolver, but the flag is retired: remove {resolver_path()} "
+            f"of the attachment-context resolver, but the flag is retired: remove {where} "
             "or select a revision without attachment context for a durable opt-out."
         )
     else:

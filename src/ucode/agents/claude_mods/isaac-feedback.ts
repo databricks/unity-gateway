@@ -2,6 +2,7 @@ import type { EngineInterface, On } from 'claude-code';
 import {
   envBool, OMNI_LAUNCH_MODE, ROUTER_POLICIES_VERSION_KEY, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY,
 } from './constants.ts';
+import { unsupportedOption } from './isaac-cli-errors.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -167,6 +168,15 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   }, path => $.fs.read(path));
 }
 
+class FeedbackTargetError extends Error {}
+
+// Fixed text only: Isaac's stderr is matched, never echoed.
+export const FEEDBACK_OUTDATED_ISAAC_CAUSE = 'this isaac version does not support --inspect-target; run `isaac update`';
+
+function feedbackCause(error: unknown): string {
+  return error instanceof FeedbackTargetError ? `: ${error.message}` : '';
+}
+
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<void> {
@@ -176,7 +186,10 @@ async function prepareFeedbackTarget(
     [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
     { timeoutMs: 10000 },
   );
-  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
+  if (result.exitCode !== 0) {
+    const cause = unsupportedOption(result.stderr, '--inspect-target') ? FEEDBACK_OUTDATED_ISAAC_CAUSE : '';
+    throw new FeedbackTargetError(`could not identify the feedback target${cause ? ` (${cause})` : ''}`);
+  }
   if (state.lastPromptId === undefined) state.lastPromptId = JSON.parse(result.stdout).message_id ?? null;
 }
 
@@ -226,9 +239,9 @@ async function submitFeedback(
         // An unmatched selector keeps an empty session from picking up the user's next task.
         '--turn-id', promptId ?? 'no-prior-task'];
     }
-  } catch {
+  } catch (error) {
     state.submitted = false;
-    return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
+    return `Could not prepare feedback${feedbackCause(error)}. Nothing was uploaded; retry /isaac-feedback.`;
   }
   await $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }).catch(() => {});
   showSending($, feedbackId);
@@ -267,6 +280,7 @@ async function openAutoRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
+  let failure: unknown;
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
@@ -277,10 +291,11 @@ async function openAutoRoutingOff(
     state.category = 'smart-routing';
     state.turnOff = true;
     if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return;
-  } catch {
+  } catch (error) {
     // No reason was collected, so leave routing unchanged.
+    failure = error;
   }
-  return 'Could not open the feedback form. Retry selecting a model in /model.';
+  return `Could not open the feedback form${feedbackCause(failure)}. Retry selecting a model in /model.`;
 }
 
 async function prepareRoutingOffObservation(
@@ -425,12 +440,14 @@ export function registerIsaacFeedback(
       const error = await submitFeedback($, state, isaacExecutable, isaacFeedbackDirectory, message);
       return error ? { text: error } : {};
     }
+    let failure: unknown;
     try {
       if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return {};
-    } catch {
+    } catch (error) {
       // An unavailable form must not submit feedback or leave a delayed question.
+      failure = error;
     }
-    return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
+    return { text: `Could not open the feedback form${feedbackCause(failure)}. Retry /isaac-feedback in the Claude terminal.` };
   });
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {

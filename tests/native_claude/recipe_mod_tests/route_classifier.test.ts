@@ -51,3 +51,16 @@ test('unreadable settings never classify a non-alias model', () => {
   const route = classifyRoute({flags: {}, model: 'system.ai.model', selected: 'system.ai.model', settings: {}, unreadable: true, legacyWire: false});
   expect(route.legacy).toBeUndefined();
 });
+
+test('provider header overrides the selected model classification', () => {
+  const provider = providerFromHeaders('Databricks-Model-Provider-Service: system.ai.provider');
+  const route = classifyRoute({flags: {}, model: 'databricks-model', selected: 'databricks-model', settings: {}, provider, unreadable: false, legacyWire: false});
+  expect(route.legacy).toBe(false);
+});
+
+for (const [flags, legacyWire] of [[null, false], [{}, true], [null, true]] as const)
+test(`provider does not classify when flags are ${flags === null ? 'null' : 'set'} and legacyWire is ${legacyWire}`, () => {
+  const provider = providerFromHeaders('Databricks-Model-Provider-Service: system.ai.provider');
+  const route = classifyRoute({flags, model: 'databricks-model', selected: 'databricks-model', settings: {}, provider, unreadable: false, legacyWire});
+  expect(route.legacy).toBeUndefined(); expect(route.targetModel).toBe('databricks-model');
+});

@@ -195,6 +195,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.ANTHROPIC_API_KEY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so a credential in the shell can't replace the gateway sign-in. |
 | `env.CLAUDE_CODE_USE_BEDROCK` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `env.CLAUDE_CODE_USE_VERTEX` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_FOUNDRY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_AWS` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_MANTLE` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `awsAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `awsCredentialExport` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `gcpAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_VERTEX` is blank. |
@@ -226,7 +230,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `permissions.deny` | Shared list |  | Yes |  | Unity Gateway adds `WebSearch`, because the gateway rejects Claude's hosted web search. |
 | `extraKnownMarketplaces.ucode-managed` | Reserved |  | Yes |  | Unity Gateway's managed marketplace: the directory its recipe mod loads from. |
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |
-| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway prepends its recipe mod, which runs ahead of every mod a user installs; the built-in guard stays in the list. |
+| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway keeps the built-in guard; configure prepends its header mod. |
+| `appendPlugins` | Shared list |  | Yes |  | Unity Gateway appends its recipe mod so it sees model changes made by user mods. |
 
 ### Codex: `codex.requirements`
 
