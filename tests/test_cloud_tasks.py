@@ -1,6 +1,7 @@
 """Sandbox worker tests. A local stand-in for the Workspace API never contacts a workspace."""
 
 import json
+import os
 import shutil
 import sys
 import time
@@ -55,7 +56,7 @@ def test_result_is_saved_before_self_delete(tmp_path, monkeypatch, code):
         "failed" if code else "completed",
     ]
     result = json.loads(writes[-1].args[1])
-    assert result["output"] == "answer\n" and result["exit_code"] == code
+    assert result["output"] == "answer" + os.linesep and result["exit_code"] == code
     assert "private" not in str(writes)
     assert events[-1].args == ("DELETE", "/api/2.0/sandboxes/" + request["sandbox"])
     assert not (tmp_path / "request.json").exists()
@@ -81,7 +82,7 @@ def test_do_not_delete_unowned_or_unsaved_task(tmp_path, monkeypatch, change):
     cloud_tasks._worker(tmp_path)
     assert not any(c.args[0] == "DELETE" for c in client.api_client.do.call_args_list)
     if change == "upload_failure":
-        assert json.loads((tmp_path / "result.json").read_text())["output"] == "answer\n"
+        assert json.loads((tmp_path / "result.json").read_text())["output"] == "answer" + os.linesep
 
 
 def test_worker_caps_output_and_redacts_tokens(monkeypatch):
