@@ -683,6 +683,8 @@ test(`a failed Auto-form ${failure} preserves routing`, async () => {
     expect(toasts.join('\n')).toContain('could not identify the feedback target');
     expect(toasts.join('\n')).toContain(FEEDBACK_OUTDATED_ISAAC_CAUSE);
     expect(toasts.join('\n')).toContain('run `isaac update`');
+    // The cause is fixed text; Isaac's stderr is matched, never echoed.
+    expect(toasts.join('\n')).not.toContain('No such option');
     expect(panes.has('auto-main')).toBe(false);
     expect(offAttempts).toBe(0);
     expect(uploadStarted).toBe(false);

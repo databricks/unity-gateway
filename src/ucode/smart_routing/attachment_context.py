@@ -156,12 +156,16 @@ def _resolver_notice(component: Path, *, structural: bool = False) -> str:
             "symlink chain, then launch again."
         )
     try:
-        owner = component.lstat().st_uid
+        info = component.lstat()
+        owner = info.st_uid
     except OSError:
+        info = None
         owner = _current_uid()
     path = shlex.quote(str(component))
     if owner not in (0, _current_uid()):
-        hint = f'sudo chown "$USER" {path}'
+        # A plain chown follows a symlink and re-owns its target, not the link.
+        dash_h = "-h " if info is not None and stat.S_ISLNK(info.st_mode) else ""
+        hint = f'sudo chown {dash_h}"$USER" {path}'
     else:
         hint = f"{'sudo ' if owner == 0 and _current_uid() != 0 else ''}chmod go-w {path}"
     return (
