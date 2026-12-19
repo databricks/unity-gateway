@@ -118,9 +118,10 @@ models (`sources` or `model_services`, including `catalog.schema.*` wildcards), 
 that list, and `default_model` is the starting model. The legacy `models` key is the fallback for
 OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list.
 Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list. A list
-that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves the agent with no
-Databricks models when ug installs that allow-list, and the launch says so. Under `--user` or
-`UG_SKIP_OS_SETTINGS` ug installs no allow-list, so the developer's own models remain available.
+that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and OpenCode
+v1 with no Databricks models when ug installs that allow-list, and the launch says so (OpenCode v2
+ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
+so the developer's own models remain available.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.

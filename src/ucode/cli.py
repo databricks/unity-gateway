@@ -2148,14 +2148,10 @@ def _warn_unservable_managed_models(tool: str, unservable: list[str]) -> None:
             f"models ({listed}); using your discovered models instead."
         )
         return
-    from ucode.published_agent_config import (
-        kilo_allow_list_installed,
-        opencode_allow_list_installed,
-    )
+    from ucode.published_agent_config import _AGENT_DISPLAY, opencode_family_allow_list_installed
 
-    display = "Kilo Code" if tool == "kilo" else "OpenCode"
-    installed = kilo_allow_list_installed() if tool == "kilo" else opencode_allow_list_installed()
-    if installed:
+    display = _AGENT_DISPLAY[tool]
+    if opencode_family_allow_list_installed(tool):
         print_warning(
             f"Your workspace's managed config lists no {display}-servable models "
             f"({listed}); {display} offers no Databricks models until your admin changes the list."
@@ -2360,15 +2356,9 @@ def status() -> int:
             else _status_models(tool, effective_state)
         )
         if tool in PROVIDER_BUCKET_TOOLS and managed and managed_unservable_models(managed, tool):
-            from ucode.published_agent_config import (
-                kilo_allow_list_installed,
-                opencode_allow_list_installed,
-            )
+            from ucode.published_agent_config import opencode_family_allow_list_installed
 
-            installed = (
-                kilo_allow_list_installed() if tool == "kilo" else opencode_allow_list_installed()
-            )
-            if installed:
+            if opencode_family_allow_list_installed(tool):
                 # The machine-wide allow-list denies every Databricks model, the developer's too.
                 models = []
         model_source = "managed" if agent_managed and models else model_freshness

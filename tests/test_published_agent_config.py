@@ -2811,6 +2811,17 @@ class TestOrdinaryOpencodeNativeConfig:
         assert not machine.reconcile_opencode_native_config(self.listed_state(self.LISTED))
         assert not self.path().exists()
 
+    @pytest.mark.parametrize("installed", [True, False], ids=["installed", "not-installed"])
+    def test_unservable_warning_says_no_models_only_when_the_allow_list_is_installed(
+        self, capsys, installed
+    ):
+        if installed:
+            machine.reconcile_opencode_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+        cli_mod._warn_unservable_managed_models("opencode", ["system.ai.gpt-oss-120b"])
+        output = " ".join(capsys.readouterr().out.split())
+        assert ("OpenCode offers no Databricks models" in output) is installed
+        assert ("your discovered models stay available" in output) is not installed
+
 
 class TestGlobalOpencode:
     @staticmethod
@@ -2843,6 +2854,39 @@ class TestGlobalOpencode:
         assert self.plan(_opencode_manifest({}), previous).files == {self.path(): None}
         unrecorded = {"agents": {"opencode": {"paths": []}}}
         assert self.plan({"enabled_agents": {}}, unrecorded).files == {}
+
+    def test_model_list_writes_provider_whitelists(self):
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {
+                            "models": {
+                                "sources": [
+                                    "system.ai.claude-sonnet-5-5",
+                                    "system.ai.gpt-5-5",
+                                ]
+                            },
+                            "agent_native_config": {
+                                "opencode": {"managed_config": {"share": "disabled"}}
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        plan = self.plan(manifest)
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": []},
+                "databricks-oss": {"whitelist": []},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
 
 
 class TestOrdinaryCodexNativeConfig:

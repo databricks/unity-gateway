@@ -710,12 +710,16 @@ _OPENCODE_FAMILY_NATIVE_TOOLS = {
 }
 
 
-def _opencode_family_system_config_path(agent: str) -> Path | None:
+def opencode_family_system_config_path(agent: str) -> Path | None:
+    """Machine-wide managed config path for ``agent`` (``kilo`` or ``opencode``) on this OS."""
     if agent == "kilo":
         return managed_files.kilo_system_config_path()
     if agent == "opencode":
         return managed_files.opencode_system_config_path()
     return None
+
+
+_opencode_family_system_config_path = opencode_family_system_config_path
 
 
 def _parse_kilo_managed_config(text: str) -> dict:
@@ -744,8 +748,9 @@ def _is_ug_allow_list(path: tuple[str, ...], node: object) -> bool:
     )
 
 
-def _opencode_family_system_config_overrides_gateway(agent: str) -> bool:
-    path = _opencode_family_system_config_path(agent)
+def opencode_family_system_config_overrides_gateway(agent: str) -> bool:
+    """True when ``agent``'s machine-wide config sets a reserved key beyond ug's allow-list."""
+    path = opencode_family_system_config_path(agent)
     text = read_managed_file(path) if path is not None else None
     if text is None:
         return False
@@ -761,6 +766,9 @@ def _opencode_family_system_config_overrides_gateway(agent: str) -> bool:
         if node is not None and not _is_ug_allow_list(tuple(entry.path), node):
             return True
     return False
+
+
+_opencode_family_system_config_overrides_gateway = opencode_family_system_config_overrides_gateway
 
 
 def kilo_system_config_overrides_gateway() -> bool:
@@ -825,8 +833,9 @@ def compose_opencode_native(manifest: dict) -> ownership.Composed:
     return _compose_opencode_family_native("opencode", manifest)
 
 
-def _opencode_family_allow_list_installed(agent: str) -> bool:
-    path = _opencode_family_system_config_path(agent)
+def opencode_family_allow_list_installed(agent: str) -> bool:
+    """True when ``agent``'s machine-wide config holds ug's per-provider ``whitelist``."""
+    path = opencode_family_system_config_path(agent)
     try:
         text = read_managed_file(path) if path is not None else None
         doc = _parse_kilo_managed_config(text) if text is not None else {}
@@ -837,6 +846,9 @@ def _opencode_family_allow_list_installed(agent: str) -> bool:
         isinstance(providers.get(pid), dict) and "whitelist" in providers[pid]
         for pid in opencode_family.PROVIDER_IDS
     )
+
+
+_opencode_family_allow_list_installed = opencode_family_allow_list_installed
 
 
 def kilo_allow_list_installed() -> bool:

@@ -598,26 +598,18 @@ def refuse_user_scope_over_managed_files(tools: list[str]) -> None:
                     and codex._requirements_locks_provider()
                 ):
                     managed_paths.append(_managed_files.CODEX_SYSTEM_REQUIREMENTS_PATH)
-        elif tool == "kilo":
-            from ucode import managed_files as _managed_files
-            from ucode.published_agent_config import kilo_system_config_overrides_gateway
-
-            # Only keys ug's own Kilo config owns outrank it; the admin's other keys don't.
-            display = "Kilo Code"
-            managed_paths = (
-                [_managed_files.kilo_system_config_path()]
-                if kilo_system_config_overrides_gateway()
-                else []
+        elif tool in ("kilo", "opencode"):
+            from ucode.published_agent_config import (
+                _AGENT_DISPLAY,
+                opencode_family_system_config_overrides_gateway,
+                opencode_family_system_config_path,
             )
-        elif tool == "opencode":
-            from ucode import managed_files as _managed_files
-            from ucode.published_agent_config import opencode_system_config_overrides_gateway
 
-            # Only keys ug's own OpenCode config owns outrank it; the admin's other keys don't.
-            display = "OpenCode"
+            # Only keys ug's own Kilo/OpenCode config owns outrank it; the admin's other keys don't.
+            display = _AGENT_DISPLAY[tool]
             managed_paths = (
-                [_managed_files.opencode_system_config_path()]
-                if opencode_system_config_overrides_gateway()
+                [opencode_family_system_config_path(tool)]
+                if opencode_family_system_config_overrides_gateway(tool)
                 else []
             )
         else:
@@ -648,12 +640,9 @@ def _carries_admin_native_settings(managed: dict, tool: str) -> bool:
     if tool == AGENT_CODEX:
         codex = entry.get("codex")
         return isinstance(codex, dict) and bool(codex)
-    if tool == "kilo":
-        kilo_native = entry.get("kilo")
-        return isinstance(kilo_native, dict) and bool(kilo_native)
-    if tool == "opencode":
-        opencode_native = entry.get("opencode")
-        return isinstance(opencode_native, dict) and bool(opencode_native)
+    if tool in ("kilo", "opencode"):
+        native = entry.get(tool)
+        return isinstance(native, dict) and bool(native)
     return False
 
 
