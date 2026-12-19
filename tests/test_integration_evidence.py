@@ -160,13 +160,63 @@ def test_antigravity_native_log_redacts_token_crossing_tail_boundary(tmp_path):
     assert value["logs"][0]["tail"] == "<redacted>" + "x" * 63_990
 
 
+@pytest.mark.parametrize("header", ["Accessing workspace:", "Trust this folder?"])
 @pytest.mark.parametrize("wrap", ["", "\n "])
-def test_claude_workspace_trust_requires_full_project_path(wrap):
+def test_claude_workspace_trust_requires_full_project_path(header, wrap):
     cwd = PureWindowsPath(r"D:\a\_temp\ug-integration-project-8725e2e1b7c0\project with spaces")
-    screen = f"Accessing workspace:\n{str(cwd).replace('with spaces', 'with' + wrap + ' spaces')}\n❯ No, exit\n  Yes, I trust this folder"
+    screen = f"{header}\n{str(cwd).replace('with spaces', 'with' + wrap + ' spaces')}\n❯ No, exit\n  Yes, I trust this folder"
     assert claude_workspace_trust_dialog_shown(screen, cwd)
     assert not claude_workspace_trust_dialog_shown(screen.replace("8725e2e1b7c0", "other"), cwd)
-    assert not claude_workspace_trust_dialog_shown(screen.replace("Accessing workspace:", ""), cwd)
+    assert not claude_workspace_trust_dialog_shown(screen.replace(header, ""), cwd)
+    assert not claude_workspace_trust_dialog_shown(screen.replace("No, exit", "Quit"), cwd)
+
+
+# Claude Code 2.1.353's renamed workspace-trust screen, captured in CI run 50398361083. Its
+# default selection is still "No, exit", so boot must navigate before pressing Enter.
+_CLAUDE_2_1_353_TRUST = (
+    "✔ Starting Claude Code\n"
+    " \n"
+    " Trust this folder?\n"
+    " \n"
+    " /tmp/ug-integration-project-imytl4t2/project with spaces\n"
+    " \n"
+    " Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions\n"
+    " \n"
+    " ❯ No, exit\n"
+    "   Yes, I trust this folder\n"
+    " \n"
+    " enter to confirm · esc to cancel\n"
+)
+_CLAUDE_2_1_353_CWD = PurePosixPath("/tmp/ug-integration-project-imytl4t2/project with spaces")
+
+
+@pytest.mark.parametrize(
+    ("screen", "cwd", "change", "shown"),
+    [
+        (_CLAUDE_2_1_353_TRUST, _CLAUDE_2_1_353_CWD, None, True),
+        (
+            _CLAUDE_2_1_353_TRUST,
+            _CLAUDE_2_1_353_CWD,
+            ("project with spaces", "other project"),
+            False,
+        ),
+        (_CLAUDE_2_1_353_TRUST, _CLAUDE_2_1_353_CWD, ("No, exit", "Quit"), False),
+        # Codex 0.156 also says "Trust this folder?" but offers "Trust and continue"/"Quit".
+        (
+            "  Folder access\n"
+            "  /tmp/ug-integration-project-pf6kf82t/project with spaces\n"
+            "  Trust this folder? Codex can read, edit, and run files here.\n"
+            "› 1. Trust and continue\n  2. Quit\n",
+            PurePosixPath("/tmp/ug-integration-project-pf6kf82t/project with spaces"),
+            None,
+            False,
+        ),
+    ],
+)
+def test_claude_trust_dialog_matches_the_renamed_2_1_353_screen(screen, cwd, change, shown):
+    if change:
+        screen = screen.replace(*change)
+    assert claude_workspace_trust_dialog_shown(screen, cwd) is shown
 
 
 @pytest.mark.parametrize(
