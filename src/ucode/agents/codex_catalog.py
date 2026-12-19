@@ -40,7 +40,6 @@ def _reasoning_levels(efforts) -> list[dict]:
     ]
 
 
-
 _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
