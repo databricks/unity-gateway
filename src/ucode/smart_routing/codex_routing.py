@@ -310,7 +310,15 @@ def route_pre_tool_use(
         if output is None and record is not None and settled is not None:
             # The boundary recorded nothing for the timed-out spawn; log the late denial.
             task, decision = settled
-            record(payload, task, decision, codex_model_id(decision.model), deadline)
+            # The spawn's deadline is already spent, so append_decision's lock wait would be
+            # zero and a briefly held log would drop the record; allow the grace instead.
+            record(
+                payload,
+                task,
+                decision,
+                codex_model_id(decision.model),
+                time.monotonic() + LATE_DECLINE_GRACE_S,
+            )
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)

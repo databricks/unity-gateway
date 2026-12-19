@@ -825,6 +825,26 @@ class TestPayloadDegradation:
         notice = attachment_context._resolver_notice(resolver)
         assert "chown" in notice and "chmod" not in notice
 
+    def test_the_ownership_hint_never_follows_a_symlink(self, monkeypatch, tmp_path):
+        """A foreign-owned symlink's hint chowns the link (-h), a directory's stays plain."""
+        if os.name == "nt" or os.getuid() == 0:
+            pytest.skip("a foreign owner needs a non-root POSIX user")
+        target = tmp_path / "target.py"
+        target.write_text("")
+        link = tmp_path / "resolver.py"
+        link.symlink_to(target)
+        directory = tmp_path / "resolver-dir"
+        directory.mkdir()
+        monkeypatch.setattr(attachment_context, "_current_uid", lambda: os.getuid() + 1)
+
+        link_notice = attachment_context._resolver_notice(link)
+        directory_notice = attachment_context._resolver_notice(directory)
+
+        assert 'sudo chown -h "$USER"' in link_notice
+        assert "chmod" not in link_notice
+        assert 'sudo chown "$USER"' in directory_notice
+        assert "chown -h" not in directory_notice
+
     @POSIX_ONLY
     def test_a_trusted_load_clears_only_its_own_surface_marker(self, monkeypatch, tmp_path):
         from ucode import config_io

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
 import time
 import urllib.error
@@ -672,6 +673,71 @@ def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
     assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
     # A declined spawn never starts, so nothing is left pending for a later spawn.
     assert not decisions.exists()
+    (record,) = session_log.read_decisions("codex", "late-session")
+    assert record["rationale"] == "(declined) root cost"
+
+
+def test_late_refusal_log_survives_a_briefly_held_lock(monkeypatch, tmp_path):
+    """A briefly held session log must not drop the late "(declined)" record."""
+    if sys.platform == "win32":
+        pytest.skip("the holder takes a POSIX flock")
+    import fcntl
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    log_dir = tmp_path / "sessions"
+    monkeypatch.setattr(session_log, "LOG_DIR", log_dir)
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol", rationale="root cost")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+
+    def late_decline(*_args, **_kwargs):
+        # The gate's check lands past the spawn's deadline, so only the late
+        # path records the denial (the boundary itself recorded nothing).
+        time.sleep(0.3)
+        return "declined"
+
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+
+    log_path = log_dir / "codex-late-session.jsonl"
+    holder_armed = threading.Event()
+    holder_holding = threading.Event()
+    real_acquire = session_log.acquire_exclusive_file_lock
+
+    def hold_then_acquire(lock_file, *, timeout=None):
+        # Another writer holds the session log briefly on the first attempt, under
+        # the lock cap the grace leaves: a zero-timeout try fails, a capped one waits.
+        if not holder_armed.is_set():
+            holder_armed.set()
+
+            def hold():
+                with open(log_path, "ab") as holder:
+                    fcntl.flock(holder, fcntl.LOCK_EX)
+                    holder_holding.set()
+                    time.sleep(0.05)
+                    fcntl.flock(holder, fcntl.LOCK_UN)
+
+            threading.Thread(target=hold, daemon=True).start()
+            # The real attempt must land while the holder still holds the lock.
+            assert holder_holding.wait(5)
+
+        return real_acquire(lock_file, timeout=timeout)
+
+    monkeypatch.setattr(session_log, "acquire_exclusive_file_lock", hold_then_acquire)
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "late-session",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
     (record,) = session_log.read_decisions("codex", "late-session")
     assert record["rationale"] == "(declined) root cost"
 
