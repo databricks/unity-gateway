@@ -231,6 +231,7 @@ def get_custom_client_token(
         metrics.DATABRICKS_TOKEN_FETCH_DURATION_MS,
         workspace=workspace,
         operation=metrics.DATABRICKS_TOKEN_FETCH_OPERATION,
+        continued_with_fallback=not allow_login,
         token_source="sdk",
         in_process_cache_hit=False,
     ):

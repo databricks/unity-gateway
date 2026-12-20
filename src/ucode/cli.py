@@ -49,6 +49,7 @@ from ucode.agents import (
     normalize_tool,
     note_user_scope_over_managed_config,
     opencode_family,
+    preserved_subcommand_env,
     refuse_user_scope_over_managed_files,
     request_vscode_code,
     request_vscode_with_copilot,
@@ -4722,6 +4723,9 @@ def _disable_smart_routing_for_subcommand(tool: str, ctx: Any) -> Iterator[None]
         return
     previous = smart_routing_v2.disable_smart_routing()
     try:
+        for key in preserved_subcommand_env(tool, ctx.args):
+            if (value := previous.get(key)) is not None:
+                os.environ[key] = value
         yield
     finally:
         smart_routing_v2.restore_smart_routing_env(previous)

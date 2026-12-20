@@ -3260,6 +3260,37 @@ CUJ4 and CUJ7 share decision, routing-response and served-child correlation. Off
 checks reject missing routes and bad later responses or selections after an earlier success.
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
+`test_codex_remote_savings.py` covers local terminal attachment. The tests check native
+argument preservation, authentication, workspace and private-directory validation,
+disabled or unavailable discovery, recoverable interposer-startup failure metrics, bounded startup and
+app-server survival after terminal exit. Discovery consumes the real launch writer's
+publication, distinguishes workspace selectors on the same host, and rejects
+routing-off sessions. Fresh discovery succeeds after routing is enabled.
+Authenticated discovery checks credentials and preservation of native feature settings.
+A separate WebSocket scenario runs the real interposer and
+collector, checks actual/baseline costs and the footer, then starts a second adapter
+and resumes the session. Recorded costs survive while incomplete savings stay hidden.
+The terminal handoff check passes discovered model names to background
+price refresh. The CLI boundary retains the remote savings opt-in while suppressing
+local routing across savings on/off and tracing on/off launches, including enabled resume.
+Session controls use the shared
+validation and process-liveness helpers. The foreign-path case uses an otherwise
+valid publication outside the owning root. Reader cases also reject hardlinked files,
+a FIFO containing valid JSON, and oversized JSON. A loopback server rejects unexpected
+credentials to check authenticated and unauthenticated upstream attachment while
+the local listener rejects both missing credentials and the upstream bearer and accepts
+only its own token. `test_launcher.py` checks that a real child
+receives inherited and explicit environments without UG's quiet-startup flag and
+receives only one interrupt when its POSIX foreground process group is interrupted.
+`test_cli.py::TestConfigureScopeFlags` runs bare, `--global` and `--user` configure
+through the real CLI and settings writers, then dispatches a remote attachment from
+the saved state without changing those files. Workspace APIs and native processes are
+simulated. `test_databricks.py` checks successful shared-host pricing with the foreground
+token cache and workspace-specific price storage.
+These are component checks; live native attachment needs a separate recording.
+POSIX filesystem checks are excluded on Windows. Native Windows attachment fallback
+has not been validated.
+
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
 cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
 suppression, missing served models with positive cache writes, reasoning output,
@@ -3270,6 +3301,8 @@ absent child events, cold-resume suppression, malformed snapshots, recovery afte
 collector startup failures, footer write failures and queue overflow, delayed controls
 reads, missing/expired rates, and reuse of workspace prices across app-server launches with a
 partial cache miss. Unpriced services are cached per workspace until expiry; failed fetches are not.
+The launch-pricing scenario starts and stops the real collector for both interactive
+and external app-server launches, including disabled savings and orchestration-only cases.
 App-server launches share one timeout allowance across metadata and hosted rates.
 Interactive prompt-route launches cap custom metadata at half their wait while keeping
 the background rates request's full timeout. Controlled-clock checks exercise both launch
@@ -3279,7 +3312,19 @@ make progress on missing prices before revalidating warm entries, within the sam
 `test_claude_smart_routing_v2.py` also checks that rates arriving after the launch stops
 waiting still populate both price caches and clear the temporary failure stamp.
 Trickling metadata and rates can outlast their socket timeouts; a separate launch bound
-keeps the app-server wait bounded. Failed lookups and rate requests remain retryable.
+keeps the orchestration app-server wait bounded. Savings-only app-servers issue no
+price requests at startup; the attaching terminal refreshes missing rates in the
+background. The trickling-response case checks readiness before that refresh starts
+and terminal progress while its response remains incomplete.
+`test_custom_oauth.py` verifies that attachment refresh reuses or renews the configured
+SDK credentials, but never opens a browser or writes terminal output when credentials
+are missing or revoked; those optional misses record a recovered token-fetch failure.
+The routing refresh child separately preserves the saved custom client, profile,
+scopes and normal login permission.
+`test_databricks.py` checks the same failure boundary through
+the CLI, preserving ordinary, saved custom and derived custom profiles without re-auth.
+External app-server configuration points attached collectors at the persistent workspace
+price cache. Failed lookups and rate requests remain retryable.
 Cache-copy and prompt-route launch tests verify that a changed custom billing model
 invalidates its persistent price during a rates outage. Older cache copies cannot restore
 that price, and later successful refreshes can replace the retryable invalidation.

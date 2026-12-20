@@ -1686,9 +1686,19 @@ class TestTokenProvider:
         calls = []
 
         def get_custom(
-            workspace, client_id, redirect_url, *, scopes, profile, force_refresh, **kwargs
+            workspace,
+            client_id,
+            redirect_url,
+            *,
+            scopes,
+            profile,
+            force_refresh,
+            allow_login=True,
+            **kwargs,
         ):
-            calls.append((workspace, client_id, redirect_url, scopes, profile, force_refresh))
+            calls.append(
+                (workspace, client_id, redirect_url, scopes, profile, force_refresh, allow_login)
+            )
             return "custom-token"
 
         monkeypatch.setattr(custom_oauth, "get_custom_client_token", get_custom)
@@ -1703,7 +1713,7 @@ class TestTokenProvider:
         }
 
         assert copilot._token_provider(state)(False) == "custom-token"
-        assert calls == [(WS, "cid", "http://localhost:8020", ["all-apis"], "p", False)]
+        assert calls == [(WS, "cid", "http://localhost:8020", ["all-apis"], "p", False, True)]
 
 
 class _ExitedProcess:

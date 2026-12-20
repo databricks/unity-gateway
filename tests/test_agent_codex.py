@@ -2192,6 +2192,7 @@ class TestCodexLaunch:
         )
 
         def custom_token(workspace, client_id, redirect_url, *, scopes, profile, **kwargs):
+            assert kwargs["allow_login"]
             seen["profile"] = profile
             return "custom-token"
 
