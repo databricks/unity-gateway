@@ -5,10 +5,14 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
+import threading
 import time
 import urllib.error
+from collections import deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread, current_thread
@@ -1162,6 +1166,92 @@ def test_session_start_retries_a_transient_validation_timeout(
     ]
 
 
+@contextmanager
+def _validation_timeout_trace():
+    """Keep only allowlisted lifecycle events when the loopback timeout test fails."""
+    stages = {
+        ("cowork_routing.py", "authorize"): "authorize",
+        ("cowork_routing.py", "_validated"): "validated",
+        ("cowork_routing.py", "_validate_models"): "validate_models",
+        ("route_validation.py", "validate"): "validate",
+        ("route_validation.py", "_check_route_options_once"): "validation_attempt",
+        ("route_validation.py", "_probe"): "probe",
+        ("databricks.py", "_http_post_json"): "http_post",
+        ("http11.py", "_send_request_headers"): "send_headers",
+        ("http11.py", "_receive_response_headers"): "receive_headers",
+        ("conftest.py", "do_POST"): "server_handler",
+    }
+    started = time.monotonic_ns()
+    events = deque(maxlen=256)
+    lock = threading.Lock()
+    active = True
+    available = sys.getprofile() is None and threading.getprofile() is None
+
+    def profile(frame, event, arg):
+        if event not in ("call", "return"):
+            return
+        try:
+            stage = stages.get((os.path.basename(frame.f_code.co_filename), frame.f_code.co_name))
+            if stage:
+                with lock:
+                    if active:
+                        events.append(
+                            (stage, event, time.monotonic_ns() - started, threading.get_ident())
+                        )
+        except Exception:
+            pass
+
+    trace = {"available": available, "started_ns": time.time_ns(), "events": events, "lock": lock}
+    if available:
+        try:
+            threading.setprofile(profile)
+            sys.setprofile(profile)
+        except Exception:
+            threading.setprofile(None)
+            trace["available"] = False
+    try:
+        yield trace
+    finally:
+        if trace["available"]:
+            with lock:
+                active = False
+            sys.setprofile(None)
+            threading.setprofile(None)
+        trace["duration_ns"] = time.monotonic_ns() - started
+
+
+def _validation_timeout_evidence(trace, requests):
+    try:
+
+        def safe_env(name, pattern):
+            value = os.environ.get(name, "")
+            return value if re.fullmatch(pattern, value) else "unavailable"
+
+        with trace["lock"]:
+            events = list(trace["events"])
+        return json.dumps(
+            {
+                "test": "test_spawn_validation_timeout_is_not_retried",
+                "session": "session",
+                "child": "spawn-1",
+                "run_id": safe_env("GITHUB_RUN_ID", r"[0-9]{1,20}"),
+                "run_attempt": safe_env("GITHUB_RUN_ATTEMPT", r"[0-9]{1,10}"),
+                "job": safe_env("GITHUB_JOB", r"[A-Za-z0-9_-]{1,80}"),
+                "commit": safe_env("GITHUB_SHA", r"[0-9a-f]{40}"),
+                "python": sys.version.split()[0],
+                "platform": sys.platform,
+                "started_unix_ns": trace["started_ns"],
+                "duration_ns": trace["duration_ns"],
+                "request_id": "unavailable",
+                "recorded_validations": sum(path.endswith("routes:validate") for path in requests),
+                "trace_available": trace["available"],
+                "events": events,
+            }
+        )
+    except Exception:
+        return "validation timeout diagnostics unavailable"
+
+
 @pytest.mark.real_validation_transport
 def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stallable_router):
     requests, url, stalls = stallable_router
@@ -1172,10 +1262,13 @@ def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stalla
     # The validation outlives that budget, so the spawn reports the timeout and makes no
     # second validation request.
     monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
-    output = cowork_routing.hook_output(spawn(), config)
+    with _validation_timeout_trace() as trace:
+        output = cowork_routing.hook_output(spawn(), config)
     assert "timed out" in output["systemMessage"]
     assert "model" not in output
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    assert len([path for path in requests if path.endswith("routes:validate")]) == 1, (
+        _validation_timeout_evidence(trace, requests)
+    )
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
     assert not cowork_routing._validation_path(config, spawn()).exists()
 
