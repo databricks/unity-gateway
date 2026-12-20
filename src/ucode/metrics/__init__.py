@@ -784,6 +784,26 @@ def routing_trigger() -> str:
 
 
 @contextmanager
+def capture_labels() -> Iterator[dict[str, Any]]:
+    """Collect the labels annotated inside the block, leaving publication to the caller."""
+    parent = _scope.get()
+    values: dict[str, Any] = {}
+    token = _scope.set(
+        {
+            "workspace": parent["workspace"] if parent else None,
+            "labels": values,
+            "fallback": False,
+            "name": None,
+            "parent": parent,
+        }
+    )
+    try:
+        yield values
+    finally:
+        _scope.reset(token)
+
+
+@contextmanager
 def subagent_routing() -> Iterator[None]:
     token = _routing_trigger.set("subagent")
     try:
@@ -804,13 +824,30 @@ def http_attempt(attempt: int) -> Iterator[None]:
         _http_attempt.reset(token)
 
 
+_http_failure_reported_by_caller: ContextVar[bool] = ContextVar(
+    "ug_http_failure_reported_by_caller", default=False
+)
+
+
+@contextmanager
+def http_failure_reported_by_caller() -> Iterator[None]:
+    """Leave a failed request's error to the caller, which reports it with ``failure`` once it
+    knows whether a fallback recovered. Unlike ``http_attempt``, retries keep their own labels."""
+    token = _http_failure_reported_by_caller.set(True)
+    try:
+        yield
+    finally:
+        _http_failure_reported_by_caller.reset(token)
+
+
 @contextmanager
 def without_measurement() -> Iterator[None]:
     """Run detached from the enclosing measurement, keeping only its workspace binding.
 
     For a helper thread whose attempt an outer boundary may have abandoned (a retried
-    validation probe): its late annotations are dropped, while its own samples still
-    attribute to the bound workspace instead of whichever workspace was bound last.
+    validation probe), or a fallback request whose status shouldn't relabel the caller's
+    measurement: its annotations are dropped, while its own samples still attribute to the
+    bound workspace instead of whichever workspace was bound last.
     """
     current = _scope.get()
     detached = (
@@ -831,6 +868,12 @@ def without_measurement() -> Iterator[None]:
         _scope.reset(token)
 
 
+def continuing_with_fallback() -> bool:
+    """Whether the enclosing measurement continues with a fallback when its requests fail."""
+    current = _scope.get() or {}
+    return bool(current.get("fallback", False))
+
+
 def attempt_number(default: int) -> int:
     return _http_attempt.get() or default
 
@@ -842,13 +885,17 @@ def http_result(fn: Callable):
     def wrapped(*args, **kwargs):
         result = fn(*args, **kwargs)
         with suppress(Exception):
-            if _runtime is not None and result[-1] and _http_attempt.get() is None:
+            if (
+                _runtime is not None
+                and result[-1]
+                and _http_attempt.get() is None
+                and not _http_failure_reported_by_caller.get()
+            ):
                 params = signature.bind(*args, **kwargs).arguments
-                current = _scope.get() or {}
                 failure(
                     api_operation(params["url"]),
                     result[-1],
-                    continued_with_fallback=current.get("fallback", False),
+                    continued_with_fallback=continuing_with_fallback(),
                 )
         return result
 

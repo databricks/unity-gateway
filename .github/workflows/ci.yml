@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 env:
+  # Let checkout's existing fetch retries recover a stalled connection before the job expires.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   PYTHONUTF8: 1
 
 concurrency:
@@ -446,8 +449,8 @@ jobs:
       matrix:
         include:
           - claude-version: '2.1.290'
-            os: ubuntu-latest
-            managed-policy: false
+            os: ubuntu-22.04
+            managed-policy: true
             run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
@@ -493,6 +496,7 @@ jobs:
           # runner context is unavailable in job-level env, so set the
           # diagnostics directory on the step that reads it.
           UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()

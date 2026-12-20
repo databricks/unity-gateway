@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -9,7 +10,6 @@ import pytest
 from ucode.constants import (
     AGENT_CLAUDE,
     AGENT_CODEX,
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ENABLE_SMART_ROUTER_AUTO_MODE_ENV_VAR,
     ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR,
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR,
@@ -152,7 +152,6 @@ _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1] =
 for _preset in _EXPECTED_PRESETS.values():
     _preset.setdefault(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "0")
     _preset.setdefault(ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR, "0")
-    _preset.setdefault(ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR, "0")
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL_ROUTED_EFFORT_V0] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
@@ -173,37 +172,31 @@ _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V3] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _EXPECTED_PRESETS[config.SUBAGENT_ONLY_V2] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ONLY_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V1],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1] = {
     **_EXPECTED_PRESETS[config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
 }
 _EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL] = {
     **_EXPECTED_PRESETS[config.SUBAGENT_ORCH_SAVINGS_V1_BLIND_SUBAGENT_MODEL],
     ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "1",
     ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "1",
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
 }
 
 _EXPECTED_CODEX_ROUTING_OFF = {
@@ -652,7 +645,6 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
             ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
             ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
             ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-            ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
             ROUTER_POLICIES_VERSION_ENV_VAR: "",
         },
     )
@@ -666,7 +658,6 @@ def test_agent_config_selection_and_session_precedence(monkeypatch, agent, enabl
         ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI_ENV_VAR: "1",
         ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0",
         ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: "0",
-        ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "0",
         ROUTER_POLICIES_VERSION_ENV_VAR: "",
     }
     assert config.resolve_environment(source, agent=agent) == expected
@@ -1131,6 +1122,30 @@ def test_session_revision_write_failure_drops_only_the_record(tmp_path, monkeypa
     assert not session_env.revision_record_path(controls).exists()
 
 
+@pytest.mark.parametrize(
+    "revision,flag,routing,prompt,effort",
+    [
+        (config.SUBAGENT_ORCH_V3, "0", "1", False, False),
+        (config.SUBAGENT_ORCH_V3, "true", "0", True, True),
+        (config.SUBAGENT_ORCH_V0, "1", "1", False, False),
+        (config.SUBAGENT_ONLY_V2, "1", "1", False, True),
+        ("unknown_v99", "1", "1", True, True),
+        ("unknown_v99", "true", "1", False, True),
+        ("unknown_v99", "1", "0", True, False),
+    ],
+)
+def test_revision_capabilities_preserve_prompt_and_effort_legacy_rules(
+    revision, flag, routing, prompt, effort
+):
+    env = {
+        ENABLE_SMART_ROUTER_PROMPT_ROUTE_ENV_VAR: flag,
+        ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: flag,
+        ENABLE_SMART_ROUTING_ENV_VAR: routing,
+    }
+    assert config.prompt_route_selected(AGENT_CODEX, revision, env) is prompt
+    assert config.routed_effort_accepted(revision, env) is effort
+
+
 def test_routed_effort_acceptance_gates_by_revision_and_overrides():
     legacy_on = {
         ENABLE_SMART_ROUTING_ENV_VAR: "1",
@@ -1148,4 +1163,171 @@ def test_routed_effort_acceptance_gates_by_revision_and_overrides():
     assert not config.routed_effort_accepted(
         config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
         {ENABLE_SMART_ROUTING_EFFORT_ENV_VAR: "0"},
+    )
+
+
+@pytest.mark.parametrize("exported", ["0", "off", "No"], ids=["zero", "off", "no"])
+def test_attachment_opt_out_notice_quotes_the_exported_value(
+    monkeypatch, tmp_path, capsys, exported
+):
+    """The tombstone notice names the value the user actually exported.
+
+    Every off spelling opts out, so a hardcoded "=0" would misquote an
+    "off"; the retirement notice stays silent for the opted-out flag, its
+    tombstone speaking instead.
+    """
+    from ucode import config_io
+
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    monkeypatch.setenv("ATTACHMENT_CONTEXT_DIR", str(tmp_path / "resolver-dir"))
+
+    config.warn_retired_attachment_flag({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: exported})
+    notice = capsys.readouterr()
+    # The warning console wraps long lines, so compare without whitespace.
+    flat = "".join(notice.err.split())
+    assert f"{config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR}={exported}stillopts" in flat
+    assert str(tmp_path / "resolver-dir" / "resolver.py") in flat
+    assert notice.out == ""
+    # The opted-out flag draws the tombstone, never the retirement notice.
+    assert "attachment context follows the selected revision" not in notice.err
+
+
+def test_retired_attachment_flag_notice_fires_once_and_for_true_values(
+    monkeypatch, tmp_path, capsys
+):
+    """A true value draws the retirement text once; the marker silences repeats."""
+    from ucode import config_io
+
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    flag = {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: "1"}
+
+    config.warn_retired_attachment_flag(flag)
+    first = capsys.readouterr().err
+    config.warn_retired_attachment_flag(flag)
+    second = capsys.readouterr().err
+
+    assert first
+    assert second == ""
+    assert config_io.warn_once_marker_shown("retired-attachment-context")
+
+
+def test_retired_attachment_flag_notice_is_non_fatal_when_the_marker_is_unwritable(
+    monkeypatch, tmp_path, capsys
+):
+    """An unwritable state directory repeats the notice but never raises."""
+    from ucode import config_io
+
+    blocker = tmp_path / "state"
+    blocker.write_text("")
+    monkeypatch.setattr(config_io, "APP_DIR", blocker)
+    flag = {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: "1"}
+
+    config.warn_retired_attachment_flag(flag)
+
+    first = capsys.readouterr().err
+    assert first
+    config.warn_retired_attachment_flag(flag)
+    assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize("agent", [AGENT_CLAUDE, AGENT_CODEX])
+def test_attachment_opt_out_survives_version_expansion(monkeypatch, tmp_path, agent):
+    from ucode import config_io
+
+    monkeypatch.setattr(config_io, "APP_DIR", tmp_path)
+    original = {
+        SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_orch_v3",
+        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "0",
+    }
+    resolved = config.resolve_environment(original, agent=agent)
+    applied = dict(original)
+    previous = config.apply_config(applied, agent=agent)
+    assert applied["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
+    assert resolved["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
+    v2.restore_smart_routing_env(previous, applied)
+    assert applied == original
+
+
+def test_older_controls_keep_the_retired_key_and_the_routing_off_override(tmp_path):
+    """A controls file from an older ug still loads with the retired key aboard.
+
+    The retired attachment flag is read as an opt-out, so it survives the
+    read; the routing-off override beside it keeps working.
+    """
+    controls = tmp_path / "env.json"
+    controls.write_text(
+        json.dumps(
+            {
+                **dict.fromkeys(session_env.SMART_ROUTING_ENV_KEYS, "0"),
+                "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "0",
+            }
+        )
+    )
+
+    loaded = session_env._read_with_retry(controls)
+
+    # The retired key is kept, because it is read again as an opt-out, and
+    # the routing-off override beside it survives the read.
+    assert loaded["ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT"] == "0"
+    assert session_env.session_routing_enabled(controls) is False
+
+
+def test_attachment_context_is_accepted_only_by_the_capable_revisions():
+    """A known revision decides alone: exactly these send attachment context, savings v2 does not."""
+    accepted = {
+        revision
+        for revision in config._VERSIONS
+        if config.attachment_context_accepted(revision, {})
+    }
+    assert accepted == {
+        config.SUBAGENT_ORCH_V3,
+        config.SUBAGENT_ORCH_V1_BLIND_SUBAGENT_MODEL,
+        config.SUBAGENT_ORCH_V0_ROUTER_POLICIES_V2,
+        config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+        config.SUBAGENT_ONLY_V2,
+    }
+    assert not config.attachment_context_accepted(
+        config.SUBAGENT_ORCH_SAVINGS_V2_BLIND_SUBAGENT_MODEL,
+        {
+            config.ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR: "1",
+            "ENABLE_SMART_ROUTING_V2": "1",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("saved", "flag", "expected"),
+    [
+        (False, None, False),
+        (True, None, True),
+        (True, "1", False),
+        (False, "0", True),
+        (True, "off", True),
+        (True, "disabled", True),
+    ],
+)
+def test_opt_out_kept_follows_the_flag_and_the_saved_choice(saved, flag, expected):
+    """An unset flag keeps a saved opt-out, an off flag sets it, a true flag clears it."""
+    env = {} if flag is None else {config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag}
+    assert config.attachment_context_opt_out_kept(saved, env) is expected
+
+
+def test_session_revision_reads_only_a_callers_own_environment(monkeypatch):
+    """A stale ambient selector cannot grant capabilities to a caller's own mapping."""
+    monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v3")
+    assert session_env.session_revision({}) == ""
+    own = {SMART_ROUTER_CONFIG_VERSION_ENV_VAR: "subagent_orch_v0"}
+    assert session_env.session_revision(own) == "subagent_orch_v0"
+    assert session_env.session_revision() == "subagent_orch_v3"
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [("0", True), ("off", True), ("disabled", True), ("1", False), ("true", False), ("", False)],
+)
+def test_any_set_non_true_attachment_flag_opts_out(flag, expected):
+    """The opt-out fails closed: only a true value or no value leaves the resolver on."""
+    assert (
+        config.attachment_context_opted_out({config.ATTACHMENT_CONTEXT_OPT_OUT_ENV_VAR: flag})
+        is expected
     )

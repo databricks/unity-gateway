@@ -131,3 +131,30 @@ class TestSchemaWildcardOutcomes:
         assert warnings == []
         assert len(notes) == 1
         assert "main.default.*" in notes[0]
+
+
+class TestOpenCodeFamilySchemaWildcards:
+    """Kilo and OpenCode expand a schema wildcard to every model the schema lists, as discovery does."""
+
+    @pytest.mark.parametrize("tool", ["opencode", "kilo"])
+    def test_schema_wildcard_expands_to_the_schema_models(self, monkeypatch, tool):
+        entries = [
+            db_mod.ModelServiceEntry("main.default.claude-sonnet-5-5"),
+            db_mod.ModelServiceEntry("main.default.gpt-5-5"),
+        ]
+        seen = []
+
+        def list_entries(workspace, token, *, parent_schema=None, **_kwargs):
+            seen.append(parent_schema)
+            return entries, None
+
+        monkeypatch.setattr(model_sources, "list_model_service_entries", list_entries)
+
+        models, live = model_sources.resolve_model_sources(["main.default.*"], tool, WS, "token")
+
+        assert seen == ["main.default"]
+        assert models == ["main.default.claude-sonnet-5-5", "main.default.gpt-5-5"]
+        assert live == {"main.default.*": models}
+
+    def test_kilo_and_opencode_are_expandable_tools(self):
+        assert {"kilo", "opencode"} <= set(model_sources.SCHEMA_MODEL_CATALOGS)
