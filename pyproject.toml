@@ -106,7 +106,7 @@ markers = [
 ]
 testpaths = ["tests"]
 # One worker per CPU; tests/conftest.py keeps the live E2E suite serial.
-addopts = ["-n", "auto", "--reruns", "1"]
+addopts = ["-n", "auto", "--reruns", "0"]
 
 [tool.ruff]
 line-length = 100

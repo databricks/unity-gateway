@@ -97,6 +97,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
+  # [DO NOT MERGE] baseline: allow 2x every CI time budget (scripts/ci_time_budget.py).
+  UG_CI_TIME_BUDGET_MULTIPLIER: '2'
   # Let checkout's existing fetch retries recover a stalled connection before the job expires.
   GIT_HTTP_LOW_SPEED_LIMIT: '1'
   GIT_HTTP_LOW_SPEED_TIME: '30'
