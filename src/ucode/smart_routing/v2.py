@@ -1025,6 +1025,7 @@ def _codex_savings_launch(
     interactive: bool,
     file_writes: SessionFileWrites,
     prompt_route_launch: bool,
+    first_prompt: bool | None = None,
 ):
     """Prepare rates for orchestration and optional native savings accounting.
 
@@ -1054,7 +1055,11 @@ def _codex_savings_launch(
                         savings.usage_directory(APP_DIR, workspace, agent=AGENT_CODEX)
                     ),
                     "price_cache": str(price_cache),
-                    "first_prompt": first_prompt_routing_enabled(agent=AGENT_CODEX),
+                    "first_prompt": (
+                        first_prompt_routing_enabled(agent=AGENT_CODEX)
+                        if first_prompt is None
+                        else first_prompt
+                    ),
                 },
                 create_parent=False,
             )
@@ -1930,8 +1935,9 @@ def launch_claude(
         )
     model_ids = catalog.model_ids
 
-    route_first_prompt = first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     settings, remaining = compose_settings(tool_args)
+    pinned_model = bool(launch_model) or has_explicit_model_arg(remaining)
+    route_first_prompt = not pinned_model and first_prompt_routing_enabled(agent=AGENT_CLAUDE)
     if relayed:
         apply_relayed_overrides(settings)
     # Auto's native model selection collects Isaac feedback before disabling routing.
@@ -2500,273 +2506,308 @@ def launch_codex(
             "Smart routing model metadata is unavailable; automatic model switching is unavailable. "
             "Run `ucode configure codex` to enable routing."
         )
-    app_server_launch = is_codex_app_server_launch(tool_args)
-    # The same launch read as Claude's.
-    prompt_route = _launch_prompt_route(AGENT_CODEX, tool_args, None)
-    if launch_config is None:
-        custom_oauth = state.get("custom_oauth")
-        overlay = render_overlay(
-            workspace,
-            state.get("codex_default_model") if app_server_launch else start_model,
-            state.get("profile"),
-            use_pat=bool(state.get("use_pat")),
-            custom_oauth=(custom_oauth if custom_oauth_cli_enabled(custom_oauth) else None),
-            managed_http_headers=state.get("codex_http_headers"),
-        )
-    else:
-        overlay = dict(launch_config)
-        if not app_server_launch:
-            overlay["model"] = start_model
-    overlay["hooks"] = _v2_hooks(
-        state, available_models, prompt_route_launch=prompt_route.route_options
+    pinned_model = has_explicit_model_arg(tool_args)
+    first_prompt = not pinned_model and first_prompt_routing_enabled(agent=AGENT_CODEX)
+    degrade_codex_first_prompt = pinned_model and first_prompt_routing_enabled(agent=AGENT_CODEX)
+    codex_launch_env_before = (
+        {ENABLE_SUBAGENT_ROUTING_ENV_VAR: os.environ.get(ENABLE_SUBAGENT_ROUTING_ENV_VAR)}
+        if degrade_codex_first_prompt
+        else {}
     )
-    overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
-    # The settings default, resolved by the caller; never the start model or a caller pick.
-    report_default_model(overlay, configured_model)
-    overlay["features.hooks"] = True
-    overlay["features.multi_agent_v2.non_code_mode_only"] = False
-    overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
-        "You are /root, the primary agent coordinating the user's task.\n\n"
-        + CODEX_V2_COLLABORATION_GUIDANCE
-    )
-    overlay["features.multi_agent_v2.subagent_usage_hint_text"] = (
-        "You are a child agent completing the task assigned by your parent. "
-        "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
-    )
-    app_server_directory = None
-    if app_server_launch and os.name != "nt":
-        try:
-            app_server_directory = codex_app_server_session_directory()
-        except (OSError, RuntimeError) as exc:
-            # atomic_write_json reports marker-write failures as RuntimeError, so a broken
-            # private root must degrade to the default session directory, not crash the launch.
-            metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-            print_warning(
-                "Could not use the app-server session directory; automatic cleanup is unavailable "
-                "for this launch."
+    if degrade_codex_first_prompt:
+        os.environ[ENABLE_SUBAGENT_ROUTING_ENV_VAR] = "1"
+    try:
+        app_server_launch = is_codex_app_server_launch(tool_args)
+        # The same launch read as Claude's.
+        prompt_route = _launch_prompt_route(AGENT_CODEX, tool_args, None)
+        if launch_config is None:
+            custom_oauth = state.get("custom_oauth")
+            overlay = render_overlay(
+                workspace,
+                state.get("codex_default_model") if app_server_launch else start_model,
+                state.get("profile"),
+                use_pat=bool(state.get("use_pat")),
+                custom_oauth=(custom_oauth if custom_oauth_cli_enabled(custom_oauth) else None),
+                managed_http_headers=state.get("codex_http_headers"),
             )
-    if app_server_directory is None:
-        session_env_path = _prepare_smart_router_session("codex")
-    else:
-        session_env_path = _prepare_smart_router_session("codex", directory=app_server_directory)
-    # The routing hooks read the recorded revision.
-    record_session_revision(selected_version())
-    check_resolver_trust_once(AGENT_CODEX, selected_version())
-    config_model = _codex_config_model(tool_args) if app_server_launch else None
-    # Codex applies --model as a ConfigOverride on top of -c values, so the
-    # flag model wins the exported root before the config and overlay defaults.
-    root_model = (
-        explicit_model_arg_value(tool_args) or config_model or overlay.get("model") or start_model
-    )
-    if orchestrator.feature_enabled(agent=AGENT_CODEX):
-        overlay[f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"] = (
-            str(
+        else:
+            overlay = dict(launch_config)
+            if not app_server_launch:
+                overlay["model"] = start_model
+        overlay["hooks"] = _v2_hooks(
+            state, available_models, prompt_route_launch=prompt_route.route_options
+        )
+        overlay["responses_api_metadata.smart_router_recipe_name"] = (
+            routing.configured_router_name()
+        )
+        # The settings default, resolved by the caller; never the start model or a caller pick.
+        report_default_model(overlay, configured_model)
+        overlay["features.hooks"] = True
+        overlay["features.multi_agent_v2.non_code_mode_only"] = False
+        overlay["features.multi_agent_v2.root_agent_usage_hint_text"] = (
+            "You are /root, the primary agent coordinating the user's task.\n\n"
+            + CODEX_V2_COLLABORATION_GUIDANCE
+        )
+        overlay["features.multi_agent_v2.subagent_usage_hint_text"] = (
+            "You are a child agent completing the task assigned by your parent. "
+            "Your assigned task path identifies you.\n\n" + CODEX_V2_COLLABORATION_GUIDANCE
+        )
+        app_server_directory = None
+        if app_server_launch and os.name != "nt":
+            try:
+                app_server_directory = codex_app_server_session_directory()
+            except (OSError, RuntimeError) as exc:
+                # atomic_write_json reports marker-write failures as RuntimeError, so a broken
+                # private root must degrade to the default session directory, not crash the launch.
+                metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
+                print_warning(
+                    "Could not use the app-server session directory; automatic cleanup is "
+                    "unavailable for this launch."
+                )
+        if app_server_directory is None:
+            session_env_path = _prepare_smart_router_session("codex")
+        else:
+            session_env_path = _prepare_smart_router_session(
+                "codex", directory=app_server_directory
+            )
+        # The routing hooks read the recorded revision.
+        record_session_revision(selected_version())
+        check_resolver_trust_once(AGENT_CODEX, selected_version())
+        config_model = _codex_config_model(tool_args) if app_server_launch else None
+        # Codex applies --model as a ConfigOverride on top of -c values, so the
+        # flag model wins the exported root before the config and overlay defaults.
+        root_model = (
+            explicit_model_arg_value(tool_args)
+            or config_model
+            or overlay.get("model")
+            or start_model
+        )
+        if orchestrator.feature_enabled(agent=AGENT_CODEX):
+            overlay[
+                f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_PRICE_CACHE_ENV_VAR}"
+            ] = str(
                 pricing.price_cache_path(
                     APP_DIR / "price-cache" if app_server_launch else session_env_path.parent,
                     state_workspace_key(state) or workspace,
                 )
             )
+            if isinstance(root_model, str) and root_model:
+                overlay[
+                    f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
+                ] = root_model
+        # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
+        # and orchestration stay on as the version set them.
+        auto_picker = (
+            selected_version() in CODEX_AUTO_VERSIONS
+            and not app_server_launch
+            and not has_explicit_model_arg(tool_args)
+            and tool_args[:1] != ["resume"]
         )
-        if isinstance(root_model, str) and root_model:
-            overlay[
-                f"shell_environment_policy.set.{SMART_ROUTER_ORCHESTRATOR_ROOT_MODEL_ENV_VAR}"
-            ] = root_model
-    # A pinned or resumed model has no Auto row to pick, so skip the picker; subagent routing
-    # and orchestration stay on as the version set them.
-    auto_picker = (
-        selected_version() in CODEX_AUTO_VERSIONS
-        and not app_server_launch
-        and not has_explicit_model_arg(tool_args)
-        and tool_args[:1] != ["resume"]
-    )
-    try:
-        catalog_path = (
-            configured_catalog_path or overlay.get("model_catalog_json") or custom_catalog_path()
-        )
-        if catalog_path is not None:
-            overlay["model_catalog_json"] = str(catalog_path)
-        # With no catalog configured and the same skip rule write_tool_config applied,
-        # subagent assignments stay encrypted.
-        if catalog_path is not None or not skip_codex_catalog_build(
-            state.get("codex_static_models"),
-            state.get("_codex_launch_provider"),
-            state.get("_codex_launch_parent_schema") or get_model_location(state, "codex"),
-        ):
-            overlay["model_catalog_json"] = _codex_routing_catalog(
-                binary,
-                catalog_path,
-                list(dict.fromkeys([*available_models, start_model])),
-                routing.session_catalog_path(session_env_path),
-                workspace=workspace,
-                get_token=lambda: token,
-            )
-    except (OSError, RuntimeError) as exc:
-        print_warning(
-            f"Could not enable plaintext Codex task routing: {exc} "
-            "Encrypted subagent assignments will keep their requested model."
-        )
-    session_file_writes = SessionFileWrites()
-    startup_verdict = None
-    # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
-    if route_validation.is_route_validation_enabled(os.environ) and not (
-        app_server_launch and os.name != "nt"
-    ):
-        # The footer shows a pending state until the check publishes its result.
-        with suppress(OSError):
-            config_io.atomic_write_json(validation_result_path(session_env_path), {"pending": True})
-        startup_verdict = route_validation.start(
-            workspace,
-            os.environ[OAUTH_TOKEN_ENV_VAR],
-            codex_routing.codex_route_options(available_models),
-            router_name=routing.configured_router_name(),
-            session_controls=session_env_path,
-            file_writes=session_file_writes,
-            provider=state.get("_codex_launch_provider"),
-            available_harness=AGENT_CODEX,
-        )
-    # Codex constructs tool subprocess environments through its shell policy.
-    # Pass both the session marker and its launching interpreter through that policy.
-    overlay[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = str(session_env_path)
-    overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
-        SESSION_PYTHON_ENV_VAR
-    ]
-    statusline_config = codex_statusline.launch_config(session_env_path)
-    config_io.deep_merge_dict(overlay, statusline_config)
-    with (
-        _codex_session_files(session_env_path, session_file_writes),
-        _codex_savings_launch(
-            state,
-            session_env_path,
-            token,
-            [
-                *([root_model] if isinstance(root_model, str) else []),
-                *available_models,
-                start_model,
-            ],
-            interactive=not app_server_launch,
-            file_writes=session_file_writes,
-            prompt_route_launch=prompt_route.rate_wait,
-        ),
-    ):
-        config_args = codex_config_args(overlay)
-        if app_server_launch:
-            # The caller owns this app-server's address, model and clients, so run its
-            # command as is.
-            codex_first_prompt_util.write_routing_file(state, available_models)
-            if app_server_directory is not None:
-                try:
-                    prune_stale_codex_app_server_sessions()
-                except (OSError, RuntimeError) as exc:
-                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-                    print_warning("App-server session cleanup could not remove stale sessions.")
-                try:
-                    mark_codex_app_server_session(session_env_path)
-                except (OSError, RuntimeError) as exc:
-                    metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
-                    print_warning("Could not record app-server cleanup ownership for this launch.")
-            exec_or_spawn([binary, *config_args, *tool_args])
-        first_prompt = first_prompt_routing_enabled(agent=AGENT_CODEX)
-        app_port = _free_port()
-        app_server_url = _loopback_websocket_url(app_port)
-        # The app-server verifies only the digest; the interposer holds the token.
-        interposer_token = secrets.token_urlsafe(32)
-
-        # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
-        from ucode.smart_routing import codex_interposer
-
-        # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
-        # preferences) and layer only ucode's gateway settings at CLI precedence.
-        metrics.agent_handoff()
-        app_server = subprocess_cross_os.popen(
-            [
-                binary,
-                "app-server",
-                *config_args,
-                "--ws-auth",
-                "capability-token",
-                "--ws-token-sha256",
-                hashlib.sha256(interposer_token.encode()).hexdigest(),
-                "--listen",
-                app_server_url,
-            ],
-            env=os.environ.copy(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        stop_interposer = None
         try:
-            if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
-                raise RuntimeError(
-                    "Codex app-server did not become ready for smart routing; check workspace auth."
-                )
-            tui_port, stop_interposer = codex_interposer.start_interposer_thread(
-                LOOPBACK_HOST,
-                app_server_url,
-                available_models=available_models,
-                workspace=workspace if first_prompt else None,
-                token_provider=(lambda: launch_token(state, workspace)) if first_prompt else None,
-                switch_message_fn=format_routing_notice,
-                log_path=CODEX_INTERPOSER_LOG,
-                session_controls=session_env_path,
-                **({"auto_picker": True} if auto_picker else {}),
-                startup_verdict=startup_verdict,
-                validate_model_list=(
-                    (
-                        lambda: codex_routing.validate_codex_model_list(
-                            workspace,
-                            launch_token(state, workspace),
-                            available_models,
-                            provider=state.get("_codex_launch_provider"),
-                        )
-                    )
-                    if route_validation.is_route_validation_enabled(os.environ)
-                    else None
-                ),
-                **(
-                    {"provider": state["_codex_launch_provider"]}
-                    if state.get("_codex_launch_provider")
-                    else {}
-                ),
-                ws_token=interposer_token,
+            catalog_path = (
+                configured_catalog_path
+                or overlay.get("model_catalog_json")
+                or custom_catalog_path()
             )
-            tui_url = _loopback_websocket_url(tui_port)
-            provider_args = []
-            if os.name == "nt":
-                # Windows has no machine-wide Codex config for the remote TUI to inherit.
-                provider_args = codex_config_args(
-                    {
-                        key: overlay[key]
-                        for key in ("model_provider", "model_providers")
-                        if key in overlay
-                    }
+            if catalog_path is not None:
+                overlay["model_catalog_json"] = str(catalog_path)
+            # With no catalog configured and the same skip rule write_tool_config applied,
+            # subagent assignments stay encrypted.
+            if catalog_path is not None or not skip_codex_catalog_build(
+                state.get("codex_static_models"),
+                state.get("_codex_launch_provider"),
+                state.get("_codex_launch_parent_schema") or get_model_location(state, "codex"),
+            ):
+                overlay["model_catalog_json"] = _codex_routing_catalog(
+                    binary,
+                    catalog_path,
+                    list(dict.fromkeys([*available_models, start_model])),
+                    routing.session_catalog_path(session_env_path),
+                    workspace=workspace,
+                    get_token=lambda: token,
                 )
-            model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
-            tui = subprocess_cross_os.popen(
+        except (OSError, RuntimeError) as exc:
+            print_warning(
+                f"Could not enable plaintext Codex task routing: {exc} "
+                "Encrypted subagent assignments will keep their requested model."
+            )
+        session_file_writes = SessionFileWrites()
+        startup_verdict = None
+        # On POSIX an app-server launch execs Codex in place of ug, which ends the background check.
+        if route_validation.is_route_validation_enabled(os.environ) and not (
+            app_server_launch and os.name != "nt"
+        ):
+            # The footer shows a pending state until the check publishes its result.
+            with suppress(OSError):
+                config_io.atomic_write_json(
+                    validation_result_path(session_env_path), {"pending": True}
+                )
+            startup_verdict = route_validation.start(
+                workspace,
+                os.environ[OAUTH_TOKEN_ENV_VAR],
+                codex_routing.codex_route_options(available_models),
+                router_name=routing.configured_router_name(),
+                session_controls=session_env_path,
+                file_writes=session_file_writes,
+                provider=state.get("_codex_launch_provider"),
+                available_harness=AGENT_CODEX,
+            )
+        # Codex constructs tool subprocess environments through its shell policy.
+        # Pass both the session marker and its launching interpreter through that policy.
+        overlay[f"shell_environment_policy.set.{SESSION_ENV_VAR}"] = str(session_env_path)
+        overlay[f"shell_environment_policy.set.{SESSION_PYTHON_ENV_VAR}"] = os.environ[
+            SESSION_PYTHON_ENV_VAR
+        ]
+        statusline_config = codex_statusline.launch_config(session_env_path)
+        config_io.deep_merge_dict(overlay, statusline_config)
+        with (
+            _codex_session_files(session_env_path, session_file_writes),
+            _codex_savings_launch(
+                state,
+                session_env_path,
+                token,
+                [
+                    *([root_model] if isinstance(root_model, str) else []),
+                    *available_models,
+                    start_model,
+                ],
+                interactive=not app_server_launch,
+                file_writes=session_file_writes,
+                prompt_route_launch=prompt_route.rate_wait,
+                first_prompt=first_prompt,
+            ),
+        ):
+            config_args = codex_config_args(overlay)
+            if app_server_launch:
+                # The caller owns this app-server's address, model and clients, so run its
+                # command as is.
+                codex_first_prompt_util.write_routing_file(
+                    state, available_models, pinned=pinned_model
+                )
+                if app_server_directory is not None:
+                    try:
+                        prune_stale_codex_app_server_sessions()
+                    except (OSError, RuntimeError) as exc:
+                        metrics.failure(
+                            metrics.COMMAND_OPERATION, exc, continued_with_fallback=True
+                        )
+                        print_warning("App-server session cleanup could not remove stale sessions.")
+                    try:
+                        mark_codex_app_server_session(session_env_path)
+                    except (OSError, RuntimeError) as exc:
+                        metrics.failure(
+                            metrics.COMMAND_OPERATION, exc, continued_with_fallback=True
+                        )
+                        print_warning(
+                            "Could not record app-server cleanup ownership for this launch."
+                        )
+                exec_or_spawn([binary, *config_args, *tool_args])
+            app_port = _free_port()
+            app_server_url = _loopback_websocket_url(app_port)
+            # The app-server verifies only the digest; the interposer holds the token.
+            interposer_token = secrets.token_urlsafe(32)
+
+            # Codex-only, and pulls in `websockets`; keep it off the Claude launch path.
+            from ucode.smart_routing import codex_interposer
+
+            # Preserve the user's normal CODEX_HOME (including MCP servers, skills, and
+            # preferences) and layer only ucode's gateway settings at CLI precedence.
+            metrics.agent_handoff()
+            app_server = subprocess_cross_os.popen(
                 [
                     binary,
-                    *provider_args,
-                    *codex_config_args(codex_statusline.tui_config(overlay)),
-                    "--remote",
-                    tui_url,
-                    "--remote-auth-token-env",
-                    CODEX_INTERPOSER_TOKEN_ENV_VAR,
-                    *model_args,
-                    *tool_args,
+                    "app-server",
+                    *config_args,
+                    "--ws-auth",
+                    "capability-token",
+                    "--ws-token-sha256",
+                    hashlib.sha256(interposer_token.encode()).hexdigest(),
+                    "--listen",
+                    app_server_url,
                 ],
-                env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
+                env=os.environ.copy(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
+            stop_interposer = None
             try:
-                returncode = tui.wait()
-            except KeyboardInterrupt:
-                tui.send_signal(signal.SIGINT)
-                returncode = tui.wait()
-        finally:
-            if stop_interposer is not None:
-                stop_interposer()
-            app_server.terminate()
-            try:
-                app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
-            except Exception:  # noqa: BLE001
-                app_server.kill()
-        sys.exit(returncode)
+                if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
+                    raise RuntimeError(
+                        "Codex app-server did not become ready for smart routing; check workspace "
+                        "auth."
+                    )
+                tui_port, stop_interposer = codex_interposer.start_interposer_thread(
+                    LOOPBACK_HOST,
+                    app_server_url,
+                    available_models=available_models,
+                    workspace=workspace if first_prompt else None,
+                    token_provider=(
+                        (lambda: launch_token(state, workspace)) if first_prompt else None
+                    ),
+                    switch_message_fn=format_routing_notice,
+                    log_path=CODEX_INTERPOSER_LOG,
+                    session_controls=session_env_path,
+                    **({"auto_picker": True} if auto_picker else {}),
+                    startup_verdict=startup_verdict,
+                    validate_model_list=(
+                        (
+                            lambda: codex_routing.validate_codex_model_list(
+                                workspace,
+                                launch_token(state, workspace),
+                                available_models,
+                                provider=state.get("_codex_launch_provider"),
+                            )
+                        )
+                        if route_validation.is_route_validation_enabled(os.environ)
+                        else None
+                    ),
+                    **(
+                        {"provider": state["_codex_launch_provider"]}
+                        if state.get("_codex_launch_provider")
+                        else {}
+                    ),
+                    ws_token=interposer_token,
+                )
+                tui_url = _loopback_websocket_url(tui_port)
+                provider_args = []
+                if os.name == "nt":
+                    # Windows has no machine-wide Codex config for the remote TUI to inherit.
+                    provider_args = codex_config_args(
+                        {
+                            key: overlay[key]
+                            for key in ("model_provider", "model_providers")
+                            if key in overlay
+                        }
+                    )
+                model_args = [] if has_explicit_model_arg(tool_args) else ["--model", start_model]
+                tui = subprocess_cross_os.popen(
+                    [
+                        binary,
+                        *provider_args,
+                        *codex_config_args(codex_statusline.tui_config(overlay)),
+                        "--remote",
+                        tui_url,
+                        "--remote-auth-token-env",
+                        CODEX_INTERPOSER_TOKEN_ENV_VAR,
+                        *model_args,
+                        *tool_args,
+                    ],
+                    env={**os.environ, CODEX_INTERPOSER_TOKEN_ENV_VAR: interposer_token},
+                )
+                try:
+                    returncode = tui.wait()
+                except KeyboardInterrupt:
+                    tui.send_signal(signal.SIGINT)
+                    returncode = tui.wait()
+            finally:
+                if stop_interposer is not None:
+                    stop_interposer()
+                app_server.terminate()
+                try:
+                    app_server.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
+                except Exception:  # noqa: BLE001
+                    app_server.kill()
+            sys.exit(returncode)
+    finally:
+        restore_smart_routing_env(codex_launch_env_before)

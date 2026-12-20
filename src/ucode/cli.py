@@ -4960,13 +4960,34 @@ def _should_launch_smart_routing(
     tool_args: list[str],
     *,
     explicit_prompt: bool,
-    model: str | None,
 ) -> bool:
-    pinned = model is not None or has_explicit_model_arg(tool_args)
-    # Subagent-only routing keeps a pinned root model; first-prompt routing would replace it.
-    if pinned and smart_routing_v2.first_prompt_routing_enabled(agent=tool):
-        return False
     return _smart_routing_launch_shape(tool, tool_args, explicit_prompt)
+
+
+@contextmanager
+def _degrade_pinned_first_prompt_routing(
+    tool: str,
+    tool_args: list[str],
+    *,
+    launch_smart_routing: bool,
+    pinned_model: str | None,
+) -> Iterator[None]:
+    """Keep subagent routing active without replacing an explicitly pinned root model."""
+    pinned = pinned_model is not None or has_explicit_model_arg(tool_args)
+    if not (
+        launch_smart_routing
+        and pinned
+        and smart_routing_v2.first_prompt_routing_enabled(agent=tool)
+    ):
+        yield
+        return
+    key = smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR
+    previous = {key: os.environ.get(key)}
+    os.environ[key] = "1"
+    try:
+        yield
+    finally:
+        smart_routing_v2.restore_smart_routing_env(previous)
 
 
 def _smart_routing_launch_shape(tool: str, tool_args: list[str], explicit_prompt: bool) -> bool:
@@ -4989,7 +5010,6 @@ def _routes_launch(
     *,
     smart_routing_enabled: bool,
     explicit_prompt: bool,
-    model: str | None,
     provider: str | None,
 ) -> bool:
     """Whether this launch is smart-routed."""
@@ -5000,9 +5020,7 @@ def _routes_launch(
         and tool in CAN_USE_CACHED_CONFIG_AGENTS
         and _smart_routing_supported(tool, provider)
         # Route a supported interactive launch shape.
-        and _should_launch_smart_routing(
-            tool, tool_args, explicit_prompt=explicit_prompt, model=model
-        )
+        and _should_launch_smart_routing(tool, tool_args, explicit_prompt=explicit_prompt)
     )
 
 
@@ -5025,7 +5043,6 @@ def _launch_options(
             tool_args,
             smart_routing_enabled=smart_routing_enabled,
             explicit_prompt=explicit_prompt,
-            model=user_pinned_model,
             provider=provider,
         ),
     )
@@ -5425,7 +5442,6 @@ def _launch_tool(
                 ctx.args,
                 smart_routing_enabled=smart_routing_enabled,
                 explicit_prompt=explicit_prompt,
-                model=model or forwarded_model,
                 provider=provider,
             )
         )
@@ -5596,7 +5612,6 @@ def _launch_tool(
                     ctx.args,
                     smart_routing_enabled=smart_routing_enabled,
                     explicit_prompt=explicit_prompt,
-                    model=selected_service,
                     provider=provider,
                 ),
                 managed_routing=managed_smart_routing_applies,
@@ -5636,7 +5651,6 @@ def _launch_tool(
                         ctx.args,
                         smart_routing_enabled=smart_routing_enabled,
                         explicit_prompt=explicit_prompt,
-                        model=model or forwarded_model,
                         provider=provider,
                     )
                 )
@@ -5889,7 +5903,8 @@ def _launch_tool(
             ctx.args,
             smart_routing_enabled=smart_routing_enabled,
             explicit_prompt=explicit_prompt,
-            # A developer's explicit model allows only subagent-only routing. A managed default is
+            # A developer's explicit model keeps the main agent pinned and degrades
+            # first-prompt routing to subagent-only routing. A managed default is
             # the initial/fallback model and still participates in a routed session.
             user_pinned_model=model or forwarded_model,
             provider=provider,
@@ -5902,7 +5917,15 @@ def _launch_tool(
         elif config_catalog:
             launch_options = replace(launch_options, codex_config_catalog=config_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
-        with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
+        with (
+            _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool),
+            _degrade_pinned_first_prompt_routing(
+                tool,
+                ctx.args,
+                launch_smart_routing=launch_options.launch_smart_routing,
+                pinned_model=model or forwarded_model,
+            ),
+        ):
             launch_agent(tool, state, ctx.args, options=launch_options)
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
