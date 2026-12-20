@@ -1611,12 +1611,20 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     monkeypatch.setenv(SMART_ROUTER_CONFIG_VERSION_ENV_VAR, "subagent_orch_v0")
-    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 0.2)
+    # The query POST and the fallback GET share this budget, so a short bound can expire
+    # on a slow runner before the GET is sent. The ordering checks below carry the
+    # assertion; this bound only has to outlast the request setup, and stays short so
+    # each case costs about this many seconds of CI time.
+    monkeypatch.setattr(v2, "APP_SERVER_PRICE_REFRESH_TIMEOUT_SECONDS", 2)
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    # Releases the held response if the launch never returns, so a regression fails
+    # the assertions instead of hanging the run.
+    watchdog = threading.Timer(30, stop.set)
+    watchdog.daemon = True
     try:
-        before = time.monotonic()
+        watchdog.start()
         with v2._codex_savings_launch(
             {"workspace": f"http://127.0.0.1:{server.server_port}"},
             controls,
@@ -1626,24 +1634,26 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             prompt_route_launch=True,
             file_writes=writes,
         ) as refresh:
-            elapsed = time.monotonic() - before
-            # Socket timeouts bound inactivity; the launch bound also covers
-            # metadata or rates responses that keep sending bytes.
-            assert elapsed < 1
-            assert started.wait(1)
-        assert refresh is not None
+            # The launch returned while the server still holds the price response open,
+            # so it did not wait for the full response.
+            assert refresh is not None
+            assert started.wait(30)
+            assert refresh.is_alive()
+            assert not finished.is_set()
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
         stop.set()
-        refresh.join(2)
+        refresh.join(30)
         assert not refresh.is_alive()
     finally:
+        watchdog.cancel()
         stop.set()
         server.shutdown()
         server.server_close()
         server_thread.join()
         writes.close()
-        assert finished.wait(2)
+        if started.is_set():
+            assert finished.wait(30)
 
 
 def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypatch):
