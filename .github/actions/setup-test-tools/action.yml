@@ -39,6 +39,16 @@ runs:
       with:
         version: ${{ inputs.uv-version }}
         enable-cache: ${{ inputs.uv-enable-cache }}
+      name: Set up uv
+      id: setup-uv
+      continue-on-error: true
+    # Manifest fetches can fail transiently before any tests run.
+    - name: Retry uv setup
+      if: ${{ steps.setup-uv.outcome == 'failure' }}
+      uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      with:
+        version: ${{ inputs.uv-version }}
+        enable-cache: ${{ inputs.uv-enable-cache }}
     - name: Bound Windows Databricks CLI download retries
       if: ${{ inputs.databricks-cli-version != '' && runner.os == 'Windows' }}
       shell: pwsh
