@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import threading
 import time
 from decimal import Decimal
@@ -1575,21 +1576,31 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
 
 
 @pytest.mark.parametrize("model", ["system.ai.gpt-6-luna", "team.models.worker"])
-def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, monkeypatch, model):
+def test_orchestrated_app_server_does_not_wait_for_trickling_prices(
+    tmp_path, monkeypatch, metrics_recorder, model
+):
     monkeypatch.setattr(v2, "APP_DIR", tmp_path / "app")
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
+    events = []
+    origin = time.monotonic()
+
+    def event(name):
+        events.append((name, round(time.monotonic() - origin, 3)))
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            event("post_received")
             # The query endpoint answers 404 while its flag is off; the trickling GET follows.
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             self.close_connection = True
+            event("post_answered")
 
         def do_GET(self):
+            event("get_received")
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1615,6 +1626,26 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    refresh = None
+
+    def diagnostics():
+        with metrics_recorder.lock:
+            observations = [
+                {"metric": name, "value": value, "labels": labels}
+                for _, name, value, labels in metrics_recorder.pending
+                if name in {metrics.HTTP_REQUEST_DURATION_MS, metrics.UG_CLI_ERROR}
+            ]
+        return {
+            "events": list(events),
+            "refresh_alive": refresh is not None and refresh.is_alive(),
+            "observations": observations,
+            "run_id": os.environ.get("GITHUB_RUN_ID", "unavailable"),
+            "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "unavailable"),
+            "job": os.environ.get("GITHUB_JOB", "unavailable"),
+            "sha": os.environ.get("GITHUB_SHA", "unavailable"),
+            "python": sys.version.split()[0],
+        }
+
     try:
         before = time.monotonic()
         with v2._codex_savings_launch(
@@ -1630,7 +1661,10 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             # Socket timeouts bound inactivity; the launch bound also covers
             # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
-            assert started.wait(1)
+            if not started.wait(1):
+                pytest.fail(
+                    f"price refresh diagnostics: {json.dumps(diagnostics())}", pytrace=False
+                )
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
@@ -1642,8 +1676,11 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
         server.shutdown()
         server.server_close()
         server_thread.join()
+        if refresh is not None:
+            refresh.join(2)
         writes.close()
-        assert finished.wait(2)
+        if not finished.wait(2) and sys.exc_info()[0] is None:
+            pytest.fail(f"response handler did not finish: {diagnostics()}")
 
 
 def test_orchestrated_app_server_bounds_a_hanging_rate_fetch(tmp_path, monkeypatch):
