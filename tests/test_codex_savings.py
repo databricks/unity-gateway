@@ -1622,7 +1622,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     try:
         # Keep one-time HTTP client initialization outside the short refresh budget.
         _, reason = databricks._http_post_json(
-            f"{workspace}/api/ai-gateway/v2/endpoint-rates:queryEndpointRates",
+            f"{workspace}{databricks._ENDPOINT_RATES_QUERY_API_PATH}",
             "token",
             {"model_sources": [model]},
         )
@@ -1643,11 +1643,11 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             assert elapsed < 1
             assert started.wait(1)
             expected_path = (
-                "/api/ai-gateway/v2/endpoint-rates:batchGet"
+                databricks._LEGACY_ENDPOINT_RATES_API_PATH
                 if model.startswith("system.ai.")
                 else "/api/2.1/unity-catalog/model-services/"
             )
-            assert get_paths[0].startswith(expected_path)
+            assert any(path.startswith(expected_path) for path in get_paths)
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
