@@ -414,14 +414,19 @@ class TestCursorCliLoopbackE2E:
     """Real `cursor-agent` binary E2E test against a local synthetic loopback server (no account/network)."""
 
     def test_real_cursor_cli_sends_ug_helper_token_to_loopback_server(self, tmp_path):
+        required = os.environ.get("UG_REQUIRE_CURSOR_CLI_E2E") == "1"
         cursor_bin = shutil.which(cursor.CURSOR_BINARY)
         if not cursor_bin:
-            pytest.skip(f"`{cursor.CURSOR_BINARY}` not installed on PATH")
+            msg = f"`{cursor.CURSOR_BINARY}` not installed on PATH"
+            if required:
+                pytest.fail(msg)
+            pytest.skip(msg)
         version = cursor.cursor_cli_version(cursor_bin)
         if version is None or version < cursor.MINIMUM_GATEWAY_CLI_VERSION:
-            pytest.skip(
-                f"Requires `{cursor.CURSOR_BINARY}` >= {cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}"
-            )
+            msg = f"Requires `{cursor.CURSOR_BINARY}` >= {cursor.MINIMUM_GATEWAY_CLI_VERSION_STR}"
+            if required:
+                pytest.fail(msg)
+            pytest.skip(msg)
 
         home = tmp_path / "home"
         _write_state(home)

@@ -582,6 +582,57 @@ jobs:
           }
       - *budget-check
 
+  cursor-cli-e2e:
+    name: Cursor CLI loopback E2E
+    env:
+      BUDGET_WORKFLOW: ci
+      BUDGET_JOB_NAME: Cursor CLI loopback E2E
+      UV_INDEX_URL: https://pypi.org/simple
+      CURSOR_CLI_VERSION: 2026.12.15-99da7c2
+      CURSOR_CLI_SHA256: af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343
+    needs: security-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *budget-start
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - uses: ./.github/actions/setup-test-tools
+        with:
+          uv: 'true'
+      - name: Install ug and test dependencies
+        run: |
+          uv lock
+          uv sync
+      - name: Install pinned Cursor CLI
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/cursor-agent/$CURSOR_CLI_VERSION"
+          archive="$RUNNER_TEMP/agent-cli-package.tar.gz"
+          mkdir -p "$install_dir" "$HOME/.local/bin"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 0 \
+            "https://downloads.cursor.com/lab/${CURSOR_CLI_VERSION}/linux/x64/agent-cli-package.tar.gz" \
+            -o "$archive"
+          printf '%s  %s\n' "$CURSOR_CLI_SHA256" "$archive" | sha256sum -c -
+          tar --strip-components=1 -xzf "$archive" -C "$install_dir"
+          ln -sf "$install_dir/cursor-agent" "$HOME/.local/bin/cursor-agent"
+          ln -sf "$install_dir/cursor-agent" "$HOME/.local/bin/agent"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/cursor-agent" --version
+      - *budget-setup-done
+      - name: Run real Cursor CLI loopback E2E test
+        env:
+          UG_REQUIRE_CURSOR_CLI_E2E: '1'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
+            trap 'budget_status=$?; "$BUDGET_PYTHON" scripts/ci_time_budget.py --finish "$budget_clock"; exit "$budget_status"' EXIT
+          fi
+          uv run --no-sync python -m pytest tests/test_e2e_cursor.py::TestCursorCliLoopbackE2E -v
+      - *budget-check
+
   e2e-shards:
     name: ${{ matrix.name }} · ${{ matrix.os == 'windows-latest' && 'Windows' || 'Linux' }}
     runs-on: ${{ matrix.os }}
@@ -888,7 +939,7 @@ jobs:
       BUDGET_WORKFLOW: ci
       BUDGET_JOB_NAME: test
     if: ${{ !cancelled() }}
-    needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, windows-provisioning, vscode-extension]
+    needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, windows-provisioning, vscode-extension, cursor-cli-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -900,7 +951,7 @@ jobs:
           filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
-      - name: Require checks, every unit shard, the coverage proof and the VS Code extension tests
+      - name: Require checks, every unit shard, the coverage proof, VS Code extension, and Cursor CLI E2E tests
         env:
           GATE_RESULT: ${{ needs.security-gate.result }}
           COVERAGE_RESULT: ${{ needs.unit-test-times.result }}
@@ -909,6 +960,7 @@ jobs:
           WINDOWS_RESULT: ${{ needs.unit-windows.result }}
           PROVISIONING_RESULT: ${{ needs.windows-provisioning.result }}
           VSCODE_EXTENSION_RESULT: ${{ needs.vscode-extension.result }}
+          CURSOR_CLI_RESULT: ${{ needs.cursor-cli-e2e.result }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             budget_clock=$("$BUDGET_PYTHON" scripts/ci_time_budget.py --start)
@@ -916,7 +968,8 @@ jobs:
           fi
           test "$GATE_RESULT" = success && test "$LINT_RESULT" = success && test "$RESULT" = success &&
             test "$WINDOWS_RESULT" = success && test "$PROVISIONING_RESULT" = success &&
-            test "$VSCODE_EXTENSION_RESULT" = success && test "$COVERAGE_RESULT" = success
+            test "$VSCODE_EXTENSION_RESULT" = success && test "$CURSOR_CLI_RESULT" = success &&
+            test "$COVERAGE_RESULT" = success
       - *budget-check
 
   required-e2e:

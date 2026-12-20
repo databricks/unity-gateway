@@ -202,7 +202,7 @@ def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
     required = _job("required-tests")
     assert (
         "needs: [security-gate, checks, unit-linux, unit-windows, unit-test-times, "
-        "windows-provisioning, vscode-extension]" in required
+        "windows-provisioning, vscode-extension, cursor-cli-e2e]" in required
     )
     script = textwrap.dedent(required.split("        run: |", 1)[1].split("\n      - ", 1)[0])
     result = subprocess.run(
@@ -215,6 +215,7 @@ def test_required_tests_rollup_requires_the_security_gate(tmp_path, gate):
             "WINDOWS_RESULT": "success",
             "PROVISIONING_RESULT": "success",
             "VSCODE_EXTENSION_RESULT": "success",
+            "CURSOR_CLI_RESULT": "success",
             "COVERAGE_RESULT": "success",
             "GITHUB_EVENT_NAME": "pull_request",
             "GITHUB_ENV": str(tmp_path / "env"),
