@@ -58,13 +58,13 @@ _ROUTE_ENV_KEYS = (
 )
 
 
-def write_routing_file(state: dict, available_models: list[str]) -> None:
+def write_routing_file(state: dict, available_models: list[str], *, pinned: bool = False) -> None:
     """Write the route command where the launcher asked, if this launch routes the first prompt.
 
     The variable is consumed, so Codex and the tools it runs never see it.
     """
     path = os.environ.pop(ROUTING_FILE_ENV_VAR, "").strip()
-    if not path or not first_prompt_routing_enabled(agent=AGENT_CODEX):
+    if not path or pinned or not first_prompt_routing_enabled(agent=AGENT_CODEX):
         return
     environment = resolve_environment(agent=AGENT_CODEX)
     routing = {

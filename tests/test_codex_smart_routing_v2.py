@@ -813,14 +813,18 @@ class TestLaunchCodex:
         assert interposer_args["kwargs"]["session_controls"] == Path(
             os.environ["UCODE_SESSION_ENV_FILE"]
         )
-        assert interposer_args["kwargs"]["workspace"] == (WS if first_prompt else None)
+        effective_first_prompt = first_prompt and not model_args
+        assert interposer_args["kwargs"]["workspace"] == (WS if effective_first_prompt else None)
         assert token_calls == [(WS, "myprof")]
-        if first_prompt:
+        if effective_first_prompt:
             assert interposer_args["kwargs"]["token_provider"]() == "token-2"
             assert token_calls == [(WS, "myprof"), (WS, "myprof")]
         else:
             assert interposer_args["kwargs"]["token_provider"] is None
         assert os.environ[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == ("0" if first_prompt else "1")
+        assert processes[0].kwargs["env"][v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == (
+            "0" if effective_first_prompt else "1"
+        )
         assert os.environ[v2.OAUTH_TOKEN_ENV_VAR] == "token-1"
         assert interposer_args["kwargs"]["switch_message_fn"] is v2.format_routing_notice
         if omnigent:

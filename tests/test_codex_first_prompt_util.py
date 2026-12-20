@@ -250,3 +250,15 @@ def test_the_written_command_runs_in_its_own_process(tmp_path, monkeypatch):
     assert result.stdout == ""
     # A command that never ran also exits 0 with no output; only the route writes this log.
     assert (home / ".ucode" / "codex-first-prompt-route.log").read_text()
+
+
+def test_write_routing_file_skips_when_model_is_pinned(tmp_path, monkeypatch):
+    routing_file = tmp_path / "routing.json"
+    monkeypatch.setenv(codex_first_prompt_util.ROUTING_FILE_ENV_VAR, str(routing_file))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "0")
+
+    codex_first_prompt_util.write_routing_file({"workspace": WS}, MODELS, pinned=True)
+
+    assert not routing_file.exists()
+    assert codex_first_prompt_util.ROUTING_FILE_ENV_VAR not in os.environ

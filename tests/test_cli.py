@@ -1277,11 +1277,11 @@ class TestSubcommandRouting:
         ("routing_env", "expected"),
         [
             ({"ENABLE_SMART_ROUTING_SUBAGENT_ONLY": "1"}, True),
-            ({"ENABLE_SMART_ROUTING_V2": "1"}, False),
+            ({"ENABLE_SMART_ROUTING_V2": "1"}, True),
         ],
         ids=["subagent-only", "first-prompt"],
     )
-    def test_explicit_model_keeps_only_subagent_routing(
+    def test_explicit_model_keeps_subagent_routing(
         self, monkeypatch, tool, tool_args, model, routing_env, expected
     ):
         for name, value in routing_env.items():
@@ -1306,11 +1306,11 @@ class TestSubcommandRouting:
             (["--session-id", "session-123"], True),
             (["update"], False),
             (["update", "--session-id"], False),
-            (["--model", "fixed"], False),
-            (["--session-id", "session-123", "--model", "fixed"], False),
+            (["--model", "fixed"], True),
+            (["--session-id", "session-123", "--model", "fixed"], True),
         ],
     )
-    def test_claude_options_allow_smart_routing_except_model(
+    def test_claude_options_allow_smart_routing_including_pinned_model(
         self, monkeypatch, tool_args, expected
     ):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
@@ -1324,6 +1324,119 @@ class TestSubcommandRouting:
         )
 
         assert options.launch_smart_routing is expected
+
+    @pytest.mark.parametrize(
+        ("tool", "launch_args", "version"),
+        [
+            (
+                "claude",
+                ["--model", "system.ai.claude-opus-4-8"],
+                smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+            ),
+            (
+                "claude",
+                ["--", "--model", "system.ai.claude-opus-4-8"],
+                smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V1,
+            ),
+            (
+                "claude",
+                ["--", "-p", "hi", "--model", "system.ai.claude-opus-4-8"],
+                smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
+            ),
+            (
+                "codex",
+                ["--", "--model", "gpt-6.2-astra"],
+                smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0,
+            ),
+            (
+                "codex",
+                ["--", "app-server", "--model", "gpt-6.2-astra"],
+                smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0,
+            ),
+        ],
+    )
+    def test_pinned_model_under_first_prompt_preset_degrades_to_subagent_only(
+        self, monkeypatch, tool, launch_args, version
+    ):
+        monkeypatch.setenv("SMART_ROUTER_CONFIG_VERSION", version)
+        monkeypatch.setattr(
+            cli_mod.codex_agent, "agent_version", lambda *_args, **_kwargs: "0.171.0"
+        )
+        observed = []
+
+        with (
+            _launch_policy_patches(None) as calls,
+            patch("ucode.cli.redirect_output_to_stderr"),
+        ):
+            calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
+                (
+                    options.launch_smart_routing,
+                    os.environ.get(cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+                    cli_mod.smart_routing_v2.first_prompt_routing_enabled(agent=tool),
+                    cli_mod.smart_routing_v2.smart_routing_enabled(None, default=False, agent=tool),
+                )
+            )
+            result = runner.invoke(app, [tool, *launch_args])
+
+        assert result.exit_code == 0, result.output
+        assert observed == [(True, "1", False, True)]
+        # Process env is restored after launch.
+        assert os.environ.get(cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR) is None
+
+    @pytest.mark.parametrize(
+        ("tool", "launch_args", "env_vars"),
+        [
+            (
+                "claude",
+                ["--model", "system.ai.claude-opus-4-8", "--disable-smart-routing"],
+                {
+                    "SMART_ROUTER_CONFIG_VERSION": smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+                },
+            ),
+            (
+                "codex",
+                ["--disable-smart-routing", "--", "--model", "gpt-6.2-astra"],
+                {
+                    "SMART_ROUTER_CONFIG_VERSION": smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_ORCH_V0
+                },
+            ),
+            (
+                "claude",
+                ["--model", "system.ai.claude-opus-4-8"],
+                {"ENABLE_SMART_ROUTING_V2": "0"},
+            ),
+            (
+                "claude",
+                ["--model", "system.ai.claude-opus-4-8"],
+                {"OMNIGENT_SMART_ROUTING_UI_TOGGLE": "off"},
+            ),
+        ],
+        ids=[
+            "claude-disable-flag",
+            "codex-disable-flag",
+            "env-v2-zero",
+            "omnigent-toggle-off-no-routing-env",
+        ],
+    )
+    def test_pinned_model_respects_hard_disable_flags_and_env(
+        self, monkeypatch, tool, launch_args, env_vars
+    ):
+        for key, value in env_vars.items():
+            monkeypatch.setenv(key, value)
+        observed = []
+
+        with _launch_policy_patches(None) as calls:
+            calls["launch"].side_effect = lambda *_args, options, **_kwargs: observed.append(
+                (
+                    options.launch_smart_routing,
+                    os.environ.get(cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+                )
+            )
+            result = runner.invoke(app, [tool, *launch_args])
+
+        assert result.exit_code == 0, result.output
+        assert observed[0][0] is False
+        assert observed[0][1] != "1"
 
     def test_managed_claude_smart_routing_remains_enabled_on_windows(self, monkeypatch):
         monkeypatch.setattr(cli_mod.os, "name", "nt")
@@ -1686,7 +1799,7 @@ class TestSubcommandRouting:
             (None, [], True),
             (smart_routing_config.SUBAGENT_ORCH_V0, ["--disable-smart-routing"], False),
             (None, ["--enable-smart-routing"], True),
-            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, [], False),
+            (smart_routing_config.FIRST_PROMPT_AND_SUBAGENT_NO_ORCH_V0, [], True),
         ],
         ids=["subagent-version", "managed", "disable-flag", "enable-flag", "first-prompt-version"],
     )
@@ -3549,7 +3662,7 @@ class TestClaudeModelFlag:
                 state, args, options=options
             )
             model_args = [f"--model={model}"] if equals_form else ["--model", model]
-            result = runner.invoke(app, ["claude", *model_args])
+            result = runner.invoke(app, ["claude", "--disable-smart-routing", *model_args])
 
         assert result.exit_code == 0, result.output
         assert calls["launch"].call_args.kwargs["options"].launch_smart_routing is False
@@ -3567,6 +3680,7 @@ class TestClaudeModelFlag:
     def test_v2_model_sets_transient_launch_override(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
         state = {**MINIMAL_STATE, "claude_models": {"opus": "system.ai.claude-opus-4-8"}}
+        observed = []
         with (
             patch("ucode.cli.ensure_bootstrap_dependencies"),
             patch("ucode.cli.load_state", return_value=state),
@@ -3577,11 +3691,18 @@ class TestClaudeModelFlag:
             patch("ucode.cli._fetch_managed_config", return_value=(None, False)),
             patch("ucode.cli.launch_agent") as mock_launch,
         ):
+            mock_launch.side_effect = lambda *_args, **_kwargs: observed.append(
+                (
+                    os.environ.get(cli_mod.smart_routing_v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR),
+                    cli_mod.smart_routing_v2.first_prompt_routing_enabled(agent="claude"),
+                )
+            )
             result = runner.invoke(app, ["claude", "--model", "system.ai.glm-5-2"])
 
         assert result.exit_code == 0, result.output
         assert mock_launch.call_args.kwargs["options"].user_pinned_model == "system.ai.glm-5-2"
-        assert mock_launch.call_args.kwargs["options"].launch_smart_routing is False
+        assert mock_launch.call_args.kwargs["options"].launch_smart_routing is True
+        assert observed == [("1", False)]
 
     @staticmethod
     def _provider_launch(monkeypatch, argv, provider_models, relayed=False):

@@ -1795,9 +1795,12 @@ class TestV2Launch:
                 ["--debug"],
                 binary="claude",
                 user_settings_path=user_settings,
-                launch_model="opus",
+                launch_model=None,
+                default_model="opus",
                 compose_settings=claude._compose_v2_settings,
-                launch_model_args=claude._launch_model_args,
+                launch_model_args=lambda args, model: claude._launch_model_args(
+                    args, model or "opus"
+                ),
                 model_name=claude._maybe_add_1m_suffix,
             )
 
@@ -1894,13 +1897,87 @@ class TestV2Launch:
                 [],
                 binary="claude",
                 user_settings_path=user_settings,
-                launch_model="opus",
+                launch_model=None,
                 compose_settings=lambda _args: ({}, []),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
             )
 
         assert json.loads(user_settings.read_text()) == {"model": "user-selected"}
+
+    @pytest.mark.parametrize(
+        ("tool_args", "launch_model", "expected_model"),
+        [
+            ([], "system.ai.claude-opus-4-8", "system.ai.claude-opus-4-8"),
+            (["--model", "system.ai.claude-opus-4-8"], None, "system.ai.claude-opus-4-8"),
+            (
+                ["-p", "hi", "--model", "system.ai.claude-opus-4-8"],
+                None,
+                "system.ai.claude-opus-4-8",
+            ),
+        ],
+        ids=["launch-model", "cli-model-arg", "print-mode-model-arg"],
+    )
+    def test_pinned_model_under_first_prompt_env_degrades_to_subagent_only(
+        self, tmp_path, monkeypatch, tool_args, launch_model, expected_model
+    ):
+        user_settings = tmp_path / "settings.json"
+        user_settings.write_text(json.dumps({"model": "haiku"}))
+        monkeypatch.setenv(v2.ENABLE_SMART_ROUTING_ENV_VAR, "1")
+        monkeypatch.setenv(v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR, "0")
+        monkeypatch.setattr(v2, "APP_DIR", tmp_path)
+        monkeypatch.setattr(custom_oauth, "get_databricks_token", lambda *_args, **_kwargs: "token")
+        monkeypatch.setattr(v2, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"])
+        monkeypatch.setattr(
+            v2,
+            "list_anthropic_model_catalog",
+            lambda *_args, provider=None: AnthropicModelCatalog(
+                model_ids=["system.ai.claude-opus-4-8", "system.ai.claude-sonnet-5"],
+                model_id_to_display_name={},
+            ),
+        )
+        pty_called = Mock(side_effect=AssertionError("PTY first-prompt router must not run"))
+        print_route = Mock(
+            side_effect=AssertionError("Print-mode first-prompt router must not run")
+        )
+        monkeypatch.setattr(claude_pty, "run_claude_pty", pty_called)
+        monkeypatch.setattr(v2, "_route_print_mode_prompt", print_route)
+
+        captured: dict = {}
+
+        def fake_popen(argv, **_kwargs):
+            captured["argv"] = list(argv)
+            settings_path = Path(argv[argv.index("--settings") + 1])
+            captured["settings"] = json.loads(settings_path.read_text(encoding="utf-8"))
+            return Mock(wait=lambda: 0, stdin=None)
+
+        monkeypatch.setattr(v2.subprocess_cross_os, "popen", fake_popen)
+
+        with pytest.raises(SystemExit) as exc:
+            v2.launch_claude(
+                {"workspace": "https://example.com"},
+                tool_args,
+                binary="claude",
+                user_settings_path=user_settings,
+                launch_model=launch_model,
+                compose_settings=lambda args: ({}, list(args)),
+                launch_model_args=claude._launch_model_args,
+                model_name=claude._maybe_add_1m_suffix,
+            )
+
+        assert exc.value.code == 0
+        pty_called.assert_not_called()
+        print_route.assert_not_called()
+        assert captured["argv"][captured["argv"].index("--model") + 1] == expected_model
+        env = captured["settings"]["env"]
+        assert env[v2.ENABLE_SUBAGENT_ROUTING_ENV_VAR] == "1"
+        assert v2.ENABLE_SMART_ROUTING_ENV_VAR not in env
+        assert claude_hooks.FIRST_PROMPT_SOCKET_ENV not in env
+        assert "UserPromptSubmit" not in captured["settings"].get("hooks", {})
+        assert (
+            "routeCommand"
+            in captured["settings"]["pluginConfigs"][v2.CLAUDE_ROUTING_PLUGIN_NAME]["options"]
+        )
 
     @requires_pty
     def test_restores_after_routed_model_persists_and_preserves_later_choice(
@@ -2755,7 +2832,7 @@ class TestV2ModelPickerDiscovery:
                 [],
                 binary="claude",
                 user_settings_path=user_settings,
-                launch_model="opus",
+                launch_model=None,
                 compose_settings=lambda _args: ({}, []),
                 launch_model_args=claude._launch_model_args,
                 model_name=claude._maybe_add_1m_suffix,
