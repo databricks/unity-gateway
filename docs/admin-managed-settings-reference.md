@@ -243,7 +243,7 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. Managed-only hook policy also prevents the optional per-user `ug configure smart-router enable codex` relay hook from running. |
+| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. Managed-only hook policy also prevents the optional per-user `ug configure smart-router enable codex` native hook from running. |
 | `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | It would turn off the hooks that smart routing installs. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 

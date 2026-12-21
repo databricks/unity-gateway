@@ -1,4 +1,4 @@
-"""Correlate native Codex hooks with direct spawn calls returned by the existing UG relay."""
+"""Validate direct spawn calls and deduplicate native Codex hooks for both delivery paths."""
 
 from __future__ import annotations
 
@@ -41,10 +41,10 @@ def _eligible(args: object) -> TypeGuard[dict]:
     )
 
 
-def _store(key: str, *, consume: bool) -> bool:
+def _store(key: str, *, consume: bool, used: bool = False) -> bool:
     directory = config_io.APP_DIR / "native-codex-receipts"
     if not consume:
-        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "receipts.sqlite"
     if consume and not path.exists():
         return False
@@ -62,14 +62,16 @@ def _store(key: str, *, consume: bool) -> bool:
                 == 1
             )
         db.execute("DELETE FROM receipts WHERE expires <= ?", (now,))
-        db.execute(
-            "INSERT OR IGNORE INTO receipts SELECT ?, ?, 0 WHERE (SELECT count(*) FROM receipts) < ?",
-            (key, now + _LIFETIME, _MAX_RECEIPTS),
+        return (
+            db.execute(
+                "INSERT OR IGNORE INTO receipts SELECT ?, ?, ? WHERE (SELECT count(*) FROM receipts) < ?",
+                (key, now + _LIFETIME, used, _MAX_RECEIPTS),
+            ).rowcount
+            == 1
         )
-    return True
 
 
-def consume(preference: dict, payload: dict) -> bool:
+def eligible_hook(payload: dict) -> bool:
     if (
         payload.get("tool_name") not in _TOOL_NAMES
         or payload.get("hook_event_name") != "PreToolUse"
@@ -77,11 +79,27 @@ def consume(preference: dict, payload: dict) -> bool:
         return False
     args = payload.get("tool_input")
     thread, turn, call = (payload.get(k) for k in ("session_id", "turn_id", "tool_use_id"))
-    if not (_eligible(args) and _valid_id(thread) and _valid_id(turn) and _valid_id(call)):
-        return False
-    return _store(
-        _key(preference["generation"], thread, turn, call, payload["tool_name"], args), consume=True
+    return _eligible(args) and _valid_id(thread) and _valid_id(turn) and _valid_id(call)
+
+
+def _hook_key(preference: dict, payload: dict) -> str:
+    return _key(
+        preference["generation"],
+        payload["session_id"],
+        payload["turn_id"],
+        payload["tool_use_id"],
+        payload["tool_name"],
+        payload["tool_input"],
     )
+
+
+def consume(preference: dict, payload: dict) -> bool:
+    return eligible_hook(payload) and _store(_hook_key(preference, payload), consume=True)
+
+
+def claim_direct(preference: dict, payload: dict) -> bool:
+    """Record a verified local spawn once, even across concurrent hook processes."""
+    return _store(_hook_key(preference, payload), consume=False, used=True)
 
 
 def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:
@@ -91,7 +109,13 @@ def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:
         event = json.loads(data)
         if not isinstance(event, dict) or event.get("type") != "response.output_item.done":
             return None
-        item = event.get("item")
+        return direct_spawn(event.get("item"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def direct_spawn(item: object) -> tuple[str, str, dict] | None:
+    try:
         if not isinstance(item, dict) or (item.get("type"), item.get("name")) != (
             "function_call",
             "spawn_agent",

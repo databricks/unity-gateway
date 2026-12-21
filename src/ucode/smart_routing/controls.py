@@ -74,7 +74,7 @@ def _select(
     return prompt_for_multi_selection(
         prompt,
         [
-            (name, "Codex CLI + Desktop (shared app relay)" if name == "codex" else TARGETS[name])
+            (name, "Codex CLI + Desktop (shared hook)" if name == "codex" else TARGETS[name])
             for name in TARGETS
             if name in supported
         ],
@@ -109,8 +109,17 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
             typer.echo(f"Codex: {exc}", err=True)
             failed = True
         else:
+            if enabled and (saved := native_codex.preference()).get("mode") == "direct":
+                from ucode.workspace import workspace_key
+
+                target = workspace_key(saved["host"], saved.get("workspace_id"))
+                typer.echo(
+                    f"Codex will send eligible subagent tasks to {target}. "
+                    "A profile or runtime override reusing the Databricks provider name "
+                    "can still send tasks here even if inference goes elsewhere."
+                )
             typer.echo(
-                f"Native Codex CLI and Desktop relay routing is {'on' if enabled else 'off'}. Restart Codex and review the hook in /hooks if prompted."
+                f"Native Codex CLI and Desktop routing is {'on' if enabled else 'off'}. Restart Codex and review the hook in /hooks if prompted."
             )
     if "cowork" in names:
         try:
@@ -165,7 +174,7 @@ def change(
         unavailable = [name for name in names if name not in supported]
         if unavailable:
             reason = (
-                " Codex requires an existing app relay and UG model catalog in this workspace."
+                " Plain Codex needs the Databricks provider and models for this workspace or a configured app relay."
                 if "codex" in unavailable and not machine
                 else ""
             )
@@ -260,6 +269,7 @@ def status(*, machine: bool = False) -> None:
             value = "on (managed)" if name in current else "off (user override)"
         if name in {"codex", "codex-desktop"}:
             from ucode.smart_routing import native_codex
+            from ucode.workspace import workspace_key
 
             pref = native_codex.preference()
             state = native_codex.load_state()
@@ -268,7 +278,10 @@ def status(*, machine: bool = False) -> None:
                 state.get("workspace_id"),
             ):
                 value = "inactive (configured for another workspace)"
-            value += " (requires an existing Codex app relay and UG model catalog; direct plaintext subagent calls only)"
+            if pref.get("mode") == "direct" and pref.get("host"):
+                target = workspace_key(pref["host"], pref.get("workspace_id"))
+                value += f" (fixed routing workspace {target})"
+            value += " (direct plaintext subagent calls only)"
         if name == "cowork":
             value = value.replace("preference", _cowork_source())
         typer.echo(f"{label}: {value}")

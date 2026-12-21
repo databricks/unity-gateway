@@ -36,6 +36,14 @@ that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
 Unity Gateway; do not estimate costs or run a toggle command.
 
+In Codex opened directly, if the native `ug_smart_router` tool and the
+`UCODE_SESSION_ENV_FILE` launcher setting are both absent, subagent routing
+is managed by the installed native hook. For status, run
+`ug configure smart-router status`. For changes, tell the user that
+`ug configure smart-router` controls their persistent CLI and Desktop preference.
+A session-only toggle or usage report is unavailable here. Do not change a
+persistent preference in response to a session command. Stop here.
+
 In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with
 `{"action":"usage"}`. Reply with ONLY a fenced `text` code block containing the
 returned `report` exactly, with no text before or after it. Preserve every row and

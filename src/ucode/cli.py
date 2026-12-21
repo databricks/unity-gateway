@@ -4414,7 +4414,7 @@ def codex_native_router_hook_cmd(
     host: Annotated[str, typer.Option("--host")],
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
-    """Route an eligible native Codex spawn observed by the existing app relay."""
+    """Route an eligible Codex spawn using the configured native integration."""
     from ucode.smart_routing.native_codex import route
 
     try:

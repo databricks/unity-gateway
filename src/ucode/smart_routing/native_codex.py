@@ -1,7 +1,8 @@
-"""User opt-in to native subagent routing for requests already using the Codex app relay."""
+"""User opt-in to native subagent routing for Codex CLI and Desktop."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -16,7 +17,13 @@ from ucode.agents import codex
 from ucode.custom_oauth import launch_token
 from ucode.databricks import ug_binary
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
-from ucode.smart_routing import codex_hooks, codex_relay_receipts, codex_routing, hooks
+from ucode.smart_routing import (
+    codex_direct,
+    codex_hooks,
+    codex_relay_receipts,
+    codex_routing,
+    hooks,
+)
 from ucode.state import get_model_location, get_provider_service, load_state
 from ucode.workspace import pin, workspace_id_args
 
@@ -59,8 +66,7 @@ def _catalog() -> list[str]:
     return codex.external_catalog_models(Path(catalog)) or []
 
 
-def available(state: dict | None = None) -> bool:
-    state = load_state() if state is None else state
+def _relay_available(state: dict) -> bool:
     listener = background_service.listener(codex.CODEX_RELAY_LISTENER)
     return bool(
         listener
@@ -68,6 +74,60 @@ def available(state: dict | None = None) -> bool:
         and listener.workspace_id == state.get("workspace_id")
         and _catalog()
     )
+
+
+def available(state: dict | None = None) -> bool:
+    state = load_state() if state is None else state
+    return _relay_available(state) or direct_available(state)
+
+
+def direct_available(state: dict) -> bool:
+    return bool(
+        state.get("workspace")
+        and codex_direct.connection(codex_direct.effective_state(state), _hooks_path().parent)
+    )
+
+
+def _skill_path(hooks_path: Path) -> Path:
+    return hooks_path.parent / "skills" / "smart-router" / "SKILL.md"
+
+
+def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
+    """Leave a pre-existing skill in place. Track only our own file."""
+    from ucode.skills import bundled_router_skill
+
+    path = _skill_path(hooks_path)
+    if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
+        return None
+    if path.exists():
+        return (
+            previous
+            if previous and hashlib.sha256(path.read_bytes()).hexdigest() == previous
+            else None
+        )
+    text = bundled_router_skill("codex")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(text.replace("\n", os.linesep).encode()).hexdigest()
+    _record_pending_skill(digest)
+    config_io.atomic_write_text(path, text)
+    return digest
+
+
+def _record_pending_skill(digest: str) -> None:
+    # Called under the install lock before atomically replacing an owned skill.
+    config_io.atomic_write_json(_pref_path(), {**preference(), "pending_skill_digest": digest})
+
+
+def _remove_skill(pref: dict) -> None:
+    digests = (pref.get("skill_digest"), pref.get("pending_skill_digest"))
+    if not any(digests):
+        return
+    path = _skill_path(Path(pref["hooks_path"]))
+    if not any(p.is_symlink() for p in (path, path.parent, path.parent.parent)) and path.is_file():
+        if hashlib.sha256(path.read_bytes()).hexdigest() in digests:
+            path.unlink()
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
 
 
 def _write_hooks(path: Path, groups: dict) -> None:
@@ -103,18 +163,27 @@ def set_enabled(enabled: bool) -> None:
                 if old:
                     config_io.atomic_write_json(path, {**old, "generation": None})
                     _write_hooks(Path(old["hooks_path"]), {})
+                    _remove_skill(old)
                 path.unlink(missing_ok=True)
                 return
             state = load_state()
-            if not available(state):
+            direct = not _relay_available(state)
+            if direct:
+                state = codex_direct.effective_state(state)
+            if direct and not codex_direct.connection(state, _hooks_path().parent):
                 raise ValueError(
-                    "Native Codex needs an existing Codex app relay and a UG model catalog for this workspace."
+                    "Native Codex needs a matching Databricks provider and models in plain Codex settings, "
+                    "or an existing Codex app relay and UG model catalog. Run ug configure --agents codex first."
                 )
             host = state["workspace"]
             selected = _hooks_path()
             if old and old["hooks_path"] != str(selected):
                 _write_hooks(Path(old["hooks_path"]), {})
-            if background_service.ensure_running(codex.CODEX_RELAY_LISTENER) != "ours":
+                _remove_skill(old)
+            if (
+                not direct
+                and background_service.ensure_running(codex.CODEX_RELAY_LISTENER) != "ours"
+            ):
                 raise ValueError("The configured Codex app relay is unavailable.")
             argv = [ug_binary(), HOOK, "--host", host, *workspace_id_args(host)]
             group = {
@@ -123,6 +192,8 @@ def set_enabled(enabled: bool) -> None:
             }
             new = {
                 "generation": uuid.uuid4().hex,
+                "mode": "direct" if direct else "relay",
+                "enabled_at": time.time(),
                 "host": host,
                 "workspace_id": state.get("workspace_id"),
                 "provider": get_provider_service(state, "codex"),
@@ -130,8 +201,13 @@ def set_enabled(enabled: bool) -> None:
                 "hooks_path": str(selected),
             }
             # Retain an inert cleanup record if either subsequent write is interrupted.
-            config_io.atomic_write_json(path, {**new, "generation": None})
+            previous = old.get("skill_digest") if old.get("hooks_path") == str(selected) else None
+            config_io.atomic_write_json(path, {**new, "generation": None, "skill_digest": previous})
             _write_hooks(selected, {"PreToolUse": [group]})
+            if direct:
+                new["skill_digest"] = _install_skill(selected, previous)
+            elif old and old.get("hooks_path") == str(selected):
+                _remove_skill(old)
             config_io.atomic_write_json(path, new)
         finally:
             release_file_lock(lock)
@@ -139,7 +215,7 @@ def set_enabled(enabled: bool) -> None:
 
 def response_observer(resp: httpx.Response):
     pref = preference()
-    if pref.get("generation"):
+    if pref.get("generation") and pref.get("mode") != "direct":
         return codex_relay_receipts.observer(resp, pref)
     return None
 
@@ -151,9 +227,12 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         workspace_id,
     ):
         return None
-    if not codex_relay_receipts.consume(pref, payload):
+    direct = pref.get("mode") == "direct"
+    if not direct and not codex_relay_receipts.consume(pref, payload):
         return None
     state = load_state()
+    if direct:
+        state = codex_direct.effective_state(state)
     if (
         state.get("workspace"),
         state.get("workspace_id"),
@@ -163,7 +242,17 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         return None
     if workspace_id:
         pin(host, workspace_id)
-    models = _catalog()
+    bundled = False
+    if direct:
+        selected = _hooks_path()
+        if pref.get("hooks_path") != str(selected):
+            return None
+        connection = codex_direct.connection(state, selected.parent)
+        if not connection or not codex_direct.claim(pref, payload, selected.parent):
+            return None
+        models, bundled = connection.models, connection.bundled
+    else:
+        models = _catalog()
     if not models:
         return None
     from ucode.smart_routing import routing
@@ -181,6 +270,8 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         lambda: codex_routing.validate_codex_model_list(host, token, models, provider=provider),
     )
     if not verdict or verdict.get("routing_disabled") is not False:
+        return None
+    if preference() != pref:
         return None
     args = payload["tool_input"]
     with metrics.subagent_routing():
@@ -208,6 +299,9 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
-            "updatedInput": {**args, "model": decision.model},
+            "updatedInput": {
+                **args,
+                "model": codex_routing.codex_model_id(decision.model, bundled_catalog=bundled),
+            },
         }
     }
