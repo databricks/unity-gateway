@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface, On } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import { mergeExtraBody } from '../hooks/extra-body.ts';
-import { parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
+import { FEEDBACK_OUTDATED_ISAAC_CAUSE, parseSmartRouterCommand, type RoutingOffObservation } from '../hooks/isaac-feedback.ts';
 import { resolveAutoModel, sameAutoTarget } from '../hooks/auto-model.ts';
 import { offReplies, observationContract } from './observation-contract.ts';
 import { envBool, ROUTING_CONTROL_KEYS } from '../hooks/constants.ts';
@@ -1063,3 +1063,37 @@ test('a removed installed-skill record restores the orchestrator advice', { opti
   present = false;
   expect(await describe()).toContain('Delegate under the orchestrator.');
 });
+
+// Isaac's stderr is never shown: a known failure maps to fixed text, and anything else names no cause.
+const openFailure = (cause?: string) => `Could not open the feedback form: could not identify the feedback target${cause ? ` (${cause})` : ''}. Retry /isaac-feedback in the Claude terminal.`;
+const directFailure = (cause?: string) => `Could not prepare feedback: could not identify the feedback target${cause ? ` (${cause})` : ''}. Nothing was uploaded; retry /isaac-feedback.`;
+for (const [index, [stderr, cause]] of ([
+  ['Usage: isaac feedback [OPTIONS]\nError: No such option: --inspect-target', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['\u001b[31mNo such option: --inspect-target\u001b[0m', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['usage: isaac feedback [-h] --inspect-target\nisaac feedback: error: unrecognized arguments: --inspect-target', FEEDBACK_OUTDATED_ISAAC_CAUSE],
+  ['invalid api key sk-ab12cd34', undefined],
+  ['inspection of --inspect-target failed', undefined],
+] as const).entries()) {
+  const openText = openFailure(cause);
+  const directText = directFailure(cause);
+  test(`inspection failure ${index} keeps the form closed and never echoes stderr`, { options: WITH_ISAAC }, async ($, on) => {
+    const { env } = setup(on);
+    env.ISAAC_SMART_ROUTER_FEEDBACK = '1';
+    const runs: string[][] = [];
+    on('process.run', ($, e) => {
+      runs.push(e.argv);
+      return { value: { exitCode: e.argv.includes('--inspect-target') ? 1 : 0, stdout: '', stderr } };
+    });
+    on('ui.invalidate', () => ({ value: undefined }));
+    let opened = false;
+    on('ui.open', () => { opened = true; return { value: { isPlaced: true } }; });
+    const result = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing' });
+    expect(result.text).toBe(openText);
+    expect(opened).toBe(false);
+    expect(runs.some(argv => argv.includes('--with-evidence'))).toBe(false);
+
+    const direct = await $.command.run({ command: 'isaac-feedback', args: '--category smart-routing The routed answer was wrong' });
+    expect(direct.text).toBe(directText);
+    expect(runs.some(argv => argv.includes('--with-evidence'))).toBe(false);
+  });
+}

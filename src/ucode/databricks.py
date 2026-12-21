@@ -2777,6 +2777,16 @@ _MODEL_SERVICE_PARENT_SCHEMA = "schemas/system.ai"
 # Without it the listing returns every service the caller can read, including ones they can't
 # invoke, and a default picked from those fails every request with 403.
 _INVOKE_MODEL_SERVICE_FILTER = 'can_perform("InvokeModelService")'
+# Gateway-scoped tokens can use this when UC refuses them; older deployments may list models the
+# caller cannot invoke, so the fallback warns that an invocation can return 403.
+_GATEWAY_MODELS_PATH = "/ai-gateway/v1/models"
+# Match the probe's UC budget because it may wait on discovery's gateway request.
+_GATEWAY_MODELS_TIMEOUT = 10
+_GATEWAY_MODELS_MAX_RETRIES = 2
+# Recorded with `continued_with_fallback` when the gateway listing replaces a refused UC listing.
+# It categorizes as `operation_failed`, not the UC failure's `http_403`, so it isn't de-duplicated
+# into that failure.
+_GATEWAY_MODEL_LISTING_FALLBACK = "model_services_forbidden_gateway_listing_used"
 
 # Supported OSS chat families, matched by name substring. Add an entry to
 # support a new family.
@@ -2859,8 +2869,8 @@ class ModelServiceEntry:
     api_types: tuple[str, ...] = ()
 
 
-def _model_service_api_types(service: dict) -> tuple[str, ...]:
-    api_types = service.get("supported_api_types")
+def _model_service_api_types(service: dict, field: str = "supported_api_types") -> tuple[str, ...]:
+    api_types = service.get(field)
     if not isinstance(api_types, list):
         return ()
     return tuple(t for t in api_types if isinstance(t, str))
@@ -2907,14 +2917,20 @@ def _is_rejected_filter(reason: str | None) -> bool:
     )
 
 
+def _is_forbidden_reason(reason: str | None) -> bool:
+    """True when a model-services request was refused with HTTP 403: the token's grants or scopes
+    lack access, which a retry can't change."""
+    return (reason or "").startswith("HTTP 403")
+
+
 @metrics.http_result
 def _get_model_services_page(
     url: str, token: str, *, retries: int = _MODEL_SERVICES_PAGE_RETRIES
 ) -> tuple[dict | list | None, str | None]:
     """GET one model-services page, retrying on failure.
 
-    The endpoint intermittently 499/504s under load; a retry usually succeeds.
-    Returns the same (payload, reason) shape as ``_http_get_json`` — the last
+    The endpoint intermittently 499/504s under load; a retry usually succeeds. A 403 is not
+    retried. Returns the same (payload, reason) shape as ``_http_get_json`` — the last
     attempt's result when all retries are exhausted."""
     payload: dict | list | None = None
     reason: str | None = None
@@ -2928,18 +2944,13 @@ def _get_model_services_page(
         if payload is not None:
             return payload, None
         _debug("model-services page", f"attempt {attempt + 1}/{retries} failed: {reason}")
-        if _is_rejected_filter(reason):
+        if _is_rejected_filter(reason) or _is_forbidden_reason(reason):
             break
     return payload, reason
 
 
-# Successful model-service listings for this process, keyed by workspace. The listing is a paginated
-# walk of the whole metastore catalog, and several callers want different views of the same result
-# (`discover_model_services` buckets it per family, `discover_claude_models_unbucketed` keeps the raw
-# Claude ids), so a single `ucode setup` run would otherwise page it twice. Cached per process, not
-# persisted: a long-lived process is not a thing here, and a new model appearing mid-command is not
-# worth a second walk. Failures are never cached, so a transient error still retries.
-_MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
+# UC results are credential-specific and can be shared by discovery callers in this process.
+_MODEL_SERVICES_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
 
 # Same idea for the Model Provider Service listing (a different endpoint). It is workspace-wide and
 # filtered per agent afterwards, so `ucode setup` would otherwise re-list it once per MPS-capable
@@ -2948,16 +2959,40 @@ _MODEL_SERVICES_CACHE: dict[str, list[ModelServiceEntry]] = {}
 _MODEL_PROVIDER_SERVICES_CACHE: dict[tuple[str, str], list[dict]] = {}
 
 
-def cached_model_service_entries(workspace: str) -> list[ModelServiceEntry] | None:
-    """The model services this process already listed for ``workspace``, without a request."""
-    cached = _MODEL_SERVICES_CACHE.get(workspace)
-    return list(cached) if cached is not None else None
+@dataclass
+class _GatewayModelListingFlight:
+    done: threading.Event = field(default_factory=threading.Event)
+    entries: list[ModelServiceEntry] = field(default_factory=list)
+    reason: str | None = "Unity Gateway model listing failed"
+
+
+# The probe and discovery share a token-specific request when both fall back to the gateway.
+_GATEWAY_MODEL_LISTING_CACHE: dict[tuple[str, str], list[ModelServiceEntry]] = {}
+_GATEWAY_MODEL_LISTING_LOCK = threading.Lock()
+_GATEWAY_MODEL_LISTING_IN_FLIGHT: dict[tuple[str, str], _GatewayModelListingFlight] = {}
+# Credentials already warned that models came from the gateway listing. Discovery and the
+# configure probe can each take the fallback, in either order, and the user should hear it once.
+_GATEWAY_LISTING_WARNED: set[tuple[str, str]] = set()
+
+
+def cached_model_service_entries(workspace: str, token: str) -> list[ModelServiceEntry] | None:
+    """Return this credential's cached UC or gateway model listing without a request."""
+    key = (workspace, token)
+    cached = _MODEL_SERVICES_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        cached = _GATEWAY_MODEL_LISTING_CACHE.get(key)
+        return list(cached) if cached is not None else None
 
 
 def clear_model_services_cache() -> None:
     """Forget cached model-service listings (used by tests, and after a workspace switch)."""
     _MODEL_SERVICES_CACHE.clear()
     _MODEL_PROVIDER_SERVICES_CACHE.clear()
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        _GATEWAY_MODEL_LISTING_CACHE.clear()
+        _GATEWAY_LISTING_WARNED.clear()
     _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
     _RELAY_LOOKUP_FAILED_AT.clear()
     _CODEX_RELAY_LOOKUP_CACHE.clear()
@@ -3009,15 +3044,19 @@ def list_model_service_entries(
     across dozens of ~2s pages (~50s on a busy workspace) only to keep the same
     requested schema's subset.
 
-    Successful default-schema results are memoized per workspace for the life of the process;
-    pass ``use_cache=False`` to force a fresh walk. Other schemas bypass that cache.
+    When UC refuses the default-schema listing with HTTP 403 (for example, a token without the
+    ``unity-catalog`` scope), the entries come from :func:`list_gateway_model_entries` instead;
+    if that also fails, the UC reason is returned.
+
+    Successful default-schema results are memoized per workspace and credential for the life of the
+    process. Pass ``use_cache=False`` to force a fresh walk. Other schemas bypass the cache.
     """
     parent = (
         f"schemas/{parent_schema}" if parent_schema is not None else _MODEL_SERVICE_PARENT_SCHEMA
     )
     use_cache = use_cache and parent == _MODEL_SERVICE_PARENT_SCHEMA
     if use_cache:
-        cached = _MODEL_SERVICES_CACHE.get(workspace)
+        cached = _MODEL_SERVICES_CACHE.get((workspace, token))
         if cached is not None:
             return list(cached), None
 
@@ -3026,7 +3065,29 @@ def list_model_service_entries(
     page_token: str | None = None
     seen_tokens: set[str] = set()
     last_reason: str | None = None
+    # A first-page refusal the gateway listing may work around is reported once that fallback's
+    # outcome is known, so the report says whether the listing recovered.
+    deferred_failure_url: str | None = None
     service_filter: str | None = _INVOKE_MODEL_SERVICE_FILTER
+
+    def get_page(url: str) -> tuple[dict | list | None, str | None]:
+        nonlocal deferred_failure_url
+        if page_token is not None or parent != _MODEL_SERVICE_PARENT_SCHEMA:
+            return _get_model_services_page(url, token)
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _get_model_services_page(url, token)
+        deferred_failure_url = None
+        if payload is None:
+            if _gateway_listing_may_work_around(reason):
+                deferred_failure_url = url
+            else:
+                metrics.failure(
+                    metrics.api_operation(url),
+                    reason or "unknown error",
+                    continued_with_fallback=metrics.continuing_with_fallback(),
+                )
+        return payload, reason
+
     for _ in range(max_pages):
         params: dict[str, str] = {
             "parent": parent,
@@ -3037,7 +3098,7 @@ def list_model_service_entries(
         if page_token:
             params["page_token"] = page_token
         url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
-        payload, reason = _get_model_services_page(url, token)
+        payload, reason = get_page(url)
         if (
             payload is None
             and service_filter
@@ -3056,7 +3117,7 @@ def list_model_service_entries(
             del params["filter"]
             service_filter = None
             url = f"{origin}/api/2.1/unity-catalog/model-services?{urlencode(params)}"
-            payload, reason = _get_model_services_page(url, token)
+            payload, reason = get_page(url)
         if payload is None:
             # Surface the failure only if we have nothing yet; a mid-pagination
             # blip still returns whatever we collected.
@@ -3079,11 +3140,133 @@ def list_model_service_entries(
         seen_tokens.add(page_token)
 
     listed = [entries[model_id] for model_id in sorted(entries)]
+    listed_by_gateway = False
+    if (
+        not listed
+        and parent == _MODEL_SERVICE_PARENT_SCHEMA
+        and _gateway_listing_may_work_around(last_reason)
+    ):
+        listed, gateway_reason = list_gateway_model_entries(workspace, token, use_cache=use_cache)
+        listed_by_gateway = bool(listed)
+        if deferred_failure_url is not None:
+            metrics.failure(
+                metrics.api_operation(deferred_failure_url),
+                last_reason or "unknown error",
+                continued_with_fallback=bool(listed) or metrics.continuing_with_fallback(),
+            )
+        if listed:
+            metrics.failure(
+                metrics.MODEL_SERVICE_DISCOVERY_OPERATION,
+                _GATEWAY_MODEL_LISTING_FALLBACK,
+                continued_with_fallback=True,
+            )
+            _warn_gateway_listing_used(workspace, token)
+        else:
+            _debug("gateway models", f"fallback listing failed: {gateway_reason}")
     if listed:
-        if use_cache:
-            _MODEL_SERVICES_CACHE[workspace] = list(listed)
+        if use_cache and not listed_by_gateway:
+            _MODEL_SERVICES_CACHE[(workspace, token)] = list(listed)
         return listed, None
     return [], last_reason or "model-services listing returned no models"
+
+
+def list_gateway_model_entries(
+    workspace: str, token: str, *, use_cache: bool = True
+) -> tuple[list[ModelServiceEntry], str | None]:
+    """List the caller's ``system.ai`` model services through Unity Gateway's model listing.
+
+    Returns the same (entries, reason) shape as :func:`list_model_service_entries`. The gateway
+    answers in a single unpaginated response. It fills ``api_types`` from its own model
+    registry, so they can differ from UC's ``supported_api_types``, and a model missing from that
+    registry has none. Successful results are memoized per workspace and token for the life of the
+    process; pass ``use_cache=False`` to skip the memo and send a request, whose result refreshes
+    it. A caller arriving while a request for the same key is in flight gets that request's result
+    instead, even with ``use_cache=False``: that request started after the caller's decision to
+    refresh, so its answer is as fresh as a second one would be.
+    """
+    key = (workspace, token)
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        in_flight = _GATEWAY_MODEL_LISTING_IN_FLIGHT.get(key)
+        if in_flight is None:
+            cached = _GATEWAY_MODEL_LISTING_CACHE.get(key)
+            if cached is not None and use_cache:
+                return list(cached), None
+            flight = _GATEWAY_MODEL_LISTING_IN_FLIGHT[key] = _GatewayModelListingFlight()
+        else:
+            flight = in_flight
+    if in_flight is not None:
+        flight.done.wait()
+        return list(flight.entries), flight.reason
+    try:
+        # Keep gateway failures and status labels from obscuring the caller's UC failure report.
+        with metrics.without_measurement(), metrics.http_failure_reported_by_caller():
+            flight.entries, flight.reason = _fetch_gateway_model_entries(workspace, token)
+    finally:
+        with _GATEWAY_MODEL_LISTING_LOCK:
+            if flight.entries:
+                _GATEWAY_MODEL_LISTING_CACHE[key] = list(flight.entries)
+            del _GATEWAY_MODEL_LISTING_IN_FLIGHT[key]
+        flight.done.set()
+    return list(flight.entries), flight.reason
+
+
+def _warn_gateway_listing_used(workspace: str, token: str) -> None:
+    key = (workspace, token)
+    with _GATEWAY_MODEL_LISTING_LOCK:
+        if key in _GATEWAY_LISTING_WARNED:
+            return
+        _GATEWAY_LISTING_WARNED.add(key)
+    print_warning(
+        "Unity Catalog refused the model-services listing (HTTP 403), so models were "
+        "listed through Unity Gateway. Skills, MCP services, and custom model services "
+        "call Unity Catalog and may not work. Older gateway deployments can list models you "
+        "can't invoke; if a model returns HTTP 403, choose another."
+    )
+
+
+def _gateway_listing_may_work_around(reason: str | None) -> bool:
+    """True for a UC 403 the gateway listing can work around: a refusal, not a rejected token."""
+    reason = reason or ""
+    return _looks_like_permission_failure(reason) and not looks_like_definitive_auth_failure(reason)
+
+
+def _listed_by_gateway_after_refusal(workspace: str, token: str, reason: str | None) -> bool:
+    """True when ``reason`` is such a refusal and the gateway listing returns models."""
+    if not _gateway_listing_may_work_around(reason):
+        return False
+    entries, gateway_reason = list_gateway_model_entries(workspace, token)
+    if not entries:
+        _debug("gateway models", f"fallback probe failed: {gateway_reason}")
+    return bool(entries)
+
+
+def _fetch_gateway_model_entries(
+    workspace: str, token: str
+) -> tuple[list[ModelServiceEntry], str | None]:
+    payload, reason = _http_get_json(
+        f"{workspace_origin(workspace)}{_GATEWAY_MODELS_PATH}",
+        token,
+        timeout=_GATEWAY_MODELS_TIMEOUT,
+        max_retries=_GATEWAY_MODELS_MAX_RETRIES,
+    )
+    if payload is None:
+        return [], reason or "unknown error"
+    data = payload.get("data") if isinstance(payload, dict) else None
+    entries: dict[str, ModelServiceEntry] = {}
+    for model in data if isinstance(data, list) else []:
+        if not isinstance(model, dict):
+            continue
+        model_id = model.get("query_name")
+        if not isinstance(model_id, str):
+            continue
+        model_id = model_id.strip()
+        if model_id.startswith(_MODEL_SERVICE_REQUIRED_PREFIX) and model_id not in entries:
+            entries[model_id] = ModelServiceEntry(
+                model_id, _model_service_api_types(model, "api_types")
+            )
+    if not entries:
+        return [], "Unity Gateway model listing returned no models"
+    return [entries[model_id] for model_id in sorted(entries)], None
 
 
 def _is_not_found_reason(reason: str | None) -> bool:
@@ -3174,7 +3357,8 @@ def discover_claude_models_unbucketed(workspace: str, token: str) -> tuple[list[
 def discover_model_services(
     workspace: str, token: str
 ) -> tuple[dict[str, str], list[str], list[str], list[str], str | None]:
-    """Discover models via UC model-services and bucket them by family name.
+    """Discover models via UC model-services (see ``list_model_service_entries``) and bucket them
+    by family name.
 
     Returns (claude_models, codex_models, gemini_models, oss_models, reason):
 
@@ -3189,7 +3373,7 @@ def discover_model_services(
     bucketing is by name substring because the model-services API does not
     expose per-model API dialects.
     """
-    metrics.annotate(cache_hit=workspace in _MODEL_SERVICES_CACHE)
+    metrics.annotate(cache_hit=(workspace, token) in _MODEL_SERVICES_CACHE)
     ids, reason = list_model_services(workspace, token)
     if not ids:
         return {}, [], [], [], reason
@@ -5216,6 +5400,8 @@ class GatewayProbe(NamedTuple):
     detail: str
     resource_available: bool = False
     conclusive: bool = True
+    # True when UC refused the listing and Unity Gateway's listing showed the models instead.
+    listed_by_gateway: bool = False
 
 
 _MODEL_SERVICE_PROBE_PAGE_SIZE = 50
@@ -5223,6 +5409,7 @@ _MODEL_SERVICE_PROBE_MAX_PAGES = 20
 # The endpoint intermittently returns HTTP 499/504 under load; retry so a transient blip
 # doesn't abort a launch. Two retries add about 1 s then 2 s (plus jitter) before giving up.
 _MODEL_SERVICE_PROBE_MAX_RETRIES = 2
+_MODEL_SERVICE_PROBE_TIMEOUT = 10
 _MODEL_SERVICE_EMPTY_DETAIL = (
     "reachable, no accessible model services returned; "
     "check USE CATALOG on system, and USE SCHEMA and EXECUTE on system.ai"
@@ -5237,13 +5424,35 @@ def _probe_model_services(workspace: str, token: str) -> GatewayProbe:
         params: dict[str, object] = {"page_size": _MODEL_SERVICE_PROBE_PAGE_SIZE}
         if page_token:
             params["page_token"] = page_token
-        payload, reason = _http_get_json(
-            f"{base}?{urlencode(params)}", token, max_retries=_MODEL_SERVICE_PROBE_MAX_RETRIES
-        )
+        url = f"{base}?{urlencode(params)}"
+        # The failure is reported below, once the gateway fallback has decided whether it recovered.
+        with metrics.http_failure_reported_by_caller():
+            payload, reason = _http_get_json(
+                url,
+                token,
+                timeout=_MODEL_SERVICE_PROBE_TIMEOUT,
+                max_retries=_MODEL_SERVICE_PROBE_MAX_RETRIES,
+            )
         if payload is None:
-            if page == 0:
-                return GatewayProbe(False, reason or "unknown error")
-            return GatewayProbe(True, "reachable", conclusive=False)
+            # A token limited to the gateway is refused the UC listing, but configure only needs
+            # to know the gateway serves the caller a model; otherwise report the UC reason.
+            listed_by_gateway = page == 0 and _listed_by_gateway_after_refusal(
+                workspace, token, reason
+            )
+            if reason:
+                metrics.failure(
+                    metrics.api_operation(url), reason, continued_with_fallback=listed_by_gateway
+                )
+            if page > 0:
+                return GatewayProbe(True, "reachable", conclusive=False)
+            if listed_by_gateway:
+                return GatewayProbe(
+                    reachable=True,
+                    detail="reachable, accessible model service returned",
+                    resource_available=True,
+                    listed_by_gateway=True,
+                )
+            return GatewayProbe(False, reason or "unknown error")
         if isinstance(payload, dict) and payload.get("model_services"):
             return GatewayProbe(True, "reachable, accessible model service returned", True)
         page_token = payload.get("next_page_token") if isinstance(payload, dict) else None
@@ -5299,6 +5508,8 @@ def probe_unity_gateway_capabilities(workspace: str, token: str) -> GatewayProbe
     model_service_probe = _probe_model_services(workspace, token)
     if model_service_probe.resource_available:
         _GATEWAY_PROBE_CACHE[cache_key] = model_service_probe
+        if model_service_probe.listed_by_gateway:
+            _warn_gateway_listing_used(workspace, token)
     if model_service_probe.reachable:
         # resource_available, reachable-but-empty, and inconclusive are all non-fatal: the
         # caller surfaces the detail as a warning when no accessible model service came back.

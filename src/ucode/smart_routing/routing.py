@@ -35,6 +35,13 @@ from ucode.constants import (
     has_non_version_dot,
     match_codex_hosted_model,
 )
+from ucode.smart_routing.deadline import (
+    MissOwner,
+    commit,
+    miss_owner,
+    report_selection,
+    run_with_deadline,
+)
 from ucode.smart_routing.rationale import format_rationale
 from ucode.string_utils import unqualified_model_name
 from ucode.telemetry import ucode_user_agent, ug_version
@@ -53,6 +60,13 @@ REQUEST_TIMEOUT_S = 30.0
 ROUTE_MAX_RETRIES = 2
 ROUTE_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 ROUTE_RETRY_MIN_ATTEMPT_S = 5.0
+# One spawn's whole routing wait: auth, attachment context and selection share it. A route that
+# misses it falls back as a failed selection does.
+SPAWN_ROUTE_BUDGET_S = 10.0
+SPAWN_ROUTE_TIMED_OUT_REASON = "router request timed out"
+# The decision a bounded call returns once its budget is spent. Compared by identity, so no
+# other decision can be mistaken for a timeout.
+BUDGET_SPENT: tuple[None, str] = (None, SPAWN_ROUTE_TIMED_OUT_REASON)
 # Effort levels the router may ask the client to apply. Anything else — including the
 # "provider_default" sentinel the server sends when a policy sets no effort — leaves the
 # spawn or turn on its own effort.
@@ -671,6 +685,43 @@ def _explanation_matches_request_ids(explanation: dict[str, Any], payload: dict[
     return True
 
 
+def stored_explanation(value: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Re-validate a persisted pick's explanation for the reading request.
+
+    The returned dict is built from an explicit allowlist — summary,
+    selected_model and well-formed models entries — so a pick file's unknown
+    fields never reach the receipt or the session log, and an invalid name or
+    reason is dropped rather than stored as None."""
+    if not isinstance(value, dict):
+        return None
+    summary = _safe_explanation_text(value.get("summary"), 2000)
+    if not summary or not _explanation_matches_request_ids(value, payload):
+        return None
+    cleaned: dict[str, Any] = {"summary": summary}
+    selected_model = _safe_explanation_text(value.get("selected_model"), 128)
+    if selected_model:
+        cleaned["selected_model"] = selected_model
+    models = value.get("models")
+    sanitized_models = []
+    for model in models if isinstance(models, list) else ():
+        model_id = _safe_explanation_text(model.get("id"), 128) if isinstance(model, dict) else None
+        if not model_id:
+            sanitized_models = None
+            break
+        entry: dict[str, Any] = {"id": model_id}
+        for field, limit in (("name", 128), ("reason", 1200)):
+            text = _safe_explanation_text(model.get(field), limit) if field in model else None
+            if text:
+                entry[field] = text
+        for flag in ("selected", "considered"):
+            if isinstance(model.get(flag), bool):
+                entry[flag] = model[flag]
+        sanitized_models.append(entry)
+    if sanitized_models:
+        cleaned["models"] = sanitized_models
+    return cleaned
+
+
 def configured_router_name() -> str:
     """Return the environment-selected router, falling back to ``stable``."""
     return os.environ.get(ROUTER_NAME_ENV_VAR, "").strip() or ROUTER_NAME
@@ -842,10 +893,10 @@ def _post_route(
         metrics.annotate(http_status_code=status)
 
 
-@metrics.timed(
-    metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
-)
-def select_route(
+SelectionResult = tuple[RoutingDecision | None, str | None]
+
+
+def _select_route(
     workspace: str,
     token: str,
     task: str,
@@ -958,6 +1009,45 @@ def select_route(
     )
 
 
+_timed_select_route = metrics.timed(
+    metrics.ROUTING_DECISION_DURATION_MS, reason_result=True, continued_with_fallback=True
+)(_select_route)
+
+
+def select_route(
+    workspace: str,
+    token: str,
+    task: str,
+    route_options: Iterable[tuple[str, str | None]],
+    **kwargs: Any,
+) -> SelectionResult:
+    """POST one ``routes:select`` request, bounded by the caller's miss owner when there is one.
+
+    Under a bounded call the selection's outcome is handed to its boundary whether the request
+    returns or raises, so the boundary publishes one observation with the labels it captured.
+    """
+    owner = miss_owner.get()
+    if owner is None:
+        return _timed_select_route(workspace, token, task, route_options, **kwargs)
+    if not owner.begin_selection():
+        return BUDGET_SPENT
+    if workspace and token:
+        metrics.bind(workspace, token)
+    labels: dict[str, Any] = {}
+    reason: str | None = None
+    try:
+        with metrics.capture_labels() as labels:
+            result = _select_route(workspace, token, task, route_options, **kwargs)
+        reason = result[1]
+        return result
+    finally:
+        owner.finish_selection(
+            reason,
+            labels=labels,
+            workspace=metrics.destination(workspace) if workspace else None,
+        )
+
+
 def _router_reasoning_effort(params: Any) -> str | None:
     """Return the routed effort level; anything unrecognized is None so an older
     server or policy never disturbs the session."""
@@ -1000,14 +1090,32 @@ def explicit_spawn_model(value: Any) -> str | None:
     return model
 
 
+def report_spawn_timeout(started: float, owner: MissOwner | None = None) -> None:
+    """Publish a spawn's timeout: its fallback failure, and its duration if a selection ran."""
+    report_selection(started, SPAWN_ROUTE_TIMED_OUT_REASON, clock=time.monotonic, owner=owner)
+
+
+def run_within[T](deadline: float, fn: Callable[[], T]) -> T | None:
+    """Use the shared deadline worker; the spawn boundary owns timeout telemetry."""
+    return run_with_deadline(fn, deadline, message=None, clock=time.monotonic)
+
+
 def resolve_spawn_route(
     payload: dict[str, Any],
     *,
     is_spawn_agent: Callable[[Any], bool],
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
     model_id_mapper: Callable[[str], str],
+    deadline: float | None = None,
+    settled: Callable[[str | None], None] | None = None,
 ) -> SpawnRoute | None:
-    """Resolve one subagent-spawn payload to a routed model."""
+    """Resolve one subagent-spawn payload to a routed model.
+
+    ``deadline`` is the spawn's absolute routing deadline. Selection runs inside it, and a
+    pick that arrives after it is never applied: the spawn gets the same fallback as a
+    failed selection. ``settled``, once the boundary has decided, receives the reason the
+    spawn settled on: the timeout reason for a miss, otherwise the selection's own reason.
+    """
     if not is_spawn_agent(payload.get("tool_name")):
         return None
     tool_input = payload.get("tool_input")
@@ -1027,7 +1135,33 @@ def resolve_spawn_route(
         )
         return None
     with metrics.subagent_routing():
-        decision, reason = decision_fn(task)
+        if deadline is None:
+            decision, reason = decision_fn(task)
+        else:
+            started = time.monotonic()
+            owner = MissOwner(deadline, clock=time.monotonic)
+            scope = miss_owner.set(owner)
+            try:
+                bounded = run_within(deadline, lambda: decision_fn(task))
+            finally:
+                miss_owner.reset(scope)
+            # The boundary publishes this spawn's one observation: a settled result's outcome,
+            # or the timeout for a result that missed the deadline.
+            if bounded is None or bounded is BUDGET_SPENT:
+                reason = SPAWN_ROUTE_TIMED_OUT_REASON
+                decision = None
+                report_spawn_timeout(started, owner)
+            else:
+                decision, reason = bounded
+                # A reason from a decision that never selected is not a routing failure.
+                report_selection(
+                    started,
+                    reason if owner.selection_started else None,
+                    clock=time.monotonic,
+                    owner=owner,
+                )
+        if settled is not None:
+            settled(reason)
     if decision is None:
         logging.getLogger(__name__).debug(
             "Smart Router could not route subagent: %s", reason or "no routing decision"
@@ -1071,7 +1205,9 @@ def route_spawn_tool(
     decision_fn: Callable[[str], tuple[RoutingDecision | None, str | None]],
     model_id_mapper: Callable[[str], str],
     notice_config: SubagentNoticeConfig,
-    record_decision: Callable[[dict[str, Any], str, RoutingDecision, str], None] | None = None,
+    record_decision: Callable[[dict[str, Any], str, RoutingDecision, str, float | None], None]
+    | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one subagent-spawn call, omitting the notice when the config hides it."""
     route = resolve_spawn_route(
@@ -1079,6 +1215,7 @@ def route_spawn_tool(
         is_spawn_agent=is_spawn_agent,
         decision_fn=decision_fn,
         model_id_mapper=model_id_mapper,
+        deadline=deadline,
     )
     if route is None:
         return None
@@ -1095,8 +1232,7 @@ def route_spawn_tool(
                 ),
             ),
         )
-    if record_decision is not None:
-        record_decision(payload, route.task, route.decision, route.routed_model)
+
     updated_input: dict[str, Any] = {**route.tool_input, "model": route.routed_model}
     if route.decision.reasoning_effort:
         updated_input["reasoning_effort"] = route.decision.reasoning_effort
@@ -1115,7 +1251,14 @@ def route_spawn_tool(
         )
         output["permissionDecisionReason"] = routing_message
         result["systemMessage"] = routing_message
-    return result
+
+    def record(_result: dict[str, Any], deadline_s: float | None) -> None:
+        if record_decision is not None:
+            record_decision(payload, route.task, route.decision, route.routed_model, deadline_s)
+
+    # The native caller discards a pick past the cutoff, so the hook records and prints nothing
+    # for one that lands after its own deadline either.
+    return commit(deadline, lambda: result, record=record)
 
 
 def record_session_start(canary_path: Path, payload: dict[str, Any]) -> None:

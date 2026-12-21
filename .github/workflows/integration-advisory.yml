@@ -79,6 +79,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/live-steps

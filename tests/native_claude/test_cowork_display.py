@@ -44,8 +44,8 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
     or live gateway inference. The managed mod runs in an isolated policy directory.
     An inherited CLI routing flag must not override Cowork controls.
     """
-    selected = "claude-haiku-4-5"
-    parent = "claude-sonnet-4-6"
+    selected = "system.ai.claude-haiku-4-5"
+    parent = "system.ai.claude-sonnet-4-6"
     usage = {"input_tokens": 10, "output_tokens": 2}
 
     def reply(text):
@@ -113,6 +113,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
             api=base,
             plugin_root=plugin,
             managed_settings=policy,
+            model=parent,
             user_settings={"permissions": {"allow": ["Agent"]}},
         ) as session:
             expected_recipes = []
@@ -128,7 +129,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                     assert result["num_turns"] == 0
                     logs = session.send("/smart-router logs")
                     assert logs["num_turns"] == 0
-                    assert selected in logs["result"]
+                    assert selected.removeprefix("system.ai.") in logs["result"]
                 assignment = {
                     "description": "Read the child assignment",
                     "prompt": "Reply with child done.",
@@ -181,7 +182,7 @@ def test_native_cowork_toggles_attribute_messages_requests(native_binary, tmp_pa
                         logs,
                         "".join(session.errors),
                     )
-                    assert selected in logs["result"]
+                    assert selected.removeprefix("system.ai.") in logs["result"]
                     assert "Reply with child done" in logs["result"]
                 assert len(requests) == count
 

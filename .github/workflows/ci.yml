@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 env:
+  # Let checkout's existing fetch retries recover a stalled connection before the job expires.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   PYTHONUTF8: 1
 
 concurrency:
@@ -77,7 +80,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-          filter: blob:none
       # Main saves this environment and pull requests restore it, so a PR installs nothing unless
       # it changes uv.lock or pyproject.toml; uv itself is only needed to build it.
       - &python-cache
@@ -306,7 +308,8 @@ jobs:
           if [ -f "$RUNNER_TEMP/quarantine/quarantine.json" ]; then
             export UG_QUARANTINE_FILE="$RUNNER_TEMP/quarantine/quarantine.json"
           fi
-          UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
+          UG_UNIT_LIFECYCLE_PATH="$RUNNER_TEMP/unit-lifecycle.jsonl" \
+            UG_TEST_SHARD_REPORT="$RUNNER_TEMP/shard-report.json" \
             "$VENV_BIN/python" -m pytest "${files[@]}" --junitxml="$RUNNER_TEMP/junit.xml"
       - &unit-report
         name: Upload this shard's timings
@@ -317,6 +320,7 @@ jobs:
           path: |
             ${{ runner.temp }}/junit.xml
             ${{ runner.temp }}/shard-report.json
+            ${{ runner.temp }}/unit-lifecycle.jsonl
       - *budget-check
 
   unit-windows:
@@ -446,8 +450,8 @@ jobs:
       matrix:
         include:
           - claude-version: '2.1.290'
-            os: ubuntu-latest
-            managed-policy: false
+            os: ubuntu-22.04
+            managed-policy: true
             run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
@@ -493,6 +497,7 @@ jobs:
           # runner context is unavailable in job-level env, so set the
           # diagnostics directory on the step that reads it.
           UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           cowork_tests=()
@@ -836,7 +841,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       # This job is the one that waits for every e2e shard, so it proves the sharded
       # agent-launch lanes (tests/live_shard.py) together ran every case once.
@@ -893,7 +897,6 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require checks, every unit shard, the coverage proof and the VS Code extension tests
@@ -930,7 +933,6 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         with:
           persist-credentials: false
-          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - *budget-setup-done
       - name: Require all agent and integration tests to pass

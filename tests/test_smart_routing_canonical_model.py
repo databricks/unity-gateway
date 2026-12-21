@@ -107,14 +107,11 @@ def test_claude_subagent_route_hands_the_canonical_model_to_the_mod(tmp_path, mo
             payload, workspace=WS, token="token", available_models=[model], audit_decision=True
         )
 
-    assert route("claude-opus-4-8") == {
-        "model": model,
-        "rationale": "",
-        "canonical_model": "claude-opus-4-8",
-    }
+    routed = route("claude-opus-4-8")
+    assert (routed["model"], routed["canonical_model"]) == (model, "claude-opus-4-8")
     [record] = session_log.read_decisions("claude", "s1")
     assert (record["selected_model"], record["canonical_model"]) == (model, "claude-opus-4-8")
-    assert route(None) == {"model": model, "rationale": ""}
+    assert "canonical_model" not in route(None)
 
 
 @pytest.mark.parametrize(

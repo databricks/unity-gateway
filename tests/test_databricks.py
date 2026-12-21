@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import dataclasses
 import json
 import os
 import ssl
@@ -633,6 +634,23 @@ class TestModelTokenLimits:
         assert db_mod.model_token_limits("system.ai.kimi-k2-7-code") is None
 
 
+def _patch_gateway_flight_waiting(monkeypatch) -> threading.Event:
+    """Signal when a caller starts waiting on an in-flight gateway listing."""
+    waiting = threading.Event()
+
+    class _SignallingEvent(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    @dataclasses.dataclass
+    class _Flight(db_mod._GatewayModelListingFlight):
+        done: threading.Event = dataclasses.field(default_factory=_SignallingEvent)
+
+    monkeypatch.setattr(db_mod, "_GatewayModelListingFlight", _Flight)
+    return waiting
+
+
 class TestDiscoverModelServices:
     def test_buckets_families_by_name(self, monkeypatch):
         payload = {
@@ -820,6 +838,103 @@ class TestDiscoverModelServices:
         assert ids == ["system.ai.gpt-5"]
         assert calls["n"] == 3  # two failures, third succeeds
 
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "HTTP 401 Unauthorized",
+            "HTTP 429 Too Many Requests",
+            "HTTP 499 Unknown",
+            "HTTP 500 Internal Server Error",
+            "HTTP 503 Service Unavailable",
+            "network error: timed out",
+        ],
+    )
+    def test_page_still_retries_non_refusal_failures(self, monkeypatch, reason):
+        calls = {"n": 0}
+
+        def failing_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, reason
+
+        monkeypatch.setattr(db_mod, "_http_get_json", failing_get)
+
+        result = db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert result == (None, reason)
+        assert calls["n"] == db_mod._MODEL_SERVICES_PAGE_RETRIES
+
+    def test_page_requests_a_forbidden_listing_once(self, monkeypatch):
+        # A 403 is a refusal of the token's grants or scopes, which a retry can't change.
+        calls = {"n": 0}
+
+        def refused_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", refused_get)
+
+        payload, reason = db_mod._get_model_services_page(
+            f"{WS}/api/2.1/unity-catalog/model-services", "t"
+        )
+
+        assert payload is None
+        assert reason == "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+        assert calls["n"] == 1
+
+    def test_page_returns_a_success_without_retrying(self, monkeypatch):
+        payload = {"model_services": [_model_service("system.ai.gpt-5")]}
+        calls = {"n": 0}
+
+        def ok_get(url, token, timeout=10):
+            calls["n"] += 1
+            return payload, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", ok_get)
+
+        result = db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert result == (payload, None)
+        assert calls["n"] == 1
+
+    def test_page_does_not_retry_a_rejected_filter(self, monkeypatch):
+        calls = {"n": 0}
+        rejected = (
+            'HTTP 400 Bad Request: {"error_code":"INVALID_PARAMETER_VALUE",'
+            '"message":"Unsupported filter. Use can_perform with an operation supported '
+            'by this List RPC."}'
+        )
+
+        def rejecting_get(url, token, timeout=10):
+            calls["n"] += 1
+            return None, rejected
+
+        monkeypatch.setattr(db_mod, "_http_get_json", rejecting_get)
+
+        db_mod._get_model_services_page(f"{WS}/api/2.1/unity-catalog/model-services", "t")
+
+        assert calls["n"] == 1
+
+    def test_refused_probe_and_discovery_make_two_uc_requests(self, monkeypatch):
+        # Configure runs the preflight probe and model discovery, and both list the same UC
+        # endpoint. With every UC call refused, each caller sends one request instead of
+        # discovery's four attempts.
+        uc_urls: list[str] = []
+        refusal = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        def refused_get(url, token, **kwargs):
+            if "/unity-catalog/model-services" in url:
+                uc_urls.append(url)
+            return None, refusal
+
+        monkeypatch.setattr(db_mod, "_http_get_json", refused_get)
+
+        with pytest.raises(RuntimeError, match="model service access could not be verified"):
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+        *_, discovery_reason = db_mod.discover_model_services(WS, "fake-token")
+
+        assert discovery_reason == refusal
+        assert len(uc_urls) == 2
+
     def test_entries_keep_the_advertised_api_types(self, monkeypatch):
         service = {
             **_model_service("system.ai.gte-large-en"),
@@ -838,7 +953,7 @@ class TestDiscoverModelServices:
         assert entries == [
             db_mod.ModelServiceEntry("system.ai.gte-large-en", ("mlflow/v1/embeddings",))
         ]
-        assert db_mod.cached_model_service_entries(WS) == entries
+        assert db_mod.cached_model_service_entries(WS, "token") == entries
 
     def test_failed_listing_is_not_cached(self, monkeypatch):
         monkeypatch.setattr(
@@ -846,7 +961,319 @@ class TestDiscoverModelServices:
         )
 
         assert db_mod.list_model_service_entries(WS, "token") == ([], "HTTP 503")
-        assert db_mod.cached_model_service_entries(WS) is None
+        assert db_mod.cached_model_service_entries(WS, "token") is None
+
+    def test_forbidden_listing_falls_back_to_gateway_model_listing(self, monkeypatch):
+        uc_reason = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+        gateway_urls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            gateway_urls.append(url)
+            return {
+                "object": "list",
+                "data": [
+                    {"query_name": "system.ai.gpt-5", "api_types": ["openai/v1/responses", 3]},
+                    {"query_name": "system.ai.claude-opus-4-8", "api_types": []},
+                    {"query_name": "system.ai.glm-5-2"},
+                    {"query_name": "system.ai.gpt-5"},
+                    {"query_name": "provider-model-id"},
+                    {"display_name": "no query name"},
+                    "not-a-model",
+                ],
+            }, None
+
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token")
+
+        assert reason is None
+        assert entries == [
+            db_mod.ModelServiceEntry("system.ai.claude-opus-4-8"),
+            db_mod.ModelServiceEntry("system.ai.glm-5-2"),
+            db_mod.ModelServiceEntry("system.ai.gpt-5", ("openai/v1/responses",)),
+        ]
+        assert len(gateway_urls) == 1
+        assert db_mod.cached_model_service_entries(WS, "token") == entries
+        assert db_mod.cached_model_service_entries(WS, "other") is None
+        claude, codex, _, oss, discovery_reason = db_mod.discover_model_services(WS, "token")
+        assert discovery_reason is None
+        assert claude["opus"] == "system.ai.claude-opus-4-8"
+        assert codex == ["system.ai.gpt-5"]
+        assert oss == ["system.ai.glm-5-2"]
+
+    def test_discovery_records_the_gateway_fallback_as_recovered(
+        self, monkeypatch, metrics_recorder
+    ):
+        uc_reason = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, uc_reason
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        *_, reason = db_mod.discover_model_services(WS, "token")
+
+        assert reason is None
+        recoveries = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.MODEL_SERVICE_DISCOVERY_OPERATION
+        ]
+        assert recoveries and all(labels["continued_with_fallback"] for labels in recoveries)
+
+    def test_concurrent_gateway_listings_share_one_request(self, monkeypatch):
+        entered = threading.Event()
+        release = threading.Event()
+        requests: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            requests.append(url)
+            entered.set()
+            release.wait(timeout=5)
+            return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        waiting = _patch_gateway_flight_waiting(monkeypatch)
+        results: list[tuple] = []
+        first = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        second = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        first.start()
+        assert entered.wait(timeout=5)
+        second.start()
+        # Release the leader only once the second caller is parked on the in-flight request, so
+        # a caller that sent its own request instead would be counted.
+        assert waiting.wait(timeout=5)
+        release.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+
+        assert len(requests) == 1
+        assert len(results) == 2
+        assert all(entries and reason is None for entries, reason in results)
+
+    def test_concurrent_gateway_listings_share_a_failed_request(self, monkeypatch):
+        entered = threading.Event()
+        release = threading.Event()
+        requests: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            requests.append(url)
+            entered.set()
+            release.wait(timeout=5)
+            return None, "HTTP 503 Service Unavailable"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        waiting = _patch_gateway_flight_waiting(monkeypatch)
+        results: list[tuple] = []
+        first = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        second = threading.Thread(
+            target=lambda: results.append(db_mod.list_gateway_model_entries(WS, "token"))
+        )
+        first.start()
+        assert entered.wait(timeout=5)
+        second.start()
+        # Release the leader only once the second caller is parked on the in-flight request, so
+        # a caller that sent its own request instead would be counted.
+        assert waiting.wait(timeout=5)
+        release.set()
+        first.join(timeout=5)
+        second.join(timeout=5)
+
+        assert len(requests) == 1
+        assert results == [([], "HTTP 503 Service Unavailable")] * 2
+        # The failure ends with its request, so a later caller tries again.
+        assert db_mod.list_gateway_model_entries(WS, "token") == (
+            [],
+            "HTTP 503 Service Unavailable",
+        )
+        assert len(requests) == 2
+
+    @pytest.mark.parametrize("gateway_lists_models", [True, False])
+    def test_cold_listing_reports_the_uc_refusal_with_the_fallback_outcome(
+        self, monkeypatch, metrics_recorder, gateway_lists_models
+    ):
+        # A direct listing (such as a `system.ai.*` wildcard expansion) runs outside discovery's
+        # measurement, so the recovery has to come from the listing itself. Stubbing below
+        # `_http_get_bytes` keeps the page helper's own failure reporting in the path.
+        def fake_urlopen(request, timeout=None):
+            if "/ai-gateway/v1/models" in request.full_url and gateway_lists_models:
+                return _FakeResponse(
+                    {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}
+                )
+            raise TestHttpGetJsonRetries._http_error(
+                403, "Forbidden", "Invalid scope, required scopes: unity-catalog"
+            )
+
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
+
+        entries, reason = db_mod.list_model_service_entries(WS, "token")
+
+        assert bool(entries) is gateway_lists_models
+        assert (reason is None) is gateway_lists_models
+        uc_failures = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == "model_services_list"
+        ]
+        assert [labels["error_code"] for labels in uc_failures] == ["http_403"]
+        assert uc_failures[0]["continued_with_fallback"] is gateway_lists_models
+
+    def test_forbidden_listing_keeps_uc_reason_when_gateway_listing_fails(self, monkeypatch):
+        uc_reason = "HTTP 403: Missing Unity Catalog grants"
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(
+            db_mod, "_http_get_json", lambda url, token, **kwargs: (None, "HTTP 403 Forbidden")
+        )
+
+        assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
+        assert db_mod.cached_model_service_entries(WS, "token") is None
+
+    def test_uncached_listing_requests_the_gateway_again(self, monkeypatch):
+        uc_reason = "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+        gateway_urls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            gateway_urls.append(url)
+            return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        db_mod.list_model_service_entries(WS, "token")
+        db_mod.list_model_service_entries(WS, "token", use_cache=False)
+
+        assert len(gateway_urls) == 2
+
+    def test_rejected_token_listing_does_not_query_gateway(self, monkeypatch):
+        uc_reason = "HTTP 403 Forbidden: Invalid access token."
+        gateway_urls: list[str] = []
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: gateway_urls.append(url) or (None, "unexpected"),
+        )
+
+        assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
+        assert gateway_urls == []
+
+    @pytest.mark.parametrize(
+        "uc_reason",
+        [
+            "HTTP 401 Unauthorized",
+            "HTTP 429 Too Many Requests",
+            "HTTP 500 Internal Server Error",
+            "<urlopen error timed out>",
+        ],
+    )
+    def test_non_refusal_listing_failure_does_not_query_gateway(self, monkeypatch, uc_reason):
+        gateway_urls: list[str] = []
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: gateway_urls.append(url) or (None, "unexpected"),
+        )
+
+        assert db_mod.list_model_service_entries(WS, "token") == ([], uc_reason)
+        assert gateway_urls == []
+
+    def test_gateway_listing_does_not_serve_another_credential(self, monkeypatch):
+        # A gateway-only token's listing must not answer for a later token with UC access.
+        uc_pages: list[str] = []
+
+        def fake_page(url, token):
+            uc_pages.append(token)
+            if token == "scoped":
+                return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+            return {
+                "model_services": [
+                    {"name": "system.ai.claude-sonnet-4-6"},
+                    {"name": "system.ai.gpt-5"},
+                ]
+            }, None
+
+        def fake_get(url, token, **kwargs):
+            assert "/ai-gateway/v1/models" in url and token == "scoped"
+            return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+
+        monkeypatch.setattr(db_mod, "_get_model_services_page", fake_page)
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(db_mod, "print_warning", lambda message: None)
+
+        scoped, _ = db_mod.list_model_service_entries(WS, "scoped")
+        assert [entry.id for entry in scoped] == ["system.ai.gpt-5"]
+        assert db_mod.cached_model_service_entries(WS, "scoped") == scoped
+        assert db_mod.cached_model_service_entries(WS, "full") is None
+
+        full, reason = db_mod.list_model_service_entries(WS, "full")
+
+        assert reason is None
+        assert [entry.id for entry in full] == ["system.ai.claude-sonnet-4-6", "system.ai.gpt-5"]
+        assert "full" in uc_pages
+
+    def test_discovery_fallback_warns_once_with_the_probe(self, monkeypatch):
+        # Discovery can take the fallback while the probe doesn't, and the reverse; either way
+        # the user hears about it once per credential.
+        warnings: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: fake_get(url, token)
+        )
+        monkeypatch.setattr(db_mod, "print_warning", warnings.append)
+
+        entries, _ = db_mod.list_model_service_entries(WS, "token")
+        assert entries
+        assert len(warnings) == 1
+        assert "listed through Unity Gateway" in warnings[0]
+
+        db_mod.list_model_service_entries(WS, "token", use_cache=False)
+        assert db_mod.probe_unity_gateway_capabilities(WS, "token").listed_by_gateway
+        assert len(warnings) == 1
+
+    def test_forbidden_custom_schema_listing_does_not_query_gateway(self, monkeypatch):
+        uc_reason = "HTTP 403: Missing Unity Catalog grants"
+        gateway_urls: list[str] = []
+        monkeypatch.setattr(
+            db_mod, "_get_model_services_page", lambda url, token: (None, uc_reason)
+        )
+        monkeypatch.setattr(
+            db_mod,
+            "_http_get_json",
+            lambda url, token, **kwargs: gateway_urls.append(url) or (None, "unexpected"),
+        )
+
+        assert db_mod.list_model_service_entries(WS, "token", parent_schema="main.agents") == (
+            [],
+            uc_reason,
+        )
+        assert gateway_urls == []
 
     def test_lists_only_services_the_caller_can_invoke(self, monkeypatch):
         urls: list[str] = []
@@ -4884,7 +5311,9 @@ class TestProbeUnityGatewayCapabilities:
         assert "databricks auth login" in message
         assert "USE CATALOG" not in message
         assert "USE SCHEMA" not in message
-        assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
+        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
+        assert calls.count(uc_probe) == 1
+        assert set(calls) <= {uc_probe, f"https://{WS_HOST}/ai-gateway/v1/models"}
 
     def test_probe_model_services_later_page_error_is_reachable_not_empty(self, monkeypatch):
         responses = iter(
@@ -4990,7 +5419,131 @@ class TestProbeUnityGatewayCapabilities:
         assert "legacy" not in message.lower()
         assert "rejected the access token" not in message
         assert "not enabled" not in message
-        assert calls == [f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"]
+        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
+        assert calls.count(uc_probe) == 1
+        assert set(calls) <= {uc_probe, f"https://{WS_HOST}/ai-gateway/v1/models"}
+
+    @pytest.mark.parametrize("gateway_lists_models", [True, False])
+    def test_probe_reports_the_uc_refusal_with_the_fallback_outcome(
+        self, monkeypatch, metrics_recorder, gateway_lists_models
+    ):
+        # Stubbing below `_http_get_bytes` keeps its own failure reporting in the path.
+        calls: list[str] = []
+
+        def fake_urlopen(request, timeout=None):
+            calls.append(request.full_url)
+            if "/ai-gateway/v1/models" in request.full_url and gateway_lists_models:
+                return _FakeResponse(
+                    {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}
+                )
+            raise TestHttpGetJsonRetries._http_error(
+                403, "Forbidden", "Invalid scope, required scopes: unity-catalog"
+            )
+
+        monkeypatch.setattr(db_mod, "_http_open", fake_urlopen)
+        monkeypatch.setattr(db_mod.time, "sleep", lambda delay: None)
+
+        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
+        if gateway_lists_models:
+            probe = db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+            assert probe.reachable and probe.resource_available and probe.listed_by_gateway
+            assert calls.count(uc_probe) == 1
+        else:
+            with pytest.raises(RuntimeError):
+                db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+
+        uc_failures = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.api_operation(uc_probe)
+        ]
+        assert [labels["error_code"] for labels in uc_failures] == ["http_403"]
+        assert uc_failures[0]["continued_with_fallback"] is gateway_lists_models
+        # The gateway request doesn't relabel the access check, which measured the UC request.
+        [(_, check_labels)] = metric_observations(
+            metrics_recorder, metrics.MODEL_SERVICE_ACCESS_CHECK_DURATION_MS
+        )
+        assert check_labels.get("http_status_code") == 403
+
+    def test_gateway_fallback_keeps_the_probe_request_budget(self, monkeypatch):
+        budgets: dict[str, dict] = {}
+
+        def fake_get(url, token, **kwargs):
+            budget = {"timeout": 10, "max_retries": 0, **kwargs}
+            if "/ai-gateway/v1/models" in url:
+                budgets["gateway"] = budget
+                return None, "HTTP 503 Service Unavailable"
+            budgets["uc"] = budget
+            return None, "HTTP 403: Missing Unity Catalog grants"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        with pytest.raises(RuntimeError, match="Missing Unity Catalog grants"):
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+
+        assert budgets["gateway"]["timeout"] <= budgets["uc"]["timeout"]
+        assert budgets["gateway"]["max_retries"] <= budgets["uc"]["max_retries"]
+
+    def test_probe_and_discovery_share_one_gateway_listing(self, monkeypatch):
+        gateway_calls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                gateway_calls.append(url)
+                return {"object": "list", "data": [{"query_name": "system.ai.gpt-5"}]}, None
+            return None, "HTTP 403 Forbidden: Invalid scope, required scopes: unity-catalog"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        assert db_mod.probe_unity_gateway_capabilities(WS, "fake-token").resource_available
+        entries, reason = db_mod.list_model_service_entries(WS, "fake-token")
+
+        assert reason is None
+        assert [entry.id for entry in entries] == ["system.ai.gpt-5"]
+        assert len(gateway_calls) == 1
+
+    def test_uc_forbidden_with_empty_gateway_listing_reports_uc_reason(
+        self, monkeypatch, metrics_recorder
+    ):
+        def fake_get(url, token, **kwargs):
+            if "/ai-gateway/v1/models" in url:
+                return {"object": "list", "data": []}, None
+            return None, "HTTP 403: Missing Unity Catalog grants"
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        with pytest.raises(RuntimeError, match="Missing Unity Catalog grants"):
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+
+        uc_probe = f"https://{WS_HOST}/api/2.1/unity-catalog/model-services?page_size=50"
+        uc_failures = [
+            labels
+            for _, labels in metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
+            if labels["operation"] == metrics.api_operation(uc_probe)
+        ]
+        assert uc_failures and not any(labels["continued_with_fallback"] for labels in uc_failures)
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "HTTP 404 Not Found: model service unavailable",
+            "HTTP 401 Unauthorized",
+            "HTTP 403 Forbidden: Invalid access token.",
+        ],
+    )
+    def test_non_forbidden_uc_failure_does_not_query_gateway(self, monkeypatch, reason):
+        calls: list[str] = []
+
+        def fake_get(url, token, **kwargs):
+            calls.append(url)
+            return None, reason
+
+        monkeypatch.setattr(db_mod, "_http_get_json", fake_get)
+
+        with pytest.raises(RuntimeError):
+            db_mod.probe_unity_gateway_capabilities(WS, "fake-token")
+
+        assert all("/ai-gateway/" not in url for url in calls)
 
     def test_probe_retries_transient_499_then_succeeds(self, monkeypatch):
         sleeps: list[float] = []
