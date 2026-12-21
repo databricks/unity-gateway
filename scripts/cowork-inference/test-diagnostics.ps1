@@ -99,14 +99,24 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $eventEvidencePath = [IO.Path]::GetTempFileName()
         $eventForm.Text = 'private-prompt-not-for-artifacts'
         $eventForm.Show()
-        [Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 300
-        if ($observer.Snapshot().Count -ne 0) { throw 'Unrelated window must not be recorded' }
+        $createdForm.Text = $folderDialogName
+        $createdForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($observer.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Matching sentinel window was not recorded'
+        }
+        if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count) {
+            throw 'Unrelated window must not be recorded'
+        }
         $eventForm.Hide()
         $eventForm.Text = $folderDialogName
         $eventForm.Show()
-        $createdForm.Text = $folderDialogName
-        $createdForm.Show()
         [Windows.Forms.Application]::DoEvents()
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
         do {
@@ -159,19 +169,35 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $createdForm.Hide()
         $createdForm.Text = $longTitle + '-private-prompt-not-for-artifacts'
         $createdForm.Show()
-        [Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 300
-        if ($longObserver.Snapshot().Count) { throw 'A longer title sharing the prefix must not match' }
+        $eventForm.Hide()
+        $eventForm.Text = $longTitle
+        $eventForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($longObserver.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Long matching sentinel window was not recorded'
+        }
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) {
+            throw 'A longer title sharing the prefix must not match'
+        }
         $createdForm.Hide()
         $createdForm.Text = $longTitle
         $createdForm.Show()
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
         do {
             [Windows.Forms.Application]::DoEvents()
-            if ($longObserver.Snapshot().Count) { break }
+            $observed = @($longObserver.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) { break }
             Start-Sleep -Milliseconds 50
         } until ([DateTime]::UtcNow -ge $deadline)
-        if (-not $longObserver.Snapshot().Count) { throw 'Long matching window title was not recorded' }
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Long matching window title was not recorded'
+        }
         for ($i = 0; $i -lt 40; $i++) {
             $createdForm.Text = $longTitle + '-suffix'
             $createdForm.Text = $longTitle
