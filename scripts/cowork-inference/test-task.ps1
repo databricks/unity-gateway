@@ -387,15 +387,7 @@ try {
             } finally { $graphics.Dispose(); $bitmap.Dispose() }
         }
     } catch { $report.captureError = $_.Exception.Message }
-    if ($folderEvents) {
-        try { $folderEvents.Dispose() }
-        catch { $report.folderEventStopError = $_.Exception.GetType().Name }
-        try {
-            $report.folderEvents = @($folderEvents.Snapshot())
-            $report.folderEventsOverflow = $folderEvents.Overflow
-            $report.folderEventListenerError = $folderEvents.Error
-        } catch { $report.folderEventReadError = $_.Exception.GetType().Name }
-    }
+    if ($folderEvents) { Set-CoworkFolderEventEvidence -Observer $folderEvents -Report $report }
     $processes = @(Get-Process -Name Claude -ErrorAction SilentlyContinue)
     if (-not $report.passed) {
         $report.desktopProcessCount = $processes.Count

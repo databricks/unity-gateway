@@ -107,9 +107,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         try { throw 'controlled picker timeout' }
         catch { $eventReport = @{ error = $_.Exception.Message } }
         finally {
-            $observer.Dispose()
-            $eventReport.folderEvents = @($observer.Snapshot())
-            $eventReport.folderEventsOverflow = $observer.Overflow
+            Set-CoworkFolderEventEvidence -Observer $observer -Report $eventReport
             $eventReport | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $eventEvidencePath
         }
         $captured = Get-Content -LiteralPath $eventEvidencePath -Raw | ConvertFrom-Json

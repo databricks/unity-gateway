@@ -106,3 +106,14 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     }
 }
 '@
+
+function Set-CoworkFolderEventEvidence {
+    param($Observer, [Collections.IDictionary]$Report)
+    try { $Observer.Dispose() }
+    catch { $Report.folderEventStopError = $_.Exception.GetType().Name }
+    try {
+        $Report.folderEvents = @($Observer.Snapshot())
+        $Report.folderEventsOverflow = $Observer.Overflow
+        $Report.folderEventListenerError = $Observer.Error
+    } catch { $Report.folderEventReadError = $_.Exception.GetType().Name }
+}
