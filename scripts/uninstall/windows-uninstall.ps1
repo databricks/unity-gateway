@@ -5,7 +5,7 @@ Uninstall Unity Gateway as administrator or SYSTEM in 64-bit PowerShell.
 Delete the listed agent settings. In Claude Desktop claude_desktop_config.json, remove
 only ug's entries and keep the user's own servers and settings. Quit Claude Desktop
 before purging and reopen it afterward. Desktop's roaming AppData is resolved in the
-selected user's cleanup task; dry run cannot inspect that file without the task.
+selected user's context; dry run cannot inspect other profiles without their cleanup task.
 #>
 [CmdletBinding()]
 param(
@@ -1043,26 +1043,33 @@ foreach ($userProfile in $selected) {
   $isElevatedUser = ($userProfile.SID -eq $identity.User.Value)
   if (-not $isElevatedUser) {
     $otherHasState = (Test-UserProfileHasUgState $userHome) -or (Test-UserProfileHasLocalUgInstall $userHome)
-    # Redirected roaming AppData can only be probed in that user's cleanup task.
-    $otherHasPurgeTargets = [bool]$PurgeAgentSettings
-    if (-not $otherHasState -and -not $otherHasPurgeTargets) { continue }
+    $otherHasPurgeTargets = $PurgeAgentSettings -and (Test-UserProfileHasPurgeTargets $userHome)
+    # A redirected Desktop config can only be checked in that user's context.
+    $desktopOnly = $PurgeAgentSettings -and -not $otherHasState -and -not $otherHasPurgeTargets
+    if (-not $otherHasState -and -not $otherHasPurgeTargets -and -not $desktopOnly) { continue }
     if ($identity.User.Value -eq 'S-1-5-18') {
       $logonType = if ($activeInteractiveSids -contains $userProfile.SID) { 'Interactive' } else { 'S4U' }
       Write-Output "Running user-context cleanup ($logonType) for profile $userHome"
       $ok = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $ug -LogonType $logonType -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
       if (-not $ok) {
-        if ($logonType -eq 'S4U') {
-          Failed "Per-user S4U cleanup did not complete for offline profile $userHome (offline Entra ID / domain-restricted accounts may block S4U; re-run while signed in or run 'ug revert' in that user's session)."
+        if ($desktopOnly) {
+          Warn "ug's Claude Desktop entries for profile $userHome could not be checked; run cleanup in that user's session."
         } else {
-          Failed "Per-user cleanup did not complete for $userHome."
+          if ($logonType -eq 'S4U') {
+            Failed "Per-user S4U cleanup did not complete for offline profile $userHome (offline Entra ID / domain-restricted accounts may block S4U; re-run while signed in or run 'ug revert' in that user's session)."
+          } else {
+            Failed "Per-user cleanup did not complete for $userHome."
+          }
+          $retainedUserState = $true
         }
-        $retainedUserState = $true
       } elseif ($SkipRevert -and -not $PurgeAgentSettings -and (Test-UserProfileHasUgState $userHome)) {
         $retainedUserState = $true
       }
       continue
     }
-    if ($otherHasState -or $otherHasPurgeTargets) {
+    if ($desktopOnly) {
+      Warn "ug's Claude Desktop entries for profile $userHome could not be checked; run cleanup in that user's session."
+    } elseif ($otherHasState -or $otherHasPurgeTargets) {
       Failed "Cannot clean other user profile $userHome from a non-SYSTEM administrator session; run under SYSTEM or under that user's own session."
       $retainedUserState = $true
       $skippedOtherProfile = $true
@@ -1070,9 +1077,8 @@ foreach ($userProfile in $selected) {
     continue
   }
   Write-Output "Cleaning profile $userHome"
-  if ($useLimitedSelfCleanup -or $PurgeAgentSettings) {
-    $selfUg = if ($useLimitedSelfCleanup) { '' } else { $ug }
-    $selfOk = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath $selfUg -LogonType 'Interactive' -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
+  if ($useLimitedSelfCleanup) {
+    $selfOk = Invoke-UserContextCleanup -Sid $userProfile.SID -UserHome $userHome -UgPath '' -LogonType 'Interactive' -Purge:$PurgeAgentSettings -SkipUserRevert:$SkipRevert
     if (-not $selfOk) {
       Failed "Per-user cleanup for local installation in $userHome did not complete."
       $retainedUserState = $true
@@ -1083,6 +1089,7 @@ foreach ($userProfile in $selected) {
   foreach ($name in $script:UserStatePaths) {
     if (Test-Path -LiteralPath (Join-Path $userHome $name)) { $elevatedHasAnyState = $true; break }
   }
+  if ($PurgeAgentSettings) { Remove-UgClaudeDesktopMcp ([Environment]::GetFolderPath('ApplicationData')) $userHome -Preview:$DryRun }
   if ($elevatedRevertOk -or $PurgeAgentSettings) {
     Remove-Owned (Join-Path $userHome '.ucode')
     foreach ($name in $script:UserSidecarFiles) {

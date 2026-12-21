@@ -412,6 +412,61 @@ try {
     Write-Output 'PASS: Desktop MCP cleanup preserves user data, arrays, ACLs, and UTF-8 encoding'
   }
 
+  $profileLoop = @($ast.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.ForEachStatementAst] -and
+    $node.Variable.VariablePath.UserPath -eq 'userProfile' -and
+    $node.Body.Extent.Text.Contains('$useLimitedSelfCleanup')
+  }, $true))[0].Extent.Text
+  if ($env:OS -eq 'Windows_NT') {
+    & {
+      $selfHome = Join-Path $dir 'self-profile-routing'
+      $selfRoaming = Join-Path $dir 'self-redirected-roaming'
+      $selfConfig = Join-Path $selfRoaming 'Claude\claude_desktop_config.json'
+      New-Item -ItemType Directory -Path $selfHome, (Split-Path -Parent $selfConfig) | Out-Null
+      [IO.File]::WriteAllText($selfConfig, $desktopJson, (New-Object Text.UTF8Encoding($false)))
+      $selected = @([pscustomobject]@{ LocalPath = $selfHome; SID = 'self-user' })
+      $identity = [pscustomobject]@{ User = [pscustomobject]@{ Value = 'self-user' } }
+      $PurgeAgentSettings = $true; $SkipRevert = $true; $DryRun = $false
+      $useLimitedSelfCleanup = $false; $elevatedRevertOk = $true
+      $retainedUserState = $false; $skippedOtherProfile = $false
+      function Invoke-UserContextCleanup { throw 'The invoking profile must not run a second cleanup task' }
+      function Remove-Owned {}
+      function Remove-Pattern {}
+      function Get-Command { return $null }
+      # Isolate only the known-folder API, not the actual profile-routing or Desktop writer.
+      $selfLoop = $profileLoop.Replace("[Environment]::GetFolderPath('ApplicationData')", "'" + $selfRoaming.Replace("'", "''") + "'")
+      Invoke-Expression $selfLoop
+      $selfResult = Get-Content -LiteralPath $selfConfig -Raw | ConvertFrom-Json
+      Assert-Equal @($selfResult.mcpServers.PSObject.Properties).Count 4
+      Assert-Equal $selfResult.preferences.theme 'dark'
+      Assert-False $retainedUserState 'direct self-profile Desktop cleanup does not retain runtime'
+    }
+  }
+  foreach ($callerKind in @('system', 'admin')) {
+    foreach ($hasState in @($false, $true)) {
+      & {
+        $otherHome = Join-Path $dir ("other-profile-$callerKind-$hasState")
+        New-Item -ItemType Directory -Path $otherHome | Out-Null
+        if ($hasState) { New-Item -ItemType Directory -Path (Join-Path $otherHome '.ucode') | Out-Null }
+        $selected = @([pscustomobject]@{ LocalPath = $otherHome; SID = 'other-user' })
+        $callerSid = if ($callerKind -eq 'system') { 'S-1-5-18' } else { 'admin-user' }
+        $identity = [pscustomobject]@{ User = [pscustomobject]@{ Value = $callerSid } }
+        $activeInteractiveSids = @(); $ug = ''
+        $PurgeAgentSettings = $true; $SkipRevert = $true
+        $retainedUserState = $false; $skippedOtherProfile = $false
+        $beforeWarnings = $script:warnings; $beforeFailures = $script:failures
+        function Invoke-UserContextCleanup { return $false }
+        Invoke-Expression $profileLoop
+        Assert-True ($script:warnings -gt $beforeWarnings) 'unchecked Desktop or required cleanup reports a warning'
+        $failureDelta = if ($hasState) { 1 } else { 0 }
+        Assert-Equal ($script:failures - $beforeFailures) $failureDelta
+        Assert-Equal ([bool]$retainedUserState) $hasState
+        Assert-Equal ([bool]$skippedOtherProfile) ($hasState -and $callerKind -eq 'admin')
+      }
+    }
+  }
+  Write-Output 'PASS: profile routing preserves the self purge flow and treats Desktop-only failures as warnings'
+
   # Execute generated user-context cleanup script body against an isolated temp USERPROFILE and isolated PATH/APPDATA
   if ($env:OS -eq 'Windows_NT') {
   $oldProfile = $env:USERPROFILE
