@@ -417,9 +417,29 @@ def main() -> None:
         raise SystemExit(2)
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
-    controls = os.environ.get(SESSION_ENV_VAR)
+    operation = sys.argv[1]
     raw = os.environ.get(LAUNCH_ENV, "")
-    if not controls or not raw or len(raw.encode("utf-8")) > 16_384:
+    if not raw or len(raw.encode("utf-8")) > 16_384:
+        return
+    try:
+        launch = _validate_launch(json.loads(raw))
+        if not _owns_hook(launch["pid"]):
+            return
+        cli = Path(sys.argv[2])
+        _protected_cli(cli)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return
+    os.environ["PATH"] = str(cli.parent)
+    for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "DATABRICKS_BEARER_COMMAND"):
+        os.environ.pop(key, None)
+    os.environ["PYTHONNOUSERSITE"] = "1"
+    if operation == "wait-agent":
+        from ucode.cli import codex_router_hook_cmd
+
+        codex_router_hook_cmd(operation)
+        return
+    controls = os.environ.get(SESSION_ENV_VAR)
+    if not controls:
         return
     try:
         path = Path(controls)
@@ -437,17 +457,8 @@ def main() -> None:
             parent.st_uid != os.getuid() or parent.st_mode & 0o077 or info.st_uid != os.getuid()
         ):
             return
-        launch = _validate_launch(json.loads(raw))
-        if not _owns_hook(launch["pid"]):
-            return
-        cli = Path(sys.argv[2])
-        _protected_cli(cli)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         return
-    os.environ["PATH"] = str(cli.parent)
-    for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "DATABRICKS_BEARER_COMMAND"):
-        os.environ.pop(key, None)
-    os.environ["PYTHONNOUSERSITE"] = "1"
     from ucode import databricks, tls
     from ucode.smart_routing import orchestrator
     from ucode.workspace import pin, split_workspace_key
@@ -459,8 +470,7 @@ def main() -> None:
     host, workspace_id = split_workspace_key(launch["host"])
     if workspace_id:
         pin(host, workspace_id)
-    operation = sys.argv[1]
-    if operation in ("route-subagent", "wait-agent"):
+    if operation == "route-subagent":
         from ucode.cli import codex_router_hook_cmd
 
         codex_router_hook_cmd(

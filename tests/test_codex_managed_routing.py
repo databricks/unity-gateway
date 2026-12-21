@@ -1,5 +1,6 @@
 """Published Codex hook admission and per-launch routing behavior."""
 
+import io
 import json
 import os
 
@@ -144,6 +145,43 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
     assert calls[0][1]["host"] == WS
     assert calls[0][1]["model"] == ["model"]
     assert databricks.databricks_cli_path() == str(codex_admin.Path(CLI))
+
+
+@pytest.mark.parametrize(
+    ("controls_text", "owns_session"),
+    [(None, True), ("{invalid", True), (None, False)],
+    ids=["missing", "corrupt", "unrelated-codex"],
+)
+def test_managed_wait_cap_without_readable_controls(
+    tmp_path, monkeypatch, capsys, controls_text, owns_session
+):
+    controls = tmp_path / "controls.json"
+    if controls_text is not None:
+        controls.write_text(controls_text)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv(
+        codex_admin.LAUNCH_ENV,
+        codex_admin.launch_data({"workspace": WS}, [], prompt_route_launch=False),
+    )
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda _pid: owns_session)
+    monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
+    monkeypatch.setattr(codex_admin.sys, "argv", ["codex_admin", "wait-agent", CLI])
+    wait = {"targets": ["child"], "timeout_ms": 3_600_000}
+    payload = json.dumps({"tool_name": "wait_agent", "tool_input": wait}).encode()
+    monkeypatch.setattr(codex_admin.sys, "stdin", io.TextIOWrapper(io.BytesIO(payload)))
+
+    codex_admin.main()
+
+    output = capsys.readouterr().out
+    if owns_session:
+        assert output
+        assert json.loads(output)["hookSpecificOutput"]["updatedInput"] == {
+            **wait,
+            "timeout_ms": cli.CODEX_MAX_WAIT_MS,
+        }
+    else:
+        assert output == ""
 
 
 @pytest.mark.parametrize("managed", [True, False], ids=["workspace", "flag-only"])

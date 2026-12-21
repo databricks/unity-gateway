@@ -3,7 +3,9 @@
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook
-dispatch. CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
+dispatch. Managed wait-hook tests cover the ten-minute cap with missing or corrupt session
+controls and verify that an unrelated Codex process keeps its own timeout.
+CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
 runtime check times out. The ordinary configure tests check that an invalid hook list leaves the
 previous policy intact. These tests do not exercise a live workspace or native macOS/Windows
 policy admission.
