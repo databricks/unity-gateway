@@ -15,6 +15,11 @@ TARGETS = {
 SUPPORTED = frozenset({"claude", "cowork"})
 
 
+def supported_targets() -> frozenset[str]:
+    """Targets whose native integration is available to the current user."""
+    return SUPPORTED
+
+
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
     from ucode.smart_routing.native_claude import ENABLED_KEY, _runtime_state
@@ -136,14 +141,42 @@ def change(
     _apply(ctx, names, enabled)
 
 
-def interactive(ctx: typer.Context) -> None:
-    current = _enabled()
-    selected = _select("Select agents where Smart Router should be enabled:", selected=current)
+def interactive(
+    ctx: typer.Context, *, machine: bool = False, configured_tools: set[str] | None = None
+) -> None:
+    supported = frozenset({"claude"}) if machine else supported_targets()
+    if configured_tools is not None:
+        # Cowork shares Claude's workspace and is provisioned alongside Claude.
+        supported = frozenset(
+            name
+            for name in supported
+            if name in configured_tools or (name == "cowork" and "claude" in configured_tools)
+        )
+    if not supported:
+        return
+    if machine:
+        from ucode.smart_routing import managed_native_claude
+
+        try:
+            current = {"claude"} if managed_native_claude.active_policy() else set()
+        except (OSError, RuntimeError, ValueError) as exc:
+            typer.echo(f"Managed Claude Code: {exc}", err=True)
+            raise typer.Exit(1) from exc
+    else:
+        current = _enabled() & supported
+    selected = _select(
+        "Select agents where Smart Router should be enabled:",
+        selected=current,
+        supported=supported,
+    )
     if selected is None:
         return
-    chosen = set(selected)
-    _apply(ctx, sorted(current - chosen), False)
-    _apply(ctx, sorted(chosen - current), True)
+    chosen = set(selected) & supported
+    for enabled, targets in ((False, sorted(current - chosen)), (True, sorted(chosen - current))):
+        if targets:
+            change(
+                ctx, enabled=enabled, agents=",".join(targets), all_agents=False, machine=machine
+            )
 
 
 def status(*, machine: bool = False) -> None:

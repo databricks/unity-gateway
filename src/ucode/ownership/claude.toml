@@ -279,4 +279,4 @@ note = "Unity Gateway appends its recipe mod so it sees model changes made by us
 [[managed_settings]]
 path = "hooks.PreToolUse"
 class = "shared_list"
-note = "The optional `ug smart-router enable --global --agents claude` command adds a separate managed hook for direct Claude subagents. Administrator hooks stay in the base settings."
+note = "The optional `ug configure smart-router enable --global --agents claude` command adds a separate managed hook for direct Claude subagents. Administrator hooks stay in the base settings."

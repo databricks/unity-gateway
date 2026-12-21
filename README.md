@@ -1335,17 +1335,19 @@ preferences are ignored and their files are left untouched. See the bundled
 Manage persistent Smart Routing for the configured workspace.
 
 ```sh
-ug smart-router enable claude
-ug smart-router enable claude-desktop cowork
-ug smart-router enable --agents claude,cowork
-ug smart-router enable --all
-ug smart-router disable cowork
-ug smart-router disable --all
-ug smart-router status
+ug configure smart-router
+ug configure smart-router enable claude-desktop cowork
+ug configure smart-router enable --agents claude,cowork
+ug configure smart-router enable --all
+ug configure smart-router disable cowork
+ug configure smart-router disable --all
+ug configure smart-router status
 ```
 
-Run `ug smart-router` to choose enabled integrations interactively. Run `enable`
-or `disable` without targets to pick integrations for that action. Pass names
+Interactive `ug configure` offers Smart Router for the agents configured in that
+run. To change the choices later, run `ug configure smart-router` for an interactive
+checklist. Use `ug configure smart-router enable` or `disable` without targets to
+pick integrations for that action. Pass names
 separated by spaces or commas, use `--agents` with a comma-separated list,
 or use `--all` for all supported targets in the selected scope.
 
@@ -1382,9 +1384,10 @@ configure Claude Code with a managed static picker and the standard shared
 `ug auth-token --host` helper. Then run as an administrator.
 
 ```sh
-ug smart-router enable --global --agents claude
-ug smart-router status --global
-ug smart-router disable --global --agents claude
+ug configure smart-router --global
+ug configure smart-router enable --global --agents claude
+ug configure smart-router status --global
+ug configure smart-router disable --global --agents claude
 ```
 
 Enable adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact

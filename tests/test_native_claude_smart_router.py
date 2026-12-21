@@ -473,3 +473,16 @@ def test_invalid_target_list_is_rejected_before_any_writes(native, args):
     assert result.exit_code != 0
     assert native_claude.ENABLED_KEY not in saved
     assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+def test_configure_smart_router_controls_native_claude(native):
+    saved, settings = native
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "claude"])
+    assert result.exit_code == 0, result.output
+    assert saved[native_claude.ENABLED_KEY]
+    assert native_claude.HOOK_COMMAND in settings.read_text()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "claude-desktop"])
+    assert result.exit_code == 0, result.output
+    assert not saved[native_claude.ENABLED_KEY]
+    assert native_claude.HOOK_COMMAND not in settings.read_text()

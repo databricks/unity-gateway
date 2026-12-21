@@ -2299,3 +2299,13 @@ def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monke
     disabled = runner.invoke(cli.app, ["smart-router"])
     assert disabled.exit_code == 0, disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+
+
+def test_configure_smart_router_controls_cowork(cowork_cli):
+    runner, root, _ = cowork_cli
+    result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "cowork"])
+    assert result.exit_code == 0, result.output
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "cowork"])
+    assert result.exit_code == 0, result.output
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
