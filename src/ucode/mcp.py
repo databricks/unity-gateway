@@ -2682,9 +2682,14 @@ def setup_mcp_clients(
             "for Codex, Claude, Gemini, OpenCode, or GitHub Copilot CLI first."
         )
     configured_tools = set(state.get("available_tools") or [])
-    missing_clients = [
-        client for client in MCP_CLIENTS if client in configured_tools and client not in clients
-    ]
+    # When `--agents` scopes the run, unrequested tools were intentionally excluded.
+    missing_clients = (
+        []
+        if agents is not None
+        else [
+            client for client in MCP_CLIENTS if client in configured_tools and client not in clients
+        ]
+    )
 
     profile = state.get("profile")
     if require_auth:

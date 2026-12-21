@@ -3098,7 +3098,8 @@ def mcp_add(
         )
         add_mcp_command(location=location, services=selected, agents=scope)
         added = True
-        _sync_claude_cowork_plugin()
+        if scope is None or "claude" in scope:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
@@ -3136,7 +3137,8 @@ def mcp_remove(
     )
     try:
         remove_mcp_command(agents=requested_agents)
-        _sync_claude_cowork_plugin()
+        if requested_agents is None or "claude" in requested_agents:
+            _sync_claude_cowork_plugin()
     except RuntimeError as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc)
         print_err(str(exc))
