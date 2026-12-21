@@ -50,9 +50,11 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     private volatile uint workerId;
     private volatile bool cancelled;
     private Exception startupError;
+    private Exception listenerError;
     public bool Overflow { get; private set; }
     public string CallbackError { get; private set; }
-    public string Error { get { return startupError == null ? null : startupError.GetType().Name; } }
+    public string Error { get { return listenerError == null ? null : listenerError.GetType().Name; } }
+    public int? ErrorCode { get { return (listenerError as Win32Exception)?.NativeErrorCode; } }
 
     public CoworkFolderDialogEvents(string title) {
         this.title = title;
@@ -70,6 +72,7 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
 
     private void Run() {
         var hooks = new List<IntPtr>();
+        bool started = false;
         try {
             workerId = GetCurrentThreadId();
             Message ignored;
@@ -81,12 +84,14 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
                 hooks.Add(hook);
             }
             if (cancelled) return;
+            started = true;
             ready.Set();
             int status;
             while ((status = GetMessage(out ignored, IntPtr.Zero, 0, 0)) > 0) DispatchMessage(ref ignored);
             if (status < 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         } catch (Exception error) {
-            startupError = error;
+            if (started) listenerError = error;
+            else startupError = error;
             ready.Set();
         } finally {
             foreach (IntPtr hook in hooks) UnhookWinEvent(hook);
@@ -131,6 +136,7 @@ function Set-CoworkFolderEventEvidence {
         $Report.folderEvents = @($Observer.Snapshot())
         $Report.folderEventsOverflow = $Observer.Overflow
         $Report.folderEventListenerError = $Observer.Error
+        $Report.folderEventListenerErrorCode = $Observer.ErrorCode
         $Report.folderEventCallbackError = $Observer.CallbackError
     } catch { $Report.folderEventReadError = $_.Exception.GetType().Name }
 }

@@ -65,7 +65,12 @@ if ($Capability -eq 'file') {
     try {
         . "$PSScriptRoot/folder-dialog-events.ps1"
         $folderEvents = [CoworkFolderDialogEvents]::new($folderDialogName)
-    } catch { $report.folderEventStartError = $_.Exception.GetType().Name }
+    } catch {
+        $cause = $_.Exception
+        while ($cause.InnerException) { $cause = $cause.InnerException }
+        $report.folderEventStartError = $cause.GetType().Name
+        if ($cause -is [ComponentModel.Win32Exception]) { $report.folderEventStartErrorCode = $cause.NativeErrorCode }
+    }
 }
 $taskPath = Join-Path $env:RUNNER_TEMP "cowork-$Capability-task.json"
 $python = Join-Path $env:RUNNER_TEMP 'desktop-ug-runtime/Scripts/python.exe'

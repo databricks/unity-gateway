@@ -86,12 +86,16 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
 
     . "$PSScriptRoot/folder-dialog-events.ps1"
     $folderDialogName = 'Add folders to this session'
-    $observer = [CoworkFolderDialogEvents]::new($folderDialogName)
-    $eventForm = [Windows.Forms.Form]::new()
-    $createdForm = [Windows.Forms.Form]::new()
-    $eventEvidencePath = [IO.Path]::GetTempFileName()
+    $observer = $null
+    $eventForm = $null
+    $createdForm = $null
+    $eventEvidencePath = $null
     $eventFailure = $null
     try {
+        $observer = [CoworkFolderDialogEvents]::new($folderDialogName)
+        $eventForm = [Windows.Forms.Form]::new()
+        $createdForm = [Windows.Forms.Form]::new()
+        $eventEvidencePath = [IO.Path]::GetTempFileName()
         $eventForm.Text = 'private-prompt-not-for-artifacts'
         $eventForm.Show()
         [Windows.Forms.Application]::DoEvents()
@@ -126,14 +130,18 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $captured = Get-Content -LiteralPath $eventEvidencePath -Raw | ConvertFrom-Json
         $changedKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
         $createdKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
-        if ($captured.error -ne 'controlled picker timeout' -or $captured.folderEvents.Count -eq 0 -or
-            @($captured.folderEvents | Where-Object { $_.Process -ne $PID }).Count -or
-            0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds -or
-            $captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long] -or
-            @($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0 -or $captured.folderEventsOverflow -or
-            $captured.folderEventListenerError -or $captured.folderEventCallbackError) {
-            throw 'Failure evidence must retain the original error and the native window event'
+        if ($captured.error -ne 'controlled picker timeout') { throw 'Failure evidence lost the original error' }
+        if ($captured.folderEvents.Count -eq 0) { throw 'Failure evidence has no native window events' }
+        if (@($captured.folderEvents | Where-Object { $_.Process -ne $PID }).Count) { throw 'Window event has the wrong process' }
+        if (0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds) {
+            throw 'Failure evidence lost a native event kind'
         }
+        if ($captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long]) {
+            throw 'Window event is missing numeric clock ticks'
+        }
+        if (@($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0) { throw 'No captured window was visible' }
+        if ($captured.folderEventsOverflow -or $captured.folderEventStopError -or $captured.folderEventReadError -or
+            $captured.folderEventListenerError -or $captured.folderEventCallbackError) { throw 'Window event collection failed or overflowed' }
         $allowedEvents = @('Event', 'EventTick', 'ReceivedTick', 'Window', 'Process', 'Visible')
         if (@($captured.folderEvents | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowedEvents }).Count -or
             (Get-Content -LiteralPath $eventEvidencePath -Raw).Contains('private-prompt-not-for-artifacts')) {
@@ -148,10 +156,10 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     } catch { $eventFailure = $_ }
     finally {
         foreach ($cleanup in @(
-            { $eventForm.Dispose() },
-            { $createdForm.Dispose() },
-            { $observer.Dispose() },
-            { Remove-Item -LiteralPath $eventEvidencePath -Force }
+            { if ($eventForm) { $eventForm.Dispose() } },
+            { if ($createdForm) { $createdForm.Dispose() } },
+            { if ($observer) { $observer.Dispose() } },
+            { if ($eventEvidencePath) { Remove-Item -LiteralPath $eventEvidencePath -Force } }
         )) {
             try { & $cleanup }
             catch {
