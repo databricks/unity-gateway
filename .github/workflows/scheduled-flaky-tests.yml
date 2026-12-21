@@ -27,7 +27,7 @@ env:
   PYTHONUTF8: 1
   UG_VERSION: checkout
   ENTRY_POINT: ug
-  CLAUDE_VERSION: '2.1.290'
+  CLAUDE_VERSION: '2.1.323'
   CODEX_VERSION: '0.156.0'
   OPENCODE_VERSION: '1.18.31'
   COPILOT_VERSION: '1.0.91'
@@ -353,7 +353,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - claude-version: '2.1.290'
+          - claude-version: '2.1.323'
             os: ubuntu-22.04
             managed-policy: true
             run-diagnostics: true

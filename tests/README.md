@@ -872,7 +872,7 @@ unit/component checks, not live workspace or sign-in coverage; CLI wiring is sep
 
 Claude mod entry-point coverage lives in `test_claude_mod.py` (generated plugin contents),
 `test_claude_smart_routing_v2.py` (launch wiring), and the explicitly selected
-`native_claude/test_mod.py` suite. Claude 2.1.290 validates the module and runs its
+`native_claude/test_mod.py` suite. Claude 2.1.323 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in CI. Auto picker tests cover
 selecting the last model in a large catalog, silent saves, and restoring a kept per-model alias.
 `mod_tests/auto-validation.test.ts` and `native_claude/auto_validation.py` cover Auto with route validation: Auto routes while the
@@ -912,7 +912,7 @@ The native TUI submit case also issues `/smart-router off` while the Auto feedba
 open, with the bundled Smart Router skill installed as it is at launch. It requires the Auto
 command's `/model` guidance, keeps command errors in its result file, and verifies that the form
 and routing remain intact before completing the manual model choice.
-Confirmation-dependent Auto validation runs through real Claude 2.1.290 and 2.1.325 pickers,
+Confirmation-dependent Auto validation runs through real Claude 2.1.323 and 2.1.325 pickers,
 feedback forms, and command receipts. Watcher errors, narrow retries, feedback timing, and newer
 manual/static selections retain their behavioral assertions. Task matching excludes native title requests.
 Engine/plugin fallback-warning checks remain in TypeScript; native Set receipts cover manual clearing.
@@ -1126,7 +1126,7 @@ after another writer drops them, skip mode, revert, and admin passthrough not ov
 path its own OAuth token, with no empty header; without them the shell's values win (control cases). It
 skips on a machine with Claude managed settings, which would replace the fixture's. The same native suite
 checks relayed user hooks, skills, MCP, headless OAuth pinning, and isolated credentials with a
-local relay and simulated upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.290 and
+local relay and simulated upstream, including explicit user-scope exclusion. CI is configured for Claude 2.1.323 and
 2.1.325; this does not establish live gateway or browser OAuth behavior.
 
 `native_claude/test_poll_hold.py` runs the installed poll-hold PreToolUse and PostToolUse commands inside a real
@@ -1160,7 +1160,8 @@ continues unchanged.
 These controlled-provider checks establish instruction delivery, not generated-language compliance.
 
 The same managed mod enables GPT cache-boundary preservation automatically on supported
-UG-backed launches with Claude Code 2.1.321 or newer. Smart Router is not required;
+UG-backed launches with Claude Code 2.1.321 or newer. UG launches require 2.1.323 or newer.
+Smart Router is not required;
 `UG_CLAUDE_GPT_CACHE_BOUNDARY=0` is the emergency opt-out (`=1` remains compatible).
 It moves one eligible Messages cache marker to the request root through native `http.fetch`,
 without a local proxy. The model gate follows UG's GPT identifier forms: bare, `databricks-`,
@@ -1182,7 +1183,7 @@ order remain unchanged, and exactly one marker is moved with its original TTL. E
 controls win. Hook tests retain the original transport fields and cancellation signal.
 The managed-mod test uses Linux bubblewrap to isolate `/etc/claude-code`; the host policy is untouched.
 It skips before 2.1.321, where the launcher unit tests cover the unsupported-version guard.
-CI retains the 2.1.290 compatibility lane and runs the native suite on 2.1.325 with bubblewrap.
+CI runs the 2.1.323 compatibility lane and runs the native suite on 2.1.325 with bubblewrap.
 The latter lane checks user-namespace support before testing; a failed prerequisite fails the job.
 Claude 2.1.325 rejects rewritten authenticated requests when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
 is nonempty (including `0`); the optimization passes through in that mode, retaining the policy.
@@ -1271,8 +1272,8 @@ its ID), or `rejected` (a failed, undelivered send addressed to the child, as fo
 SendMessage calls are checked; child replies to the parent are allowed. Offline checks reject
 missing recipients, other agents (resumed, queued, or addressed), unknown result shapes,
 missing tool results, and a follow-up set with no real resume or with more than one
-resumed child. Run it with
-Claude 2.1.314+; description-only component checks do not prove continuation.
+resumed child. The capability requires Claude 2.1.314+; run the UG journey with
+Claude 2.1.323+; description-only component checks do not prove continuation.
 
 CUJ3 expects GPT Luna in both agents' catalogs and pickers, including Claude's gateway alias,
 and covers an explicit Claude headless task on that model.
