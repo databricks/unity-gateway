@@ -87,6 +87,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
     . "$PSScriptRoot/folder-dialog-events.ps1"
     $observer = [CoworkFolderDialogEvents]::new()
     $eventForm = [Windows.Forms.Form]::new()
+    $createdForm = [Windows.Forms.Form]::new()
     $eventEvidencePath = [IO.Path]::GetTempFileName()
     try {
         $eventForm.Text = 'private-prompt-not-for-artifacts'
@@ -97,11 +98,17 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $eventForm.Hide()
         $eventForm.Text = 'Add folders to this session'
         $eventForm.Show()
+        $createdForm.Text = 'Add folders to this session'
+        $createdForm.Show()
         [Windows.Forms.Application]::DoEvents()
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
         do {
             [Windows.Forms.Application]::DoEvents()
-            if (@($observer.Snapshot() | Where-Object { $_.Visible }).Count) { break }
+            $observed = @($observer.Snapshot())
+            $changedKinds = @($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+            $createdKinds = @($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+            if (0x8000 -in $createdKinds -and 0x8002 -in $changedKinds -and 0x800C -in $changedKinds -and
+                @($observed | Where-Object { $_.Visible }).Count) { break }
             Start-Sleep -Milliseconds 50
         } until ([DateTime]::UtcNow -ge $deadline)
         try { throw 'controlled picker timeout' }
@@ -111,8 +118,11 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $eventReport | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $eventEvidencePath
         }
         $captured = Get-Content -LiteralPath $eventEvidencePath -Raw | ConvertFrom-Json
+        $changedKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+        $createdKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
         if ($captured.error -ne 'controlled picker timeout' -or $captured.folderEvents.Count -eq 0 -or
-            $captured.folderEvents[0].Process -ne $PID -or $captured.folderEvents[0].Window -ne $eventForm.Handle.ToInt64() -or
+            @($captured.folderEvents | Where-Object { $_.Process -ne $PID }).Count -or
+            0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds -or
             $captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long] -or
             @($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0 -or $captured.folderEventsOverflow -or
             $captured.folderEventListenerError -or $captured.folderEventCallbackError) {
@@ -123,8 +133,15 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             (Get-Content -LiteralPath $eventEvidencePath -Raw).Contains('private-prompt-not-for-artifacts')) {
             throw 'Window events must contain only bounded metadata'
         }
+        $missingObserverReport = @{ error = 'controlled picker timeout' }
+        Set-CoworkFolderEventEvidence -Observer $null -Report $missingObserverReport
+        if ($missingObserverReport.error -ne 'controlled picker timeout' -or
+            -not $missingObserverReport.folderEventStopError -or -not $missingObserverReport.folderEventReadError) {
+            throw 'Unavailable event capture must preserve the original error'
+        }
     } finally {
         $eventForm.Dispose()
+        $createdForm.Dispose()
         $observer.Dispose()
         Remove-Item -LiteralPath $eventEvidencePath -Force
     }

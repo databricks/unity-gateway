@@ -46,7 +46,8 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
     private readonly ManualResetEventSlim ready = new ManualResetEventSlim();
     private readonly WinEventProc callback;
     private readonly Thread worker;
-    private uint workerId;
+    private volatile uint workerId;
+    private volatile bool cancelled;
     private Exception startupError;
     public bool Overflow { get; private set; }
     public string CallbackError { get; private set; }
@@ -56,7 +57,12 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
         callback = Record;
         worker = new Thread(Run) { IsBackground = true };
         worker.Start();
-        if (!ready.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Window event listener did not start");
+        if (!ready.Wait(TimeSpan.FromSeconds(5))) {
+            cancelled = true;
+            uint id = workerId;
+            if (id != 0) PostThreadMessage(id, 0x0012, UIntPtr.Zero, IntPtr.Zero);
+            throw new TimeoutException("Window event listener did not start");
+        }
         if (startupError != null) throw new InvalidOperationException("Window event listener could not start", startupError);
     }
 
@@ -67,10 +73,12 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
             Message ignored;
             PeekMessage(out ignored, IntPtr.Zero, 0, 0, 0);
             foreach (uint evt in new uint[] { 0x8000, 0x8002, 0x800C }) {
+                if (cancelled) return;
                 IntPtr hook = SetWinEventHook(evt, evt, IntPtr.Zero, callback, 0, 0, 0);
                 if (hook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
                 hooks.Add(hook);
             }
+            if (cancelled) return;
             ready.Set();
             int status;
             while ((status = GetMessage(out ignored, IntPtr.Zero, 0, 0)) > 0) DispatchMessage(ref ignored);
