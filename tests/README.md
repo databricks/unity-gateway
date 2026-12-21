@@ -3077,11 +3077,11 @@ Machine-wide runs from a published configuration write the expanded models into 
 wildcard with no models for an agent and fail closed when a wildcard can't be fetched or the
 sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
 workspace-cache isolation, and per-user wildcard configure failures lack dedicated
-component coverage. CUJ9 collects 14 installed-agent cases for mixed sources and qualified MPS
-inference, with smart routing only for Claude Code. The workspace directly publishes
-its configuration as of 2026-11-16; tests validate it without a local configuration
-artifact. Claude and Codex use custom defaults, while Copilot uses hosted
-`system.ai.gpt-6-luna`. 11 of the 14 cases are active; the three
+component coverage. CUJ9 collects 15 installed-agent cases for mixed sources and qualified MPS
+inference, expecting smart routing for Claude Code and Codex. The workspace must add the Codex
+Sol source and enable Codex routing before these expectations pass. Tests validate the published
+configuration without a local artifact. Claude and Codex use custom defaults, while Copilot
+uses hosted `system.ai.gpt-6-luna`. 12 of the 15 cases are active; the three
 `test_sources_copilot_inference_on_each_source_model` cases are skipped (gap) pending
 investigation (AIGTWY-5588) of a gateway 400 on `mlflow/v1/responses` for the
 provider-service GPT luna model. These are implemented assertions, not a live pass. See the
