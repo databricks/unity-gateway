@@ -16,7 +16,7 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from typing import Any
@@ -148,6 +148,7 @@ from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import (
     mcp_entry_matches_workspace,
     pin,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -2816,7 +2817,7 @@ _relay_metrics_labels: ContextVar[dict[str, Any] | None] = ContextVar(
 def _measure_relay_detection(state: dict) -> Iterator[None]:
     with metrics.measure(
         metrics.RELAY_DETECTION_DURATION_MS,
-        workspace=state.get("workspace"),
+        workspace=state_workspace_key(state),
         agent=AGENT_CODEX,
         cache_hit=True,
         continued_with_fallback=True,
@@ -2896,6 +2897,7 @@ class LaunchAuth:
     relayed: bool
     login_checked: bool
     routing_unavailable: str | None
+    relay_measured: bool = field(default=False, compare=False)
 
 
 def use_model_service_relay(
@@ -2913,9 +2915,11 @@ def use_model_service_relay(
     if isinstance(selection, str) and selection not in candidates:
         candidates.append(selection)
     candidates = custom_model_services(candidates)
-    workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
     if not candidates or machine_wide_only():
-        return workspace_auth
+        return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+    workspace_auth = LaunchAuth(
+        relayed=False, login_checked=False, routing_unavailable=None, relay_measured=record_metrics
+    )
     # Only an explicit selection may start browser login; shared defaults apply to every user.
     selected_relay = False
     login_checked = False
@@ -2964,7 +2968,12 @@ def use_model_service_relay(
                 "Run `ug configure --agents codex` to enable subscription models."
             )
             return workspace_auth
-    return LaunchAuth(relayed=True, login_checked=login_checked, routing_unavailable=None)
+    return LaunchAuth(
+        relayed=True,
+        login_checked=login_checked,
+        routing_unavailable=None,
+        relay_measured=record_metrics,
+    )
 
 
 def launch_relay_and_routing(
@@ -3002,19 +3011,12 @@ def launch_relay_and_routing(
         except RuntimeError as exc:
             if routed and not provider and not parent_schema:
                 # The ordinary launch may use seats from the managed static list.
-                selection = selected_model or state.get("codex_default_model")
-                first_emitted = (
-                    record_relay_metrics
-                    and not machine_wide_only()
-                    and isinstance(selection, str)
-                    and bool(custom_model_services([selection]))
-                )
                 auth = use_model_service_relay(
                     state,
                     selected_model,
                     configuring=False,
                     selected_only=False,
-                    record_metrics=record_relay_metrics and not first_emitted,
+                    record_metrics=record_relay_metrics and not auth.relay_measured,
                 )
             return replace(auth, routing_unavailable=str(exc))
     return auth

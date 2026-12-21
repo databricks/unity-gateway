@@ -166,6 +166,7 @@ from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
     mcp_entry_matches_workspace,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -1988,7 +1989,7 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
         return False
     with metrics.measure(
         metrics.RELAY_DETECTION_DURATION_MS,
-        workspace=state.get("workspace"),
+        workspace=state_workspace_key(state),
         agent=AGENT_CLAUDE,
         continued_with_fallback=True,
     ):
