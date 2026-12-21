@@ -87,7 +87,10 @@ public sealed class CoworkFolderDialogEvents : IDisposable {
             started = true;
             ready.Set();
             int status;
-            while ((status = GetMessage(out ignored, IntPtr.Zero, 0, 0)) > 0) DispatchMessage(ref ignored);
+            while ((status = GetMessage(out ignored, IntPtr.Zero, 0, 0)) > 0) {
+                if (cancelled) return;
+                DispatchMessage(ref ignored);
+            }
             if (status < 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         } catch (Exception error) {
             if (started) listenerError = error;
