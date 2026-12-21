@@ -1332,6 +1332,9 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
+These prompts require an interactive terminal. In scripts, use explicit targets or `--all`.
+Bare `ug smart-router` prints help when standard input is not a terminal.
+
 Manage persistent Smart Routing for the configured workspace.
 
 ```sh
@@ -1352,11 +1355,9 @@ or use `--all` for all supported targets in the selected scope.
 `claude` and `claude-desktop` change one shared preference. The CLI and
 [local Desktop Code sessions](https://code.claude.com/docs/en/desktop#shared-configuration)
 read the same hooks and skills. Changing either affects both. Cowork is separate.
-Direct routing requires Claude
-Code 2.1.325 or later. If the session transcript cannot confirm a compatible
+Direct routing requires Claude Code 2.1.325 or later. If the session transcript cannot confirm a compatible
 version or Claude forces a subagent model, UG leaves the spawn unchanged.
-Direct Claude routes fresh
-general-purpose subagents from the allowed gateway catalog captured at enable time.
+Direct Claude routes fresh general-purpose subagents from the allowed gateway catalog captured at enable time.
 Re-enable after the catalog changes. Both clients must already use the same
 gateway and workspace as UG. Desktop selects its own connection. If the hook
 cannot verify that connection, it skips routing. This control does not set up
@@ -1399,8 +1400,19 @@ their own gateway sign-in. Restart Claude after applying the change.
 The machine hook takes precedence over a user hook. A personal disable or
 session off still applies. Rerun machine enable after updating the managed
 picker or helper. Machine disable and administrator revert remove the recorded
-files, stopping if an administrator edited one. The administrator command
+unchanged files and preserve edited assets. Restore an edited hook before removal. The administrator command
 only installs the shared Code assets. Cowork and Codex have no machine-wide routing controls.
+
+Before installing personal Claude routing, configure Claude with an explicit
+profile. Claude must allow user hooks. UG updates ~/.claude/settings.json and
+writes model agents in ~/.claude/agents. Repeat setup and restart Claude after
+workspace, provider or catalog changes. UG revert removes unchanged files.
+
+All MDM asset paths are relative to the managed settings directory (for example,
+/etc/claude-code/ on Linux). Include the ug-native-smart-router-files.json
+ownership record so administrators can update and uninstall the assets. Personal
+revert leaves machine settings in place. Administrator removal preserves edited
+skills and agents. Restore an edited hook before removal.
 
 ### Smart Router demo and doctor
 

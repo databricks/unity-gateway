@@ -59,9 +59,7 @@ def native(monkeypatch, tmp_path):
     monkeypatch.setattr(
         native_claude, "_discover_models", lambda state: list(state["claude_models"].values())
     )
-    monkeypatch.setattr(
-        native_claude, "build_auth_token_argv", lambda *_args, **_kwargs: ["/bin/ug"]
-    )
+    monkeypatch.setattr(native_claude, "ug_binary", lambda: "/bin/ug")
     monkeypatch.setattr(
         route_validation, "validate", lambda *_args, **_kwargs: {"routing_disabled": False}
     )
@@ -84,13 +82,15 @@ def test_enable_disable_preserves_foreign_hooks_and_creates_agents(native):
         json.loads(settings.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         == "foreign-hook"
     )
-    assert path.exists()  # A running Claude session may still use the generated agent.
+    assert not path.exists()
 
 
 def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native, monkeypatch):
     saved, _ = native
     native_claude.set_enabled(True)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
+    monkeypatch.setattr(
+        "ucode.smart_routing.prompt_route.router_hook_token", lambda *_args, **_kw: "test-token"
+    )
     calls = []
 
     def route(payload, **kwargs):
@@ -133,20 +133,25 @@ def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native
 )
 def test_direct_hook_skips_specialized_and_explicit_spawns(native, monkeypatch, change):
     native_claude.set_enabled(True)
+    calls = []
     monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
     )
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}, **change}
     assert (
         native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
+    assert not calls
 
 
 def test_direct_hook_requires_matching_workspace_and_skips_ug_launch(native, monkeypatch):
     native_claude.set_enabled(True)
+    calls = []
     monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
     )
     payload = _spawn(native[1].parent)
     for env in (
@@ -162,6 +167,7 @@ def test_direct_hook_requires_matching_workspace_and_skips_ug_launch(native, mon
         },
     ):
         assert native_claude.route(payload, env) is None
+    assert not calls
 
 
 def test_direct_hook_does_not_overwrite_a_user_agent(native):
@@ -191,10 +197,10 @@ def test_revert_removes_only_unchanged_generated_agents(native):
     generated = native_claude._agent_path(MODEL)
     edited = native_claude._agent_path("system.ai.claude-opus-4-5")
     generated.write_bytes(generated.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
-    edited.write_text("developer edits")
+    edited.write_bytes("developer edits".encode("utf-16"))
     native_claude.cleanup()
     assert not generated.exists()
-    assert edited.read_text() == "developer edits"
+    assert edited.read_text(encoding="utf-16") == "developer edits"
     assert native_claude.HOOK_COMMAND not in settings.read_text()
     assert "foreign-hook" in settings.read_text()
 
@@ -205,20 +211,25 @@ def test_direct_hook_respects_native_model_policy(native, monkeypatch):
     doc = json.loads(settings.read_text())
     doc["deniedModels"] = [MODEL]
     settings.write_text(json.dumps(doc))
+    calls = []
     monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *_args: pytest.fail("denied model must not authenticate")
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
     )
     payload = _spawn(native[1].parent)
     assert (
         native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
     )
+    assert not calls
 
 
 def test_direct_hook_disable_during_selection_keeps_original_spawn(native, monkeypatch):
     saved, _ = native
     native_claude.set_enabled(True)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
+    monkeypatch.setattr(
+        "ucode.smart_routing.prompt_route.router_hook_token", lambda *_args, **_kw: "test-token"
+    )
 
     def select(payload, **kwargs):
         saved[native_claude.ENABLED_KEY] = False
@@ -238,7 +249,9 @@ def test_direct_hook_disable_during_selection_keeps_original_spawn(native, monke
 
 def test_unvalidated_route_keeps_original_spawn(native, monkeypatch):
     native_claude.set_enabled(True)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
+    monkeypatch.setattr(
+        "ucode.smart_routing.prompt_route.router_hook_token", lambda *_args, **_kw: "test-token"
+    )
     monkeypatch.setattr(
         route_validation, "validate", lambda *_args, **_kwargs: {"routing_disabled": True}
     )
@@ -258,17 +271,14 @@ def test_workspace_selection_and_provider_must_match(native):
     saved, _ = native
     saved["workspace_id"] = "123"
     saved["provider_services"] = {"claude": "catalog.schema.provider"}
-    headers = "X-Databricks-Org-Id: 123\nX-Databricks-Workspace-Id: 123\nX-Databricks-Model-Provider-Service: catalog.schema.provider"
+    from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
+    from ucode.workspace import selector_headers
+
+    headers = {**selector_headers("123"), MODEL_PROVIDER_SERVICE_HEADER: "catalog.schema.provider"}
     env = {
         "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
-        "ANTHROPIC_CUSTOM_HEADERS": headers,
+        "ANTHROPIC_CUSTOM_HEADERS": "\n".join(f"{key}: {value}" for key, value in headers.items()),
     }
-    # Header names follow the shared selector and provider constants.
-    from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER
-
-    env["ANTHROPIC_CUSTOM_HEADERS"] = headers.replace(
-        "X-Databricks-Model-Provider-Service", MODEL_PROVIDER_SERVICE_HEADER
-    )
     assert native_claude._workspace_matches(saved, env)
     env["ANTHROPIC_CUSTOM_HEADERS"] += "\n" + MODEL_PROVIDER_SERVICE_HEADER + ": another"
     assert not native_claude._workspace_matches(saved, env)
@@ -278,8 +288,10 @@ def test_direct_hook_honors_routing_off_environment(native, monkeypatch):
     from ucode.constants import SMART_ROUTING_ENV_KEYS
 
     native_claude.set_enabled(True)
+    calls = []
     monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
     )
     payload = _spawn(native[1].parent)
     env = {
@@ -287,6 +299,7 @@ def test_direct_hook_honors_routing_off_environment(native, monkeypatch):
         **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
     }
     assert native_claude.route(payload, env) is None
+    assert not calls
 
 
 @pytest.mark.parametrize("key", ["disableAllHooks", "allowManagedHooksOnly"])
@@ -307,7 +320,9 @@ def test_full_catalog_routes_exact_nonfamily_model(native, monkeypatch, model):
     saved, _ = native
     saved["claude_models"]["extra"] = model
     native_claude.set_enabled(True)
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
+    monkeypatch.setattr(
+        "ucode.smart_routing.prompt_route.router_hook_token", lambda *_args, **_kw: "test-token"
+    )
     captured = []
 
     def select(host, token, prompt, options, **kwargs):
@@ -376,7 +391,10 @@ def test_skill_controls_one_direct_session_without_a_launcher(native, monkeypatc
     assert "is on" in toggle("status", "second")
     assert saved[native_claude.ENABLED_KEY]
     calls = []
-    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: calls.append("auth"))
+    monkeypatch.setattr(
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
+    )
     payload = _spawn(native[1].parent)
     env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
     assert native_claude.route(payload, env) is None
@@ -420,8 +438,10 @@ def test_direct_session_rejects_wrong_workspace_and_unsafe_id(native, monkeypatc
 @pytest.mark.parametrize("case", ["old", "unknown", "mismatch", "missing", "forced"])
 def test_direct_hook_requires_compatible_running_client(native, monkeypatch, case):
     native_claude.set_enabled(True)
+    calls = []
     monkeypatch.setattr(
-        cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
+        "ucode.smart_routing.prompt_route.router_hook_token",
+        lambda *_args, **_kw: calls.append("auth"),
     )
     env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
     version = {"old": "2.1.290", "unknown": "unknown"}.get(case, "2.1.325")
@@ -433,6 +453,7 @@ def test_direct_hook_requires_compatible_running_client(native, monkeypatch, cas
     if case == "forced":
         env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
     assert native_claude.route(payload, env) is None
+    assert not calls
 
 
 @pytest.mark.parametrize(
@@ -473,3 +494,39 @@ def test_invalid_target_list_is_rejected_before_any_writes(native, args):
     assert result.exit_code != 0
     assert native_claude.ENABLED_KEY not in saved
     assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+def test_refresh_replaces_owned_agents_and_removes_stale_models(native, monkeypatch):
+    saved, settings = native
+    monkeypatch.setattr("ucode.state.load_state", lambda: dict(saved))
+    native_claude.set_enabled(True)
+    path = native_claude._agent_path(MODEL)
+    original = native_claude._agent_text
+    monkeypatch.setattr(native_claude, "_agent_text", lambda model: original(model) + "updated\n")
+    native_claude.set_enabled(True)
+    assert path.read_text().endswith("updated\n")
+    saved["claude_models"] = {"sonnet": "system.ai.glm-5-3-flash"}
+    native_claude.set_enabled(True)
+    assert not path.exists()
+    result = CliRunner().invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert result.exit_code == 0, result.output
+    assert not saved[native_claude.ENABLED_KEY]
+    assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+def test_targeted_setup_reports_claude_failure_and_still_attempts_cowork(native, monkeypatch):
+    from ucode.agents.desktop import cowork_routing
+
+    calls = []
+    monkeypatch.setattr(
+        cowork_routing, "configure_preference", lambda state, action: calls.append(action)
+    )
+    native[1].write_text(json.dumps({"disableAllHooks": True}))
+    result = CliRunner().invoke(cli.app, ["smart-router", "enable", "--agents", "claude,cowork"])
+    assert result.exit_code == 1 and "hooks" in result.output
+    assert calls == ["on"]
+
+
+def test_legacy_hook_without_host_never_blocks_claude():
+    result = CliRunner().invoke(cli.app, ["claude-native-router-hook"], input="{}")
+    assert result.exit_code == 0, result.output
