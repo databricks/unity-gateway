@@ -2089,6 +2089,8 @@ def test_security_scan_provenance_and_gate():
     publish = _workflow("publish-skills-test.yml")
     scan = _workflow("security-scan.yml")
     gate = _workflow("security-gate.yml")
+    scan_jobs = _jobs("security-scan.yml")
+    approval_jobs = _jobs("remove-ready-to-approve-on-push.yml")
     assert gate_job in ci and gate_job in publish
     jobs = dict(
         re.findall(
@@ -2113,6 +2115,11 @@ def test_security_scan_provenance_and_gate():
             break
     assert set(jobs) == gated, f"Publisher jobs without a successful gate: {set(jobs) - gated}"
     assert "workflow_run:\n    workflows: [CI]\n    types: [requested]" in scan
+    assert "group: databricks-ghec-public-repos-runner-group-small" in scan_jobs["resolve"]
+    assert "labels: linux-ubuntu-latest-public-2core-8gb" in scan_jobs["resolve"]
+    assert re.search(r"(?m)^    runs-on: ubuntu-latest$", scan_jobs["scan"])
+    assert "group: databricks-ghec-public-repos-runner-group-small" in approval_jobs["invalidate"]
+    assert "labels: linux-ubuntu-latest-public-2core-8gb" in approval_jobs["invalidate"]
     assert "workflow_call:" not in scan
     assert "group: security-scan-${{ github.event.workflow_run.id }}" in scan
     assert "cancel-in-progress: true" in scan
@@ -2687,7 +2694,10 @@ def test_security_gate_runner_and_token_respect_event_trust(event_name, head_rep
     assert evaluate(runner) == (
         "ubuntu-latest"
         if hosted
-        else {"group": "databricks-protected-runner-group", "labels": "linux-ubuntu-latest"}
+        else {
+            "group": "databricks-ghec-public-repos-runner-group-small",
+            "labels": "linux-ubuntu-latest-public-2core-8gb",
+        }
     )
     assert evaluate(token) == ("" if hosted else "test-token")
     assert evaluate(condition) == waits
