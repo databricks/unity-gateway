@@ -170,7 +170,7 @@ def probe(codex: Path, root: Path, mode: str) -> None:
             managed = [
                 entry for entry in entries if entry["sourcePath"] == "/etc/codex/requirements.toml"
             ]
-            assert len(managed) == 4, managed
+            assert len(managed) == 5, managed
             assert all(
                 entry["isManaged"] and entry["enabled"] and entry["trustStatus"] == "managed"
                 for entry in managed

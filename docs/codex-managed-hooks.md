@@ -61,7 +61,7 @@ All imported standard-library code must also be protected. If the host's Python 
 contains group-writable code, use a protected disposable copy mounted read-only at
 `/usr/lib/python3.12` for this probe, rather than changing host permissions.
 
-The probe asserts native `hooks/list` reports UG's four handlers as managed/enabled,
+The probe asserts native `hooks/list` reports UG's five handlers as managed/enabled,
 an unrelated user hook remains untrusted and is not admitted, and no user settings change. It
 starts a turn against an unreachable loopback-only provider, requiring actual
 `hook/completed` context from UG's managed prompt handler. Separate runs exercise session

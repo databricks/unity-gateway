@@ -52,7 +52,7 @@ def test_provision_update_revert_preserve_foreign_policy(policy, monkeypatch):
     assert doc["allow_managed_hooks_only"] is True
     assert doc["allowed_approval_policies"] == ["untrusted"]
     assert doc["hooks"]["managed_dir"] == "/opt/security"
-    assert len(doc["hooks"]["PreToolUse"]) == 2
+    assert len(doc["hooks"]["PreToolUse"]) == 3
     assert "/opt/ug2/bin/python" in doc["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
     assert "/opt/ug/bin/python " not in policy.read_text()
     codex_admin.revert()
@@ -95,7 +95,10 @@ def test_interrupted_update_does_not_duplicate_handlers(policy, monkeypatch):
     monkeypatch.setattr(codex_admin, "_write_public", writer)
     codex_admin.provision()
     doc = tomlkit.parse(policy.read_text())
-    assert all(len(doc["hooks"][event]) == 1 for event in codex_admin._EVENTS)
+    assert all(
+        len(doc["hooks"][event]) == len(groups)
+        for event, groups in codex_admin.hook_groups("/opt/new/bin/python").items()
+    )
     assert "/opt/ug/bin/python " not in policy.read_text()
 
 
@@ -214,16 +217,25 @@ def test_unrecognized_ownership_is_not_overwritten(policy):
 
 def test_unmanaged_hooks_keep_normal_trust_and_managed_hooks_are_not_injected(policy, monkeypatch):
     monkeypatch.setattr(orchestrator, "feature_enabled", lambda **kw: True)
-    unmanaged = v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"])
+    unmanaged = v2._v2_hooks(
+        {"workspace": "https://example.com"}, ["system.ai.model"], prompt_route_launch=True
+    )
     assert unmanaged["PreToolUse"]
     assert unmanaged["UserPromptSubmit"]
     codex_admin.provision()
-    assert v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"]) == {}
+    assert (
+        v2._v2_hooks(
+            {"workspace": "https://example.com"}, ["system.ai.model"], prompt_route_launch=True
+        )
+        == {}
+    )
     doc = tomlkit.parse(policy.read_text())
     doc["hooks"]["PreToolUse"] = []
     policy.write_text(tomlkit.dumps(doc))
     assert not codex_admin.available()
-    assert v2._v2_hooks({"workspace": "https://example.com"}, ["system.ai.model"])["PreToolUse"]
+    assert v2._v2_hooks(
+        {"workspace": "https://example.com"}, ["system.ai.model"], prompt_route_launch=True
+    )["PreToolUse"]
 
 
 @pytest.mark.parametrize(
@@ -601,12 +613,12 @@ def test_managed_launch_binding_failure_is_optional_and_scoped(
     writer = codex_admin.write_session
     writes = []
 
-    def write(*args):
+    def write(*args, **kwargs):
         writes.append(args)
         if failure == "disk":
-            writer(*args)  # Even a late error after replacement must leave hooks inert.
+            writer(*args, **kwargs)  # Even a late error after replacement must leave hooks inert.
             raise RuntimeError("disk full")
-        writer(*args)
+        writer(*args, **kwargs)
 
     monkeypatch.setattr(codex_admin, "write_session", write)
     launches = []
@@ -687,6 +699,7 @@ def test_recorded_old_hook_shape_is_removed_without_touching_admin_policy(
 
     def older_groups(python):
         groups = current_groups(python)
+        groups["PreToolUse"].pop()
         groups["PreToolUse"][0]["matcher"] = "spawn_agent"
         groups["SessionStart"][0]["hooks"][0]["timeout"] = 20
         return groups
@@ -735,3 +748,68 @@ def test_corrupt_recorded_hooks_are_not_removed(policy, hooks):
         with pytest.raises(RuntimeError, match="ownership"):
             operation()
         assert (policy.read_bytes(), marker.read_bytes()) == original
+
+
+@pytest.mark.parametrize("prompt_route_launch", [False, True])
+def test_managed_prompt_dispatch_respects_launch_gate(
+    policy, tmp_path, monkeypatch, prompt_route_launch
+):
+    from ucode import databricks, tls
+
+    codex_admin.provision()
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    codex_admin.write_session(
+        controls,
+        {"workspace": "https://example.com"},
+        [],
+        os.getpid(),
+        prompt_route_launch=prompt_route_launch,
+    )
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("PYTHONNOUSERSITE", os.environ.get("PYTHONNOUSERSITE", ""))
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda pid: True)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda path: (1, 27, 0))
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    monkeypatch.setattr(orchestrator, "feature_enabled", lambda **kw: True)
+    output = Mock(return_value=None)
+    monkeypatch.setattr(orchestrator, "hook_output", output)
+    monkeypatch.setattr(sys, "argv", ["managed-hook", "orchestrate-prompt"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name":"UserPromptSubmit"}'))
+    codex_admin.main()
+    launch = output.call_args.kwargs["launch"]
+    assert (launch is not None) is prompt_route_launch
+
+
+def test_managed_wait_hook_dispatches_timeout_clamp(policy, tmp_path, monkeypatch, capsys):
+    from ucode import databricks, tls
+
+    codex_admin.provision()
+    controls = tmp_path / "env.json"
+    controls.write_text("{}")
+    codex_admin.write_session(controls, {"workspace": "https://example.com"}, [], os.getpid())
+    monkeypatch.setenv(SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+    monkeypatch.setenv("PYTHONNOUSERSITE", os.environ.get("PYTHONNOUSERSITE", ""))
+    monkeypatch.setattr(codex_admin, "_owns_hook", lambda pid: True)
+    monkeypatch.setattr(databricks, "_read_databricks_cli_version", lambda path: (1, 27, 0))
+    monkeypatch.setattr(databricks, "_DISCOVERED_DATABRICKS_CLIS_ORDERED", None)
+    monkeypatch.setattr(tls, "apply", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["managed-hook", "wait-agent"])
+    monkeypatch.setattr(
+        sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"tool_input":{"timeout_ms":3600000}}'))
+    )
+    codex_admin.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["hookSpecificOutput"]["updatedInput"]["timeout_ms"] == 600000
+
+
+def test_existing_session_without_prompt_gate_remains_valid(tmp_path):
+    controls = tmp_path / "env.json"
+    codex_admin.write_session(controls, {"workspace": "https://example.com"}, [], 123)
+    path = controls.parent / codex_admin.SESSION_NAME
+    previous = json.loads(path.read_text())
+    previous.pop("prompt_route_launch")
+    assert codex_admin._validate_launch(previous)["prompt_route_launch"] is False

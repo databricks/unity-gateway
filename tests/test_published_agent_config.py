@@ -4037,7 +4037,7 @@ def test_published_codex_policy_is_composed_before_write_and_survives_retry(
     assert "allow_managed_hooks_only" not in doc
     assert "hooks" not in doc.get(feature_table, {})
     assert all(
-        len(doc["hooks"][event]) == (2 if event == "PreToolUse" else 1)
+        len(doc["hooks"][event]) == (3 if event == "PreToolUse" else 1)
         for event in codex_admin._EVENTS
     )
 

@@ -173,6 +173,20 @@ def hook_groups(python: str) -> dict[str, list[dict]]:
         if matcher:
             group["matcher"] = matcher
         result[event] = [group]
+    argv = [python, "-I", "-m", MODULE, "wait-agent"]
+    result["PreToolUse"].append(
+        {
+            "matcher": r"^(?:multi_agent_v\d+__)?wait_agent$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": shlex.join(argv),
+                    "command_windows": subprocess.list2cmdline(argv),
+                    "timeout": 35,
+                }
+            ],
+        }
+    )
     return result
 
 
@@ -499,7 +513,10 @@ def available() -> bool:
 
 
 def _validate_launch(value: object) -> dict:
-    if not isinstance(value, dict) or set(value) != {
+    if not isinstance(value, dict):
+        raise ValueError("Invalid managed routing session")
+    value = {"prompt_route_launch": False, **value}
+    if set(value) != {
         "protocol",
         "pid",
         "host",
@@ -507,6 +524,7 @@ def _validate_launch(value: object) -> dict:
         "use_pat",
         "provider",
         "models",
+        "prompt_route_launch",
     }:
         raise ValueError("Invalid managed routing session")
     if value["protocol"] != PROTOCOL or type(value["pid"]) is not int or value["pid"] <= 0:
@@ -525,6 +543,8 @@ def _validate_launch(value: object) -> dict:
         or any(c.isspace() or ord(c) < 32 for c in host)
     ):
         raise ValueError("Invalid workspace")
+    if type(value["prompt_route_launch"]) is not bool:
+        raise ValueError("Invalid prompt routing selection")
     if type(value["use_pat"]) is not bool:
         raise ValueError("Invalid authentication selection")
     for name in ("profile", "provider"):
@@ -552,7 +572,9 @@ def _validate_launch(value: object) -> dict:
     return value
 
 
-def write_session(controls: Path, state: dict, models: list[str], pid: int) -> None:
+def write_session(
+    controls: Path, state: dict, models: list[str], pid: int, *, prompt_route_launch: bool = False
+) -> None:
     from ucode.custom_oauth import state_cli_profile
 
     value = _validate_launch(
@@ -564,6 +586,7 @@ def write_session(controls: Path, state: dict, models: list[str], pid: int) -> N
             "use_pat": bool(state.get("use_pat")),
             "provider": state.get("_codex_launch_provider"),
             "models": models,
+            "prompt_route_launch": prompt_route_launch,
         }
     )
     config_io.atomic_write_json(controls.parent / SESSION_NAME, value)
@@ -667,7 +690,7 @@ def _owns_hook(pid: int) -> bool:
 
 def main() -> None:
     # No argv, import path or executable from launch data is ever evaluated.
-    if len(sys.argv) != 2 or sys.argv[1] not in {op for op, _ in _EVENTS.values()}:
+    if len(sys.argv) != 2 or sys.argv[1] not in {"wait-agent", *(op for op, _ in _EVENTS.values())}:
         raise SystemExit(2)
     from ucode.smart_routing.session_env import SESSION_ENV_VAR
 
@@ -702,11 +725,11 @@ def main() -> None:
     if workspace_id:
         pin(host, workspace_id)
     operation = sys.argv[1]
-    if operation == "route-subagent":
+    if operation in ("route-subagent", "wait-agent"):
         from ucode.cli import codex_router_hook_cmd
 
         codex_router_hook_cmd(
-            "route-subagent",
+            operation,
             host=launch["host"],
             profile=launch["profile"],
             use_pat=launch["use_pat"],
@@ -727,7 +750,13 @@ def main() -> None:
         if not isinstance(payload, dict) or payload.get("hook_event_name") != expected:
             return
         output = orchestrator.hook_output(
-            payload, agent="codex", launch={**launch, "started_at": time.monotonic()}
+            payload,
+            agent="codex",
+            launch=(
+                {**launch, "started_at": time.monotonic()}
+                if launch["prompt_route_launch"]
+                else None
+            ),
         )
     except (OSError, ValueError):
         return

@@ -3255,8 +3255,10 @@ def test_codex_session_routing_under_default_and_auto_versions(
     hook_launches = []
     original_hooks = v2._v2_hooks
 
-    def recording_hooks(state, models, *, prompt_route_launch):
-        hooks = original_hooks(state, models, prompt_route_launch=prompt_route_launch)
+    def recording_hooks(state, models, *, prompt_route_launch, managed_hooks):
+        hooks = original_hooks(
+            state, models, prompt_route_launch=prompt_route_launch, managed_hooks=managed_hooks
+        )
         hook_launches.append(
             (prompt_route_launch, "--host" in hooks["UserPromptSubmit"][0]["hooks"][0]["command"])
         )

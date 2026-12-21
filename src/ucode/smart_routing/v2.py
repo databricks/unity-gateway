@@ -2368,7 +2368,11 @@ def _cached_routing_models(state: dict) -> list[str]:
 
 
 def _v2_hooks(
-    state: dict, available_models: list[str], *, prompt_route_launch: bool, managed_hooks: bool | None = None
+    state: dict,
+    available_models: list[str],
+    *,
+    prompt_route_launch: bool,
+    managed_hooks: bool | None = None,
 ) -> dict:
     from ucode.smart_routing import codex_admin
 
@@ -2482,11 +2486,15 @@ class _ManagedCodexSessionUnavailable(Exception):
     pass
 
 
-def _bind_managed_codex_session(controls: Path, state: dict, models: list[str], pid: int) -> bool:
+def _bind_managed_codex_session(
+    controls: Path, state: dict, models: list[str], pid: int, *, prompt_route_launch: bool
+) -> bool:
     from ucode.smart_routing import codex_admin
 
     try:
-        codex_admin.write_session(controls, state, models, pid)
+        codex_admin.write_session(
+            controls, state, models, pid, prompt_route_launch=prompt_route_launch
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         metrics.failure(metrics.COMMAND_OPERATION, exc, continued_with_fallback=True)
         print_warning(
@@ -2570,7 +2578,10 @@ def launch_codex(
         if not app_server_launch:
             overlay["model"] = start_model
     overlay["hooks"] = _v2_hooks(
-        state, available_models, prompt_route_launch=prompt_route.route_options, managed_hooks=managed_hooks
+        state,
+        available_models,
+        prompt_route_launch=prompt_route.route_options,
+        managed_hooks=managed_hooks,
     )
     overlay["responses_api_metadata.smart_router_recipe_name"] = routing.configured_router_name()
     # The settings default, resolved by the caller; never the start model or a caller pick.
@@ -2720,7 +2731,11 @@ def launch_codex(
 
                 def bind(pid):
                     if not _bind_managed_codex_session(
-                        session_env_path, state, available_models, pid
+                        session_env_path,
+                        state,
+                        available_models,
+                        pid,
+                        prompt_route_launch=prompt_route.route_options,
                     ):
                         raise _ManagedCodexSessionUnavailable
 
@@ -2765,7 +2780,11 @@ def launch_codex(
         binding_failed = False
         try:
             binding_failed = managed_hooks and not _bind_managed_codex_session(
-                session_env_path, state, available_models, app_server.pid
+                session_env_path,
+                state,
+                available_models,
+                app_server.pid,
+                prompt_route_launch=prompt_route.route_options,
             )
             if not binding_failed:
                 if not _wait_for_app_server(app_port, timeout=APP_SERVER_READY_TIMEOUT_SECONDS):
