@@ -2674,7 +2674,7 @@ class TestV2Launch:
 
 class TestSavingsModelServices:
     def test_prices_routable_and_main_models_by_system_ai_name(self):
-        services = v2._savings_model_services(
+        services = v2.savings_model_services(
             [
                 "system.ai.claude-opus-4-8[1m]",
                 "anthropic-aigw-73ea02b2-system.ai.glm-5-2",
@@ -2700,7 +2700,7 @@ class TestSavingsModelServices:
         ]
 
     def test_prices_custom_and_mps_sources_by_their_own_names(self):
-        services = v2._savings_model_services(
+        services = v2.savings_model_services(
             [
                 "team.models.worker",
                 "main.bugbash.bedrock_mps.us.anthropic.claude-opus-5-5",
@@ -3734,7 +3734,7 @@ def test_savings_refresh_removes_unpriced_models(tmp_path, monkeypatch, rates):
     # Only the HTTP boundary is controlled; exercise the real parser and locked cache update.
     monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_, **__: (rates, None))
 
-    v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
+    v2.refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
 
     assert pricing.read_price_cache(path) == {"other": old}
 
@@ -3801,7 +3801,7 @@ def test_savings_refresh_failure_preserves_cache_and_reports_fallback(
 
     # Control the transport boundary so either HTTP backend exercises refresh and telemetry.
     monkeypatch.setattr(databricks, "_http_open", open_request)
-    v2._refresh_savings_prices(selected_workspace, "test-token", ["system.ai.opus"], path)
+    v2.refresh_savings_prices(selected_workspace, "test-token", ["system.ai.opus"], path)
 
     assert (path.read_bytes() if path.exists() else None) == before
     # Startup validation can also publish HTTP observations to this process-wide recorder.
@@ -3886,7 +3886,7 @@ def test_savings_refresh_success_is_not_an_error(tmp_path, monkeypatch, metrics_
         ),
     )
 
-    v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
+    v2.refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
 
     assert pricing.read_price_cache(path) == {"opus": pricing.ModelPrice(input=Decimal("7"))}
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
@@ -3899,7 +3899,7 @@ def test_savings_refresh_without_models_preserves_cache(tmp_path, metrics_record
         pricing.write_price_cache(path, {"opus": pricing.ModelPrice(input=Decimal("5"))})
     before = path.read_bytes() if existing_cache else None
 
-    v2._refresh_savings_prices("workspace.example", "test-token", [], path)
+    v2.refresh_savings_prices("workspace.example", "test-token", [], path)
 
     assert (path.read_bytes() if path.exists() else None) == before
     assert metric_observations(metrics_recorder, metrics.UG_CLI_ERROR) == []
@@ -3918,7 +3918,7 @@ def test_late_savings_prices_do_not_recreate_an_exited_launch(
 
     # The HTTP response completes after TemporaryDirectory has removed the launch files.
     monkeypatch.setattr(v2, "fetch_endpoint_rates", delayed_rates)
-    v2._refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
+    v2.refresh_savings_prices("workspace.example", "test-token", ["system.ai.opus"], path)
     assert not launch.exists()
     errors = metric_observations(metrics_recorder, metrics.UG_CLI_ERROR)
     assert any(labels["operation"] == "savings_price_refresh" for _, labels in errors)
@@ -3936,7 +3936,7 @@ def test_launch_closes_price_publication_without_waiting_for_the_response(tmp_pa
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
     worker = threading.Thread(
-        target=v2._refresh_savings_prices,
+        target=v2.refresh_savings_prices,
         args=("https://workspace.example", "test-token", ["system.ai.opus"], path, writer),
     )
     worker.start()
@@ -5607,7 +5607,7 @@ def test_prompt_route_refresh_warms_the_persistent_cache(monkeypatch, tmp_path):
         pricing.write_price_cache(cache, measured)
         return v2.RefreshResult.WROTE
 
-    monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
+    monkeypatch.setattr(v2, "refresh_savings_prices", refresh)
     first = _launch_wait(config.AGENT_CLAUDE, services)
     v2._start_savings_price_refresh(
         "workspace.example",
@@ -5675,7 +5675,7 @@ def test_seed_completes_before_the_refresh_starts(monkeypatch, tmp_path):
         refresh_done.set()
         return v2.RefreshResult.WROTE
 
-    monkeypatch.setattr(v2, "_refresh_savings_prices", refresh)
+    monkeypatch.setattr(v2, "refresh_savings_prices", refresh)
 
     state = {"workspace": "workspace.example"}
     controls = tmp_path / "env.json"
@@ -6126,7 +6126,7 @@ def test_savings_refresh_prices_a_catalog_qualified_claude_root(tmp_path, monkey
     monkeypatch.setattr(v2, "get_model_service", service)
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
 
-    result = v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+    result = v2.refresh_savings_prices("workspace.example", "test-token", [root], path)
 
     assert result == v2.RefreshResult.WROTE
     assert queried == [sorted([root, rates_service, destination])]
@@ -6171,7 +6171,7 @@ def test_savings_refresh_prices_direct_hosted_alias(tmp_path, monkeypatch):
 
     monkeypatch.setattr(v2, "fetch_endpoint_rates", rates)
     assert (
-        v2._refresh_savings_prices("workspace.example", "test-token", [root], path)
+        v2.refresh_savings_prices("workspace.example", "test-token", [root], path)
         == v2.RefreshResult.WROTE
     )
     assert canonical in queried

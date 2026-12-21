@@ -45,7 +45,7 @@ def usage_directory(app_dir: Path, workspace: str, *, agent: str = AGENT_CLAUDE)
     return app_dir / f"{agent}-savings" / workspace_digest(workspace)
 
 
-def _write_usage(path: Path, document: dict) -> None:
+def write_usage(path: Path, document: dict) -> None:
     from ucode.config_io import atomic_write_json
     from ucode.os_compatibility.file_lock_cross_os import (
         acquire_exclusive_file_lock,
@@ -73,9 +73,6 @@ def _write_usage(path: Path, document: dict) -> None:
                     pass
         finally:
             release_file_lock(lock)
-
-
-write_usage = _write_usage
 
 
 def _valid_token_usage(usage: object) -> bool:
@@ -143,7 +140,7 @@ def pricer_argv(*, python: str, price_cache: Path, baseline_session_start: bool)
     return argv
 
 
-def _snapshot_fields(document: object) -> tuple[list, int | None]:
+def snapshot_fields(document: object) -> tuple[list, int | None]:
     if (
         not isinstance(document, dict)
         or type(document.get("version")) is not int
@@ -153,9 +150,6 @@ def _snapshot_fields(document: object) -> tuple[list, int | None]:
         raise ValueError("unsupported savings usage snapshot")
     pending = document.get("pending_steps", 0)
     return document["entries"], pending if type(pending) is int and pending >= 0 else None
-
-
-snapshot_fields = _snapshot_fields
 
 
 def usage_savings(
@@ -284,7 +278,7 @@ def _read_usage_price(
 def _price_usage(
     document: dict, *, price_cache: Path, require_change: bool = True
 ) -> _UsagePrice | None:
-    entries, pending = _snapshot_fields(document)
+    entries, pending = snapshot_fields(document)
     if document.get("incomplete_usage") is True or pending != 0:
         return None
     cached = read_price_cache_with_expiry(price_cache)
@@ -416,13 +410,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_usage:
         try:
             document = json.loads(sys.stdin.buffer.read())
-            entries, pending = _snapshot_fields(document)
+            entries, pending = snapshot_fields(document)
             if pending is None or any(
                 not isinstance(entry, dict) or not _valid_token_usage(entry.get("usage"))
                 for entry in entries
             ):
                 raise ValueError("unsupported savings usage snapshot")
-            _write_usage(args.usage, document)
+            write_usage(args.usage, document)
         except Exception:  # noqa: BLE001 - keep the snapshot in the mod for a later write
             print(json.dumps({"savings": None}))
             return 1

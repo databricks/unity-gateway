@@ -1428,7 +1428,16 @@ def test_cowork_usage_report_empty_session_names_no_completed_requests(configure
     report = cowork_routing.usage_report(
         configured, "session", usage_snapshot(entries=[], requests=[], routed_agents=[])
     )
-    assert report == codex_savings.NO_COMPLETED_REQUESTS
+    assert report == codex_savings.NO_COMPLETED_REQUESTS_MARKDOWN
+    assert "\n\n" in report
+    assert "current command excluded" not in report
+
+
+@pytest.mark.parametrize("session_id", ["other-session", None])
+def test_cowork_usage_save_rejects_another_sessions_snapshot(configured, session_id):
+    with pytest.raises(ValueError):
+        cowork_routing.save_usage(configured, "session", usage_snapshot(session_id=session_id))
+    assert cowork_routing.read_usage(configured, "session") is None
 
 
 def test_cowork_usage_report_missing_prices_stays_unavailable(configured, monkeypatch):

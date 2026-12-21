@@ -3283,7 +3283,7 @@ def test_reviewer_is_allowed_while_price_refresh_is_unavailable(
 
     def refresh():
         try:
-            v2._refresh_savings_prices("https://example.com", "token", ["system.ai.root"], cache)
+            v2.refresh_savings_prices("https://example.com", "token", ["system.ai.root"], cache)
         finally:
             completed.set()
 

@@ -542,7 +542,7 @@ def savings_model_service(model: str) -> str | None:
     return name if custom_model_parts(name) else None
 
 
-def _savings_model_services(models: list[str | None], settings: dict) -> list[str]:
+def savings_model_services(models: list[str | None], settings: dict) -> list[str]:
     """The model sources a session's responses can be priced against.
 
     Covers the routable models plus the main model, which the baseline prices every token at and
@@ -560,9 +560,6 @@ def _savings_model_services(models: list[str | None], settings: dict) -> list[st
         if name := savings_model_service(model):
             services.add(name)
     return sorted(services)
-
-
-savings_model_services = _savings_model_services
 
 
 def savings_billing_models(
@@ -641,7 +638,7 @@ class RefreshResult(Enum):
     SKIPPED = "skipped"
 
 
-def _refresh_savings_prices(
+def refresh_savings_prices(
     workspace: str,
     token: str,
     model_services: list[str],
@@ -764,9 +761,6 @@ def _refresh_savings_prices(
         )
         # Only an API failure should stop later launches from waiting.
         return RefreshResult.SKIPPED if fetched else RefreshResult.API_FAILED
-
-
-refresh_savings_prices = _refresh_savings_prices
 
 
 class LaunchPromptRoute(NamedTuple):
@@ -954,7 +948,7 @@ def _start_savings_price_refresh(
                     _clear_refresh_failed(persistent_cache)
 
         def refresh():
-            refreshed = _refresh_savings_prices(
+            refreshed = refresh_savings_prices(
                 workspace,
                 token,
                 model_services,
@@ -1093,7 +1087,7 @@ def _codex_savings_launch(
             missing = [service for service in services if pricing.model_key(service) not in cached]
             if missing:
                 prepared = threading.Thread(
-                    target=_refresh_savings_prices,
+                    target=refresh_savings_prices,
                     args=(workspace, token, missing, price_cache),
                     kwargs={
                         "file_writes": file_writes,
@@ -2268,7 +2262,7 @@ def launch_claude(
                     mod_options["savings_statusline_receipt"] = str(
                         claude_statusline.receipt_path(session_path)
                     )
-                model_services = _savings_model_services(
+                model_services = savings_model_services(
                     [
                         *model_ids,
                         launch_model,

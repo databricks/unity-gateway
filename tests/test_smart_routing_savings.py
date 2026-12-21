@@ -996,7 +996,7 @@ def test_saving_usage_prunes_only_stale_snapshots_in_the_same_workspace(tmp_path
         os.utime(path, (0, 0))
     snapshot = {"version": 2, "entries": [entry("child", OPUS_ID, SONNET_ID, SUBAGENT_USAGE)]}
 
-    savings._write_usage(current, snapshot)
+    savings.write_usage(current, snapshot)
 
     assert json.loads(current.read_text()) == snapshot
     assert recent.is_file()
@@ -1015,7 +1015,7 @@ def test_failed_usage_save_keeps_prior_snapshots(tmp_path):
     stale.write_text("retained")
     os.utime(stale, (0, 0))
     with pytest.raises(RuntimeError, match="Failed to write file"):
-        savings._write_usage(current, {"version": 2, "entries": []})
+        savings.write_usage(current, {"version": 2, "entries": []})
     assert current.is_dir()
     assert stale.read_text() == "retained"
 
@@ -1035,6 +1035,6 @@ def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monke
     # Exercise real saving/locking; only the cleanup filesystem failure is injected.
     monkeypatch.setattr(Path, "unlink", denied_old_file)
     snapshot = {"version": 2, "entries": []}
-    savings._write_usage(current, snapshot)
+    savings.write_usage(current, snapshot)
     assert json.loads(current.read_text()) == snapshot
     assert stale.read_text() == "retained"

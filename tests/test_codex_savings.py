@@ -312,7 +312,7 @@ def test_custom_services_price_completed_native_usage_after_background_refresh(
     events.start(turn="usage")
     assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
 
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [main, child], events.prices)
 
     report = events.account.usage_report("root", "usage")
     # Main: .7m*10 + .2m*5 + .1m*12.5 + .1m*20 = $11.25.
@@ -364,7 +364,7 @@ def test_external_custom_service_prices_from_its_own_discounted_rate(events, mon
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     monkeypatch.setattr(databricks, "_http_post_json", post_json)
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
     events.child_turn()
     # .8m*3 + .2m*.3 + .1m*6 = $3.06 against the $11 main-model baseline.
@@ -389,7 +389,7 @@ def test_mps_source_prices_from_its_own_query_rate(events, monkeypatch, mps):
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     monkeypatch.setattr(databricks, "_http_post_json", post_json)
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [mps], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [mps], events.prices)
     # An MPS source — the model part may contain dots — has no model-service metadata to
     # resolve; only the query prices it.
     assert lookups == []
@@ -416,14 +416,14 @@ def test_transient_failures_keep_cached_own_prices(events, monkeypatch, model, m
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
     monkeypatch.setattr(databricks, "_http_post_json", post_json)
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
     events.spawn(model=model)
     events.child_turn()
     assert events.display()["savings"] == {"saved": True, "amount": "$8.96", "percent": "81%"}
     # A later refresh where both the rates query and the metadata lookup fail
     # transiently must not trade the cached price for an unpriced marker.
     monkeypatch.setattr(databricks, "_http_post_json", lambda *_args, **_kwargs: (None, "HTTP 503"))
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
     cached = pricing.read_price_cache_with_expiry(events.prices) or {}
     assert cached[pricing.model_key(model)][0] == pricing.ModelPrice(
         input=Decimal(2), output=Decimal(4), cache_read=Decimal("0.2")
@@ -464,7 +464,7 @@ def test_query_endpoint_404_keeps_hosted_alias_pricing(events, monkeypatch, quer
         }, None
 
     monkeypatch.setattr(databricks, "_http_get_json", get_json)
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
     events.child_turn()
     # The alias rate prices the custom exactly as before the query endpoint existed:
@@ -518,7 +518,7 @@ def test_custom_service_lookup_failure_preserves_only_retryable_prices(
         monkeypatch.setattr(v2, "get_model_service", lambda *_args, **_kwargs: (None, reason))
 
     answered = []
-    result = v2._refresh_savings_prices(
+    result = v2.refresh_savings_prices(
         WORKSPACE,
         "existing-token",
         services,
@@ -604,7 +604,7 @@ def test_rates_outage_keeps_cached_custom_prices(events, monkeypatch, backing):
     )
     monkeypatch.setattr(v2, "fetch_endpoint_rates", lambda *_args, **_kwargs: ([], "HTTP 503"))
 
-    v2._refresh_savings_prices(
+    v2.refresh_savings_prices(
         WORKSPACE, "existing-token", [custom, f"system.ai.{MAIN}"], events.prices
     )
 
@@ -745,7 +745,7 @@ def test_custom_service_with_unresolved_billing_has_no_estimate(
             )
         },
     )
-    v2._refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
+    v2.refresh_savings_prices(WORKSPACE, "existing-token", [custom], events.prices)
     events.spawn(model=custom)
     events.child_turn()
     assert events.display()["savings"] is None
@@ -1109,8 +1109,8 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     def fail_write(*args, **kwargs):
         raise OSError("disk unavailable")
 
-    original_write = savings._write_usage
-    monkeypatch.setattr(savings, "_write_usage", fail_write)
+    original_write = savings.write_usage
+    monkeypatch.setattr(savings, "write_usage", fail_write)
     with pytest.raises(OSError, match="disk unavailable"):
         events.account.publish()
     assert path.read_bytes() == before
@@ -1119,7 +1119,7 @@ def test_failed_usage_save_stays_hidden_on_idle(events, monkeypatch, state):
     events.start(turn="usage")
     assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
 
-    monkeypatch.setattr(savings, "_write_usage", original_write)
+    monkeypatch.setattr(savings, "write_usage", original_write)
     events.account.publish(save=False)
     report = events.account.usage_report("root", "usage")
     if state == "completed":
@@ -1555,7 +1555,7 @@ def test_savings_only_app_server_does_not_block_on_unused_prices(tmp_path, monke
     monkeypatch.setenv(ENABLE_SMART_ROUTING_SAVINGS_ENV_VAR, "1")
     monkeypatch.setenv(ENABLE_SMART_ROUTER_ORCHESTRATOR_ENV_VAR, "0")
     calls = []
-    monkeypatch.setattr(v2, "_refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
+    monkeypatch.setattr(v2, "refresh_savings_prices", lambda *_a, **_kw: calls.append("refresh"))
     monkeypatch.setattr(
         v2, "_start_savings_price_refresh", lambda *_a, **_kw: calls.append("background")
     )

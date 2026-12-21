@@ -427,8 +427,9 @@ def read_usage(config: dict, session: str) -> dict | None:
 def save_usage(config: dict, session: str, snapshot: dict) -> None:
     """Persist one validated usage snapshot for resume and later reports."""
     _, pending = savings.snapshot_fields(snapshot)
-    if pending is None:
-        raise ValueError("pending usage steps are unknown")
+    # read_usage rejects a mismatched id, so saving one would fail every later --load.
+    if pending is None or snapshot.get("session_id") != session:
+        raise ValueError("invalid Cowork usage snapshot")
     savings.write_usage(usage_path(config, session), snapshot)
 
 
@@ -472,7 +473,7 @@ def usage_report(config: dict, session: str, snapshot: dict) -> str:
             # Durability only; the report prices the snapshot it was handed.
             pass
         if not entries and pending == 0 and snapshot.get("incomplete_usage") is not True:
-            return codex_savings.NO_COMPLETED_REQUESTS
+            return codex_savings.NO_COMPLETED_REQUESTS_MARKDOWN
         from copy import deepcopy
 
         priced = deepcopy(snapshot)

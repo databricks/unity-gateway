@@ -119,10 +119,9 @@ for (const fallbackOff of [false, true]) {
     const report = await host.command.run({command: 'smart-router', args: 'usage'});
     expect(report.text).toBe(usageMarkdown);
     expect(runs.length).toBe(1);
-    expect(runs[0].argv.slice(0, 4)).toEqual(['/runtime/python', '-m', 'ucode.cli', 'smart-router-usage']);
-    expect(runs[0].argv[4]).toBe('--config');
-    expect(runs[0].argv[5].endsWith('cowork-routing.json')).toBe(true);
-    expect(runs[0].argv.slice(6)).toEqual(['--session', 'session-one']);
+    const argv = runs[0].argv;
+    expect(argv[argv.indexOf('--session') + 1]).toBe('session-one');
+    expect(argv[argv.indexOf('--config') + 1].endsWith('cowork-routing.json')).toBe(true);
     const snapshot = runs[0].snapshot;
     expect(snapshot.version).toBe(2);
     expect(snapshot.session_id).toBe('session-one');
@@ -165,7 +164,8 @@ test('restores partial usage and serializes saves before reporting', async ($, o
     if (!e.argv.includes('smart-router-usage')) return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
     if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: JSON.stringify({
       version: 2, session_id: 'session-one', entries: [{agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 100, cache_creation: {ephemeral_5m_input_tokens: 4}}}],
-      requests: [], routed_agents: ['child-resumed'], routed_baselines: {'child-resumed': 'old-main'}, incomplete_usage: false, pending_steps: 0,
+      requests: [{entry: {agent: 'main', baseline: 'main-model', served: 'main-model', usage: {input_tokens: 7}}, at: 1}],
+      routed_agents: ['child-resumed'], routed_baselines: {'child-resumed': 'old-main'}, incomplete_usage: false, pending_steps: 0,
     })}};
     writes.push({save: e.argv.includes('--save'), snapshot: JSON.parse(e.init.stdin)});
     if (writes.length === 1) { signalSave(); await gate; }
@@ -190,27 +190,86 @@ test('restores partial usage and serializes saves before reporting', async ($, o
   expect(writes[2].snapshot.entries[0].usage).toEqual({input_tokens: 120, output_tokens: 2, cache_creation_input_tokens: 4, cache_read_input_tokens: 0, cache_creation: {ephemeral_5m_input_tokens: 4}});
   expect(writes[2].snapshot.entries[1].baseline).toBe('old-main');
   expect(writes[2].snapshot.entries[1].routed).toBe(true);
+  expect(writes[2].snapshot.requests[0].entry.usage).toEqual({input_tokens: 7, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0});
 });
 
 test('slow usage restore does not delay session start or inference', async ($, on) => {
   let releaseLoad!: () => void;
-  let signalStep!: () => void;
   const gate = new Promise<void>(resolve => { releaseLoad = resolve; });
-  const stepped = new Promise<void>(resolve => { signalStep = resolve; });
+  let snapshot: any;
   usageHooks(on);
   on('process.run', async (_c, e) => {
     if (e.argv.includes('--load')) { await gate; return {value: {exitCode: 0, stderr: '', stdout: ''}}; }
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  // The step result arrives while the restore is still pending.
+  expect((await finishStep($.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any))).done).toBe(true);
+  releaseLoad();
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.entries.map((entry: any) => entry.usage.input_tokens)).toEqual([1]);
+  expect(snapshot.pending_steps).toBe(0);
+  expect(snapshot.incomplete_usage).toBe(false);
+});
+
+test('a failed usage save marks the estimate incomplete', async ($, on) => {
+  let snapshot: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('--save')) return {value: {exitCode: 1, stderr: 'disk full', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
+    return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
+  });
+  on('turn.step', async function* (_c, e) {
+    return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
+  });
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  await finishStep($.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any));
+  await $.turn.complete({answer: 'Done', isAborted: false});
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.incomplete_usage).toBe(true);
+});
+
+test('a session restart during a step leaves the new accounting valid', async ($, on) => {
+  let releaseStep!: () => void;
+  let signalStep!: () => void;
+  const gate = new Promise<void>(resolve => { releaseStep = resolve; });
+  const stepped = new Promise<void>(resolve => { signalStep = resolve; });
+  let snapshot: any;
+  usageHooks(on);
+  on('process.run', (_c, e) => {
+    if (e.argv.includes('--load')) return {value: {exitCode: 0, stderr: '', stdout: ''}};
+    if (e.argv.includes('smart-router-usage')) {
+      snapshot = JSON.parse(e.init.stdin);
+      return {value: {exitCode: 0, stderr: '', stdout: 'Smart Routing usage'}};
+    }
     return {value: {exitCode: 0, stderr: '', stdout: '{"enabled":true}'}};
   });
   on('turn.step', async function* (_c, e) {
     signalStep();
+    await gate;
     return {turnId: e.turnId, index: e.index, answer: 'Done', toolUses: [], usage: {input_tokens: 1}};
   });
   await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
   const result = finishStep($.turn.step({turnId: 'turn', index: 0, model: 'main-model', messageCount: 1} as any));
   await stepped;
-  releaseLoad();
-  expect((await result).done).toBe(true);
+  await $.session.start({surface: 'terminal', isInteractive: true, cwd: '/work'});
+  releaseStep();
+  await result;
+  await $.command.run({command: 'smart-router', args: 'usage'});
+  expect(snapshot.pending_steps).toBe(0);
+  expect(snapshot.entries).toEqual([]);
 });
 
 test('aborted forwarded usage remains incomplete', async ($, on) => {

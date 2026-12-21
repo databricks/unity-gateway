@@ -43,6 +43,10 @@ NO_COMPLETED_REQUESTS = (
     "Completed turns; current command excluded.\n"
     "No completed requests yet. Run a task to see costs and savings."
 )
+# The Markdown report has no "current command excluded" caveat and needs paragraph breaks.
+NO_COMPLETED_REQUESTS_MARKDOWN = (
+    "Smart Routing usage\n\nNo completed requests yet. Run a task to see costs and savings."
+)
 
 
 def config_path(controls: Path) -> Path:
@@ -740,7 +744,7 @@ class Accounting:
             }
             if root in self.unsaved:
                 try:
-                    savings._write_usage(self._path(root), document)
+                    savings.write_usage(self._path(root), document)
                 except (OSError, RuntimeError, ValueError):
                     if save:
                         raise

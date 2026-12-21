@@ -144,24 +144,34 @@ function usageSnapshot(sessionId: string, state: UsageState): Record<string, unk
   };
 }
 
+function normalizeEntry(entry: UsageEntry): UsageEntry {
+  const usage = {...entry.usage};
+  if (usage.cache_creation_input_tokens === undefined) {
+    usage.cache_creation_input_tokens = CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
+  }
+  for (const key of TOKEN_KEYS) usage[key] = num(usage[key]);
+  return {...entry, usage};
+}
+
 function restoreUsage(saved: any, state: UsageState): void {
   if (!saved || saved.version !== 2 || !Array.isArray(saved.entries)
     || !saved.entries.every(validUsageEntry)
     || (saved.requests !== undefined && (!Array.isArray(saved.requests)
-      || !saved.requests.every((request: any) => validUsageEntry(request?.entry))))
+      || !saved.requests.every((request: any) => validUsageEntry(request?.entry)
+        && (request.at === undefined || (typeof request.at === 'number' && Number.isFinite(request.at))))))
     || (saved.pending_steps !== undefined && (!Number.isInteger(saved.pending_steps) || saved.pending_steps < 0))) {
     throw new Error('Invalid saved usage');
   }
   state.entries = new Map(saved.entries.map((entry: UsageEntry) => {
-    const usage = {...entry.usage};
-    if (usage.cache_creation_input_tokens === undefined) {
-      usage.cache_creation_input_tokens = CACHE_SPLIT_KEYS.reduce((sum, key) => sum + num(usage.cache_creation?.[key]), 0);
-    }
-    for (const key of TOKEN_KEYS) usage[key] = num(usage[key]);
-    return [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), {...entry, usage}];
+    const normalized = normalizeEntry(entry);
+    return [JSON.stringify([entry.agent, entry.baseline, entry.served, entry.routed]), normalized];
   }));
   if (state.entries.size !== saved.entries.length) throw new Error('Duplicate saved usage');
-  state.requests = saved.requests ?? [];
+  const requests: {entry: UsageEntry; at?: number}[] = (saved.requests ?? []).map((request: any) => ({
+    entry: normalizeEntry(request.entry), at: request.at,
+  }));
+  if (requests.length > USAGE_HISTORY_LIMIT) requests.splice(0, requests.length - USAGE_HISTORY_LIMIT);
+  state.requests = requests;
   for (const agent of Array.isArray(saved.routed_agents) ? saved.routed_agents : []) {
     if (typeof agent === 'string' && agent) state.routedAgents.add(agent);
   }
@@ -172,11 +182,16 @@ function restoreUsage(saved: any, state: UsageState): void {
   }
   state.mainModel ??= typeof saved.main_model === 'string' && saved.main_model ? saved.main_model : null;
   state.incomplete ||= saved.incomplete_usage === true || saved.pending_steps > 0;
-  state.historyComplete = saved.request_history_complete !== false;
+  state.historyComplete = saved.request_history_complete !== false
+    && (saved.requests ?? []).length <= USAGE_HISTORY_LIMIT;
+}
+// The route and usage commands both read the Cowork routing config the plugin was written with.
+async function configuredCommand($: any, key: 'routeCommand' | 'usageCommand'): Promise<string[]> {
+  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
+  return [...config[key], '--config', `${$.plugin.root}/cowork-routing.json`];
 }
 async function hook($: any, payload: Record<string, any>, timeoutMs = 60000) {
-  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  return $.process.run([...config.routeCommand, '--config', `${$.plugin.root}/cowork-routing.json`], {
+  return $.process.run(await configuredCommand($, 'routeCommand'), {
     stdin: JSON.stringify({...payload, session_id: await $.session.id()}), timeoutMs,
   });
 }
@@ -190,9 +205,8 @@ async function logs($: any, decision?: string) {
 }
 
 async function runUsageCommand($: any, flags: string[], sessionId: string, stdin?: string) {
-  const config = JSON.parse(await $.fs.read(`${$.plugin.root}/hooks/cowork-display.json`));
-  return $.process.run([...config.usageCommand, '--config', `${$.plugin.root}/cowork-routing.json`,
-    '--session', sessionId, ...flags], {stdin, timeoutMs: 45000});
+  return $.process.run([...await configuredCommand($, 'usageCommand'), '--session', sessionId, ...flags],
+    {stdin, timeoutMs: 45000});
 }
 
 async function startUsage($: any, state: UsageState): Promise<void> {
@@ -222,7 +236,11 @@ function flushUsage($: any, state: UsageState): void {
   state.writes = state.writes.then(async () => {
     await state.ready;
     if (state.loadFailed || !state.sessionId) return;
-    await runUsageCommand($, ['--save'], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
+    // A restart restores the last durable snapshot, so an unsaved turn would be undercounted silently.
+    try {
+      const result = await runUsageCommand($, ['--save'], state.sessionId, JSON.stringify(usageSnapshot(state.sessionId, state)));
+      if (result.exitCode !== 0) state.incomplete = true;
+    } catch { state.incomplete = true; }
   }).catch(() => {});
 }
 async function controls($: any, state: RoutingState, applied: Set<string>, action = 'status') {
@@ -367,15 +385,27 @@ export function register(on: On): void {
         }
       } finally { await source.return?.(undefined); }
     };
-    usage.pending += 1;
+    // session.start may replace `usage` mid-step; the step settles against the state it started in.
+    const current = usage;
+    current.pending += 1;
+    let finished = false;
+    let result: any;
     try {
-      const result = yield* step();
-      try { track.recorded = await recordUsage(usage, $, event, result); } catch {}
-      return result;
+      result = yield* step();
+      finished = true;
     } finally {
-      usage.pending -= 1;
-      if (track.forwarded && !track.recorded) usage.incomplete = true;
+      if (!finished) {
+        current.pending -= 1;
+        if (track.forwarded) current.incomplete = true;
+      }
     }
+    // Recording waits for the restore; queued with the saves, it never holds the step result back.
+    current.writes = current.writes.then(async () => {
+      try { track.recorded = await recordUsage(current, $, event, result); } catch {}
+      current.pending -= 1;
+      if (track.forwarded && !track.recorded) current.incomplete = true;
+    });
+    return result;
   });
 
   on('tool.call', {tool: ['Agent', 'Task']}, async ($, event, next) => {
