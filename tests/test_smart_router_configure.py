@@ -98,7 +98,7 @@ def test_configure_router_rejects_target_without_action_and_invalid_action(monke
 
 
 @pytest.mark.parametrize(
-    ("selection", "action"), [(["install"], "install"), ([], "uninstall"), (None, None)]
+    ("selection", "action"), [(["install"], "install"), ([], None), (None, None)]
 )
 def test_configure_checkbox_changes_only_configured_targets(monkeypatch, selection, action):
     from ucode import ui
@@ -178,3 +178,45 @@ def test_status_is_available_with_dry_run(monkeypatch):
     result = CliRunner().invoke(cli.app, ["configure", "--dry-run", "smart-router", "status"])
     assert result.exit_code == 0, result.output
     assert calls == [False]
+
+
+@pytest.mark.parametrize("selection", [[], ["install"]])
+def test_machine_setup_leaves_unchecked_install_alone(monkeypatch, selection):
+    from ucode import ui
+    from ucode.smart_routing import managed_native_claude
+
+    observed = []
+    monkeypatch.setattr(managed_native_claude, "install_available", lambda: True)
+    monkeypatch.setattr(managed_native_claude, "active_policy", lambda: {"managed": True})
+    monkeypatch.setattr(ui, "prompt_for_multi_selection", lambda *a, **kw: selection)
+    monkeypatch.setattr(
+        controls, "change", lambda ctx, **kw: observed.append((kw["action"], kw["machine"]))
+    )
+    controls.offer_installation(None, {"claude"}, machine=True)
+    assert observed == ([("install", True)] if selection else [])
+
+
+def test_invalid_machine_installation_keeps_configure_successful(monkeypatch, capsys):
+    from ucode.smart_routing import managed_native_claude
+
+    def broken():
+        raise ValueError("invalid model policy")
+
+    monkeypatch.setattr(managed_native_claude, "install_available", lambda: True)
+    monkeypatch.setattr(managed_native_claude, "active_policy", broken)
+    controls.offer_installation(None, {"claude"}, machine=True)
+    assert "invalid model policy" in capsys.readouterr().err
+
+
+def test_optional_smart_router_failure_keeps_configured_agents(monkeypatch, capsys):
+    def failed(*args, **kwargs):
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(controls, "_install_targets", lambda: {"claude"})
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *a, **kw: ["install"])
+    monkeypatch.setattr(controls, "change", failed)
+    cli._configure_smart_router_for_tools(
+        typer.Context(typer.main.get_command(cli.app)), ["claude"]
+    )
+    captured = capsys.readouterr()
+    assert "ug configure smart-router" in captured.out + captured.err

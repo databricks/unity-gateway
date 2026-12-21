@@ -40,7 +40,7 @@ def configured(tmp_path, monkeypatch):
     listener = native_codex.codex._relay_listener(HOST, WS, model_service=True)
     monkeypatch.setattr(native_codex.background_service, "listener", lambda _: listener)
     monkeypatch.setattr(native_codex.background_service, "ensure_running", lambda _: "ours")
-    path = native_codex.codex._desktop_relay_catalog_path()
+    path = native_codex.codex.desktop_relay_catalog_path()
     path.write_text(json.dumps({"models": [{"slug": MODEL}]}))
     (cfg / "config.toml").write_text(
         f'model_provider="DatabricksRelay"\nmodel_catalog_json={json.dumps(str(path))}\n'
@@ -189,7 +189,7 @@ def test_wrong_destination_or_stream_produces_no_evidence(configured, changes):
         _event(dict(ARGS, agent_type="explicit")),
         _event(type="custom_tool_call"),
         _event(call_id="nested-outer-call"),
-        _event(arguments="x" * 150000),
+        _event(padding="x" * 150000),
     ],
     # Pytest also puts the node ID into PYTEST_CURRENT_TEST, limited to 32K on Windows.
     ids=[
@@ -319,10 +319,12 @@ def direct(configured, monkeypatch):
     return configured
 
 
-def _transcript(home, *, provider="Databricks", turn="turn", current="Databricks", **changes):
+def _transcript(
+    home, *, provider="Databricks", turn="turn", current="Databricks", old=False, **changes
+):
     from datetime import UTC, datetime
 
-    stamp = datetime.now(UTC).isoformat()
+    stamp = (datetime(2000, 1, 1, tzinfo=UTC) if old else datetime.now(UTC)).isoformat()
     item = json.loads(_event(**changes)[6:])["item"]
     rows = [
         {
@@ -462,7 +464,7 @@ def test_direct_codex_rejects_unrelated_or_encrypted_calls(direct, override):
 def test_direct_codex_skips_unverified_tasks_before_auth(direct, scenario, monkeypatch):
     from ucode.smart_routing import session_env
 
-    old = _transcript(direct)
+    old = _transcript(direct, old=True)
     native_codex.set_enabled(True)
     config = direct / "config.toml"
     if scenario == "old_session":
@@ -480,9 +482,13 @@ def test_direct_codex_skips_unverified_tasks_before_auth(direct, scenario, monke
     elif scenario == "launcher":
         monkeypatch.setenv(session_env.SESSION_ENV_VAR, "another-session")
     elif scenario == "explicit":
-        payload["tool_input"] = dict(ARGS, model=MODEL)
+        args = dict(ARGS, model=MODEL)
+        payload = _transcript(direct, args=args)
+        payload["tool_input"] = args
     elif scenario == "role":
-        payload["tool_input"] = dict(ARGS, agent_type="reviewer")
+        args = dict(ARGS, agent_type="reviewer")
+        payload = _transcript(direct, args=args)
+        payload["tool_input"] = args
     elif scenario == "nested":
         payload["parent_tool_use_id"] = "outer"
     elif scenario == "review":
@@ -670,3 +676,51 @@ def test_install_all_refresh_keeps_codex_chat_and_deduplicates_hooks(direct, mon
     )
     result = native_codex.route(payload, HOST, WS)
     assert result["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
+
+
+def test_incomplete_record_does_not_prevent_revert(configured):
+    config_io.atomic_write_json(
+        config_io.APP_DIR / "native-codex-routing.json", {"generation": "old"}
+    )
+    native_codex.set_enabled(False)
+    assert not native_codex.preference()
+
+
+def test_interrupted_skill_install_remains_removable(direct, monkeypatch):
+    write = config_io.atomic_write_text
+
+    def interrupt(path, text):
+        write(path, text)
+        if path.name == "SKILL.md":
+            raise OSError("interrupted skill install")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_io, "atomic_write_text", interrupt)
+        with pytest.raises(OSError, match="interrupted skill"):
+            native_codex.set_enabled(True)
+    skill = direct / "skills/smart-router/SKILL.md"
+    assert skill.exists()
+    native_codex.set_enabled(False)
+    assert not skill.exists()
+
+
+def test_ordinary_prompt_exits_before_cli_or_router_import(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    program = (
+        "import sys; from ucode.entrypoint import main; "
+        "sys.argv = ['ug', 'codex-native-router-hook', '--prompt-only', '--host', 'https://example.test']; "
+        "main(); assert 'ucode.cli' not in sys.modules and 'ucode.smart_routing.native_codex' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        input=json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "ordinary"}),
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        check=True,
+    )
+    assert result.stdout == ""

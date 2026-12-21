@@ -2265,20 +2265,22 @@ def test_unified_smart_router_controls_cowork(cowork_cli):
     assert "Codex CLI: unavailable" in status.output
     disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
     assert disabled.exit_code == 0, disabled.output
-    assert "codex" in disabled.output
+    assert "Skipped unavailable" in disabled.output and "codex" in disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
 
 def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_cli):
     runner, root, _ = cowork_cli
-    for args in (
-        ["--agents", "cowork,codex"],
-        ["--agents", "cowork,unknown"],
-        ["--agents", "cowork", "--all"],
+    for args, reason in (
+        (["--agents", "cowork,codex"], "codex"),
+        (["--agents", "cowork,unknown"], "unknown"),
+        (["--agents", "cowork", "--all"], "--all"),
+        (["--agents", ""], "target"),
+        (["--agents", "cowork,"], "target"),
     ):
         result = runner.invoke(cli.app, ["smart-router", "enable", *args])
-        assert result.exit_code != 0
+        assert result.exit_code == 2 and reason in result.output.lower(), result.output
         assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
         assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
@@ -2287,19 +2289,25 @@ def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monke
     from ucode.smart_routing import controls
 
     runner, root, _ = cowork_cli
-    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: ["cowork"])
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: ["cowork"])
     enabled = runner.invoke(cli.app, ["smart-router"])
     assert enabled.exit_code == 0, enabled.output
     assert (root / cowork_routing.CONFIG_FILENAME).is_file()
-    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: None)
+    with monkeypatch.context() as unchanged:
+        unchanged.setattr(
+            cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected refresh")
+        )
+        assert runner.invoke(cli.app, ["smart-router"]).exit_code == 0
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: None)
     cancelled = runner.invoke(cli.app, ["smart-router"])
     assert cancelled.exit_code == 0, cancelled.output
     assert state.load_state()[cowork_routing.INSTALLED_KEY] is True
     assert not cowork_routing.is_enabled(state.load_state())
-    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: [])
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: [])
     disabled = runner.invoke(cli.app, ["smart-router"])
     assert disabled.exit_code == 0, disabled.output
-    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert state.load_state()[cowork_routing.INSTALLED_KEY] is False
 
 
 def test_configure_smart_router_controls_cowork(cowork_cli):
@@ -2357,3 +2365,17 @@ def test_install_cowork_while_off_supports_per_task_commands(cowork_cli, monkeyp
     assert result.exit_code == 0, result.output
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
     assert not cowork_routing.hook_output({**control, "action": "on"}, config)["enabled"]
+
+
+def test_smart_router_noninteractive_help():
+    result = CliRunner().invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert "demo" in result.output and "status" in result.output
+
+
+def test_reinstall_preserves_explicit_cowork_default(cowork_cli):
+    runner, _, _ = cowork_cli
+    assert runner.invoke(cli.app, ["cowork-smart-routing", "on"]).exit_code == 0
+    result = runner.invoke(cli.app, ["configure", "smart-router", "install", "cowork"])
+    assert result.exit_code == 0, result.output
+    assert cowork_routing.is_enabled(state.load_state())

@@ -1332,6 +1332,11 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
+Leaving **Install Smart Router** unchecked during ordinary setup keeps existing installations. Use the uninstall command or the targeted interactive checklist to remove them.
+
+These prompts require an interactive terminal. In scripts, use explicit targets or `--all`.
+Bare `ug smart-router` prints help when standard input is not a terminal.
+
 Run `ug configure` and check **Install Smart Router**. Setup installs the
 integration for the supported agents you selected. Launch `claude`, `codex`
 or your local desktop app normally. Fresh sessions start with subagent routing
@@ -1357,7 +1362,7 @@ ug configure smart-router status
 ```
 
 Use `uninstall` to remove personal hooks, unchanged UG-installed skills and
-generated agents, including files retained after disabling Claude. Cowork keeps
+generated agents. Cowork keeps
 its shared plugin and removes the routing components. Restart affected apps
 after removal. Machine installations require an administrator to run
 `ug configure smart-router uninstall --global claude`.
@@ -1365,11 +1370,9 @@ after removal. Machine installations require an administrator to run
 `claude` and `claude-desktop` change one shared preference. The CLI and
 [local Desktop Code sessions](https://code.claude.com/docs/en/desktop#shared-configuration)
 read the same hooks and skills. Changing either affects both. Cowork is separate.
-Direct routing requires Claude
-Code 2.1.325 or later. If the session transcript cannot confirm a compatible
+Direct routing requires Claude Code 2.1.325 or later. If the session transcript cannot confirm a compatible
 version or Claude forces a subagent model, UG leaves the spawn unchanged.
-Direct Claude routes fresh
-general-purpose subagents from the allowed gateway catalog captured at install time.
+Direct Claude routes fresh general-purpose subagents from the allowed gateway catalog captured at install time.
 Run install again after the catalog changes. Both clients must already use the same
 gateway and workspace as UG. Desktop selects its own connection. If the hook
 cannot verify that connection, it skips routing. This control does not set up
@@ -1381,8 +1384,8 @@ and UG-routed sessions retain their existing behavior. Direct sessions omit
 first-prompt routing, savings and automatic orchestration.
 
 For plain `codex`, select **Codex CLI + Desktop** in `ug configure smart-router`
-or run `ug configure smart-router install codex`. Start a new chat after setup.
-Codex Desktop shares the same per-user hook. Approve the hook in Codex if prompted.
+or run `ug configure smart-router install codex`. Restart Codex after setup and approve the new hooks in /hooks.
+Codex Desktop shares the same per-user hook.
 Developers need UG installed for the hook. Direct routing targets Codex 0.179.0
 or newer and requires a saved UG workspace and profile, a matching
 `Databricks` provider already used by plain Codex, and configured models.
@@ -1394,7 +1397,7 @@ The direct hook checks the saved gateway URL and workspace headers and reads
 the session's provider ID. A runtime flag such as `-c`, a different profile,
 a project setting or a managed override can point the same provider name at
 another gateway without the hook seeing the change. Tasks can still go to the
-workspace selected at setup. Turn routing off for the chat before switching this way.
+workspace selected at setup. Uninstall the Codex integration before switching this way. Session off protects only the current chat.
 Use `ug configure smart-router status` to see the saved destination.
 
 For new root chats, the hook matches a direct plaintext spawn to its local
@@ -1409,8 +1412,7 @@ There is no first-turn routing or in-session usage report. Machine-only configur
 does not install these user hooks.
 
 An existing Codex app relay and UG catalog still use per-request workspace
-evidence for direct plaintext spawns. Linux CLI client behavior has been
-checked with synthetic decisions. Live workspace and Desktop verification remain open.
+evidence for direct plaintext spawns. Linux CLI routing was also verified against a live workspace using the direct provider. Live relay and Desktop verification remain open.
 
 Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a
@@ -1438,11 +1440,29 @@ Keep them root-owned and readable by developers. The provisioning account's
 credentials and profile stay off the target machines. Each developer needs
 their own gateway sign-in. Restart Claude after applying the change.
 
-The machine hook takes precedence over a user hook. A personal disable or
+The machine hook takes precedence over a user hook. A personal uninstall or
 session off still applies. Rerun machine install after updating the managed
 picker or helper. Machine uninstall and administrator revert remove the recorded
-files, stopping if an administrator edited one. The administrator command
+unchanged files and preserve edited assets. Restore an edited hook before removal. The administrator command
 only installs the shared Code assets. Cowork and Codex have no machine-wide routing controls.
+
+Before installing personal Claude routing, configure Claude with an explicit
+profile. Claude must allow user hooks. UG updates ~/.claude/settings.json and
+writes model agents in ~/.claude/agents. Repeat setup and restart Claude after
+workspace, provider or catalog changes. UG revert removes unchanged files.
+
+All MDM asset paths are relative to the managed settings directory (for example,
+/etc/claude-code/ on Linux). Include the ug-native-smart-router-files.json
+ownership record so administrators can update and uninstall the assets. Personal
+revert leaves machine settings in place. Administrator removal preserves edited
+skills and agents. Restore an edited hook before removal.
+
+Use status to inspect routing with --dry-run or --preserve-sessions. These
+flags prevent changes. The previous ug smart-router enable, disable and status
+commands remain compatible. The setup prompt requires an interactive terminal
+and skips dry runs, preserved sessions and flag-driven setup. Use install and uninstall for new scripts. Legacy enable and disable are deprecated.
+
+Existing Codex installs must rerun ug configure smart-router install codex and review the new prompt hook in /hooks.
 
 ### Smart Router demo and doctor
 

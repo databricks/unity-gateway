@@ -37,7 +37,11 @@ def _pref_path() -> Path:
 
 
 def preference() -> dict:
-    return config_io.read_json_safe(_pref_path())
+    pref = config_io.read_json_safe(_pref_path())
+    path = pref.get("hooks_path")
+    if not isinstance(path, str) or not Path(path).is_absolute() or Path(path).name != "hooks.json":
+        return {}
+    return pref
 
 
 def _hooks_path() -> Path:
@@ -58,10 +62,10 @@ def _catalog() -> list[str]:
     catalog = doc.get("model_catalog_json")
     if not isinstance(catalog, str) or Path(catalog) not in (
         codex.CODEX_MODEL_CATALOG_PATH,
-        codex._desktop_relay_catalog_path(),
+        codex.desktop_relay_catalog_path(),
     ):
         return []
-    return codex._external_catalog_models(Path(catalog)) or []
+    return codex.external_catalog_models(Path(catalog)) or []
 
 
 def _relay_available(state: dict) -> bool:
@@ -92,12 +96,7 @@ def _skill_path(hooks_path: Path) -> Path:
 
 def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
     """Leave a pre-existing skill in place. Track only our own file."""
-    from ucode.skills import (
-        SMART_ROUTER_SKILL,
-        _skills_source,
-        previous_router_skill,
-        skill_entrypoint,
-    )
+    from ucode.skills import bundled_router_skill, previous_router_skill
 
     path = _skill_path(hooks_path)
     if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
@@ -111,21 +110,27 @@ def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
             current.decode("utf-8", errors="replace").replace("\r\n", "\n")
         ):
             return None
-    source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "codex")
-    text = source.read_text(encoding="utf-8")
+    text = bundled_router_skill("codex")
     encoded = text.replace("\n", os.linesep).encode()
     if current != encoded:
         path.parent.mkdir(parents=True, exist_ok=True)
+        _record_pending_skill(hashlib.sha256(encoded).hexdigest())
         config_io.atomic_write_text(path, text)
-    return hashlib.sha256(encoded).hexdigest() if owned else None
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _record_pending_skill(digest: str) -> None:
+    # Called under the install lock before atomically replacing an owned skill.
+    config_io.atomic_write_json(_pref_path(), {**preference(), "pending_skill_digest": digest})
 
 
 def _remove_skill(pref: dict) -> None:
-    if not pref.get("skill_digest"):
+    digests = (pref.get("skill_digest"), pref.get("pending_skill_digest"))
+    if not any(digests):
         return
     path = _skill_path(Path(pref["hooks_path"]))
     if not any(p.is_symlink() for p in (path, path.parent, path.parent.parent)) and path.is_file():
-        if hashlib.sha256(path.read_bytes()).hexdigest() == pref["skill_digest"]:
+        if hashlib.sha256(path.read_bytes()).hexdigest() in digests:
             path.unlink()
             if not any(path.parent.iterdir()):
                 path.parent.rmdir()
@@ -191,7 +196,7 @@ def set_enabled(enabled: bool, *, default_enabled: bool = True, refresh: bool = 
             argv = [ug_binary(), HOOK, "--host", host, *workspace_id_args(host)]
             group = {
                 "matcher": "^(spawn_agent|collaborationspawn_agent)$",
-                "hooks": [codex_hooks._routing_command_hook(argv)],
+                "hooks": [codex_hooks.routing_command_hook(argv)],
             }
             new = {
                 "mode": "direct" if direct else "relay",
@@ -216,7 +221,13 @@ def set_enabled(enabled: bool, *, default_enabled: bool = True, refresh: bool = 
                 config_io.atomic_write_json(
                     path, {**new, "generation": None, "skill_digest": previous}
                 )
-            prompt = {"hooks": [codex_hooks._routing_command_hook(argv)]}
+            prompt = {
+                "hooks": [
+                    codex_hooks.routing_command_hook(
+                        [argv[0], HOOK, "--prompt-only", "--host", host, *workspace_id_args(host)]
+                    )
+                ]
+            }
             _write_hooks(selected, {"PreToolUse": [group], "UserPromptSubmit": [prompt]})
             new["skill_digest"] = _install_skill(selected, previous)
             if new != old:

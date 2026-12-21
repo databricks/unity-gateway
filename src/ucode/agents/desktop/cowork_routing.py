@@ -59,7 +59,60 @@ HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
 
 
+def configure_preference(state: dict, action: str) -> None:
+    """Synchronize Cowork routing settings and the user's generated plugin."""
+    import typer
+
+    from ucode.agents.desktop import cowork
+    from ucode.mcp import managed_mcp_servers
+    from ucode.state import save_state
+    from ucode.ui import print_err, print_success
+
+    if (
+        action == "uninstall"
+        and not cowork.router_installed()
+        and not (state.get(INSTALLED_KEY) or state.get(ENABLED_STATE_KEY))
+    ):
+        return
+    if not state.get("workspace") or not state.get("profile"):
+        print_err("Run ug configure --agents claude with an explicit profile first.")
+        raise typer.Exit(1)
+    if action == "install":
+        # Keep a user's explicit default on refresh.
+        state[INSTALLED_KEY] = True
+    elif action == "uninstall":
+        state[INSTALLED_KEY] = False
+        state.pop(ENABLED_STATE_KEY, None)
+    else:
+        state.pop(INSTALLED_KEY, None)
+        state[ENABLED_STATE_KEY] = action == "on"
+    if action in {"off", "uninstall"}:
+        with session_controls_lock():
+            save_state(state)  # Existing sessions stop routing before the plugin refreshes.
+            clear_session_cache(state["workspace"], state.get("workspace_id"))
+    if action == "uninstall" and not cowork.router_installed():
+        return
+    try:
+        servers = [
+            *(state.get("mcp_servers") or []),
+            *managed_mcp_servers(state, {"claude"}),
+        ]
+        if not cowork.configure_cowork(state, servers, require_routing=action in {"on", "install"}):
+            raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
+        if action in {"on", "install"}:
+            save_state(state)
+    except RuntimeError as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    if action == "install":
+        print_success("Smart Router installed for Cowork. Quit and reopen Claude Desktop.")
+    else:
+        print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
+
+
 def is_enabled(state: dict) -> bool:
+    if state.get(INSTALLED_KEY) is False:
+        return False
     override = state.get(ENABLED_STATE_KEY)
     if isinstance(override, bool):
         return override
@@ -193,24 +246,26 @@ def _controls_path(config: dict, payload: dict) -> Path | None:
     return validation.with_suffix(".cowork.json") if validation is not None else None
 
 
-def _installation_active(config: dict) -> bool:
-    # A retained Desktop plugin cannot reactivate routing after uninstall.
+def _saved_workspace(config: dict) -> dict:
     full = read_state_file(config_io.APP_DIR / "state.json")
     key = workspace_key(config["workspace"], config.get("workspace_id"))
     saved = full.get("workspaces", {}).get(key, {})
-    return saved.get(INSTALLED_KEY) is True or saved.get(ENABLED_STATE_KEY) is not False
+    return {**saved, "workspace": config["workspace"], "workspace_id": config.get("workspace_id")}
+
+
+def _installation_active(config: dict) -> bool:
+    saved = _saved_workspace(config)
+    return saved.get(INSTALLED_KEY) is True or is_enabled(saved)
 
 
 def _enabled(config: dict, payload: dict) -> bool:
+    saved = _saved_workspace(config)
+    if saved.get(INSTALLED_KEY) is False:
+        return False
     path = _controls_path(config, payload)
     if path is not None and path.exists():
         return config_io.read_json_safe(path).get(ENABLE_SUBAGENT_ROUTING_ENV_VAR) == "1"
-    full = read_state_file(config_io.APP_DIR / "state.json")
-    key = workspace_key(config["workspace"], config.get("workspace_id"))
-    saved = full.get("workspaces", {}).get(key, {})
-    return is_enabled(
-        {**saved, "workspace": config["workspace"], "workspace_id": config.get("workspace_id")}
-    )
+    return is_enabled(saved)
 
 
 def _orchestrator_output(payload: dict, config: dict, controls_config: dict) -> dict:

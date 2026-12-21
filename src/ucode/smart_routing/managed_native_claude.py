@@ -129,19 +129,22 @@ def active_policy() -> dict | None:
     if hook.read_text(encoding="utf-8") != _drop_in(state, executable):
         return None
     defaults = _read(path.parent / DEFAULTS)
-    state[native.DEFAULT_KEY] = defaults is not None and json.loads(defaults) == {"enabled": True}
+    state[native.DEFAULT_KEY] = defaults is None or json.loads(defaults) == {"enabled": True}
     return state
 
 
 def _artifacts(path: Path, use_policy_default: bool) -> dict[Path, str]:
-    from ucode.smart_routing.controls import _policy_default
+    from ucode.managed_config import smart_router_policy_default
     from ucode.smart_routing.v2 import _canonical_claude_model_id, _routed_claude_agent_slug
 
     state, executable = _policy(path)
     files = {SKILL: native.bundled_skill()}
 
     files[DEFAULTS] = (
-        json.dumps({"enabled": not use_policy_default or _policy_default(state, "claude")}) + "\n"
+        json.dumps(
+            {"enabled": not use_policy_default or smart_router_policy_default(state, "claude")}
+        )
+        + "\n"
     )
     for model in state[native.MODELS_KEY]:
         agent = Path(".claude/agents") / f"{_routed_claude_agent_slug(model)}.md"
@@ -190,7 +193,14 @@ def _publish(root: Path, files: dict[Path, str]) -> None:
             raise RuntimeError("Unexpected managed Smart Router file path.")
         text = _read(root / path)
         if text is not None and _digest(text) != digest:
-            raise RuntimeError(f"Managed Smart Router file has been edited: {root / path}")
+            if files or path == DROP_IN:
+                raise RuntimeError(
+                    f"Restore the edited managed Smart Router file first: {root / path}"
+                )
+            from ucode.ui import print_warning
+
+            print_warning(f"Leaving edited Smart Router file in place: {root / path}")
+            continue
         previous[path] = text
     for path in files:
         if path not in previous:
