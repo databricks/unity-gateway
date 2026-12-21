@@ -310,7 +310,7 @@ class TestHelperArgv:
         observed = []
 
         def capture(payload, *, host, workspace_id, managed):
-            observed.append((host, workspace_id, workspace_headers(host)))
+            observed.append((host, workspace_id, workspace_headers(host), managed))
 
         monkeypatch.setattr(workspace_mod, "_pinned", False)
         monkeypatch.setattr(native_claude, "route", capture)
@@ -318,7 +318,7 @@ class TestHelperArgv:
         activate(None, None)
         result = CliRunner().invoke(cli.app, args, input="{}")
         assert result.exit_code == 0, result.output
-        assert observed == [(SHARED, WSID, SELECTOR)]
+        assert observed == [(SHARED, WSID, SELECTOR, False)]
 
     def test_bookmark_sdk_requests_keep_the_workspace_selector(self):
         from databricks.sdk.core import ApiClient

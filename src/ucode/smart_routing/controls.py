@@ -134,18 +134,9 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bo
                 )
     if "cowork" in names:
         try:
-            from ucode.agents.desktop import cowork
-
-            if uninstall and not cowork.router_installed():
-                from ucode.agents.desktop import cowork_routing
-                from ucode.state import save_state
-
-                saved = load_state()
-                if saved.get(cowork_routing.ENABLED_STATE_KEY) is True:
-                    saved[cowork_routing.ENABLED_STATE_KEY] = False
-                    save_state(saved)
-            else:
-                configure_preference(load_state(), "on" if enabled else "off")
+            configure_preference(
+                load_state(), "uninstall" if uninstall else "on" if enabled else "off"
+            )
         except typer.Exit as exc:
             if exc.exit_code:
                 failed = True
@@ -300,6 +291,12 @@ def status(*, machine: bool = False) -> None:
             from ucode.workspace import workspace_key
 
             pref = native_codex.preference()
+            state = native_codex.load_state()
+            if pref.get("generation") and (pref.get("host"), pref.get("workspace_id")) != (
+                state.get("workspace"),
+                state.get("workspace_id"),
+            ):
+                value = "inactive (configured for another workspace)"
             if pref.get("mode") == "direct" and pref.get("host"):
                 target = workspace_key(pref["host"], pref.get("workspace_id"))
                 value += f" (fixed routing workspace {target})"

@@ -110,6 +110,11 @@ def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     native.set_enabled(False)
     assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123") is None
     assert (path.parent / managed.DROP_IN).exists()
+    key = workspace.state_workspace_key(saved)
+    monkeypatch.setattr("ucode.state.load_full_state", lambda: {"workspaces": {key: saved}})
+    monkeypatch.setattr(native, "load_state", lambda: {"workspace": HOST, "workspace_id": "456"})
+    assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123") is None
+    assert profiles == ["developer"]
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
@@ -194,3 +199,17 @@ def test_configure_smart_router_global_controls_machine_policy(machine, monkeypa
     result = runner.invoke(cli.app, ["configure", "smart-router", action, "--global", "claude"])
     assert result.exit_code == 0, result.output
     assert not (path.parent / managed.DROP_IN).exists()
+
+
+def test_stale_policy_allows_user_opt_out(monkeypatch):
+    def stale():
+        raise RuntimeError("Missing managed agent")
+
+    saved = {"workspace": HOST, "workspace_id": "123"}
+    monkeypatch.setattr(managed, "active_policy", stale)
+    monkeypatch.setattr(native, "load_state", lambda: dict(saved))
+    monkeypatch.setattr(native, "save_state", saved.update)
+    native.set_enabled(False)
+    assert saved[native.ENABLED_KEY] is False
+    with pytest.raises(RuntimeError, match="Missing managed agent"):
+        native.set_enabled(True)
