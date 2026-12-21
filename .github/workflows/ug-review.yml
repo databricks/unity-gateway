@@ -55,6 +55,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           # A separate path keeps this sparse checkout from leaking into the action's checkout.
           path: .ug-review-trusted
+          filter: blob:limit=10m
           sparse-checkout: |
             .github/scripts/ug-review
             .github/ug-review-instructions.md
