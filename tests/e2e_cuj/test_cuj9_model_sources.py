@@ -1,4 +1,4 @@
-"""CUJ9: mixed model sources, native discovery, inference, and Claude-only routing."""
+"""CUJ9: mixed model sources, native discovery, inference, and smart routing."""
 
 import json
 import re
@@ -66,6 +66,7 @@ CODEX_MODELS = {
     SOURCE_CODEX_PROVIDER_MODEL: "GPT 6 Luna",
     CODEX_LUNA_MODEL_SERVICE: "Gpt_Luna",
     SOURCE_CODEX_ALIAS: "Codex_Decoy",
+    "system.ai.gpt-6-1-sol": "GPT-6.1-Sol",
 }
 COPILOT_MODELS = {
     CLAUDE_PROVIDER_CASE: "databricks",
@@ -104,9 +105,14 @@ def _assert_source_config(published):
             True,
         ),
         "CODING_AGENT_CODEX": (
-            [SOURCE_CODEX_PROVIDER_MODEL, CODEX_LUNA_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
+            [
+                SOURCE_CODEX_PROVIDER_MODEL,
+                CODEX_LUNA_MODEL_SERVICE,
+                f"{SOURCE_SCHEMA}.*",
+                "system.ai.gpt-6-1-sol",
+            ],
             CODEX_LUNA_MODEL_SERVICE,
-            False,
+            True,
         ),
         "CODING_AGENT_GITHUB_COPILOT": (
             [
@@ -269,8 +275,8 @@ class TestModelSources(BaseCujTest):
     def test_sources_codex_discovers_mixed_models_and_uses_custom_default(self, cuj):
         """Scenario: configure Codex, inspect model/list and /model, then complete a file task.
 
-        Expected: both inventories contain exactly the MPS deep link, custom service, and
-        compatible schema-wildcard model. The custom default serves inference without routing.
+        Expected: both inventories contain the configured models and the custom default
+        serves inference with Smart Router enabled.
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
@@ -294,7 +300,6 @@ class TestModelSources(BaseCujTest):
             tui.exit_normally()
         assert_completed_task_model(session, CODEX, task.value, CODEX_LUNA_MODEL_SERVICE)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, CODEX_LUNA_MODEL_SERVICE)
-        _assert_no_routes(recorder, checkpoint)
 
     @pytest.mark.copilot
     @pytest.mark.tui
@@ -396,8 +401,8 @@ class TestModelSources(BaseCujTest):
     def test_sources_codex_inference_on_each_source_model(self, cuj, model):
         """Scenario: configure and run a Codex exec file task on each mixed-source model.
 
-        Expected: every deep link, custom service, and schema-wildcard selection produces
-        a completed native answer and successful exact-model gateway inference without routing.
+        Expected: every configured selection produces a completed native answer and
+        successful exact-model gateway inference.
         """
         session, _, recorder = cuj
         recorder.configure_session(session, ["configure", "--skip-upgrade"])
@@ -418,7 +423,6 @@ class TestModelSources(BaseCujTest):
         task.assert_headless_answer(CODEX, result)
         assert_completed_task_model(session, CODEX, task.value, model)
         assert_inference_evidence(recorder, checkpoint, CODEX, task, model)
-        _assert_no_routes(recorder, checkpoint)
 
     # TODO(AIGTWY-5588): investigate GPT luna on Copilot. The gateway rejects the
     # provider-service gpt-6-luna request with 400 "Unsupported native_api_type for
@@ -452,7 +456,7 @@ class TestModelSources(BaseCujTest):
     @pytest.mark.claude
     @pytest.mark.tui
     def test_sources_claude_routing_response_selects_an_expanded_source(self, cuj, source_contract):
-        """Scenario: configure the Claude-only managed router and delegate a real TUI file task.
+        """Scenario: configure Claude's managed router and delegate a real TUI file task.
 
         Expected: at least one routing request occurs, every routes:select response is HTTP 200
         and selects an offered source model, and the native child and parent both finish.

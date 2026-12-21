@@ -197,8 +197,8 @@ WEB_SEARCH_MODEL_PREFERENCES = (
     "system.ai.gpt-6-luna",
     "system.ai.gpt-5-mini",
 )
-MINIMUM_CLAUDE_VERSION = (2, 1, 290)
-MINIMUM_CLAUDE_VERSION_TEXT = "2.1.290"
+MINIMUM_CLAUDE_VERSION = (2, 1, 323)
+MINIMUM_CLAUDE_VERSION_TEXT = "2.1.323"
 MANAGED_MCP_SETTINGS_KEY = "managedMcpServers"
 
 SPEC: ToolSpec = {
@@ -1986,6 +1986,9 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if not candidates:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
+    # A launch cannot rewrite machine-wide settings, so pinned gateway auth skips per-model lookups.
+    if not configuring and _relay_blocking_managed_settings(state):
+        return False
     relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
     if relay_backed is None:
         relay_backed = _detect_relay_backed_services(state, candidates)
@@ -1998,15 +2001,20 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
                 "Claude subscription. Other models use Databricks authentication."
             )
         return False
-    conflicts = _relay_blocking_managed_settings(state)
-    if conflicts:
-        if configuring:
+    if configuring:
+        conflicts = _relay_blocking_managed_settings(state)
+        if conflicts:
+            remediation = (
+                "Ask your administrator to update the workspace agent configuration."
+                if published_agent_config_used()
+                else "If ug created them, run `ug revert`, then `ug configure`."
+            )
             print_note(
                 f"{', '.join(relay_backed)} need your Claude subscription, but Claude Code's "
                 f"managed settings define {', '.join(conflicts)}, so ug keeps Databricks "
-                "authentication. If ug created them, run `ug revert`, then `ug configure`."
+                f"authentication. {remediation}"
             )
-        return False
+            return False
     return True
 
 
@@ -2050,7 +2058,7 @@ def _detect_relay_backed_services(state: dict, candidates: list[str]) -> list[st
 
 def _relay_blocking_managed_settings(state: dict) -> list[str]:
     """Managed settings that would override relayed auth; empty when ug doesn't manage the file."""
-    if managed_settings_skipped():
+    if managed_settings_skipped() and not published_agent_config_used():
         return []
     path = _managed_settings_path()
     if path is None:

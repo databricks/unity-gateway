@@ -581,7 +581,7 @@ deliveries, and wrong-child or unrelated parent peer messages. Continuation chec
 only parent calls/results, allowing the child to reply through SendMessage. A
 differently tasked spawn, a second child session or Agent/Task call during the follow-up
 phase, or a follow-up resumed child that was not spawned before it fails the test.
-Select it through the runner with `--claude-version 2.1.314` and
+Select it through the runner with `--claude-version 2.1.323` and
 `-- -k test_smart_router_claude_resumes_same_subagent_with_send_message`.
 Offline evidence checks accept both recipient forms and reject a missing recipient,
 a wrong resumed child, a failed send, or a missing/crossed tool result.
@@ -594,7 +594,7 @@ pinned in private launch settings.
 These component checks do not establish native or live subscription/gateway behavior. `../native_claude/test_credentials.py` also tests native user hooks,
 skills, MCP, scope exclusion, headless OAuth pinning and credential isolation through a local relay
 and simulated upstream;
-CI is configured for Claude 2.1.290 and 2.1.325. It does not test a live gateway or browser OAuth.
+CI is configured for Claude 2.1.323 and 2.1.325. It does not test a live gateway or browser OAuth.
 
 `../test_claude_launch_settings.py` covers oversized Windows Claude launch
 settings with controlled process boundaries: UTF-16 command length, merged
@@ -967,7 +967,7 @@ patch application functions, substitute agent executables, run a fake gateway,
 or construct ug state files. The normal test suite checks these boundaries.
 
 The Claude mod entry point has separate native component checks in
-`../native_claude/test_mod.py`. Claude 2.1.290 validates the module and runs its
+`../native_claude/test_mod.py`. Claude 2.1.323 validates the module and runs its
 TypeScript event-forwarding and launch-option tests in a dedicated CI job. The
 existing Claude skill-toggle journeys check the live recipe payload field (launch recipe at launch and after off/on, DISABLED after off).
 See the [routing-off feedback coverage](../README.md#routing-off-feedback-coverage) for native
@@ -1416,7 +1416,7 @@ export UCODE_TEST_WORKSPACE=https://your-existing-e2e-workspace
 
 python3.12 scripts/run_integration.py \
   --ug-version checkout \
-  --claude-version 2.1.268 \
+  --claude-version 2.1.323 \
   --codex-version 0.156.0 \
   --profile YOUR_PROFILE
 ```
@@ -1465,7 +1465,7 @@ including when the caller supplied `1`; this component check does not run the na
 ```bash
 # Constrain the suspected dependency while keeping the real CLI and gateway.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   --claude-model YOUR_CLAUDE_MODEL --codex-model YOUR_CODEX_MODEL \
   --opencode-version 1.18.31 --opencode-model YOUR_OPENCODE_MODEL \
   --profile YOUR_PROFILE --dependency tomlkit==0.14.0 \
@@ -1480,7 +1480,7 @@ For package-only validation without credentials:
 
 ```bash
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --installation-only
+  --ug-version checkout --claude-version 2.1.323 --installation-only
 ```
 
 This explicitly selects only the installation checks; it does not claim a live
@@ -1496,7 +1496,7 @@ just as for a POSIX live run. This is not TUI coverage. Windows live PTY/TUI
 journeys, managed settings, and signal behavior remain outside this subset.
 
 ```powershell
-python scripts/run_integration.py --ug-version checkout --claude-version 2.1.268 --headless-only
+python scripts/run_integration.py --ug-version checkout --claude-version 2.1.323 --headless-only
 ```
 
 Use `--codex-version 0.156.0` instead of or alongside the Claude version to test
@@ -1513,7 +1513,7 @@ The Claude journey also opens `/model` after a plain `ug claude` launch, require
 its native gateway cache to contain `system.ai` models, and checks that a discovered
 model appears in the picker. No managed config, provider, model location, discovery
 flag, or inherited discovery environment variable enables this path. This runs with
-the pinned Claude version (currently 2.1.280 in CI).
+the pinned Claude version (currently 2.1.323 in CI).
 
 Desktop credential-helper coverage remains in `../test_desktop_auth.py`,
 `../test_desktop_auth_cli.py`, and `../test_file_lock_cross_os.py`. These component
@@ -1987,7 +1987,7 @@ MPS CUJs select preprovisioned services:
   profile authorized there:
 
   ```bash
-  python3.12 scripts/run_integration.py --claude-version 2.1.290 \
+  python3.12 scripts/run_integration.py --claude-version 2.1.323 \
     --workspace https://dbc-1bb9e8f5-bf3a.staging.cloud.databricks.com \
     --profile YOUR_STAGING_CI_PROFILE -- -m 'anthropic_mps and claude'
   ```
@@ -2227,7 +2227,7 @@ enables both. Supply the second workspace and its bearer explicitly:
 ```bash
 # DATABRICKS_SECOND_BEARER must already contain a token for SECOND_WORKSPACE_URL.
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   --workspace FIRST_WORKSPACE_URL --profile FIRST_WORKSPACE_PROFILE \
   --second-workspace SECOND_WORKSPACE_URL -- -m workspace_switch
 ```
@@ -2329,7 +2329,7 @@ the image behind the runner label. The two POSIX version-floor journeys are outs
 It installs only Claude as the runner prerequisite; the five selected checks
 exercise ug and its local helpers, not either agent's inference path.
 A **Windows headless journey · Claude** job installs the temporary Windows-pinned
-Claude version (currently 2.1.278)
+Claude version (currently 2.1.323)
 on a native Windows runner from public PyPI and npm,
 reuses the existing e2e workspace/bearer,
 and requires the unpredictable file value in the agent's structured final answer.
@@ -2674,7 +2674,7 @@ To run only the two Claude defaults cases locally, select them by name with the 
 
 ```bash
 python3.12 scripts/run_integration.py \
-  --ug-version checkout --claude-version 2.1.268 --codex-version 0.156.0 \
+  --ug-version checkout --claude-version 2.1.323 --codex-version 0.156.0 \
   -- -k 'test_managed_claude_mps_defaults_accompany_discovery or test_managed_claude_parent_schema_defaults_accompany_discovery'
 ```
 
@@ -2723,7 +2723,7 @@ From the CLI:
 ```bash
 gh workflow run integration.yml -R databricks/unity-gateway --ref YOUR_BRANCH \
   -f ug_version=checkout \
-  -f claude_version=2.1.268 -f codex_version=0.156.0
+  -f claude_version=2.1.323 -f codex_version=0.156.0
 gh run list -R databricks/unity-gateway --workflow integration.yml
 gh run watch RUN_ID -R databricks/unity-gateway --exit-status
 ```
@@ -2860,7 +2860,7 @@ docker run --rm --init \
   -v ug-integration-results:/results \
   ug-integration \
   --ug-version YOUR_RELEASE_VERSION \
-  --claude-version 2.1.268 --codex-version 0.156.0 \
+  --claude-version 2.1.323 --codex-version 0.156.0 \
   --installation-only
 ```
 
@@ -2920,7 +2920,7 @@ DATABRICKS_BEARER=$(databricks auth token --host "$integration_workspace" \
 uv run --no-project --python 3.12 python scripts/run_integration.py \
   --python 3.12 --ug-version checkout --workspace "$integration_workspace" \
   --default-index "$integration_index" --npm-registry "$integration_registry" \
-  --claude-version 2.1.268 --codex-version 0.156.0 -- -m 'live and not anthropic_mps'
+  --claude-version 2.1.323 --codex-version 0.156.0 -- -m 'live and not anthropic_mps'
 unset DATABRICKS_BEARER
 ```
 
