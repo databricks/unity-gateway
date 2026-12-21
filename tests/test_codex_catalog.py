@@ -884,35 +884,41 @@ def test_service_metadata_lookups_stop_at_the_shared_deadline(
 ):
     workspace, routes = model_service_server
     monkeypatch.setattr(catalog, "_SERVICE_LOOKUP_SECONDS", 0.5)
-    stalled = threading.Event()
+    stalled = []
     release = threading.Event()
+    slow = [f"main.team.slow{index}" for index in range(8)]
 
     def stall():
-        stalled.set()
+        stalled.append(True)
         release.wait(timeout=10)
         return _routed("models/system.ai.databricks-kimi-k3")
 
+    queued_calls = []
     routes.update(
         {
-            "main.team.slow": stall,
             "main.team.fast": lambda: _routed("models/system.ai.databricks-gpt-6-1-sol"),
+            **dict.fromkeys(slow, stall),
+            "main.team.queued": lambda: queued_calls.append(True) or _routed("models/unused"),
         }
     )
     try:
+        # The fast lookup frees its worker for the last slow one, so all eight workers stall
+        # and the queued lookup waits behind them until the deadline.
         result, warnings = _prepare_with_bundled(
-            monkeypatch, bundled, ["main.team.slow", "main.team.fast"], workspace
+            monkeypatch, bundled, ["main.team.fast", *slow, "main.team.queued"], workspace
         )
-        # The build returned while the stalled request was still held open by the server.
-        assert stalled.is_set() and not release.is_set()
+        # The build returned while the stalled requests were still held open by the server.
+        assert len(stalled) == len(slow) and not release.is_set()
     finally:
         release.set()
 
     hidden = {model["slug"] for model in result["models"] if model["visibility"] == "hide"}
     assert "system.ai.databricks-gpt-6-1-sol" in hidden
     assert "system.ai.databricks-kimi-k3" not in hidden
-    [warning] = warnings
-    assert "'main.team.slow'" in warning
-    assert "time budget exhausted" in warning or "timed out" in warning
+    assert not queued_calls
+    assert len(warnings) == len(slow) + 1
+    assert all("time budget exhausted" in w or "timed out" in w for w in warnings[:-1])
+    assert "'main.team.queued'" in warnings[-1] and "time budget exhausted" in warnings[-1]
 
 
 def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
