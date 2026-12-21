@@ -1,0 +1,69 @@
+# Ownership table for OpenCode's managed config.
+#
+# Each [[managed_config]] entry is a key in the agent configuration's
+# `agent_native_config.opencode.managed_config`. Unity Gateway writes the admin's other keys into
+# the opencode.json in OpenCode's machine-wide managed config directory, which OpenCode applies over
+# user and project config. Unity Gateway's own provider settings stay in its isolated OpenCode
+# config, so it writes none of its own values into that file except each `provider.databricks-*`
+# entry's `whitelist` when the managed config lists models. Every key not listed passes through
+# unchanged.
+#
+# Fields are the same as in claude.toml.
+#
+# After editing, regenerate the admin docs:
+#   uv run python -m ucode.ownership --write docs/admin-managed-settings-reference.md
+# tests/test_ownership.py fails when the docs or the opencode_family provider ids disagree with
+# this file.
+
+agent = "opencode"
+display = "OpenCode"
+native_config = "opencode"
+
+[[managed_config]]
+path = "model"
+class = "reserved"
+note = "Use `default_models` in the agent configuration."
+
+[[managed_config]]
+path = "provider.databricks-anthropic"
+class = "reserved"
+note = "The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list."
+
+[[managed_config]]
+path = "provider.databricks-google"
+class = "reserved"
+note = "The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list."
+
+[[managed_config]]
+path = "provider.databricks-oss"
+class = "reserved"
+note = "The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list."
+
+[[managed_config]]
+path = "provider.databricks-openai"
+class = "reserved"
+note = "The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list."
+
+[[managed_config]]
+path = "providers.databricks-anthropic"
+class = "reserved"
+in_managed_file = false
+note = "OpenCode v2 plural key for the AI Gateway provider for Claude models."
+
+[[managed_config]]
+path = "providers.databricks-google"
+class = "reserved"
+in_managed_file = false
+note = "OpenCode v2 plural key for the AI Gateway provider for Gemini models."
+
+[[managed_config]]
+path = "providers.databricks-oss"
+class = "reserved"
+in_managed_file = false
+note = "OpenCode v2 plural key for the AI Gateway provider for open-weight models."
+
+[[managed_config]]
+path = "providers.databricks-openai"
+class = "reserved"
+in_managed_file = false
+note = "OpenCode v2 plural key for the AI Gateway provider for GPT models."
