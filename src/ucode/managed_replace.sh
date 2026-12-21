@@ -37,6 +37,7 @@ target_is_allowed() {
         "linux:/etc/unitygateway/agents-state.json"|\
         "linux:/etc/codex/requirements.toml"|\
         "linux:/etc/codex/config.toml"|\
+        "linux:/etc/kilo/kilo.json"|\
         "linux:/etc/github-copilot/managed-settings.json"|\
         "linux:/etc/claude-code/ucode-plugins/.claude-plugin/marketplace.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\
@@ -45,6 +46,9 @@ target_is_allowed() {
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/.claude-plugin/plugin.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/hooks.json"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/request_gate.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/route_classifier.ts"|\
+        "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/recipe_ownership.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/constants.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/extra-body.ts"|\
         "linux:/etc/claude-code/ucode-plugins/ug-smart-router-recipe/hooks/routing-state.ts"|\
@@ -58,6 +62,7 @@ target_is_allowed() {
         "macos:/etc/unitygateway/agents-state.json"|\
         "macos:/etc/codex/requirements.toml"|\
         "macos:/etc/codex/config.toml"|\
+        "macos:/Library/Application Support/kilo/kilo.json"|\
         "macos:/Library/Application Support/GitHubCopilot/managed-settings.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/.claude-plugin/marketplace.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-headers/.claude-plugin/plugin.json"|\
@@ -66,6 +71,9 @@ target_is_allowed() {
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/.claude-plugin/plugin.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/hooks.json"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/register.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/request_gate.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/route_classifier.ts"|\
+        "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/recipe_ownership.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/constants.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/extra-body.ts"|\
         "macos:/Library/Application Support/ClaudeCode/ucode-plugins/ug-smart-router-recipe/hooks/routing-state.ts") return 0 ;;

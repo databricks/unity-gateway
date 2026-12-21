@@ -24,7 +24,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ucode import config_io
-from ucode.constants import AGENT_CODEX, SMART_ROUTING_ENV_KEYS, UG_HEADERS_ENV_VAR
+from ucode.constants import (
+    AGENT_CODEX,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
+    SMART_ROUTING_ENV_KEYS,
+    UG_HEADERS_ENV_VAR,
+)
 from ucode.custom_oauth import CUSTOM_OAUTH_CLI_ENV_VAR
 from ucode.smart_routing import codex_routing
 from ucode.smart_routing.attachment_context import routing_payload_within
@@ -40,9 +45,12 @@ ROUTING_FILE_VERSION = 1
 ROUTE_COMMAND = "smart-router-first-prompt-route"
 # The launch's environment the command needs, since the client's own lacks it.
 # The route command only picks the launch's first prompt; the revision flag it
-# does not need, because the preset resolver reads the selector itself.
+# does not need, because the preset resolver reads the selector itself. The
+# attachment opt-out travels too: the command resolves attachments for the
+# prompt, so an exported off value must reach it.
 _ROUTE_ENV_KEYS = (
     *SMART_ROUTING_ENV_KEYS,
+    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT_ENV_VAR,
     ROUTER_NAME_ENV_VAR,
     SESSION_ENV_VAR,
     UG_HEADERS_ENV_VAR,
@@ -87,6 +95,7 @@ def route(
     token: Callable[[], str | None],
     available_models: list[str],
     provider: str | None = None,
+    bundled_catalog: bool = True,
 ) -> str | None:
     """The Codex model for ``prompt``, or None to keep the thread's model.
 
@@ -126,7 +135,7 @@ def route(
     if decision is None:
         _log(f"[ROUTE] selection failed; keeping current model: {reason}")
         return None
-    model = codex_routing.codex_model_id(decision.model)
+    model = codex_routing.codex_model_id(decision.model, bundled_catalog=bundled_catalog)
     _log(f"[ROUTE] selected {model!r}; rationale={decision.rationale!r}")
     return model
 

@@ -14,7 +14,7 @@ export type RoutingExplanation = {
 }
 type RoutingRecord = {
   name: string; title: string; model: string; rationale: string; seconds?: number
-  sessionId?: string; effort?: string
+  sessionId?: string; effort?: string; explanationSummary?: string; decisionId?: string
   prompt?: string
   spawned?: { agentId: string; model?: string; background: boolean; effort?: string }
   exactLaunch?: true
@@ -134,12 +134,47 @@ function hasLegacyRoutingHook(settings: unknown, tool: string): boolean {
   })
 }
 
-async function legacyHookMayBeRegistered($: any, tool: string): Promise<boolean> {
+// The spawn's routing budget, covering root publication, the settings read and the router.
+const SPAWN_ROUTE_BUDGET_MS = 10000
+// Time to mark a call so a retained legacy hook cannot route it again.
+const ROUTER_MARK_RESERVE_MS = 2000
+// Interpreter startup, which the hook's own clock does not include.
+const HOOK_STARTUP_ALLOWANCE_MS = 3000
+// The longest the settings read may hold a call.
+const SETTINGS_WAIT_CAP_MS = 5000
+// Routing keeps this much time ahead of the settings read.
+const ROUTE_WINDOW_MS = SPAWN_ROUTE_BUDGET_MS / 2
+// Shared log text and warning line for a call that falls back.
+const FALLBACK_LOG = 'Smart Router could not route this subagent; using its original settings.'
+const ROUTER_WARNING = /^Smart Router could not route subagent:/m
+
+// Without a start clock every call gets five seconds.
+async function routeBudgetLeft($: any, start: number | undefined): Promise<number> {
+  const current = await now($)
+  if (start === undefined) return SPAWN_ROUTE_BUDGET_MS / 2
+  // A lost clock still leaves the marker reserve.
+  if (current === undefined || current < start) return ROUTER_MARK_RESERVE_MS
+  return Math.max(0, SPAWN_ROUTE_BUDGET_MS - (current - start))
+}
+
+// Whether the budget had ended when the router returned; a lost clock counts as ended.
+async function routeWindowEnded($: any, start: number): Promise<boolean> {
+  const current = await now($)
+  return current === undefined || current - start > SPAWN_ROUTE_BUDGET_MS
+}
+
+// The gate for a routed spawn's visible effects. It is checked after the last await before the
+// effect, so a read that runs past the cutoff cannot show a pick the hook already discarded.
+async function cutoffHolds($: any, start: number | undefined): Promise<boolean> {
+  return start === undefined || !(await routeWindowEnded($, start))
+}
+
+async function legacyHookMayBeRegistered($: any, tool: string, waitMs: number): Promise<boolean> {
   let timer: { cancel: () => void } | undefined
   try {
     if (typeof $.settings?.read !== 'function') return true
     const deadline = new Promise<undefined>((resolve) => {
-      timer = $.clock.after(5000, () => resolve(undefined))
+      timer = $.clock.after(waitMs, () => resolve(undefined))
     })
     const read = Promise.resolve().then(() => $.settings.read())
     const settings = await Promise.race([read, deadline])
@@ -301,9 +336,9 @@ export const routedModels = {
 // Names that read as human first names or common surnames are excluded: they sit
 // next to real collaborators in a transcript and read as people, not labels.
 export const ANIMALS: readonly string[] = [
-  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Camel',
+  'Albatross', 'Alpaca', 'Antelope', 'Armadillo', 'Axolotl', 'Badger', 'Beaver', 'Bison', 'Bobcat', 'Bufo', 'Camel',
   'Capybara', 'Caribou', 'Cheetah', 'Chinchilla', 'Chipmunk', 'Cormorant', 'Cougar', 'Coyote', 'Crow', 'Deer',
-  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Gazelle',
+  'Dingo', 'Dolphin', 'Donkey', 'Eagle', 'Elephant', 'Elk', 'Falcon', 'Ferret', 'Flamingo', 'Frog', 'Gazelle',
   'Gecko', 'Giraffe', 'Goat', 'Gopher', 'Gorilla', 'Hamster', 'Hedgehog', 'Heron', 'Hippo', 'Horse',
   'Hyena', 'Ibex', 'Ibis', 'Iguana', 'Impala', 'Jaguar', 'Kangaroo', 'Kestrel', 'Kiwi', 'Koala',
   'Lemur', 'Leopard', 'Lion', 'Lynx', 'Magpie', 'Manatee', 'Marmot', 'Meerkat', 'Mink', 'Mole',
@@ -418,13 +453,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       ]),
     ],
   })]
-  // Show an effort only after it was passed to a successful spawn.
-  if (record.spawned?.effort) {
+  // Effort mirrors the model pair: the proposal sits beside the selected model until the
+  // launch, whose receipt level then replaces it beside the launched model. The level
+  // attached to the spawn is the one the record carried, so the two never differ here.
+  if (record.effort && !record.spawned) {
     lines.push(Box({
       paddingLeft: reasonPadding,
       children: [Text({ children: [
-        Text({ dimColor: true, children: ['Effort: '] }),
-        record.spawned.effort,
+        Text({ dimColor: true, children: ['Selected Effort: '] }),
+        record.effort,
       ] })],
     }))
   }
@@ -434,6 +471,15 @@ const selection = ($: any, e: any, record: RoutingRecord, arrow: string, reasonP
       color: launched && !differs(record.model, launched, record.exactLaunch) ? undefined : 'red',
       children: [launchNote(record.model, launched, record.exactLaunch)],
     })] }))
+    if (record.spawned.effort) {
+      lines.push(Box({
+        paddingLeft: reasonPadding,
+        children: [Text({ children: [
+          Text({ dimColor: true, children: ['Launched Effort: '] }),
+          record.spawned.effort,
+        ] })],
+      }))
+    }
   }
   if (record.rationale) {
     lines.push(Box({
@@ -489,6 +535,39 @@ const attempted = new Set<string>()
 // Refusals by tool_use_id, so a call the stream rewrite routed is still refused at tool.call;
 // each goes with its `attempted` mark when the calling agent's turn ends.
 const denials = new Map<string, { reason: string; owner: string }>()
+export const BRIEF_NOT_ATTACHED_DENY = "Smart Router could not attach the user's request to this "
+  + "brief. Re-spawn now with the user's full request written into the prompt, followed by your note."
+
+// A composed brief the spawn cannot carry is refused rather than letting the child start from a
+// bare note the router never saw. The hook composes a brief only on a turn that promised the
+// attach, so a held brief always means the spawn must not run as written.
+function refuseUnattachedBrief(id: string, owner: string): string {
+  denials.set(id, { reason: BRIEF_NOT_ATTACHED_DENY, owner })
+  return BRIEF_NOT_ATTACHED_DENY
+}
+// Owners refused for a held brief this turn. Every later owner route call of the turn sends
+// _brief_retry, so the hook composes nothing and the router routes the exact text the child
+// receives: no composed brief is ever refused again, so no loop can form. An owner refused in a
+// step joins this set at its next turn.step, so the refusing step's parallel siblings are still
+// refused. Cleared at turn end.
+const briefRetry = new Set<string>()
+const pendingRetry = new Set<string>()
+export function promoteBriefRetry(agentId: string | undefined): void {
+  const owner = agentId ?? ''
+  if (pendingRetry.delete(owner)) briefRetry.add(owner)
+}
+// Explorer roles match Python's EXPLORER_SPAWN_ROLES in smart_routing/orchestrator.py; a test pins them
+// equal. A spawn is an explorer only when every role it names is one, as in _is_explorer_spawn.
+export const EXPLORER_SPAWN_ROLES: readonly string[] = ['explorer', 'explore']
+// Explorers, forks and resumed agents bypass the brief path, so they never send the retry.
+function isRoutedOwnerSpawn(input: Record<string, unknown>): boolean {
+  const roles = ['subagent_type', 'agent_type'].flatMap(field => {
+    const value = input[field]
+    return typeof value === 'string' && value.trim() ? [value.split(':').pop()!.trim().toLowerCase()] : []
+  })
+  const explorer = roles.length > 0 && roles.every(role => EXPLORER_SPAWN_ROLES.includes(role))
+  return !explorer && input.subagent_type !== 'fork' && !input.resume
+}
 // The reply each batch is drawn above.
 const anchors = new Map<string, string[]>()
 // Replies already drawn before a batch was routed are never its anchor.
@@ -505,6 +584,8 @@ export function endSubagentRoutingTurn(aborted: boolean, agentId?: string): void
   // A refused spawn never ran, so nothing waits on it after its agent's turn. Only that
   // agent's refusals go, together with their attempted marks, so a retry is routed again.
   const owner = agentId ?? ''
+  briefRetry.delete(owner)
+  pendingRetry.delete(owner)
   for (const [id, denial] of denials) {
     if (denial.owner !== owner) continue
     denials.delete(id)
@@ -551,12 +632,14 @@ export function routeIo($: any) {
 }
 
 // Route each call once without altering the input auto mode may have reviewed.
-async function routeCall($: any, e: any): Promise<string | undefined> {
+async function routeCall($: any, e: any, retry: boolean): Promise<string | undefined> {
   const { options, autoModels } = routing
   const command = options!.routeCommand as readonly string[]
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   if (!command.length || e.subagent_type === 'fork' || e.resume) return
+  const budgetStart = await now($)
   await routing.waitForRoot?.($)
+  // Reserve the call before another waiter can resume.
   if (e.tool_use_id && (records.has(e.tool_use_id) || attempted.has(e.tool_use_id))) return
   const { tool, tool_use_id, agentId, ...input } = e
   if (tool_use_id) attempted.add(tool_use_id)
@@ -608,14 +691,51 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
   try {
     const session_id = await $.session.id()
     sessionId = session_id
-    const legacyHookRegistered = await legacyHookMayBeRegistered($, tool)
-    const result = await $.process.run(command, {
-      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _legacy_hook_registered: legacyHookRegistered }),
-      timeoutMs: 35000,
+    // Without an initial clock the settings read is skipped, so the hook marks the call.
+    const settingsWaitMs = budgetStart === undefined
+      ? 0
+      : Math.min(SETTINGS_WAIT_CAP_MS, await routeBudgetLeft($, budgetStart) - ROUTE_WINDOW_MS)
+    const legacyHookRegistered = settingsWaitMs <= 0 || await legacyHookMayBeRegistered($, tool, settingsWaitMs)
+    const timeoutMs = Math.max(await routeBudgetLeft($, budgetStart), ROUTER_MARK_RESERVE_MS)
+    // The spawn's cutoff as wall-clock time: the hook measures it from its own arrival, after
+    // interpreter startup, so both sides discard a pick at the same moment.
+    const sentAt = await now($)
+    const cutoffEpochMs = budgetStart !== undefined && sentAt !== undefined
+      ? Date.now() + (budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt)
+      : undefined
+    const run = $.process.run(command, {
+      stdin: JSON.stringify({ session_id, agent_id: agentId, tool_use_id, tool_name: tool, tool_input: input, root_model: rootModel, _routing_cutoff_epoch_ms: cutoffEpochMs, _legacy_hook_registered: legacyHookRegistered, _brief_retry: retry, _routing_timeout_ms: timeoutMs }),
+      timeoutMs: timeoutMs + HOOK_STARTUP_ALLOWANCE_MS,
     })
+    // The spawn is released at its cutoff even if the hook is still starting; the hook's later
+    // answer is then ignored.
+    run.catch(() => {})
+    let releaseTimer: { cancel: () => void } | undefined
+    const released = budgetStart !== undefined && sentAt !== undefined
+      ? new Promise<never>((_resolve, reject) => {
+        releaseTimer = $.clock.after(
+          // Released at the cutoff, whatever the hook is still doing; a late hook answer is ignored.
+          budgetStart + SPAWN_ROUTE_BUDGET_MS - sentAt,
+          () => reject(new Error('Routing released at the cutoff')),
+        )
+      })
+      : undefined
+    let result
+    try {
+      result = released ? await Promise.race([run, released]) : await run
+    } finally {
+      releaseTimer?.cancel()
+    }
     if (result.exitCode !== 0) throw new Error('Router command failed')
+    // A pick is applied only if it arrives inside the spawn's budget. A call with no start clock
+    // cannot check arrival, so its pick is kept.
+    const late = budgetStart !== undefined && await routeWindowEnded($, budgetStart)
     // An empty response means routing is disabled or no model could be selected.
-    route = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const parsed = result.stdout.trim() ? JSON.parse(result.stdout) : undefined
+    const lateRefusal = typeof parsed?.deny === 'string' && parsed.deny
+    route = late && !lateRefusal ? undefined : parsed
+    // The router's own warning already explains a failed pick; a late pick without one gets the fallback log.
+    if (late && !lateRefusal && parsed !== undefined && !ROUTER_WARNING.test(result.stderr)) $.ui.log(FALLBACK_LOG)
     if (typeof route?.deny === 'string' && route.deny) {
       refusal = route.deny
       if (tool_use_id) denials.set(tool_use_id, { reason: route.deny, owner: agentId ?? '' })
@@ -624,6 +744,8 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     if (!route) {
       const warning = result.stderr.match(/^Smart Router could not route subagent: (?:router returned HTTP [1-5]\d\d|router request failed|router returned no model selection|router selected a model it was not offered|routing failed); using the original model$/m)
       if (warning) $.ui.log(warning[0])
+      // The hook got no routing time, so it only marked the call.
+      else if (!refusal && !late && timeoutMs <= ROUTER_MARK_RESERVE_MS) $.ui.log(FALLBACK_LOG)
     }
     if (route !== undefined && (
         typeof route?.model !== 'string' || !route.model ||
@@ -632,7 +754,7 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
     }
   } catch {
     route = undefined
-    $.ui.log('Smart Router could not route this subagent; using its original settings.')
+    $.ui.log(FALLBACK_LOG)
   } finally {
     spinner?.cancel()
   }
@@ -645,11 +767,13 @@ async function routeCall($: any, e: any): Promise<string | undefined> {
         ? undefined
         : typeof route.effort === 'string' && ROUTED_SPAWN_EFFORT_LEVELS.includes(route.effort)
           ? route.effort : undefined
-      records.set(tool_use_id, {
+      if (await cutoffHolds($, budgetStart)) records.set(tool_use_id, {
         name: names.get(tool_use_id)!,
         title: taskTitle(input),
         model: route.model,
         rationale: route.rationale,
+        ...(typeof route.explanation_summary === 'string' ? { explanationSummary: route.explanation_summary } : {}),
+        ...(typeof route.decision_id === 'string' ? { decisionId: route.decision_id } : {}),
         seconds,
         sessionId,
         ...(effort ? { effort } : {}),
@@ -686,20 +810,32 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
       try { inputs.set(index, JSON.parse(call.json || '{}')) } catch { /* leave the call as the model wrote it */ }
     }
     const rewritten = new Map<number, string>()
+    const refusedOwners = new Set<string>()
     // Routing and any needed permission checks run concurrently for a batch of calls.
     await Promise.all([...calls].map(async ([index, call]) => {
       const input = inputs.get(index)
       if (!input) return
       try {
-        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId })
+        const retry = isRoutedOwnerSpawn(input) && briefRetry.has(step.agentId ?? '')
+        await routeCall($, { ...input, tool: call.tool, tool_use_id: call.id, agentId: step.agentId }, retry)
         const record = records.get(call.id)
         if (!record) return
         const brief = record.prompt
         const label = { ...input, description: heading(record) }
         let changed = label
-        if (brief && typeof $.reviewableRewrite === 'function') {
+        if (brief) {
+          // A held brief the review did not approve, or could not be reviewed at all, is refused
+          // rather than run as the bare note the router never saw.
           const candidate = { ...label, prompt: brief }
-          try { if (await $.reviewableRewrite(call.tool, input, candidate)) changed = candidate } catch {}
+          let approved = false
+          if (typeof $.reviewableRewrite === 'function') {
+            try { approved = await $.reviewableRewrite(call.tool, input, candidate) } catch {}
+          }
+          if (approved) changed = candidate
+          else {
+            refuseUnattachedBrief(call.id, step.agentId ?? '')
+            refusedOwners.add(step.agentId ?? '')
+          }
         }
         discardBrief(record)
         rewritten.set(index, JSON.stringify(changed))
@@ -707,6 +843,7 @@ export async function* routeAgentStream($: any, step: any, source: AsyncGenerato
         $.ui.log('Smart Router could not route this subagent; using its original settings.')
       }
     }))
+    for (const owner of refusedOwners) pendingRetry.add(owner)
     const written = new Set<number>()
     for (const chunk of held) {
       const call = chunk.kind === 'input' ? calls.get(chunk.index) : undefined
@@ -754,15 +891,23 @@ export const registerSubagentRouting = (
   for (const state of [names, pending, records, anchors]) state.clear()
   for (const state of [grouped, seen, attempted]) state.clear()
   denials.clear()
+  briefRetry.clear()
+  pendingRetry.clear()
   unusedNames.splice(0, unusedNames.length, ...ANIMALS)
 
   on('tool.call', { tool: ['Agent', 'Task'] }, async ($, e, next) => {
     noteSpawnedToolUse(!e.agentId ? e.tool_use_id : undefined)
-    const refusal = await routeCall(routeIo($), e)
+    const retry = isRoutedOwnerSpawn(e) && briefRetry.has(e.agentId ?? '')
+    const refusal = await routeCall(routeIo($), e, retry)
     const { tool_use_id } = e
     const record = tool_use_id ? records.get(tool_use_id) : undefined
     // The stream rewrite may have routed this call and recorded the refusal already.
-    const denied = refusal ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
+    // A brief still held here was never attached: the stream rewrite did not run.
+    const unattached = tool_use_id && record?.prompt && refusal === undefined
+      ? refuseUnattachedBrief(tool_use_id, e.agentId ?? '')
+      : undefined
+    if (unattached !== undefined) pendingRetry.add(e.agentId ?? '')
+    const denied = refusal ?? unattached ?? (tool_use_id ? denials.get(tool_use_id)?.reason : undefined)
     if (denied !== undefined) {
       discardBrief(record)
       return { deny: denied }
@@ -778,10 +923,13 @@ export const registerSubagentRouting = (
       agent_id: record.spawned.agentId,
       selected_model: record.model,
       launched_model: record.spawned.model ?? null,
+      ...(record.explanationSummary ? { explanation_summary: record.explanationSummary } : {}),
+      ...(record.decisionId ? { decision_id: record.decisionId } : {}),
     })
     return { ...result, context: [...(result.context ?? []),
       `Smart Router launch: ${identity}. Use the launched_model from this receipt when identifying `
-      + 'this child. Report only that model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.',
+      + 'this child. Report only the launched_model in ordinary updates and answers; do not compare it with the requested model unless the user asks about the difference.'
+      + (record.explanationSummary ? ' The explanation_summary describes why selected_model was chosen.' : ''),
     ] }
   })
 
@@ -793,9 +941,9 @@ export const registerSubagentRouting = (
     const label = route && showModel ? heading(route) : undefined
     // The routed level is added when the spawn carries no effort of its own and
     // replaces an inherited one; an agent definition that pins a level still wins,
-    // because Claude Code applies it over the spawn input.
-    const routedEffort = route?.effort !== undefined && typeof e.parentModel === 'string'
-      && launchedSelected(route.model, e.parentModel, route.exactLaunch) ? route.effort : undefined
+    // because Claude Code applies it over the spawn input. The gate already clamped
+    // the level to the selected model's levels, and this spawn runs that model.
+    const routedEffort = route?.effort
     const effort = routedEffort ? { effort: routedEffort } : {}
     let result
     try {

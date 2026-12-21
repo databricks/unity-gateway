@@ -523,12 +523,30 @@ def reconcile_managed_skills(managed: dict) -> tuple[list[str], list[str]]:
         refs, desired = _resolve_managed_skills(workspace, token, selector)
     refs = _reject_bundle_name_collisions(refs)
 
+    stale = (
+        [r for r in records_for_scope("managed", base) if r.get("fqn") not in desired]
+        if desired is not None
+        else []
+    )
+    claude_root = Path(base) / ".claude/skills"
+    if claude_root in roots:
+        from ucode.managed_files import preserve_sessions, record_preserve_sessions_skip
+
+        if preserve_sessions():
+            stale_bundles = {str(r["bundle_name"]) for r in stale if r.get("bundle_name")}
+            has_pending = bool(stale) or any(
+                ref.bundle_name in stale_bundles
+                or not existing_skill_on_disk(roots, ref.bundle_name)
+                for ref in refs
+            )
+            if has_pending:
+                record_preserve_sessions_skip("claude", str(claude_root))
+                return [], []
+
     removed: list[str] = []
-    if desired is not None:
-        stale = [r for r in records_for_scope("managed", base) if r.get("fqn") not in desired]
-        if stale:
-            remove_downloads(stale)
-            removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
+    if stale:
+        remove_downloads(stale)
+        removed = [str(r["bundle_name"]) for r in stale if r.get("bundle_name")]
 
     missing = [ref for ref in refs if not existing_skill_on_disk(roots, ref.bundle_name)]
     installed = _fetch_bundles_and_write(

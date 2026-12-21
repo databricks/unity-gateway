@@ -50,6 +50,12 @@ agents are denied by the routing hook, in both the native mod and the PreToolUse
 Agent tool description drops the orchestrator advice too. The hook reads only the transcript
 bytes appended since its last call, so long sessions stay within the hook timeout.
 
+On Claude, a finished helper leaves an acceptance receipt of the files it edited through
+Edit, Write or NotebookEdit. The root receives it before the standing context when the helper's
+result or completion notification arrives, so it can read `git diff` for those files before
+accepting. Codex has no receipts and keeps its own guidance. `tests/test_orchestrator_acceptance.py`
+covers receipt delivery, the 10,000-character cap and cleanup.
+
 A Claude session whose transcript shows spawns of caller-defined agent types (a plugin,
 project or user agent, not `ug-smart-router:` roles and not Claude Code's built-ins) gets
 the same one-line step-aside, recorded in the same sidecar; spawns of `ug-smart-router:` agents are
@@ -82,7 +88,10 @@ accepted child answer verbatim. The parent ends with a selection or a compositio
 Parts are joined unchanged; the parent remains responsible for acceptance. Each child
 must belong directly to this session and have completed its latest revision successfully.
 A `SendMessage` resume invalidates its previous answer. Background answers must match
-their completion notification. Invalid selections fail with a nonzero exit status.
+their completion notification. A child that reports through `SubagentHandback` instead
+delivers its latest hand-back message when its background notification or foreground
+tool result matches the complete native `SubagentHandback` pointer sentence for its agent ID.
+Invalid selections fail with a nonzero exit status.
 
 The launcher relays native stream-json output as it arrives. It holds back the latest root
 text message and the result. A root message without a directive is released once later
@@ -94,7 +103,7 @@ field marked `"replaces": true`. Text and JSON output are rendered after the
 session exits. The final root text and result are rewritten, retaining usage, costs, stderr
 and exit status. Partial events stay raw. The result's `ug_answer_delivery` field and session-local
 `claude-answer-delivery-receipts.json` record selection receipts with hashes, without answer
-bodies.
+bodies. An empty task-notification final turn keeps the root's earlier answer.
 
 `--input-format stream-json` bypasses delivery and first-prompt routing so native control
 responses and multi-turn input remain live. Interactive Claude and Codex also retain

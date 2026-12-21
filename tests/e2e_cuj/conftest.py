@@ -17,7 +17,7 @@ from .helpers.session import (
     record_machine_wide_leak,
 )
 from .helpers.tui_request_recorder import TuiRequestRecorder
-from .helpers.workspace import Workspace
+from .helpers.workspace import Workspace, scrubbed_api_error
 
 
 def pytest_configure(config):
@@ -27,11 +27,6 @@ def pytest_configure(config):
     # The confcutdir excludes the root conftest, so load the CI quarantine plugin here.
     config.pluginmanager.import_plugin("tests.quarantine")
     config.pluginmanager.import_plugin("tests.retry_budget")
-
-
-def _scrubbed(error: DatabricksError) -> RuntimeError:
-    # Server messages may echo credentials; retain only the SDK error type.
-    return RuntimeError(f"Workspace API failed: {type(error).__name__}")
 
 
 @pytest.fixture(scope="class")
@@ -52,6 +47,8 @@ def cuj(request, setup_workspace, tmp_path_factory):
     run_directory = tmp_path_factory.mktemp(request.cls.__name__)
     artifacts = run_directory / "artifacts"
     print(f"CUJ artifacts: {artifacts}")
+    # A CUJ whose published config is opt-in only sets INCLUDE_OPT_IN and lists it with include_opt_in.
+    include_opt_in = getattr(request.cls, "INCLUDE_OPT_IN", False)
     with tempfile.TemporaryDirectory(prefix="ug-cuj-", dir="/tmp") as temporary:
         workspace = Workspace(request.cls.workspace)
         recorder = TuiRequestRecorder(workspace.url)
@@ -60,12 +57,12 @@ def cuj(request, setup_workspace, tmp_path_factory):
         try:
             with recorder:
                 try:
-                    published = workspace.config()
+                    published = workspace.config(include_opt_in=include_opt_in)
                     try:
                         yield session, workspace, recorder
                     finally:
                         try:
-                            workspace.assert_unchanged(published)
+                            workspace.assert_unchanged(published, include_opt_in=include_opt_in)
                         finally:
                             try:
                                 session.revert_machine_wide(
@@ -75,7 +72,7 @@ def cuj(request, setup_workspace, tmp_path_factory):
                             finally:
                                 record_machine_wide_leak(request)
                 except DatabricksError as error:
-                    raise _scrubbed(error) from None
+                    raise scrubbed_api_error(error) from None
         except BaseException as error:
             failure = error
             raise
@@ -91,7 +88,7 @@ def _refresh_cuj_bearer(request):
         try:
             refreshed = bearer(request.cls.workspace)
         except DatabricksError as error:
-            raise _scrubbed(error) from None
+            raise scrubbed_api_error(error) from None
         session.refresh_bearer(refreshed)
 
 

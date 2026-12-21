@@ -640,6 +640,16 @@ class TestSudoReplace:
         assert codex_config.codex_managed_config_path() in allowed
 
 
+def test_windows_kilo_managed_config_is_an_allowed_target(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        managed_files.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+    )
+    path = managed_files.windows_kilo_managed_config_path()
+    assert path == tmp_path / "pd" / "kilo" / "kilo.json"
+    assert path in managed_files._windows_managed_targets()
+    managed_files._validate_windows_target(path)
+
+
 class TestWorkspacePolicyWriter:
     @pytest.fixture
     def policy_path(self, tmp_path, monkeypatch):
@@ -1995,6 +2005,41 @@ class TestManagedFileLifecycle:
         }
         assert managed_files.managed_file_conflicts(plain, mdm, [["User-Agent"]]) == ["User-Agent"]
         assert managed_files.managed_file_conflicts(mdm, plain, [["User-Agent"]]) == ["User-Agent"]
+
+    @pytest.mark.parametrize(
+        ("second", "same"),
+        [
+            ("ucode/1.1 codex/0.178.0 (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/1.0 codex/unknown (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/managed codex/managed (linux ubuntu-24.04; x86_64)", True),
+            ("ucode/1.0 codex/0.177.1 (linux ubuntu-26.04; x86_64)", False),
+            ("ucode/1.0 codex/0.177.1 (linux ubuntu-24.04; x86_64; mdm)", False),
+            ("ucode/1.0 codex/0.177.1", False),
+            ("ucode/1.0 claude/0.177.1 (linux ubuntu-24.04; x86_64)", False),
+            ("admin-agent/1.0", False),
+        ],
+    )
+    def test_same_ug_user_agent_allows_only_version_changes(self, second, same):
+        first = "ucode/1.0 codex/0.177.1 (linux ubuntu-24.04; x86_64)"
+        assert managed_files.same_ug_user_agent(first, second) is same
+
+    @pytest.mark.parametrize(
+        ("user_agent", "unversioned"),
+        [
+            (
+                "ucode/0.1.0+be8e3dde codex/0.177.1 (linux ubuntu-24.04; x86_64)",
+                "ucode/managed codex/managed (linux ubuntu-24.04; x86_64)",
+            ),
+            (
+                "ucode/1.0 codex/unknown (macos 15.1; arm64; mdm)",
+                "ucode/managed codex/managed (macos 15.1; arm64; mdm)",
+            ),
+            ("ucode/1.0 codex/0.177.1", "ucode/managed codex/managed"),
+            ("admin-agent/1.0", "admin-agent/1.0"),
+        ],
+    )
+    def test_unversioned_ug_user_agent_keeps_agent_and_platform(self, user_agent, unversioned):
+        assert managed_files.unversioned_ug_user_agent(user_agent) == unversioned
 
     @pytest.mark.parametrize(
         ("mode", "owner", "trusted"),

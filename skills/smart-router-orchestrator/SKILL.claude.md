@@ -11,7 +11,7 @@ description: >-
 model: inherit
 argument-hint: "[task]"
 metadata:
-  version: "1.6.1"
+  version: "1.6.2"
 
 ---
 
@@ -110,10 +110,9 @@ policy wins; report conflicts without clearing it.
 
 ## Integrate and verify
 
-Accept against caller requirements using the owner's complete answer, cited evidence and
-checks, not bare completion claims. Inspect edit diffs; verify research coverage and key
-claims. Check independently only for unsupported claims, contradictions, changed inputs
-or required validation. Return gaps to the same owner; take over its evidence if
+Check the result against the request. Read `git diff` for every file a helper changed,
+compare edits with neighboring code, and verify key claims against cited sources.
+Return gaps to the same owner. Take over its evidence if
 unavailable. Add reviewers only for caller requirements or distinct risks.
 
 When the harness supports explicit answer delivery, decide acceptance first. If one

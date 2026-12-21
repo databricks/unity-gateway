@@ -654,7 +654,14 @@ def test_integration_ci_pins_a_skills_capable_databricks_cli():
         tuple(map(int, version)) >= SKILLS_MCP_MIN_DATABRICKS_CLI_VERSION for version in versions
     )
     assert 'cygpath -w "$RUNNER_TEMP/.bin" >> "$GITHUB_PATH"' in action
-    assert "retry-max-time = 60" in action
+    # A stalled attempt must abort while retry budget remains.
+    for setting in (
+        "retry-max-time = 180",
+        "max-time = 120",
+        "speed-limit = 1024",
+        "speed-time = 30",
+    ):
+        assert action.count(setting) == 2, setting
     assert "if: ${{ inputs.node == 'true' }}" in action
     assert "if: ${{ inputs.uv == 'true' }}" in action
     assert "if: ${{ inputs.databricks-cli-version != '' && runner.os != 'Windows' }}" in action
@@ -1368,6 +1375,32 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
         "matrix.test == 'test_cuj7_model_discovery.py') && '0.171.0' || "
         "inputs.codex_version || '0.156.0' }}"
     ) in job
+    for secret in (
+        "MDM_E2E_PROVISION_CLIENT_ID",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_ID",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
+    ):
+        gated = (
+            f"{secret}: ${{{{ (matrix.test == 'test_cuj10_overrides.py' || "
+            f"matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.{secret} || '' }}}}"
+        )
+        assert gated in job
+        assert gated in _workflow("scheduled-flaky-tests.yml")
+        assert secret not in _workflow("harness-latest.yml")
+    assert (
+        "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && "
+        "(inputs.ref || github.sha) || '' }}"
+    ) in job
+    scheduled_cuj = (
+        _workflow("scheduled-flaky-tests.yml")
+        .split("\n  flaky-cuj:\n", 1)[1]
+        .split("\n  flaky-unrouted:\n", 1)[0]
+    )
+    assert (
+        "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && github.sha || '' }}"
+        in scheduled_cuj
+    )
 
 
 def test_latest_harness_is_scheduled_and_opt_in():
@@ -4884,6 +4917,8 @@ def test_macos_cowork_reinstalls_an_unverifiable_app_cache():
         "GOOGLE_API_KEY",
         "UG_CUJ_SP_CLIENT_SECRET",
         "UG_BUDGET_CUJ_SP_CLIENT_SECRET",
+        "MDM_E2E_PROVISION_CLIENT_SECRET",
+        "MDM_E2E_CALLER_CLIENT_SECRET",
         "UG_BENCH_CLIENT_SECRET",
         "SLACK_WEBHOOK",
         "UG_COWORK_PAT",

@@ -16,6 +16,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
+from ucode.config_io import atomic_write_json
 from ucode.constants import AGENT_CODEX, CODEX_HOSTED_MODEL_EFFORTS, match_codex_hosted_model
 from ucode.smart_routing import codex_routing, codex_savings, routing, session_env
 from ucode.smart_routing.attachment_context import routing_payload_within
@@ -97,14 +98,19 @@ class _Session:
         route_decision: RouteDecisionFn | None = None,
         switch_message_fn: SwitchMessageFn | None = None,
         record_user_instruction: Callable[[str | None], None] | None = None,
+        bundled_catalog: bool = True,
+        session_controls: Path | None = None,
     ) -> None:
         self.target = target_model
+        self.bundled_catalog = bundled_catalog
         self.available_models = list(available_models or [])
         self.log = log
         self.switch_message = switch_message
         self.route_decision = route_decision
         self.switch_message_fn = switch_message_fn
         self.record_user_instruction = record_user_instruction
+        self.session_controls = session_controls
+        self.subagents: dict[str, dict] = {}
         self.thread_id: str | None = None
         self.settings: dict | None = None
         self.first_turn_seen = False
@@ -253,7 +259,12 @@ class _Session:
                 if decision is None:
                     self.log(f"[ROUTE] selection failed; keeping current model: {reason}")
                     return TuiFrameResult(raw, needs_settings_update=False)
-                decision = replace(decision, model=codex_routing.codex_model_id(decision.model))
+                decision = replace(
+                    decision,
+                    model=codex_routing.codex_model_id(
+                        decision.model, bundled_catalog=self.bundled_catalog
+                    ),
+                )
                 self.target = decision.model
                 self._plan_routed_effort(decision.reasoning_effort, params)
                 self._record_root_model(self.thread_id, self.target)
@@ -393,10 +404,41 @@ class _Session:
         with self._lock:
             return self._on_engine_frame_locked(msg)
 
+    def _observe_subagents(self, method: object, params: dict) -> None:
+        if self.session_controls is None:
+            return
+        thread = params.get("thread")
+        if method == "thread/started" and isinstance(thread, dict):
+            child, parent = thread.get("id"), thread.get("parentThreadId")
+            if not isinstance(child, str) or not child or not isinstance(parent, str) or not parent:
+                return
+            self.subagents[child] = {
+                "parent": parent,
+                "name": thread.get("agentNickname") or thread.get("agentRole") or child,
+                "model": thread.get("model"),
+                "started": time.time(),
+                "running": False,
+            }
+        elif method in (TURN_STARTED, TURN_COMPLETED):
+            child = params.get("threadId")
+            if not isinstance(child, str) or child not in self.subagents:
+                return
+            record = self.subagents[child]
+            record["running"] = method == TURN_STARTED
+            if method == TURN_STARTED:
+                record["started"] = time.time()
+        else:
+            return
+        try:
+            atomic_write_json(self.session_controls.with_suffix(".subagents.json"), self.subagents)
+        except (OSError, RuntimeError):
+            self.log("[STATUS] Could not update subagent status")
+
     def _on_engine_frame_locked(self, msg: dict) -> list[dict]:
         params = msg.get("params")
         if not isinstance(params, dict):
             params = {}
+        self._observe_subagents(msg.get("method"), params)
         result = msg.get("result")
         if not isinstance(result, dict):
             result = {}
@@ -736,6 +778,7 @@ async def _handle_tui(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ) -> None:
     path = getattr(getattr(tui, "request", None), "path", "/") or "/"
     uri = upstream_uri.rstrip("/") + path
@@ -762,6 +805,8 @@ async def _handle_tui(
         route_decision,
         switch_message_fn,
         record_user_instruction=record_user_instruction,
+        bundled_catalog=bundled_catalog,
+        session_controls=session_controls,
     )
     async with connect(uri, max_size=None, additional_headers=upstream_headers) as upstream:
         savings = None
@@ -1049,6 +1094,7 @@ async def _serve(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ):
     # Browsers send Origin, so refusing it keeps web pages off the port; no token means no access.
     expected = f"Bearer {ws_token}".encode() if ws_token else None
@@ -1079,6 +1125,7 @@ async def _serve(
                 validate_model_list,
                 startup_verdict,
                 ws_token=ws_token,
+                bundled_catalog=bundled_catalog,
             )
         except Exception as exc:  # noqa: BLE001
             log(f"[ERR] session: {exc!r}")
@@ -1107,6 +1154,7 @@ def start_interposer_thread(
     validate_model_list: ValidateModelList | None = None,
     startup_verdict: Future[dict] | None = None,
     ws_token: str | None = None,
+    bundled_catalog: bool = True,
 ) -> tuple[int, Callable[[], None]]:
     def log(message: str) -> None:
         if log_path is None:
@@ -1143,6 +1191,7 @@ def start_interposer_thread(
                     validate_model_list,
                     startup_verdict,
                     ws_token=ws_token,
+                    bundled_catalog=bundled_catalog,
                 )
             )
             holder["port"] = holder["server"].sockets[0].getsockname()[1]

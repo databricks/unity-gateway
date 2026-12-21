@@ -1,0 +1,37 @@
+{
+  "is_supported": true,
+  "eligible_route_options": [
+    {
+      "model": "system.ai.main",
+      "harness": "claude_code"
+    },
+    {
+      "model": "system.ai.cheap",
+      "harness": "claude_code"
+    }
+  ],
+  "ineligible_route_options": [
+    {
+      "model": "system.ai.unsupported",
+      "harness": "claude_code",
+      "reason": "model_not_in_recipe"
+    }
+  ],
+  "available_route_options": [
+    {
+      "model": "system.ai.main",
+      "harness": "claude_code"
+    },
+    {
+      "model": "system.ai.extra",
+      "harness": "claude_code"
+    },
+    {
+      "model": "system.ai.wrong-harness",
+      "harness": "codex"
+    }
+  ],
+  "metadata": {
+    "recipe_version": "fixture"
+  }
+}

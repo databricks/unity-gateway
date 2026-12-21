@@ -1,0 +1,78 @@
+[
+  {
+    "endpoint": "anthropic/v1/messages",
+    "model": "main.models.model-a[1m]",
+    "reason": "HTTP 404 Not Found: model 'main.models.model-a[1m]' does not exist",
+    "response": {
+      "type": "NoneType"
+    }
+  },
+  {
+    "endpoint": "anthropic/v1/messages",
+    "model": "main.models.model-a",
+    "reason": null,
+    "response": {
+      "model": "main.models.model-a",
+      "type": "message",
+      "usage": {
+        "input_tokens": 8,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 1
+      }
+    }
+  },
+  {
+    "endpoint": "codex/v1/responses",
+    "model": "system.ai.model-b",
+    "reason": "HTTP 400 Bad Request: max_output_tokens must be >= 16; got 1",
+    "response": {
+      "type": "NoneType"
+    }
+  },
+  {
+    "endpoint": "codex/v1/responses",
+    "model": "main.models.model-b",
+    "reason": null,
+    "response": {
+      "model": "model-b",
+      "object": "response",
+      "status": "completed",
+      "error": null,
+      "usage": {
+        "input_tokens": 8,
+        "input_tokens_details": {
+          "cached_tokens": 0
+        },
+        "output_tokens": 16,
+        "output_tokens_details": {
+          "reasoning_tokens": 15
+        },
+        "total_tokens": 24
+      }
+    }
+  },
+  {
+    "endpoint": "anthropic/v1/messages",
+    "model": "main.models.model-unpriced",
+    "reason": null,
+    "response": {
+      "model": "main.models.model-unpriced",
+      "type": "message",
+      "usage": {
+        "input_tokens": 8,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 0
+        },
+        "output_tokens": 1
+      }
+    }
+  }
+]

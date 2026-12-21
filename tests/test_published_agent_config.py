@@ -86,6 +86,13 @@ def _manifest(raw: dict) -> dict:
     return managed_config_mod.normalize_managed_config(raw)
 
 
+def _write_versioned_user_agent(path: Path) -> None:
+    """Give a Codex requirements file the versioned User-Agent an earlier ug wrote."""
+    path.write_text(
+        path.read_text().replace("ucode/managed codex/managed", "ucode/1.0 codex/0.160.0")
+    )
+
+
 class TestClaudeFile:
     @pytest.mark.parametrize("admin", [[{"serverName": "linear"}], []], ids=["list", "empty"])
     def test_admin_allowlist_admits_ug_servers(self, admin):
@@ -299,7 +306,8 @@ class TestClaudeFile:
             "source": {"source": "directory", "path": str(root)}
         }
         assert doc["enabledPlugins"][claude.CLAUDE_ROUTER_MOD_ID] is True
-        assert doc["prependPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"]
+        assert doc["prependPlugins"] == ["sec-default@builtin"]
+        assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
         assert claude.CLAUDE_HEADER_MOD_ID not in doc["enabledPlugins"]
         mod_files = list(claude.managed_mod_files(root))
         assert set(mod_files).issubset(plan.files)
@@ -308,18 +316,14 @@ class TestClaudeFile:
         assert recorded.index(settings) < min(recorded.index(path) for path in mod_files)
 
     def test_an_admin_prepend_list_keeps_its_entries_the_guard_and_no_duplicates(self):
-        """The recipe mod joins an administrator's `prependPlugins` without displacing it, and a
-        set list still names the built-in guard, which an admin's list may omit."""
+        """Keep the admin's entries and guard while placing the recipe in the append tier."""
         cases = (
-            # The admin's entries stay ahead of ug's, and the guard ug adds is no duplicate.
-            (
-                ["acme-guard@acme"],
-                ["acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID, "sec-default@builtin"],
-            ),
+            (["acme-guard@acme"], ["acme-guard@acme", "sec-default@builtin"]),
             (
                 ["sec-default@builtin", "acme-guard@acme"],
-                ["sec-default@builtin", "acme-guard@acme", claude.CLAUDE_ROUTER_MOD_ID],
+                ["sec-default@builtin", "acme-guard@acme"],
             ),
+            ([claude.CLAUDE_ROUTER_MOD_ID], ["sec-default@builtin"]),
         )
         for admin_list, expected in cases:
             manifest = _manifest(
@@ -331,6 +335,13 @@ class TestClaudeFile:
             )
             doc = machine.build_claude(manifest, WS).doc
             assert doc["prependPlugins"] == expected
+            assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
+
+    def test_admin_append_precedes_recipe(self):
+        native = {"appendPlugins": [claude.CLAUDE_ROUTER_MOD_ID, "admin@market"]}
+        config = {"claude_code": {"managed_settings": native}}
+        doc = machine.build_claude(_manifest(_raw_config(claude_config=config)), WS).doc
+        assert doc["appendPlugins"] == ["admin@market", claude.CLAUDE_ROUTER_MOD_ID]
 
     def test_every_option_stays_inside_the_ownership_table(self):
         """Coverage: with every UG feature on, compose accepts all of UG's keys."""
@@ -806,6 +817,48 @@ class TestRun:
         assert marker["workspace"] == WS
         assert set(marker["agents"]) == {"claude", "codex"}
 
+    # Codex blocks every open chat once the locked provider entry changes.
+    @pytest.mark.parametrize("earlier_ug", [False, True], ids=["new", "earlier-ug"])
+    def test_upgrade_leaves_the_codex_lock_byte_identical(self, monkeypatch, writes, earlier_ug):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        raw = _raw_config(codex_config={})
+        _run(raw, agents=["codex"])
+        if earlier_ug:
+            _write_versioned_user_agent(req)
+        before = req.read_bytes()
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        _run(raw, agents=["codex"])
+        assert req.read_bytes() == before
+
+    def test_new_codex_lock_user_agent_has_no_versions(self, monkeypatch, writes):
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        doc = tomllib.loads(managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.read_text())
+        user_agent = doc["model_providers"]["Databricks"]["http_headers"]["User-Agent"]
+        assert user_agent.startswith("ucode/managed codex/managed (")
+
+    def test_other_requirement_change_keeps_the_locked_codex_provider(self, monkeypatch, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        _write_versioned_user_agent(req)
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        requirements = {"allowed_sandbox_modes": ["read-only"]}
+        _run(_raw_config(codex_config={"codex": {"requirements": requirements}}), agents=["codex"])
+        doc = tomllib.loads(req.read_text())
+        assert doc["allowed_sandbox_modes"] == ["read-only"]
+        assert doc["model_providers"]["Databricks"] == provider
+
+    def test_codex_provider_change_drops_the_versions(self, writes):
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        _run(_raw_config(codex_config={}), agents=["codex"])
+        _write_versioned_user_agent(req)
+        _run(_raw_config(codex_config={"http_headers": {"X-Team": "eng"}}), agents=["codex"])
+        headers = tomllib.loads(req.read_text())["model_providers"]["Databricks"]["http_headers"]
+        assert headers["X-Team"] == "eng"
+        assert headers["User-Agent"].startswith("ucode/managed codex/managed (")
+
     @staticmethod
     def _expansions(
         monkeypatch, expansions: dict[str, list[str] | str | Exception], **by_tool
@@ -1196,8 +1249,9 @@ class TestRun:
             machine.check_privileges()
         assert exc.value.code == machine.EXIT_PRIVILEGES
 
-    def test_agents_default_to_both_and_reject_others(self):
-        assert machine.parse_agents(None) == ["claude", "codex"]
+    def test_agents_default_to_every_managed_agent_and_reject_others(self):
+        assert machine.parse_agents(None) == ["claude", "codex", "kilo"]
+        assert machine.parse_agents("kilo-code") == ["kilo"]
         with pytest.raises(machine.ManagedRunError) as exc:
             machine.parse_agents("gemini")
         assert exc.value.code == machine.EXIT_USAGE
@@ -2056,7 +2110,7 @@ class TestAfterPublishedAgentConfig:
         path.write_text("{}")
         monkeypatch.setattr(claude, "managed_settings_path", lambda: path)
         agents.refuse_user_scope_over_managed_files(["claude"])
-        agents.refuse_user_scope_over_managed_config(WS, {"enabled_agents": {}})
+        agents.note_user_scope_over_managed_config(WS, {"enabled_agents": {}}, tools=[])
 
     def test_root_revert_removes_everything_then_runs_the_ordinary_restores(
         self, monkeypatch, writes, tmp_path
@@ -2217,6 +2271,362 @@ def test_published_claude_auto_aliases_follow_exact_version(monkeypatch, enabled
     )
 
 
+def _kilo_manifest(managed_config: dict) -> dict:
+    return _manifest(
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_KILO",
+                    "config": {
+                        "default_models": {"default_model": "system.ai.claude-sonnet-5"},
+                        "agent_native_config": {"kilo": {"managed_config": managed_config}},
+                    },
+                }
+            ]
+        }
+    )
+
+
+class TestOrdinaryKiloNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        # Keep composition, backup and withdrawal real; replace only the privileged OS write.
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.KILO_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    def state(self, managed_config: dict) -> dict:
+        return {"workspace": WS, "kilo_native_config_manifest": _kilo_manifest(managed_config)}
+
+    def test_writes_admin_keys_without_the_keys_ug_owns(self, capsys):
+        machine.reconcile_kilo_native_config(
+            self.state(
+                {
+                    "share": "disabled",
+                    "model": "anthropic/claude",
+                    "provider": {
+                        "databricks-anthropic": {"options": {"baseURL": "https://elsewhere"}},
+                        "corp-proxy": {"name": "Corp"},
+                    },
+                }
+            )
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {"corp-proxy": {"name": "Corp"}},
+        }
+        warnings = capsys.readouterr().out
+        assert "Skipped managed Kilo Code setting model" in warnings
+        assert "provider.databricks-anthropic.options.baseURL" in warnings
+
+    def test_refresh_and_removal_keep_settings_ug_did_not_write(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"autoupdate": False, "share": "manual"}))
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert json.loads(path.read_text()) == {"autoupdate": False, "share": "disabled"}
+        machine.reconcile_kilo_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"autoupdate": False}
+
+    def test_revert_removes_a_file_ug_created(self):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert self.path().exists()
+        assert machine.revert_kilo_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_no_native_config_leaves_the_file_alone(self):
+        machine.reconcile_kilo_native_config({"workspace": WS})
+        assert not self.path().exists()
+
+    def test_windows_writes_program_data(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(
+            managed_files_mod.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+        )
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        written = tmp_path / "pd" / "kilo" / "kilo.json"
+        assert json.loads(written.read_text()) == {"share": "disabled"}
+        assert not self.path().exists()
+
+    def test_configure_withdraws_keys_once_kilo_is_no_longer_enabled(self):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        cli_mod._withdraw_kilo_native_config()
+        assert not self.path().exists()
+
+    def test_configure_leaves_the_file_to_a_managed_run(self, monkeypatch):
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        monkeypatch.setattr(cli_mod, "published_agent_config_used", lambda: True)
+        cli_mod._withdraw_kilo_native_config()
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
+    def test_only_an_explicit_configure_writes_the_machine_file(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        from ucode.agents import kilo
+
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", tmp_path / "user" / "kilo.json")
+        monkeypatch.setattr(kilo, "KILO_BACKUP_PATH", tmp_path / "user" / "kilo-backup.json")
+        monkeypatch.setattr(kilo, "save_state", lambda state: None)
+        monkeypatch.setattr(
+            managed_files_mod, "_explicit_managed_command", "ug configure" if explicit else None
+        )
+        state = {
+            **self.state({"share": "disabled"}),
+            "base_urls": {"opencode": {"anthropic": f"{WS}/ai-gateway/anthropic"}},
+            "opencode_models": {"anthropic": ["claude-sonnet"]},
+            "managed_configs": {},
+        }
+        kilo.write_tool_config(state, "claude-sonnet", token="tok")
+        assert self.path().exists() is explicit
+
+    def test_global_without_a_published_config_writes_only_the_machine_file(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode.agents import kilo
+
+        user_config = tmp_path / "user" / "kilo.json"
+        monkeypatch.setattr(kilo, "KILO_CONFIG_PATH", user_config)
+        managed = _kilo_manifest({"share": "disabled"})
+        monkeypatch.setattr(managed_files_mod, "_machine_wide_only", True)
+        assert cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
+        assert not user_config.exists()
+
+    def test_global_expands_wildcards_before_writing_the_allow_list(self, monkeypatch):
+        # A wildcard left unexpanded would drop out of the buckets, so the allow-list would name
+        # fewer models than the admin selected.
+        import ucode.databricks as db_mod
+        from ucode.agents import model_sources
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(
+            model_sources,
+            "list_model_service_entries",
+            lambda *_a, **_k: ([db_mod.ModelServiceEntry("main.default.gpt-5-5")], None),
+        )
+        managed = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_KILO",
+                        "config": {"models": {"sources": ["main.default.*"]}},
+                    }
+                ]
+            }
+        )
+        assert cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text())["provider"]["databricks-openai"] == {
+            "whitelist": ["main.default.gpt-5-5"]
+        }
+
+    def test_global_reports_a_failed_write(self, monkeypatch, capsys):
+        def fail(*_a, **_k):
+            raise RuntimeError("sudo refused")
+
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", fail)
+        managed = _kilo_manifest({"share": "disabled"})
+        assert not cli_mod._apply_kilo_native_config_machine_wide(managed, {"workspace": WS})
+        assert "Could not write managed Kilo Code settings: sudo refused" in capsys.readouterr().out
+
+    def test_user_scope_writes_no_machine_file(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
+        assert not machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert not self.path().exists()
+
+    @staticmethod
+    def listed_state(sources: list[str], managed_config: dict | None = None) -> dict:
+        """The state for a managed config whose Kilo model list is ``sources``."""
+        config = {"models": {"sources": sources}}
+        if managed_config is not None:
+            config["agent_native_config"] = {"kilo": {"managed_config": managed_config}}
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {"agent": "CODING_AGENT_KILO", "config": config},
+                ]
+            }
+        )
+        return {"workspace": WS, "kilo_native_config_manifest": manifest}
+
+    LISTED = [
+        "system.ai.claude-sonnet-5-5",
+        "system.ai.gpt-5-5",
+        "system.ai.gemini-3-1-pro",
+        "system.ai.kimi-k3-1-pro",
+    ]
+
+    def test_the_admin_list_is_written_as_each_providers_whitelist(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
+                "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
+
+    def test_a_provider_the_admin_left_out_is_whitelisted_empty(self):
+        # An empty whitelist hides that provider's models; leaving the key out would show them all.
+        machine.reconcile_kilo_native_config(self.listed_state(["system.ai.gpt-5-5"]))
+        provider = json.loads(self.path().read_text())["provider"]
+        assert provider["databricks-google"] == {"whitelist": []}
+        assert provider["databricks-openai"] == {"whitelist": ["system.ai.gpt-5-5"]}
+
+    def test_the_published_run_composes_the_same_allow_list(self):
+        # A published managed run writes the whole file from compose_kilo_native, not through the
+        # passthrough reconcile, so both must carry the allow-list.
+        manifest = self.listed_state(self.LISTED)["kilo_native_config_manifest"]
+        assert machine.compose_kilo_native(manifest).doc["provider"]["databricks-openai"] == {
+            "whitelist": ["system.ai.gpt-5-5"]
+        }
+
+    def test_single_agent_configure_keeps_the_installed_allow_list(self, monkeypatch):
+        # A bare `ug configure` installs the allow-list from the state it resolves for Kilo. The
+        # single-agent `ug configure --agent kilo` path must resolve the same managed config, or
+        # its native write withdraws the list the bare run installed.
+        import ucode.agents as agents_mod
+        from ucode.agents import opencode_family
+        from ucode.managed_resolve import resolve_state
+
+        # `ug configure` is the only run that writes the machine file, and it sets this flag first.
+        monkeypatch.setattr(managed_files_mod, "_explicit_managed_command", "ug configure")
+        manifest = self.listed_state(self.LISTED)["kilo_native_config_manifest"]
+        machine.reconcile_kilo_native_config(resolve_state(manifest, {"workspace": WS}, "kilo"))
+        installed = self.path().read_text()
+        assert json.loads(installed)["provider"]["databricks-openai"] == {
+            "whitelist": ["system.ai.gpt-5-5"]
+        }
+
+        # The developer's own discovered models, as an earlier configure left them in state.
+        developer_state = {
+            "workspace": WS,
+            "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
+        }
+        monkeypatch.setattr(
+            cli_mod, "_configure_shared_workspace_states", lambda *a, **k: [developer_state]
+        )
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (manifest, False))
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", lambda *a, **k: True)
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a, **k: None)
+        monkeypatch.setattr(agents_mod, "check_gateway_endpoint", lambda *a, **k: True)
+        # Only the per-user Kilo config is stubbed; the machine-wide reconcile runs for real.
+        monkeypatch.setattr(
+            opencode_family, "write_tool_config", lambda _settings, state, *a, **k: (state, "token")
+        )
+        cli_mod._setup_single_agent([(WS, None)], "kilo", apply_managed=True)
+
+        assert self.path().read_text() == installed
+
+    def test_unsupported_only_list_replaces_an_installed_list_with_deny_all(self):
+        # A non-empty list no provider can serve must not leave an earlier restrictive filter
+        # standing, or the developer's Databricks models would be usable again.
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        machine.reconcile_kilo_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+        assert json.loads(self.path().read_text())["provider"] == {
+            "databricks-anthropic": {"whitelist": []},
+            "databricks-google": {"whitelist": []},
+            "databricks-oss": {"whitelist": []},
+            "databricks-openai": {"whitelist": []},
+        }
+
+    def test_the_allow_list_is_withdrawn_when_the_admin_list_is_removed(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        machine.reconcile_kilo_native_config(self.state({"share": "disabled"}))
+        assert json.loads(self.path().read_text()) == {"share": "disabled"}
+
+    def test_the_allow_list_is_withdrawn_when_kilo_is_no_longer_enabled(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        cli_mod._withdraw_kilo_native_config()
+        assert not self.path().exists()
+
+    def test_revert_removes_the_allow_list_ug_wrote(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED))
+        assert machine.revert_kilo_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_the_allow_list_does_not_count_as_an_overriding_admin_file(self):
+        machine.reconcile_kilo_native_config(self.listed_state(self.LISTED, {"share": "disabled"}))
+        assert machine.kilo_system_config_overrides_gateway() is False
+
+    def test_a_provider_entry_with_more_than_the_allow_list_still_overrides(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "provider": {
+                        "databricks-anthropic": {
+                            "whitelist": ["system.ai.claude-sonnet-5-5"],
+                            "options": {"baseURL": "https://elsewhere"},
+                        }
+                    }
+                }
+            )
+        )
+        assert machine.kilo_system_config_overrides_gateway() is True
+
+    def test_a_reserved_key_outside_providers_still_overrides(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"model": "databricks-anthropic/system.ai.claude-sonnet-5-5"}))
+        assert machine.kilo_system_config_overrides_gateway() is True
+
+
+class TestGlobalKilo:
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.KILO_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    @pytest.fixture(autouse=True)
+    def linux(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+
+    def plan(self, manifest: dict, previous: dict | None = None) -> machine.AgentPlan:
+        (plan,) = machine.plan_agents(manifest, WS, ["kilo"], {}, previous)
+        return plan
+
+    def test_writes_only_the_admin_keys(self):
+        plan = self.plan(_kilo_manifest({"share": "disabled", "model": "anthropic/claude"}))
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {"share": "disabled"}
+        ((_, composed),) = plan.reports
+        assert (ownership.SKIPPED, "model") in [(i.outcome, i.path) for i in composed.items]
+
+    def test_nothing_to_write_records_no_path(self):
+        plan = self.plan(_kilo_manifest({}))
+        assert plan.files == {}
+        assert machine._next_state(WS, [plan], None)["agents"]["kilo"] == {"paths": []}
+
+    def test_dropping_kilo_removes_only_a_file_ug_wrote(self):
+        previous = {"agents": {"kilo": {"paths": [str(self.path())]}}}
+        assert self.plan({"enabled_agents": {}}, previous).files == {self.path(): None}
+        assert self.plan(_kilo_manifest({}), previous).files == {self.path(): None}
+        unrecorded = {"agents": {"kilo": {"paths": []}}}
+        assert self.plan({"enabled_agents": {}}, unrecorded).files == {}
+
+    def test_cli_global_agent_list_matches_the_managed_run(self):
+        assert cli_mod.GLOBAL_RUN_TOOLS == machine.MANAGED_AGENTS
+
+
 class TestOrdinaryCodexNativeConfig:
     @pytest.fixture(autouse=True)
     def native_writes(self, monkeypatch):
@@ -2289,6 +2699,27 @@ class TestOrdinaryCodexNativeConfig:
         assert "ratios = [2, 0.5]" in config_text
         assert "port = 8080" in requirements_text
         assert "8080.0" not in requirements_text
+
+    @pytest.mark.parametrize("scope", ["global", "user"], ids=["bare", "user"])
+    def test_upgrade_with_other_change_keeps_the_locked_provider(self, monkeypatch, scope):
+        # Codex blocks every open chat once the locked provider entry changes. `--user` never
+        # writes the lock.
+        req = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["read-only"]})
+        )
+        _write_versioned_user_agent(req)
+        provider = tomllib.loads(req.read_text())["model_providers"]["Databricks"]
+        monkeypatch.setattr(managed_files_mod, "_config_scope", scope)
+        monkeypatch.setattr(codex, "ug_version", lambda: "1.1")
+        monkeypatch.setattr(codex, "agent_version", lambda *_a, **_k: "0.167.0")
+        machine.reconcile_codex_native_config(
+            self.state(requirements={"allowed_sandbox_modes": ["workspace-write"]})
+        )
+        doc = tomllib.loads(req.read_text())
+        assert doc["model_providers"]["Databricks"] == provider
+        expected = ["workspace-write"] if scope == "global" else ["read-only"]
+        assert doc["allowed_sandbox_modes"] == expected
 
     def test_decimal_written_by_older_ug_is_repaired(self):
         # A file an older ug wrote holds max_bytes = 524288.0, which Codex rejects. Re-running

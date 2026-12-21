@@ -3,9 +3,15 @@
 import re
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import DatabricksError
 
 from .constants import CLAUDE, CODEX
 from .evidence import canonical_model
+
+
+def scrubbed_api_error(error: DatabricksError) -> RuntimeError:
+    # Server messages may echo credentials; retain only the SDK error type.
+    return RuntimeError(f"Workspace API failed: {type(error).__name__}")
 
 
 class Workspace:
@@ -36,8 +42,11 @@ class Workspace:
         )
         return configs
 
-    def config(self):
-        result = self.client.api_client.do("GET", "/api/ai-gateway/v2/coding-agent-configs")
+    def config(self, *, include_opt_in=False):
+        options = {"query": {"include_opt_in": "true"}} if include_opt_in else {}
+        result = self.client.api_client.do(
+            "GET", "/api/ai-gateway/v2/coding-agent-configs", **options
+        )
         configs = result.get("coding_agent_configs", [])
         assert len(configs) == 1 and not result.get("next_page_token"), (
             "CUJ requires exactly one published CodingAgentConfig"
@@ -46,8 +55,10 @@ class Workspace:
         assert re.fullmatch(r"coding-agent-configs/[\w-]+", config.get("name", ""))
         return config
 
-    def assert_unchanged(self, expected):
-        assert self.config() == expected, "Published workspace configuration changed during the CUJ"
+    def assert_unchanged(self, expected, *, include_opt_in=False):
+        assert self.config(include_opt_in=include_opt_in) == expected, (
+            "Published workspace configuration changed during the CUJ"
+        )
 
     def model_ids(self, agent):
         if agent == CLAUDE:

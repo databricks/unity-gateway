@@ -2,6 +2,7 @@ import type { EngineInterface, On } from 'claude-code';
 import {
   envBool, OMNI_LAUNCH_MODE, ROUTER_POLICIES_VERSION_KEY, ROUTING_CONTROL_KEYS, SMART_ROUTER_OFF_REPLY,
 } from './constants.ts';
+import { unsupportedOption } from './isaac-cli-errors.ts';
 
 const FEEDBACK_PANE = 'smart-router-feedback';
 const FEEDBACK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -89,34 +90,52 @@ export function createIsaacFeedbackState(): FeedbackState {
 }
 
 function validControl(key: string, value: unknown): boolean {
-  return ROUTING_CONTROL_KEYS.includes(key) && typeof value === 'string'
+  // Session controls from older ugs may still hold the retired attachment key.
+  return (ROUTING_CONTROL_KEYS.includes(key) || key === 'ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT') && typeof value === 'string'
     && (key === ROUTER_POLICIES_VERSION_KEY || value === '0' || value === '1');
 }
 
-async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
-  // Claude's capability scanner requires literal names at each $.env.get call.
-  const env: Record<string, string> = {
-    CLAUDE_CODE_SESSION_ID: await $.session.id(),
+function feedbackEnvironmentValues(sessionId: string, values: Record<string, string | undefined>): Record<string, string> {
+  return {
+    CLAUDE_CODE_SESSION_ID: sessionId,
     // A nested Claude launch can inherit another harness's identity markers.
     CODEX_THREAD_ID: '', CODEX_CI: '', CODEX_HOME: '', CODEX_SANDBOX: '', OPENCODE: '', CURSOR_AGENT: '',
-    ENABLE_SMART_ROUTING_V2: (await $.env.get('ENABLE_SMART_ROUTING_V2')) === '1' ? '1' : '0',
-    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: (await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY')) === '1' ? '1' : '0',
-    ENABLE_SMART_ROUTER_ORCHESTRATOR: (await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR')) ?? '',
-    ENABLE_SMART_ROUTING_SAVINGS: (await $.env.get('ENABLE_SMART_ROUTING_SAVINGS')) ?? '',
-    ENABLE_SMART_ROUTER_AUTO_MODE: (await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE')) ?? '',
-    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: (await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI')) ?? '',
-    ENABLE_SMART_ROUTING_EFFORT: (await $.env.get('ENABLE_SMART_ROUTING_EFFORT')) ?? '',
-    ENABLE_SMART_ROUTER_PROMPT_ROUTE: (await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE')) ?? '',
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: (await $.env.get('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT')) ?? '',
-    ROUTER_POLICIES_VERSION: (await $.env.get('ROUTER_POLICIES_VERSION')) ?? '',
-    SMART_ROUTER_NAME: (await $.env.get('SMART_ROUTER_NAME')) ?? '',
-    SMART_ROUTER_CONFIG_VERSION: (await $.env.get('SMART_ROUTER_CONFIG_VERSION')) ?? '',
+    ENABLE_SMART_ROUTING_V2: (values.ENABLE_SMART_ROUTING_V2) === '1' ? '1' : '0',
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: (values.ENABLE_SMART_ROUTING_SUBAGENT_ONLY) === '1' ? '1' : '0',
+    ENABLE_SMART_ROUTER_ORCHESTRATOR: (values.ENABLE_SMART_ROUTER_ORCHESTRATOR) ?? '',
+    ENABLE_SMART_ROUTING_SAVINGS: (values.ENABLE_SMART_ROUTING_SAVINGS) ?? '',
+    ENABLE_SMART_ROUTER_AUTO_MODE: (values.ENABLE_SMART_ROUTER_AUTO_MODE) ?? '',
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: (values.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI) ?? '',
+    ENABLE_SMART_ROUTING_EFFORT: (values.ENABLE_SMART_ROUTING_EFFORT) ?? '',
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: (values.ENABLE_SMART_ROUTER_PROMPT_ROUTE) ?? '',
+    ROUTER_POLICIES_VERSION: (values.ROUTER_POLICIES_VERSION) ?? '',
+    SMART_ROUTER_NAME: (values.SMART_ROUTER_NAME) ?? '',
+    SMART_ROUTER_CONFIG_VERSION: (values.SMART_ROUTER_CONFIG_VERSION) ?? '',
     UCODE_SESSION_ENV_FILE: '',
   };
-  const controls = await $.env.get('UCODE_SESSION_ENV_FILE');
+}
+
+export function restoreFeedbackEnvironment(value: unknown, sessionId: string): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  // Captures from before attachment context lost its control carry the retired key; drop it.
+  const { ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: _retired, ...stored } = value as Record<string, string>;
+  const env = feedbackEnvironmentValues(sessionId, stored);
+  env.UCODE_SESSION_ENV_FILE = stored.UCODE_SESSION_ENV_FILE ?? '';
+  const keys = Object.keys(env);
+  // Older captures omit controls added later; fill them without reading live state.
+  if (stored.CLAUDE_CODE_SESSION_ID !== sessionId
+      || Object.keys(stored).some(key => !keys.includes(key) || typeof stored[key] !== 'string' || stored[key] !== env[key])) return;
+  return env;
+}
+
+export async function freezeFeedbackEnvironment(
+  sessionId: string, values: Record<string, string | undefined>, readFile: (path: string) => Promise<string>,
+): Promise<Record<string, string>> {
+  const env = feedbackEnvironmentValues(sessionId, values);
+  const controls = values.UCODE_SESSION_ENV_FILE;
   if (controls) {
     try {
-      const overrides = JSON.parse(await $.fs.read(controls));
+      const overrides = JSON.parse(await readFile(controls));
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)
           || Object.entries(overrides).some(([key, value]) => !validControl(key, value))) {
         throw new Error('Invalid routing controls.');
@@ -131,6 +150,33 @@ async function feedbackEnvironment($: EngineInterface): Promise<Record<string, s
   return env;
 }
 
+async function feedbackEnvironment($: EngineInterface): Promise<Record<string, string>> {
+  // Claude's capability scanner requires literal names in each calling module.
+  return freezeFeedbackEnvironment(await $.session.id(), {
+    ENABLE_SMART_ROUTING_V2: await $.env.get('ENABLE_SMART_ROUTING_V2'),
+    ENABLE_SMART_ROUTING_SUBAGENT_ONLY: await $.env.get('ENABLE_SMART_ROUTING_SUBAGENT_ONLY'),
+    ENABLE_SMART_ROUTER_ORCHESTRATOR: await $.env.get('ENABLE_SMART_ROUTER_ORCHESTRATOR'),
+    ENABLE_SMART_ROUTING_SAVINGS: await $.env.get('ENABLE_SMART_ROUTING_SAVINGS'),
+    ENABLE_SMART_ROUTER_AUTO_MODE: await $.env.get('ENABLE_SMART_ROUTER_AUTO_MODE'),
+    ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
+    ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
+    ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
+    ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
+    SMART_ROUTER_NAME: await $.env.get('SMART_ROUTER_NAME'),
+    SMART_ROUTER_CONFIG_VERSION: await $.env.get('SMART_ROUTER_CONFIG_VERSION'),
+    UCODE_SESSION_ENV_FILE: await $.env.get('UCODE_SESSION_ENV_FILE'),
+  }, path => $.fs.read(path));
+}
+
+class FeedbackTargetError extends Error {}
+
+// Fixed text only: Isaac's stderr is matched, never echoed.
+export const FEEDBACK_OUTDATED_ISAAC_CAUSE = 'this isaac version does not support --inspect-target; run `isaac update`';
+
+function feedbackCause(error: unknown): string {
+  return error instanceof FeedbackTargetError ? `: ${error.message}` : '';
+}
+
 async function prepareFeedbackTarget(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string,
 ): Promise<void> {
@@ -140,7 +186,10 @@ async function prepareFeedbackTarget(
     [isaacExecutable, 'feedback', '--inspect-target', '--harness', 'claude', '--session-id', await $.session.id()],
     { timeoutMs: 10000 },
   );
-  if (result.exitCode !== 0) throw new Error('Could not identify the feedback target.');
+  if (result.exitCode !== 0) {
+    const cause = unsupportedOption(result.stderr, '--inspect-target') ? FEEDBACK_OUTDATED_ISAAC_CAUSE : '';
+    throw new FeedbackTargetError(`could not identify the feedback target${cause ? ` (${cause})` : ''}`);
+  }
   if (state.lastPromptId === undefined) state.lastPromptId = JSON.parse(result.stdout).message_id ?? null;
 }
 
@@ -190,9 +239,9 @@ async function submitFeedback(
         // An unmatched selector keeps an empty session from picking up the user's next task.
         '--turn-id', promptId ?? 'no-prior-task'];
     }
-  } catch {
+  } catch (error) {
     state.submitted = false;
-    return 'Could not prepare feedback. Nothing was uploaded; retry /isaac-feedback.';
+    return `Could not prepare feedback${feedbackCause(error)}. Nothing was uploaded; retry /isaac-feedback.`;
   }
   await $.ui.close({ id: state.paneId ?? FEEDBACK_PANE }).catch(() => {});
   showSending($, feedbackId);
@@ -231,6 +280,7 @@ async function openAutoRoutingOff(
   $: EngineInterface, state: FeedbackState, isaacExecutable: string, isaacFeedbackDirectory: string,
 ): Promise<string | undefined> {
   if (state.submitted) return 'Feedback is being prepared.';
+  let failure: unknown;
   try {
     if (!state.readRoutingEnabled || !state.disableRouting) {
       throw new Error('Smart Router controls are unavailable.');
@@ -241,10 +291,11 @@ async function openAutoRoutingOff(
     state.category = 'smart-routing';
     state.turnOff = true;
     if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return;
-  } catch {
+  } catch (error) {
     // No reason was collected, so leave routing unchanged.
+    failure = error;
   }
-  return 'Could not open the feedback form. Retry selecting a model in /model.';
+  return `Could not open the feedback form${feedbackCause(failure)}. Retry selecting a model in /model.`;
 }
 
 async function prepareRoutingOffObservation(
@@ -389,12 +440,14 @@ export function registerIsaacFeedback(
       const error = await submitFeedback($, state, isaacExecutable, isaacFeedbackDirectory, message);
       return error ? { text: error } : {};
     }
+    let failure: unknown;
     try {
       if (await openFeedbackForm($, state, isaacExecutable, isaacFeedbackDirectory)) return {};
-    } catch {
+    } catch (error) {
       // An unavailable form must not submit feedback or leave a delayed question.
+      failure = error;
     }
-    return { text: 'Could not open the feedback form. Retry /isaac-feedback in the Claude terminal.' };
+    return { text: `Could not open the feedback form${feedbackCause(failure)}. Retry /isaac-feedback in the Claude terminal.` };
   });
 
   on('command.run', { command: 'smart-router' }, async ($, e, next) => {

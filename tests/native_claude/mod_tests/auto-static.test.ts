@@ -237,7 +237,7 @@ test('a per-model Auto alias saved by an earlier version still starts Auto', { o
 
 function captureNotices(on: On): string[] {
   const rows: string[] = [];
-  on('ui.log', ($, e) => {
+  on('ui.log', { to: 'transcript' }, ($, e) => {
     expect(e.to).toBe('transcript');
     rows.push(e.text);
     return { value: undefined };

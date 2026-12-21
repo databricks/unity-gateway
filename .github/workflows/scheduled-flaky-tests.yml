@@ -48,7 +48,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - name: Fetch the quarantine list
         shell: bash
         env:
@@ -115,7 +114,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: python-cache
         with:
@@ -170,7 +168,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         id: python-cache
         with:
@@ -242,7 +239,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: ./.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -358,8 +354,8 @@ jobs:
       matrix:
         include:
           - claude-version: '2.1.290'
-            os: ubuntu-latest
-            managed-policy: false
+            os: ubuntu-22.04
+            managed-policy: true
             run-diagnostics: true
           # The managed-policy test needs unprivileged user namespaces.
           - claude-version: '2.1.325'
@@ -374,7 +370,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          filter: blob:none
       - uses: ./.github/actions/setup-test-tools
         with:
           node: 'true'
@@ -409,6 +404,7 @@ jobs:
           # runner context is unavailable in job-level env, so set the
           # diagnostics directory on the step that reads it.
           UCODE_NATIVE_MOD_DIAGNOSTICS: ${{ runner.temp }}/native-mod-diagnostics
+          MANAGED_POLICY: ${{ matrix.managed-policy }}
         run: |
           export UCODE_TEST_CLAUDE_BINARY="$(command -v claude)"
           mapfile -t ids < "$RUNNER_TEMP/flaky-plan/claude-mod-$([ "${{ matrix.managed-policy }}" = true ] && echo managed || echo unmanaged)-ids.txt"
@@ -480,6 +476,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -519,6 +516,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -611,6 +609,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -694,6 +693,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -799,6 +799,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -876,6 +877,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -926,6 +928,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools
@@ -994,6 +997,11 @@ jobs:
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
       UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
       UG_BUDGET_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_SECRET }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_PROVISION_CLIENT_ID || '' }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_PROVISION_CLIENT_SECRET || '' }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_ID || '' }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_SECRET || '' }}
+      UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && github.sha || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -1004,6 +1012,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .ug-ci-trusted
+          filter: blob:limit=10m
           sparse-checkout: .github/actions
           persist-credentials: false
       - uses: ./.ug-ci-trusted/.github/actions/setup-test-tools

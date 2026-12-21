@@ -975,3 +975,63 @@ def test_teardown_leaves_client_open_for_forward_that_outlives_drain(held_upstre
     release.set()
     thread.join(5)
     assert bodies == [b"held"]
+
+
+_CODEX_LISTING = {
+    "models": [
+        {"slug": "system.ai.gpt-6-1-terra", "visibility": "list"},
+        {"slug": "system.ai.glm-5-2", "visibility": "list"},
+        {"slug": "system.ai.kimi-k3", "visibility": "list"},
+        {"slug": "ug_e2e.models.gpt_luna", "visibility": "list"},
+        {"slug": "system.ai.gpt-6-luna", "visibility": "hide"},
+    ]
+}
+
+
+def test_gpt_models_only_keeps_system_ai_gpt_entries_and_passes_other_bodies_through():
+    kept = json.loads(recorder_module.gpt_models_only(json.dumps(_CODEX_LISTING).encode()))
+    assert [row["slug"] for row in kept["models"]] == [
+        "system.ai.gpt-6-1-terra",
+        "system.ai.gpt-6-luna",
+    ]
+    assert kept["models"][1]["visibility"] == "hide"
+    for body in (b"not json", b'{"error": "denied"}', b'["models"]'):
+        assert recorder_module.gpt_models_only(body) == body
+
+
+def test_response_rewrite_serves_and_records_the_decoded_rewritten_body():
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            body = gzip.compress(json.dumps(_CODEX_LISTING).encode(), mtime=0)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        with TuiRequestRecorder(f"http://127.0.0.1:{server.server_address[1]}") as recorder:
+            recorder.response_rewrites[recorder_module.CODEX_MODELS_PATH] = (
+                recorder_module.gpt_models_only
+            )
+            rewritten = httpx.get(f"{recorder.url}{recorder_module.CODEX_MODELS_PATH}")
+            untouched = httpx.get(f"{recorder.url}/other")
+            for response, expected in ((rewritten, 2), (untouched, len(_CODEX_LISTING["models"]))):
+                assert response.status_code == 200
+                assert len(response.json()["models"]) == expected
+            first, second = recorder.requests_after(0)
+            seen = recorder.response_for(first)
+            assert [row["slug"] for row in seen.payload["models"]] == [
+                "system.ai.gpt-6-1-terra",
+                "system.ai.gpt-6-luna",
+            ]
+            assert "content-encoding" not in seen.headers
+            assert recorder.response_for(second).headers["content-encoding"] == "gzip"
+        server.shutdown()
+        thread.join()

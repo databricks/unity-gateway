@@ -11,8 +11,12 @@ from pathlib import Path
 import pytest
 
 from ucode.agents import claude
-from ucode.constants import AGENT_CLAUDE, SMART_ROUTING_CONFIG_KEYS
-from ucode.smart_routing import config, route_validation, routing, v2
+from ucode.constants import (
+    AGENT_CLAUDE,
+    ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR,
+    SMART_ROUTING_CONFIG_KEYS,
+)
+from ucode.smart_routing import config, prompt_route, route_validation, routing, v2
 
 
 def test_plugin_contains_mod_entry_point(tmp_path):
@@ -20,6 +24,10 @@ def test_plugin_contains_mod_entry_point(tmp_path):
 
     assert json.loads((tmp_path / "hooks/hooks.json").read_text()) == {"modules": ["./register.ts"]}
     mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    manifest = json.loads((tmp_path / ".claude-plugin/plugin.json").read_text())
+    instructions = manifest["userConfig"]["debugInstructions"]["default"]
+    assert instructions.strip()
+    assert instructions == (mods / "smart-router-debug.md").read_text(encoding="utf-8")
     # The entry point imports these, so they ship beside it unmodified.
     filenames = (
         "register.ts",
@@ -27,7 +35,9 @@ def test_plugin_contains_mod_entry_point(tmp_path):
         "auto-model.ts",
         "constants.ts",
         "extra-body.ts",
+        "isaac-cli-errors.ts",
         "isaac-feedback.ts",
+        "smart-router-debug.ts",
         "routing-logs.ts",
         "routing-state.ts",
         "smart-routing-status.ts",
@@ -63,6 +73,18 @@ def test_plugin_contains_mod_entry_point(tmp_path):
     }
 
 
+def test_feedback_capture_modules_declare_matching_environment_capabilities():
+    mods = Path(v2.__file__).parents[1] / "agents" / "claude_mods"
+    reads = []
+    for name in ("isaac-feedback.ts", "smart-router-debug.ts"):
+        # Claude grants these capabilities from literal reads in each calling module.
+        declared = re.findall(r"(\w+): await \$\.env\.get\('([^']+)'\)", (mods / name).read_text())
+        assert declared
+        assert all(key == argument for key, argument in declared)
+        reads.append({key for key, _ in declared})
+    assert reads[0] == reads[1]
+
+
 def test_the_mods_default_recipe_matches_the_launch_default():
     """The recipe mod bundles these constants, and it is the only extra-body writer: its fallback
     recipe must not drift from the launch-side default in ``routing.ROUTER_NAME``."""
@@ -80,6 +102,18 @@ def test_the_mods_timeout_reason_matches_route_validation():
     ).read_text(encoding="utf-8")
     match = re.search(r'export const VALIDATION_TIMED_OUT_REASON = "([^"]+)"', constants)
     assert match and match.group(1) == route_validation.TIMED_OUT_FAILURE_REASON
+
+
+def test_mod_spawn_budget_matches_the_python_hook():
+    source = (
+        Path(v2.__file__).parents[1] / "agents" / "claude_mods" / "subagent-routing.ts"
+    ).read_text(encoding="utf-8")
+    budget = re.search(r"const SPAWN_ROUTE_BUDGET_MS = (\d+)", source)
+    assert budget and int(budget[1]) == routing.SPAWN_ROUTE_BUDGET_S * 1000
+    # The mod's marker reserve is the hook's emission margin: a mismatch leaves the hook
+    # without the budget it needs to write the marker.
+    reserve = re.search(r"const ROUTER_MARK_RESERVE_MS = (\d+)", source)
+    assert reserve and int(reserve[1]) == prompt_route.EMISSION_MARGIN_S * 1000
 
 
 def test_the_mods_marker_matches_the_launch_constant():
@@ -206,6 +240,7 @@ def test_launch_options_resolve_versions_without_mutating_input(version):
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "",
         "startupValidation": "1",
     }
     # Taking the baseline must not alter the caller's launch environment.
@@ -223,7 +258,6 @@ def test_launch_options_preserve_empty_and_absent_values():
         "ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI": "",
         "ENABLE_SMART_ROUTING_EFFORT": "",
         "ENABLE_SMART_ROUTER_PROMPT_ROUTE": "",
-        "ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT": "",
         "ROUTER_POLICIES_VERSION": "",
         "unset": [
             key
@@ -236,8 +270,20 @@ def test_launch_options_preserve_empty_and_absent_values():
         "installedSkillRecord": "",
         "isaacExecutable": str(Path(isaac).absolute()) if isaac else "",
         "isaacFeedbackDirectory": str(Path.home() / ".isaac" / "feedback"),
+        "debugChatEnabled": "",
         "startupValidation": "1",
     }
+
+
+def test_debug_chat_requires_launch_opt_in():
+    assert v2._claude_mod_launch_options({})["debugChatEnabled"] == ""
+    assert (
+        v2._claude_mod_launch_options({ISAAC_DEBUG_CHAT_ENABLED_ENV_VAR: "1"})["debugChatEnabled"]
+        == "1"
+    )
+    assert (
+        v2._claude_mod_launch_options({"ISAAC_DEBUG_CHAT_ENABLED": "0"})["debugChatEnabled"] == ""
+    )
 
 
 @pytest.mark.parametrize("version", [None, "", "unknown_v99", *config._VERSIONS])

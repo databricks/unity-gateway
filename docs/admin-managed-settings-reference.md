@@ -93,7 +93,7 @@ written as given, including `null` for Claude Code. Codex drops `null` values, b
 ## Command
 
 ```bash
-ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json]
+ug configure --global --workspace https://<workspace> [--agents claude,codex] [--principal <user> | --group <g1,g2>] [--dry-run] [--from-file draft.json] [--preserve-sessions]
 ```
 
 | Option | Effect |
@@ -104,6 +104,7 @@ ug configure --global --workspace https://<workspace> [--agents claude,codex] [-
 | `--group` | With `--global`, resolve the configuration with the overrides that match a comma-separated list of group names. Cannot be combined with `--principal` |
 | `--dry-run` | Lists each file the run would create, replace, or remove, prints the new contents and the report, and writes nothing |
 | `--from-file` | With `--dry-run`, reads a draft agent configuration in the format that `ug export` writes |
+| `--preserve-sessions` | Skips writing files that break or disrupt running agent sessions (Codex `requirements.toml` and legacy `managed_config.toml`; Claude Code `managed-settings.json` and `ucode-plugins/`), exiting 0 and warning only when pending changes were not written |
 
 `--principal` and `--group` require `--global` (they resolve the machine-wide policy for another
 principal), so they exit 2 with `--user` or a bare `ug configure`.
@@ -194,6 +195,10 @@ Check the tables for the `ug` version that your fleet runs.
 | `env.ANTHROPIC_API_KEY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so a credential in the shell can't replace the gateway sign-in. |
 | `env.CLAUDE_CODE_USE_BEDROCK` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `env.CLAUDE_CODE_USE_VERTEX` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_FOUNDRY` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_AWS` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
+| `env.CLAUDE_CODE_USE_MANTLE` | Reserved |  | Yes |  | Unity Gateway writes it blank, so developers can't bypass the gateway. |
 | `awsAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `awsCredentialExport` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_BEDROCK` is blank. |
 | `gcpAuthRefresh` | Reserved |  | No |  | It has no effect while `env.CLAUDE_CODE_USE_VERTEX` is blank. |
@@ -225,7 +230,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `permissions.deny` | Shared list |  | Yes |  | Unity Gateway adds `WebSearch`, because the gateway rejects Claude's hosted web search. |
 | `extraKnownMarketplaces.ucode-managed` | Reserved |  | Yes |  | Unity Gateway's managed marketplace: the directory its recipe mod loads from. |
 | `enabledPlugins.ug-smart-router-recipe@ucode-managed` | Reserved |  | Yes |  | Unity Gateway's recipe mod, which writes the smart-router recipe from the policy tier. |
-| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway prepends its recipe mod, which runs ahead of every mod a user installs; the built-in guard stays in the list. |
+| `prependPlugins` | Shared list |  | Yes |  | Unity Gateway keeps the built-in guard; configure prepends its header mod. |
+| `appendPlugins` | Shared list |  | Yes |  | Unity Gateway appends its recipe mod so it sees model changes made by user mods. |
 
 ### Codex: `codex.requirements`
 
@@ -250,5 +256,15 @@ Check the tables for the `ug` version that your fleet runs.
 | `model` | Reserved |  | Yes |  | The default model comes from `default_models.default_model`. |
 | `model_catalog_json` | Reserved |  | Yes |  | Use `models.sources`. Unity Gateway names its model catalog here when the workspace curates models; a developer's own `model_catalog_json` overrides it. |
 | `mcp_servers` | Shared table |  | Yes |  | Unity Gateway writes the Databricks MCP servers from `mcp_servers` in the agent configuration. Your entries with the same names are dropped. |
+
+### Kilo Code: `kilo.managed_config`
+
+| Key | Class | Feature | Written by Unity Gateway | Value | Note |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Reserved |  | Yes |  | Use `default_models` in the agent configuration. |
+| `provider.databricks-anthropic` | Reserved |  | Yes |  | The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-google` | Reserved |  | Yes |  | The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-oss` | Reserved |  | Yes |  | The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list. |
+| `provider.databricks-openai` | Reserved |  | Yes |  | The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list. |
 
 <!-- END GENERATED OWNERSHIP TABLES -->

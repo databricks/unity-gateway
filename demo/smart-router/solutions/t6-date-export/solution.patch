@@ -1,0 +1,17 @@
+--- a/tinyledger/cli.py
++++ b/tinyledger/cli.py
+@@ -27,2 +27,4 @@
+     export.add_argument("--format", choices=("csv", "json"), default=None)
++    export.add_argument("--from-date", type=date.fromisoformat)
++    export.add_argument("--to-date", type=date.fromisoformat)
+     export.add_argument("--customer-id")
+@@ -56,2 +58,9 @@
+     )
++    if args.from_date and args.to_date and args.from_date > args.to_date:
++        raise ValueError("Reversed date range")
++    records = [
++        r for r in records
++        if (not args.from_date or r["issued_on"] >= args.from_date.isoformat())
++        and (not args.to_date or r["issued_on"] <= args.to_date.isoformat())
++    ]
+     count = write_export(records, args.output, settings.get("export.format"))
