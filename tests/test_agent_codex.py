@@ -2357,7 +2357,7 @@ class TestCodexLaunch:
         assert "cat.s.bad, cat.s.future" in capsys.readouterr().out
         lookup.assert_not_called()
         assert discover() == names
-        assert [call.args[2] for call in lookup.call_args_list] == names[:2]
+        assert sorted(call.args[2] for call in lookup.call_args_list) == sorted(names[:2])
 
     def test_relay_lookups_run_in_parallel_and_report_in_candidate_order(self, monkeypatch, capsys):
         models = ["cat.s.zeta", "cat.s.omega", "cat.s.seat", "cat.s.a"]

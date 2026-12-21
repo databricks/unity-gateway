@@ -2041,8 +2041,11 @@ def _detect_relay_backed_services(
         if len(pending) == 1:
             results = [lookup(pending[0])]
         else:
-            with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(pending)))
+            try:
                 results = list(pool.map(lookup, pending))
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         unknown = []
         for name, result in zip(pending, results, strict=True):
             if result is RelayLookup.UNKNOWN:

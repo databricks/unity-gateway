@@ -2842,8 +2842,11 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
             if len(pending) == 1:
                 results = [lookup(pending[0])]
             else:
-                with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
+                pool = ThreadPoolExecutor(max_workers=min(8, len(pending)))
+                try:
                     results = list(pool.map(lookup, pending))
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
             for name, result in zip(pending, results, strict=True):
                 if result is RelayLookup.UNKNOWN:
                     unknown.append(name)
@@ -2980,7 +2983,7 @@ def launch_relay_and_routing(
                     state, selected_model, configuring=False, selected_only=False
                 )
             auth = replace(auth, routing_unavailable=str(exc))
-    if not machine_wide_only() and state.get("codex_relay_detection") != before_relay_detection:
+    if state.get("codex_relay_detection") != before_relay_detection:
         save_state(state)
     return auth
 

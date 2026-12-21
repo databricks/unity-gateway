@@ -1085,8 +1085,17 @@ class TestStaticModelsNeedSubscriptionRelay:
             raise RuntimeError("expired")
 
         monkeypatch.setattr(claude, "get_databricks_token", fail)
+        monkeypatch.setattr(claude, "_has_subscription_login", lambda: True)
         state = {"workspace": WS, "claude_static_models": ["main.default.sonnet"]}
         assert not claude.static_models_need_subscription_relay(state)
+        saved = {"main.default.relayed": {"relayed": True, "expires_at": time.time() + 3600}}
+        partial = {
+            "workspace": WS,
+            "claude_static_models": ["main.default.relayed", "main.default.sonnet"],
+            claude.CLAUDE_RELAY_DETECTION_KEY: saved,
+        }
+        assert claude.static_models_need_subscription_relay(partial)
+        assert partial[claude.CLAUDE_RELAY_DETECTION_KEY] == saved
 
     def test_detection_fetches_with_the_launch_profile(self, tmp_path, monkeypatch):
         # A `--client-id` configure leaves the machine's credentials only in the custom-OAuth

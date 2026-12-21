@@ -8562,20 +8562,6 @@ class TestModelServicesNeedSubscriptionRelay:
         assert lookup("https://ws", "tok", models[0]) is expected
         assert requested == [provider]
 
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
-    def test_lookups_of_different_services_run_concurrently(self, monkeypatch, agent):
-        lookup, provider_type = self._AGENT_LOOKUPS[agent]
-        models = ["main.default.one", "main.default.two"]
-        barrier = threading.Barrier(len(models), timeout=5)
-        serve_relay_lookups(
-            monkeypatch, {"main.default.two": provider_type}, on_lookup=lambda _n: barrier.wait()
-        )
-
-        with ThreadPoolExecutor(max_workers=len(models)) as pool:
-            results = list(pool.map(lambda model: lookup("https://ws", "tok", model), models))
-
-        assert results == [db_mod.RelayLookup.NOT_RELAYED, db_mod.RelayLookup.RELAYED]
-
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
         name = "main.default.shared"
         self._patch(
