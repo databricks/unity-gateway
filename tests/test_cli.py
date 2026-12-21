@@ -4336,6 +4336,68 @@ class TestStatus:
         assert "Default model: system.ai.claude-opus-4-8" in output
         assert "Tracing: enabled" in output
 
+    def test_status_shows_opencode_models_as_provider_buckets(self):
+        managed = {
+            "enabled_agents": {
+                "opencode": {
+                    "model_config": {
+                        "sources": [
+                            "system.ai.claude-sonnet-5-5",
+                            "system.ai.gpt-oss-120b",
+                            "main.default.*",
+                        ]
+                    }
+                }
+            }
+        }
+        with (
+            patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+            patch("ucode.cli.load_managed_state", return_value=managed),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        assert "Models (1, managed): system.ai.claude-sonnet-5-5" in output
+        assert "gpt-oss" not in output
+        assert "main.default.*" not in output
+
+    @pytest.mark.parametrize(
+        ("installed", "expected"),
+        [
+            (True, "Models (live): none available"),
+            (False, "Models (1, managed): system.ai.claude-fable-5-2"),
+        ],
+        ids=["allow-list-installed", "no-allow-list"],
+    )
+    def test_status_hides_opencode_models_only_when_allow_list_is_installed(
+        self, monkeypatch, installed, expected
+    ):
+        managed = {
+            "enabled_agents": {
+                "opencode": {"model_config": {"sources": ["system.ai.gpt-oss-120b"]}}
+            }
+        }
+        state = {
+            **MINIMAL_STATE,
+            "available_tools": ["opencode"],
+            "opencode_models": {"anthropic": ["system.ai.claude-fable-5-2"]},
+        }
+        monkeypatch.setattr(
+            "ucode.published_agent_config.opencode_family_allow_list_installed",
+            lambda tool: installed if tool == "opencode" else False,
+        )
+        with (
+            patch("ucode.cli.load_state", return_value=state),
+            patch("ucode.cli.load_managed_state", return_value=managed),
+        ):
+            result = runner.invoke(app, ["status"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        assert expected in output
+        assert ("claude-fable-5-2" in output) is not installed
+
     def test_status_shows_copilot_vscode_turned_off_by_managed_config(self, monkeypatch):
         state = {
             **MINIMAL_STATE,
@@ -5587,6 +5649,25 @@ class TestRevert:
         assert result.exit_code == 0, result.output
         assert "Could not remove leftover Copilot session files" in _strip_ansi(result.output)
         assert cleared == [True]
+
+    def test_revert_prints_opencode_managed_settings_result(self):
+        revert_opencode = MagicMock(return_value="removed")
+        with (
+            patch("ucode.cli.load_state", return_value=dict(MINIMAL_STATE)),
+            patch("ucode.cli.restore_file", return_value=False),
+            patch("ucode.cli.revert_mcp_configs", return_value=McpRevertResult({}, False)),
+            patch("ucode.cli.clear_state"),
+            patch(
+                "ucode.published_agent_config.revert_opencode_native_config",
+                revert_opencode,
+            ),
+        ):
+            result = runner.invoke(app, ["revert"])
+
+        output = re.sub(r"\s+", " ", _strip_ansi(result.output))
+        assert result.exit_code == 0, result.output
+        revert_opencode.assert_called_once_with()
+        assert "OpenCode OS-managed settings: removed" in output
 
     @pytest.mark.parametrize("existed", [False, True])
     def test_antigravity_revert_keeps_skills_entries_added_after_configure(
@@ -8110,6 +8191,103 @@ class TestConfigureAgentsSelection:
         assert "Skipped Kilo" not in output
         if not kilo_ok:
             assert "could not configure Kilo Code;" in output
+
+    @pytest.mark.parametrize(
+        ("enabled_agents", "expected", "opencode_ok", "exit_code"),
+        [
+            (("claude", "opencode"), ["claude"], True, 0),
+            (("claude", "opencode"), ["claude"], False, 1),
+            (("opencode",), [], True, 0),
+            (("opencode",), [], False, 1),
+        ],
+        ids=["with-claude", "with-claude-opencode-fails", "opencode-only", "opencode-only-fails"],
+    )
+    def test_managed_global_writes_opencode_admin_keys_without_per_user_config(
+        self, monkeypatch, enabled_agents, expected, opencode_ok, exit_code
+    ):
+        monkeypatch.setattr(cli_mod, "_configure_global_from_agent_config", lambda **_kw: None)
+        monkeypatch.setattr(cli_mod, "_require_shared_installation", lambda: None)
+        apply_opencode = MagicMock(return_value=opencode_ok)
+        monkeypatch.setattr(cli_mod, "_apply_opencode_native_config_machine_wide", apply_opencode)
+        state = {**MINIMAL_STATE, "available_tools": []}
+        managed = {"enabled_agents": {name: {} for name in enabled_agents}}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "ucode.agents.desktop.setup.configure_claude_desktop", lambda *a, **k: None
+        )
+        monkeypatch.setattr(cli_mod, "install_tool_binary", MagicMock(return_value=True))
+        monkeypatch.setattr(
+            cli_mod,
+            "_expand_managed_model_sources",
+            MagicMock(side_effect=lambda m, _s, _t: (m, {})),
+        )
+        configure = MagicMock(
+            side_effect=lambda s, tools, **_k: {
+                **s,
+                "available_tools": [*(s.get("available_tools") or []), *tools],
+                "last_configured_tools": list(tools),
+            }
+        )
+        monkeypatch.setattr(cli_mod, "configure_selected_tools", configure)
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", MagicMock(return_value=[]))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", MagicMock(return_value=([], [])))
+
+        result = runner.invoke(
+            app, ["configure", "--workspace", "https://example.databricks.com", "--global"]
+        )
+
+        output = " ".join(_strip_ansi(result.output).split())
+        assert result.exit_code == exit_code, output
+        apply_opencode.assert_called_once()
+        assert apply_opencode.call_args.args[0] is managed
+        assert [tool for call in configure.call_args_list for tool in call.args[1]] == expected
+        assert "Skipped OpenCode" not in output
+        if not opencode_ok:
+            assert "could not configure OpenCode;" in output
+
+    def test_managed_configure_withdraws_opencode_native_config_when_not_enabled(self, monkeypatch):
+        withdraw_opencode = MagicMock()
+        monkeypatch.setattr(cli_mod, "_withdraw_opencode_native_config", withdraw_opencode)
+        monkeypatch.setattr(cli_mod, "_withdraw_kilo_native_config", lambda: None)
+        state = {**MINIMAL_STATE, "available_tools": []}
+        managed = {"enabled_agents": {"claude": {}}}
+        monkeypatch.setattr(cli_mod, "install_databricks_cli", lambda: None)
+        monkeypatch.setattr(cli_mod, "configure_shared_state", lambda *a, **k: state)
+        monkeypatch.setattr(cli_mod, "load_state", lambda: state)
+        monkeypatch.setattr(cli_mod, "refresh_managed_config", lambda *a, **k: (managed, False))
+        monkeypatch.setattr(cli_mod, "check_gateway_endpoint", lambda *a: True)
+        monkeypatch.setattr(cli_mod, "resolve_state", lambda _m, s, _t: dict(s))
+        monkeypatch.setattr(cli_mod, "records_for_scope", lambda *_a: [])
+        monkeypatch.setattr(cli_mod, "_restore_mcp_after_workspace_switch", lambda *a: None)
+        monkeypatch.setattr(cli_mod, "_sync_claude_cowork_plugin", lambda *a, **k: None)
+        monkeypatch.setattr(cli_mod, "install_tool_binary", MagicMock(return_value=True))
+        monkeypatch.setattr(
+            cli_mod,
+            "_expand_managed_model_sources",
+            MagicMock(side_effect=lambda m, _s, _t: (m, {})),
+        )
+        monkeypatch.setattr(
+            cli_mod,
+            "configure_selected_tools",
+            MagicMock(
+                side_effect=lambda s, tools, **_k: {**s, "last_configured_tools": list(tools)}
+            ),
+        )
+        monkeypatch.setattr(cli_mod, "reconcile_managed_mcp_servers", MagicMock(return_value=[]))
+        monkeypatch.setattr(cli_mod, "reconcile_managed_skills", MagicMock(return_value=([], [])))
+
+        result = runner.invoke(app, ["configure", "--workspace", "https://example.databricks.com"])
+
+        assert result.exit_code == 0, result.output
+        withdraw_opencode.assert_called_once()
 
     @pytest.mark.parametrize(
         "source_args",

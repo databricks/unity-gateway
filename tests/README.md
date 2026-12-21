@@ -451,6 +451,10 @@ a scoped catalog, smart routing keeps the native menu and adds only missing rout
 Existing UG-managed catalogs refresh current native metadata through `ug configure --agents codex`.
 For a published agent configuration, an administrator must instead run
 `sudo ug configure --global`; ordinary configure leaves its machine-wide files unchanged.
+`UG_SKIP_CODEX_CATALOG_BUILD` under
+`ug configure --global` has component coverage in `test_agent_codex.py` and
+`test_published_agent_config.py`: no build runs, a machine-wide catalog an earlier run wrote and
+its reference stay unchanged, and a first run or a catalog ug did not write names no catalog.
 Launches never rewrite managed catalogs; an old catalog that disables code mode produces
 a refresh warning. If current bundled metadata still disables code mode, configure preserves
 that capability: use a Codex version with code-mode support and refresh again. Until then,
@@ -1088,9 +1092,16 @@ Python supplies `selected_model_display_name` for overview/detail selections and
 for detail candidates and validation options through additive response fields. Component cases cover numeric and
 legacy aliases, context hints, custom names and malformed aliases without changing stored
 JSONL, raw model IDs or recorded Desktop labels. Native pane cases consume reader names,
-retain raw candidate/explanation identity even when labels collide, and fall back to prefix
-stripping when optional display fields are absent or invalid. Desktop Markdown still prefers
-recorded profile labels; these checks do not establish a live Desktop UI pass.
+retain raw candidate/explanation identity even when labels collide, and fall back to the
+recorded model, with only its gateway alias decoded, when optional display fields are absent or
+invalid. The selected model shows its recorded `canonical_model`; other candidates and route
+validation options have none and show as offered. The log detail labels the canonical id `Selected Model`
+and adds `Model Source` with the service id when they differ. Desktop Markdown prefers the canonical id,
+then recorded profile labels; these checks do not establish a live Desktop UI pass.
+`test_smart_routing_canonical_model.py` covers reading `params.canonical_model` from the
+`routes:select` response, and carrying it to the Claude mod's route output, the subagent routing
+box, the Codex first-prompt notice, the Claude print-mode notice and the owner pin. A server that
+omits the field gets the model as offered.
 Coverage also includes overview shape/order, malformed/foreign-version/unknown-type line skipping, missing and unreadable sessions,
 and `--decision` hit/miss; local component checks only. The table, its Markdown form and the
 native pane rows list the recorded routed effort beside the selected model; the pane drops a
@@ -1100,7 +1111,9 @@ Native logs-pane tests cover rendering and
 launch gating with a fake logs reader, drill-down into preview-only decision details (metadata,
 stale-request handling, Back navigation, detail-load failures and their error envelopes), reader
 errors and recovery including truncated output, missing configuration, and refreshes on turn
-completions and new subagent spawns while the pane is open. Exact styling and missing-width
+completions and new subagent spawns while the pane is open. Long selected-model names fit the
+list rows while the full name and candidate service ID remain available in the detail view.
+Exact styling and missing-width
 fallback are not asserted; interactive pane and live-session coverage remain absent. The refresh
 case holds a reader pending while turn completion/status cleanup and foreground/background spawns
 proceed, and checks that parallel spawns queue one rerun; resumed/denied spawns and closed panes do
@@ -1933,8 +1946,13 @@ including blank/non-string names, whitespace normalization, and an entirely inva
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
 and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
 real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
-nonterminal input, and unmarked construction/skipped questions. These component checks do not
-verify live telemetry uploads.
+nonterminal input, and unmarked construction/skipped questions. `test_metrics_commands.py` checks
+that `finish()` records one `ug_configure_duration_ms` for `configure` (none for other commands)
+with login/wait labels, and that a failing `ug configure` run through the entry point still
+records it. `TestGlobalCli::test_published_config_records_configure_duration` in
+`test_published_agent_config.py` checks that a successful published `ug configure --global` run
+through the entry point records exactly one sample. These component checks do not verify live
+telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied

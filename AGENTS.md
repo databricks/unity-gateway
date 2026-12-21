@@ -140,6 +140,7 @@ Startup instrumentation uses these constants (all in `metrics`):
 | Constant | Where and how to use it |
 | --- | --- |
 | `UG_STARTUP_DURATION_MS` | Emitted by `agent_handoff()` or `finish()` from the entrypoint start time; includes user wait time and marks `interactive_wait`. Operation code must not emit another startup sample. |
+| `UG_CONFIGURE_DURATION_MS` | Emitted by `finish()` for every `ug configure` run (bare, `--global`, `--user`, success or error) from the entrypoint start time, and uploaded only once a workspace is bound; includes user wait time and marks `interactive_login` and `interactive_wait`. Operation code must not emit another configure sample. |
 | `CLI_IMPORT_DURATION_MS` | `record()` in the entrypoint around importing the selected CLI implementation. |
 | `DEPENDENCY_SETUP_DURATION_MS` | `timed()` around the complete bootstrap dependency check, with `agent` and `cli_version_check_skipped`; prompts mark `interactive_wait`. |
 | `DEPENDENCY_INSTALL_DURATION_MS` | `timed()` around one dependency installer, or `measure()` around an install/update/downgrade subprocess with `dependency` and `action`. |

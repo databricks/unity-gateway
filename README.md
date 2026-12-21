@@ -116,10 +116,13 @@ for upgrade offers and automatic fallback when managed routing is unavailable.
 OpenCode and Kilo offer the Claude, Gemini, open-weight (Kimi, GLM, DeepSeek) and GPT
 models that `ug configure` discovers, except gpt-oss. When the workspace's managed config lists
 models (`sources` or `model_services`, including `catalog.schema.*` wildcards), they offer exactly
-that list, and `default_model` is the starting model. Gemini CLI and Pi still read only the legacy
-`models` key, so they ignore a static list. A list that names only models Kilo can't serve (for
-example gpt-oss) leaves Kilo with no Databricks models, and the launch says so, because Kilo's
-machine-wide allow-list is then empty. OpenCode instead falls back to the developer's own models.
+that list, and `default_model` is the starting model. The legacy `models` key is the fallback for
+OpenCode and Kilo when neither static key is set, and also writes their machine-wide allow-list.
+Gemini CLI and Pi still read only the legacy `models` key, so they ignore a static list. A list
+that names only models OpenCode or Kilo can't serve (for example gpt-oss) leaves Kilo and OpenCode
+v1 with no Databricks models when ug installs that allow-list, and the launch says so (OpenCode v2
+ignores `provider.*.whitelist`). Under `--user` or `UG_SKIP_OS_SETTINGS` ug installs no allow-list,
+so the developer's own models remain available.
 
 Use `ug opencode --model system.ai.glm-5-3` (or `-m`) to select a configured
 model for one launch. OpenCode's `provider/model` form is also accepted.
@@ -237,8 +240,10 @@ without signing in; authentication failures also warn and retain generic metadat
 
 `UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.
 The build's model-service lookups and `codex debug models` subprocesses are skipped; relay
-checks still run. The variable is ignored for `ug configure --global`, a Model Provider
-Service, or a saved model location.
+checks still run. The variable is ignored for a Model Provider Service or a saved model
+location. Under `ug configure --global`, the machine-wide catalog an earlier run built and
+the system `config.toml` reference to it stay as they are; with no earlier catalog, the
+system `config.toml` names none.
 
 When the skip applies, ug stops naming its own catalog in its profile layer, so Codex uses
 the `model_catalog_json` from `~/.codex/config.toml` or the machine-wide config. After a
@@ -301,12 +306,17 @@ lock for relayed and tracing setups). On Windows, Codex writes native requiremen
 `~/.codex/config.toml` without overwriting keys the user already configured. Kilo Code merges
 `agent_native_config.kilo.managed_config` into its machine-wide managed config
 (`/etc/kilo/kilo.json`, `/Library/Application Support/kilo/kilo.json` on macOS, or
-`C:\ProgramData\kilo\kilo.json` on Windows), which Kilo applies over user and project config. ug
-keeps its own providers and model out of that file. When the managed config lists models, ug also
-writes each `provider.databricks-*` entry's `whitelist` there (the listed models for that provider,
-or an empty list when none is listed; when the list names only models Kilo can't serve, every
-provider gets an empty list), so developers can't use other Databricks models through
-Kilo. ug removes these keys once the workspace stops enabling Kilo or drops the list. `ug configure --global` writes that file too. Reconfigure refreshes
+`C:\ProgramData\kilo\kilo.json` on Windows), and OpenCode merges
+`agent_native_config.opencode.managed_config` into its machine-wide managed config
+(`/etc/opencode/opencode.json`, `/Library/Application Support/opencode/opencode.json` on macOS, or
+`C:\ProgramData\opencode\opencode.json` on Windows), which each agent applies over user and project
+config. ug keeps its own providers and model out of those files. When the managed config lists
+models, ug also writes each `provider.databricks-*` entry's `whitelist` there (the listed models
+for that provider, or an empty list when none is listed; when the list names only models the agent
+can't serve, every provider gets an empty list), so developers can't use other Databricks models
+through ug's Databricks providers (note: OpenCode v2 ignores `provider.*.whitelist`, while OpenCode
+v1 and Kilo enforce it). ug removes these keys once the workspace stops enabling the agent or drops
+the list. `ug configure --global` writes those files too. Reconfigure refreshes
 these settings, preserves unrelated settings, and drops values the admin removed; `ug revert`
 removes them. Machines already provisioned with `--global` continue to use their installed policy;
 an administrator updates those machines with `--global`.
@@ -314,8 +324,8 @@ an administrator updates those machines with `--global`.
 `~/.claude/ucode-settings.json`, `~/.codex/ucode.config.toml` and `~/.codex/config.toml`, user MCP
 servers, skills, Databricks AI Tools, and Desktop/Cowork user settings. Claude Code has
 machine-wide CLI settings, and Codex has them from 0.134.0 on; macOS and Windows also support
-Desktop MDM provisioning. Kilo Code gets the admin keys and the model allow-list in its machine-wide
-`kilo.json`.
+Desktop MDM provisioning. Kilo Code and OpenCode get the admin keys and the model allow-list in
+their machine-wide `kilo.json` and `opencode.json`.
 Other CLI agents are skipped with a note, so a run that names only them does nothing. It fails for `--mcp`, `--enable-databricks-ai-tools`, a subscription
 relay, and `UG_SKIP_OS_SETTINGS`. It also fails when `ug` or its Python is in a user's home folder
 (checked through symlinks), since every user's agents run them: install ug in a shared location
@@ -327,8 +337,8 @@ user's first launch writes their per-user settings as usual.
 `--user` skips OS-managed files, like `UG_SKIP_OS_SETTINGS`, and needs no sudo or administrator
 rights; use it when you launch through `ug`. Unless an installed published-config marker is already
 present on the machine, `--user` fails while a managed file for the agent exists (since managed
-settings take precedence; for Kilo Code, only a `kilo.json` that sets `model` or a `databricks-*`
-provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
+settings take precedence; for Kilo Code and OpenCode, only a managed file that sets `model` or a
+`databricks-*` provider beyond ug's `whitelist` counts). When the workspace publishes a managed config, a `--user` run that
 registers its MCP servers and skills also fails while a managed file exists for any agent that
 config enables, even if `--agents` names only others.
 On such a workspace `--user` applies that config best effort to your user settings — the
@@ -737,6 +747,16 @@ when a new session log is created. Unlike the
 decision records above, the reason is not capped, and it can quote task content. Claude's
 `/smart-router logs` pane reads this log. In Codex, `$smart-router logs` prints a table of
 the last 20 decisions, and `$smart-router logs --id <ID>` shows one.
+
+Wherever Smart Routing names the model it picked (the routing card and launch receipt, the
+first-prompt notice, the logs, and Cowork's routing label), it shows the router's canonical
+model id from the `canonical_model` field of the `routes:select` selection `params`. That
+id also names a custom model service or Model Provider Service by the model behind it. A
+server that omits the field gets the model as it was offered to the router, with any
+Anthropic gateway alias decoded and nothing else removed. Only the selected model has a
+canonical id: a log detail shows it as `Selected Model`, and adds `Model Source` with the
+service id it resolves from when that differs. Candidates in a log detail, and the models in
+a route validation, show their service ids as offered.
 
 ### Auto in Claude Code
 
@@ -1434,7 +1454,7 @@ this sample workload and can vary across runs.
 | Codex | `~/.codex/ucode.config.toml`, shared catalog reference in `~/.codex/config.toml`, `~/.ucode/codex-model-catalog.json`, `/etc/codex/managed_config.toml`, `/etc/codex/config.toml`, and `/etc/codex/ug-model-catalog.json` (Linux and macOS), `C:\ProgramData\OpenAI\Codex\requirements.toml`, `C:\ProgramData\OpenAI\Codex\config.toml`, and `C:\ProgramData\OpenAI\Codex\ug-model-catalog.json` (Windows, written only from an elevated terminal; `requirements.toml` enforced by Codex 0.156.0 and later) |
 | Claude Code | `~/.claude/ucode-settings.json`, `~/.claude.json`, `/etc/claude-code/managed-settings.json` (Linux), `/Library/Application Support/ClaudeCode/managed-settings.json` (macOS), `C:\Program Files\ClaudeCode\managed-settings.json` (Windows, written only from an elevated terminal) |
 | Gemini CLI | `~/.gemini/ucode.env`, `~/.ucode/.gemini-home/.gemini/settings.json` |
-| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js` |
+| OpenCode | `~/.ucode/opencode-xdg/opencode/opencode.json`, `~/.ucode/opencode-xdg/opencode/plugin/ucode-auth.js`, admin keys merged into `/etc/opencode/opencode.json` (Linux), `/Library/Application Support/opencode/opencode.json` (macOS), or `C:\ProgramData\opencode\opencode.json` (Windows, written only from an elevated terminal) |
 | Kilo | `~/.ucode/kilo-xdg/kilo/kilo.json`, `~/.ucode/kilo-xdg/kilo/plugin/ucode-auth.js`, admin keys merged into `/etc/kilo/kilo.json` (Linux), `/Library/Application Support/kilo/kilo.json` (macOS), or `C:\ProgramData\kilo\kilo.json` (Windows, written only from an elevated terminal) |
 | GitHub Copilot CLI | `~/.copilot/ucode.env`, `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`) |
 | Pi | `~/.ucode/pi-home/.pi/agent/models.json`, `~/.ucode/pi-home/.pi/agent/settings.json` |

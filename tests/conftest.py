@@ -620,6 +620,14 @@ def _isolate_ucode_state(tmp_path, monkeypatch, request):
             managed_files_mod.OS.MACOS: tmp_path / "Library" / "kilo" / "kilo.json",
         },
     )
+    monkeypatch.setattr(
+        managed_files_mod,
+        "OPENCODE_SYSTEM_CONFIG_PATHS",
+        {
+            managed_files_mod.OS.LINUX: tmp_path / "etc" / "opencode" / "opencode.json",
+            managed_files_mod.OS.MACOS: tmp_path / "Library" / "opencode" / "opencode.json",
+        },
+    )
 
     monkeypatch.setattr(codex_mod, "codex_managed_config_path", lambda: None)
     monkeypatch.setattr(codex_mod, "codex_system_config_path", lambda: None)

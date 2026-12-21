@@ -1529,6 +1529,7 @@ def record_codex_first_prompt_decision(
         "explanation": decision.explanation if decision else None,
         "route_options": list(decision.route_options) if decision else [],
         "reasoning_effort": decision.reasoning_effort if decision else None,
+        "canonical_model": decision.canonical_model if decision else None,
     }
     with suppress(OSError, RuntimeError, ValueError), _route_lock(path):
         _write_private_text(path, json.dumps(state))
@@ -1545,6 +1546,7 @@ def _first_prompt_decision_matches(state: object, prompt: str) -> bool:
         and (
             state.get("reasoning_effort") is None or isinstance(state.get("reasoning_effort"), str)
         )
+        and (state.get("canonical_model") is None or isinstance(state.get("canonical_model"), str))
     )
 
 
@@ -1714,6 +1716,7 @@ def prompt_route_output(
     route_options=(),
     explanation: dict | None = None,
     reasoning_effort: str | None = None,
+    canonical_model: str | None = None,
     brief_environment: Mapping[str, str] | None,
     prompt_route_revision: bool = False,
 ):
@@ -1788,6 +1791,7 @@ def prompt_route_output(
                     "reasoning_effort": reasoning_effort
                     if isinstance(reasoning_effort, str) and reasoning_effort
                     else None,
+                    "canonical_model": canonical_model or None,
                 }
             ),
         )
@@ -1947,6 +1951,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
                 route_options=handoff["route_options"],
                 explanation=handoff.get("explanation"),
                 reasoning_effort=handoff.get("reasoning_effort"),
+                canonical_model=handoff.get("canonical_model"),
                 brief_environment=brief_environment,
                 prompt_route_revision=prompt_route_revision,
             )
@@ -1972,6 +1977,7 @@ def routed_prompt_output(payload: dict, *, agent: str, launch: dict | None) -> d
             route_options=decision.route_options if decision else (),
             explanation=decision.explanation if decision else None,
             reasoning_effort=decision.reasoning_effort if decision else None,
+            canonical_model=decision.canonical_model if decision else None,
             brief_environment=brief_environment,
             prompt_route_revision=prompt_route_revision,
         )
@@ -2158,12 +2164,14 @@ def pinned_pick(
     except (OSError, UnicodeError, ValueError, TypeError) as error:
         _log_state_failure("owner pin read", error)
         return None
+    canonical_model = pick.get("canonical_model")
     return routing.RoutingDecision(
         model=model,
         rationale=str(pick.get("rationale") or ""),
         explanation=routing.stored_explanation(pick.get("explanation"), payload),
         route_options=route_options,
         reasoning_effort=effort,
+        canonical_model=canonical_model if isinstance(canonical_model, str) else None,
     )
 
 
@@ -2232,6 +2240,11 @@ def record_owner_pick(
                         else {}
                     ),
                     "route_options": persisted.route_options,
+                    **(
+                        {"canonical_model": decision.canonical_model}
+                        if decision.canonical_model
+                        else {}
+                    ),
                     **(
                         {"reasoning_effort": decision.reasoning_effort}
                         if decision.reasoning_effort

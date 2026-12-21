@@ -19,8 +19,9 @@ import ucode.databricks as databricks_mod
 import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
-from ucode import ownership
+from ucode import entrypoint, metrics, ownership
 from ucode.agents import claude, codex
+from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
@@ -718,6 +719,35 @@ class TestCodexFiles:
         assert any("could not be built locally" in w for w in plan.warnings)
         assert "`ug codex` still applies the list" in " ".join(plan.warnings)
 
+    @pytest.mark.parametrize(
+        ("on_disk", "recorded"),
+        [(False, False), (True, True), (True, False)],
+        ids=["fresh", "earlier-catalog", "catalog-ug-did-not-write"],
+    )
+    def test_skip_env_var_keeps_the_machine_catalog_as_is(self, monkeypatch, on_disk, recorded):
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be built"),
+        )
+        monkeypatch.setenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        cat = machine.codex_machine_catalog_path()
+        if on_disk:
+            cat.parent.mkdir(parents=True)
+            cat.write_text('{"models": [{"slug": "cat.sch.gpt-a"}]}\n')
+        previous = {"agents": {"codex": {"paths": [str(cat)]}}} if recorded else None
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH])
+        if recorded:
+            # The earlier catalog stays named, byte for byte, and the marker still records it.
+            assert config["model_catalog_json"] == str(cat)
+            assert machine.file_action(cat, plan.files[cat]) == machine.UNCHANGED
+            assert cat in machine._written_paths(plan)
+        else:
+            # Only a catalog an earlier run wrote is kept, so config.toml names none.
+            assert "model_catalog_json" not in config
+            assert cat not in plan.files
+
     def test_the_marker_records_the_files_and_revert_removes_them(
         self, monkeypatch, writes, catalog
     ):
@@ -1250,8 +1280,9 @@ class TestRun:
         assert exc.value.code == machine.EXIT_PRIVILEGES
 
     def test_agents_default_to_every_managed_agent_and_reject_others(self):
-        assert machine.parse_agents(None) == ["claude", "codex", "kilo"]
+        assert machine.parse_agents(None) == ["claude", "codex", "kilo", "opencode"]
         assert machine.parse_agents("kilo-code") == ["kilo"]
+        assert machine.parse_agents("open-code") == ["opencode"]
         with pytest.raises(machine.ManagedRunError) as exc:
             machine.parse_agents("gemini")
         assert exc.value.code == machine.EXIT_USAGE
@@ -1374,6 +1405,26 @@ class TestGlobalCli:
         assert credentials and all(credential == (WS, profile) for credential in credentials)
         assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_published_config_records_configure_duration(
+        self, monkeypatch, writes, global_cli, metrics_recorder
+    ):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(machine, "get_databricks_token", lambda *a, **kw: "token")
+        monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
+        monkeypatch.setattr(
+            entrypoint.sys,
+            "argv",
+            ["ug", "configure", "--global", "--workspace", WS, "--agents", "claude"],
+        )
+        captured = []
+        monkeypatch.setattr(metrics.Recorder, "flush", lambda self: captured.extend(self.pending))
+        with pytest.raises(SystemExit) as exited:
+            entrypoint.main()
+        assert exited.value.code == 0
+        assert claude.managed_settings_path() in writes[0]
+        assert [n for _, n, _, _ in captured].count(metrics.UG_CONFIGURE_DURATION_MS) == 1
 
     def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(
@@ -2625,6 +2676,271 @@ class TestGlobalKilo:
 
     def test_cli_global_agent_list_matches_the_managed_run(self):
         assert cli_mod.GLOBAL_RUN_TOOLS == machine.MANAGED_AGENTS
+
+
+def _opencode_manifest(managed_config: dict) -> dict:
+    return _manifest(
+        {
+            "enabled_agents": [
+                {
+                    "agent": "CODING_AGENT_OPENCODE",
+                    "config": {
+                        "default_models": {"default_model": "system.ai.claude-sonnet-5"},
+                        "agent_native_config": {"opencode": {"managed_config": managed_config}},
+                    },
+                }
+            ]
+        }
+    )
+
+
+class TestOrdinaryOpencodeNativeConfig:
+    @pytest.fixture(autouse=True)
+    def native_writes(self, monkeypatch):
+        def replace(path, text):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+        monkeypatch.setattr(managed_files_mod, "_privileged_replace", replace)
+        monkeypatch.setattr(
+            managed_files_mod, "_privileged_remove", lambda path: path.unlink(missing_ok=True)
+        )
+        monkeypatch.setattr(managed_files_mod, "managed_writes_allowed", lambda **kwargs: True)
+        monkeypatch.setattr(managed_files_mod, "_sudo_may_prompt", lambda: False)
+
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.OPENCODE_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    def state(self, managed_config: dict) -> dict:
+        return {
+            "workspace": WS,
+            "opencode_native_config_manifest": _opencode_manifest(managed_config),
+        }
+
+    @staticmethod
+    def listed_state(sources: list[str], managed_config: dict | None = None) -> dict:
+        config: dict = {"models": {"sources": sources}}
+        if managed_config is not None:
+            config["agent_native_config"] = {"opencode": {"managed_config": managed_config}}
+        manifest = _manifest(
+            {"enabled_agents": [{"agent": "CODING_AGENT_OPENCODE", "config": config}]}
+        )
+        return {"workspace": WS, "opencode_native_config_manifest": manifest}
+
+    LISTED = [
+        "system.ai.claude-sonnet-5-5",
+        "system.ai.gpt-5-5",
+        "system.ai.gemini-3-1-pro",
+        "system.ai.kimi-k3-1-pro",
+    ]
+
+    def test_writes_admin_keys_without_the_keys_ug_owns_v1_or_v2(self, capsys):
+        machine.reconcile_opencode_native_config(
+            self.state(
+                {
+                    "share": "disabled",
+                    "model": "anthropic/claude",
+                    "provider": {
+                        "databricks-anthropic": {"options": {"baseURL": "https://elsewhere"}},
+                        "corp-proxy": {"name": "Corp"},
+                    },
+                    "providers": {
+                        "databricks-oss": {"settings": {"baseURL": "https://elsewhere"}},
+                        "other-v2": {"name": "Other"},
+                    },
+                }
+            )
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {"corp-proxy": {"name": "Corp"}},
+            "providers": {"other-v2": {"name": "Other"}},
+        }
+        warnings = capsys.readouterr().out
+        assert "Skipped managed OpenCode setting model" in warnings
+        assert "provider.databricks-anthropic.options.baseURL" in warnings
+        assert "providers.databricks-oss.settings.baseURL" in warnings
+
+    def test_refresh_and_removal_keep_settings_ug_did_not_write(self):
+        path = self.path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"autoupdate": False, "share": "manual"}))
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        assert json.loads(path.read_text()) == {"autoupdate": False, "share": "disabled"}
+        machine.reconcile_opencode_native_config({"workspace": WS})
+        assert json.loads(path.read_text()) == {"autoupdate": False}
+
+    def test_revert_removes_a_file_ug_created(self):
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        assert self.path().exists()
+        assert machine.revert_opencode_native_config() == "removed"
+        assert not self.path().exists()
+
+    def test_windows_writes_program_data(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.WINDOWS)
+        monkeypatch.setattr(
+            managed_files_mod.system_cross_os, "windows_program_data_dir", lambda: tmp_path / "pd"
+        )
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        written = tmp_path / "pd" / "opencode" / "opencode.json"
+        assert json.loads(written.read_text()) == {"share": "disabled"}
+        assert not self.path().exists()
+
+    def test_configure_withdraws_keys_once_opencode_is_no_longer_enabled(self):
+        machine.reconcile_opencode_native_config(self.state({"share": "disabled"}))
+        cli_mod._withdraw_opencode_native_config()
+        assert not self.path().exists()
+
+    @pytest.mark.parametrize("explicit", [True, False], ids=["configure", "launch"])
+    def test_only_an_explicit_configure_writes_the_machine_file(
+        self, monkeypatch, tmp_path, explicit
+    ):
+        from ucode.agents import opencode
+
+        monkeypatch.setattr(opencode, "OPENCODE_CONFIG_PATH", tmp_path / "user" / "opencode.json")
+        monkeypatch.setattr(
+            opencode, "OPENCODE_BACKUP_PATH", tmp_path / "user" / "opencode-backup.json"
+        )
+        monkeypatch.setattr(opencode, "save_state", lambda state: None)
+        monkeypatch.setattr(
+            managed_files_mod, "_explicit_managed_command", "ug configure" if explicit else None
+        )
+        state = {
+            **self.state({"share": "disabled"}),
+            "base_urls": {"opencode": {"anthropic": f"{WS}/ai-gateway/anthropic"}},
+            "opencode_models": {"anthropic": ["claude-sonnet"]},
+            "managed_configs": {},
+        }
+        opencode.write_tool_config(state, "claude-sonnet", token="tok")
+        assert self.path().exists() is explicit
+
+    def test_the_admin_list_is_written_as_each_providers_whitelist(self):
+        machine.reconcile_opencode_native_config(
+            self.listed_state(self.LISTED, {"share": "disabled"})
+        )
+        assert json.loads(self.path().read_text()) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": ["system.ai.gemini-3-1-pro"]},
+                "databricks-oss": {"whitelist": ["system.ai.kimi-k3-1-pro"]},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
+        assert machine.opencode_allow_list_installed() is True
+        assert machine.opencode_system_config_overrides_gateway() is False
+
+    def test_global_expands_wildcards_before_writing_the_allow_list(self, monkeypatch):
+        import ucode.databricks as db_mod
+        from ucode.agents import model_sources
+
+        monkeypatch.setattr(cli_mod, "get_databricks_token", lambda *_a, **_k: "tok")
+        monkeypatch.setattr(
+            model_sources,
+            "list_model_service_entries",
+            lambda *_a, **_k: ([db_mod.ModelServiceEntry("main.default.gpt-5-5")], None),
+        )
+        managed = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {"models": {"sources": ["main.default.*"]}},
+                    }
+                ]
+            }
+        )
+        assert cli_mod._apply_opencode_native_config_machine_wide(managed, {"workspace": WS})
+        assert json.loads(self.path().read_text())["provider"]["databricks-openai"] == {
+            "whitelist": ["main.default.gpt-5-5"]
+        }
+
+    def test_user_scope_writes_no_machine_file(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "_config_scope", "user")
+        assert not machine.reconcile_opencode_native_config(self.listed_state(self.LISTED))
+        assert not self.path().exists()
+
+    @pytest.mark.parametrize("installed", [True, False], ids=["installed", "not-installed"])
+    def test_unservable_warning_says_no_models_only_when_the_allow_list_is_installed(
+        self, capsys, installed
+    ):
+        if installed:
+            machine.reconcile_opencode_native_config(self.listed_state(["system.ai.gpt-oss-120b"]))
+        cli_mod._warn_unservable_managed_models("opencode", ["system.ai.gpt-oss-120b"])
+        output = " ".join(capsys.readouterr().out.split())
+        assert ("OpenCode offers no Databricks models" in output) is installed
+        assert ("your discovered models stay available" in output) is not installed
+
+
+class TestGlobalOpencode:
+    @staticmethod
+    def path() -> Path:
+        return managed_files_mod.OPENCODE_SYSTEM_CONFIG_PATHS[managed_files_mod.OS.LINUX]
+
+    @pytest.fixture(autouse=True)
+    def linux(self, monkeypatch):
+        monkeypatch.setattr(managed_files_mod, "current_os", lambda: managed_files_mod.OS.LINUX)
+
+    def plan(self, manifest: dict, previous: dict | None = None) -> machine.AgentPlan:
+        (plan,) = machine.plan_agents(manifest, WS, ["opencode"], {}, previous)
+        return plan
+
+    def test_writes_only_the_admin_keys(self):
+        plan = self.plan(_opencode_manifest({"share": "disabled", "model": "anthropic/claude"}))
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {"share": "disabled"}
+        ((_, composed),) = plan.reports
+        assert (ownership.SKIPPED, "model") in [(i.outcome, i.path) for i in composed.items]
+
+    def test_nothing_to_write_records_no_path(self):
+        plan = self.plan(_opencode_manifest({}))
+        assert plan.files == {}
+        assert machine._next_state(WS, [plan], None)["agents"]["opencode"] == {"paths": []}
+
+    def test_dropping_opencode_removes_only_a_file_ug_wrote(self):
+        previous = {"agents": {"opencode": {"paths": [str(self.path())]}}}
+        assert self.plan({"enabled_agents": {}}, previous).files == {self.path(): None}
+        assert self.plan(_opencode_manifest({}), previous).files == {self.path(): None}
+        unrecorded = {"agents": {"opencode": {"paths": []}}}
+        assert self.plan({"enabled_agents": {}}, unrecorded).files == {}
+
+    def test_model_list_writes_provider_whitelists(self):
+        manifest = _manifest(
+            {
+                "enabled_agents": [
+                    {
+                        "agent": "CODING_AGENT_OPENCODE",
+                        "config": {
+                            "models": {
+                                "sources": [
+                                    "system.ai.claude-sonnet-5-5",
+                                    "system.ai.gpt-5-5",
+                                ]
+                            },
+                            "agent_native_config": {
+                                "opencode": {"managed_config": {"share": "disabled"}}
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+        plan = self.plan(manifest)
+        assert plan.outcome == "written"
+        assert json.loads(plan.files[self.path()]) == {
+            "share": "disabled",
+            "provider": {
+                "databricks-anthropic": {"whitelist": ["system.ai.claude-sonnet-5-5"]},
+                "databricks-google": {"whitelist": []},
+                "databricks-oss": {"whitelist": []},
+                "databricks-openai": {"whitelist": ["system.ai.gpt-5-5"]},
+            },
+        }
 
 
 class TestOrdinaryCodexNativeConfig:
