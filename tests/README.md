@@ -484,10 +484,11 @@ Region- and provider-prefixed GPT targets reuse native metadata and deduplicate 
 component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
 Selected-credential lookup uses controlled time. Loopback-HTTP cases require every lookup to be in
 flight at once, keep admin order for results and warnings across partial failures, attribute
-HTTP samples to the caller's workspace, and return at the shared deadline while a stalled
-request is still open. `UG_SKIP_CODEX_CATALOG_BUILD` under `ug configure --global` has component
-coverage in `test_agent_codex.py` and `test_published_agent_config.py`: no build runs, an earlier
-machine-wide catalog and its reference stay unchanged, and a first run names no catalog. Every explicit `system.ai.*` destination
+HTTP samples to the caller's workspace without relabeling its measurement, and keep a stalled
+lookup from blocking the others within the shared deadline. `UG_SKIP_CODEX_CATALOG_BUILD` under
+`ug configure --global` has component coverage in `test_agent_codex.py` and
+`test_published_agent_config.py`: no build runs, a machine-wide catalog an earlier run wrote and
+its reference stay unchanged, and a first run or a catalog ug did not write names no catalog. Every explicit `system.ai.*` destination
 gets hidden catalog aliases, including its native GPT ID when translated. The first-listed
 destination copies the service's metadata; additional destinations use their own bundled
 metadata when available, otherwise the service's metadata. Component cases mirror a

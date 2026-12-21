@@ -870,6 +870,13 @@ def test_service_metadata_lookups_run_concurrently_in_admin_order(
     ]
     assert samples
     assert set(samples) == {metrics.destination(workspace)}
+    # Their statuses don't relabel the caller's own measurement.
+    [configuration] = [
+        labels
+        for _workspace, name, _value, labels in metrics_recorder.pending
+        if name == metrics.AGENT_CONFIGURATION_DURATION_MS
+    ]
+    assert "http_status_code" not in configuration
 
 
 def test_service_metadata_lookups_stop_at_the_shared_deadline(

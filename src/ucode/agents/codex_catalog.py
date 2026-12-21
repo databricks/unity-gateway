@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from time import monotonic
 
+from ucode import metrics
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
@@ -348,12 +349,14 @@ def _model_service_model_ids(
         remaining = deadline - monotonic()
         if remaining <= 0:
             return exhausted
-        return context.run(
-            get_model_service, name.removesuffix("[1m]"), workspace, token, timeout=remaining
-        )
+        return context.run(detached_lookup, name.removesuffix("[1m]"), remaining)
+
+    def detached_lookup(name: str, remaining: float) -> tuple[dict | None, str | None]:
+        with metrics.without_measurement():
+            return get_model_service(name, workspace, token, timeout=remaining)
 
     pool = ThreadPoolExecutor(max_workers=min(8, len(services)))
-    # A context copy per lookup keeps the caller's metrics scope on its HTTP samples.
+    # Each lookup gets its own context so its HTTP samples keep the caller's workspace binding.
     futures = [pool.submit(lookup, contextvars.copy_context(), name) for name in services]
     wait(futures, timeout=max(0, deadline - monotonic()))
     # Return at the deadline; a lookup still running ends on its own request timeout.

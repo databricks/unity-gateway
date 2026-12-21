@@ -1099,10 +1099,13 @@ def plan_agents(
             machine_catalog = codex_machine_catalog_path()
             static = _codex_static_models(manifest)
             catalog_path = machine_catalog if static else None
+            previous_paths = set(
+                (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
+            )
             if skip_codex_catalog_build(static, None, None):
                 # Keep the catalog an earlier run built, and its reference, exactly as they are.
                 kept_catalog = read_managed_file(machine_catalog)
-                if kept_catalog is None:
+                if kept_catalog is None or str(machine_catalog) not in previous_paths:
                     catalog_path = None
                 else:
                     plan.files[machine_catalog] = kept_catalog
@@ -1134,9 +1137,6 @@ def plan_agents(
                     )
                 plan.files[path] = dump_codex(composed.doc)
                 plan.reports.append((path, composed))
-            previous_paths = set(
-                (((previous_state or {}).get("agents") or {}).get("codex") or {}).get("paths") or []
-            )
             warnings_before = len(plan.warnings)
             legacy_files = _legacy_codex_lock_files(
                 previous_paths, plan.warnings, machine_catalog, catalog_path is not None
