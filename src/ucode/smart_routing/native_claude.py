@@ -17,9 +17,9 @@ from ucode.constants import (
 )
 from ucode.custom_oauth import launch_token, state_cli_profile
 from ucode.databricks import (
-    build_auth_token_argv,
     build_tool_base_url,
     list_anthropic_model_catalog,
+    ug_binary,
 )
 from ucode.managed_config import load_managed_state
 from ucode.managed_resolve import resolve_state
@@ -136,13 +136,28 @@ def _write_agents(models: list[str]) -> None:
                 f"Claude routing model IDs share an agent name: {paths[path]}, {model}"
             )
         paths[path] = model
-    for model in models:
-        path = _agent_path(model)
-        text = _agent_text(model)
-        if path.is_symlink() or (path.exists() and path.read_text(encoding="utf-8") != text):
-            raise RuntimeError(f"Smart Router agent file was changed: {path}")
 
     def record(doc: dict) -> bool:
+        for path, model in paths.items():
+            if path.is_symlink():
+                raise RuntimeError(f"Smart Router agent file was changed: {path}")
+            if path.exists():
+                current = path.read_text(encoding="utf-8")
+                if current != _agent_text(model) and (
+                    _MARKER not in current
+                    or doc.get(str(path.absolute())) != hashlib.sha256(current.encode()).hexdigest()
+                ):
+                    raise RuntimeError(f"Smart Router agent file was changed: {path}")
+        # Retire only unchanged files from this configuration's old catalog.
+        root = (claude.claude_user_settings_path().parent / "agents").absolute()
+        for name, digest in list(doc.items()):
+            old = Path(name)
+            if old.parent != root or old in paths or old.is_symlink() or not old.is_file():
+                continue
+            content = old.read_bytes().replace(b"\r\n", b"\n")
+            if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
+                old.unlink()
+                del doc[name]
         for model in models:
             path = _agent_path(model)
             doc[str(path.absolute())] = hashlib.sha256(_agent_text(model).encode()).hexdigest()
@@ -153,7 +168,7 @@ def _write_agents(models: list[str]) -> None:
     for model in models:
         path = _agent_path(model)
         config_io.ensure_parent_dir(path)
-        if not path.exists():
+        if not path.exists() or path.read_text(encoding="utf-8") != _agent_text(model):
             config_io.atomic_write_text(path, _agent_text(model))
 
 
@@ -224,7 +239,7 @@ def set_enabled(enabled: bool) -> None:
     def update(doc: dict) -> bool:
         groups = {}
         if enabled:
-            executable = build_auth_token_argv(workspace, state_cli_profile(state))[0]
+            executable = ug_binary()
             command = subprocess_cross_os.shell_command([executable, HOOK_COMMAND])
             groups = {
                 "PreToolUse": [
@@ -248,6 +263,9 @@ def set_enabled(enabled: bool) -> None:
     state[ENABLED_KEY] = enabled
     if enabled:
         state[MODELS_KEY] = models
+    else:
+        state.pop(MODELS_KEY, None)
+        cleanup()
     save_state(state)
 
 
@@ -305,9 +323,8 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     models = _allowed_models(_models(state))
     if not models or any(not _agent_path(model).is_file() for model in models):
         return None
-    from ucode.cli import _router_hook_token
     from ucode.smart_routing import route_validation, routing, v2
-    from ucode.smart_routing.prompt_route import hook_budget_s
+    from ucode.smart_routing.prompt_route import hook_budget_s, refresh_deadline, router_hook_token
 
     workspace = state["workspace"]
     if state.get("workspace_id"):
@@ -315,8 +332,12 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     deadline = time.monotonic() + hook_budget_s(payload, routing.SPAWN_ROUTE_BUDGET_S)
     token = routing.run_within(
         deadline,
-        lambda: _router_hook_token(
-            workspace, state_cli_profile(state), bool(state.get("use_pat")), deadline
+        lambda: router_hook_token(
+            workspace,
+            state_cli_profile(state),
+            bool(state.get("use_pat")),
+            refresh_deadline(deadline),
+            allow_short_refresh=True,
         ),
     )
     if not token:

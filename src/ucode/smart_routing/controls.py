@@ -16,6 +16,16 @@ TARGETS = {
 SUPPORTED = frozenset({"claude", "cowork"})
 
 
+def _cowork_source() -> str:
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state
+
+    state = load_state()
+    if isinstance(state.get(cowork_routing.ENABLED_STATE_KEY), bool):
+        return "preference"
+    return "managed default" if cowork_routing.is_enabled(state) else "default"
+
+
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
     from ucode.smart_routing.native_claude import ENABLED_KEY
@@ -28,11 +38,17 @@ def _enabled() -> set[str]:
     return result
 
 
+def has_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
-    if not sys.stdin.isatty():
+    if not has_terminal():
         raise typer.BadParameter("Use --all or --agents in a non-interactive terminal.")
     from ucode.ui import prompt_for_multi_selection
 
+    if selected and "cowork" in selected and _cowork_source() == "managed default":
+        typer.echo("Cowork follows the managed default. Unchecking it saves an override.")
     return prompt_for_multi_selection(
         prompt,
         [(name, TARGETS[name]) for name in TARGETS if name in SUPPORTED],
@@ -42,7 +58,8 @@ def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | Non
 
 def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
     # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
-    from ucode.cli import cowork_smart_routing_cmd
+    from ucode.agents.desktop.cowork_routing import configure_preference
+    from ucode.state import load_state
 
     failed = False
     if "claude" in names:
@@ -59,7 +76,7 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
             )
     if "cowork" in names:
         try:
-            cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
+            configure_preference(load_state(), "on" if enabled else "off")
         except typer.Exit as exc:
             if exc.exit_code:
                 failed = True
@@ -78,7 +95,10 @@ def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents:
         unavailable = [name for name in TARGETS if name not in SUPPORTED]
         typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
-        names = list(dict.fromkeys(name.strip().lower() for name in agents.split(",")))
+        requested = [name.strip().lower() for name in agents.split(",")]
+        if not all(requested):
+            raise typer.BadParameter("Provide a target name between commas.")
+        names = list(dict.fromkeys(requested))
         unknown = [name for name in names if name not in TARGETS]
         if unknown:
             raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
@@ -114,4 +134,6 @@ def status() -> None:
             if name in current
             else "off (preference)"
         )
+        if name == "cowork":
+            value = value.replace("preference", _cowork_source())
         typer.echo(f"{label}: {value}")

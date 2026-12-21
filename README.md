@@ -1332,6 +1332,9 @@ preferences are ignored and their files are left untouched. See the bundled
 
 ### Smart Router controls
 
+These prompts require an interactive terminal. In scripts, use `--agents` or `--all`.
+Bare `ug smart-router` prints help when standard input is not a terminal.
+
 Manage persistent Cowork Smart Routing for the configured workspace:
 
 ```sh
@@ -1342,6 +1345,11 @@ ug smart-router status
 
 Run `ug smart-router` to choose the enabled integrations interactively, or omit
 `--agents` from `enable` or `disable` to select integrations for that action.
+Run `ug configure --agents claude` with an explicit profile first. User hooks must be permitted
+by Claude settings. Enabling adds a hook to ~/.claude/settings.json and writes agent
+files to ~/.claude/agents. Re-enable after workspace, provider or catalog changes,
+then restart Claude. Running ug revert removes unchanged generated files.
+
 These controls support Claude Code CLI and Cowork. Direct Claude routes fresh
 general-purpose subagents from the allowed gateway catalog captured at enable time.
 Re-enable after the catalog changes. Explicit models, specialized agents, resumed
