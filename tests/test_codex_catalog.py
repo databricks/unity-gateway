@@ -4,11 +4,14 @@ import copy
 import json
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from ucode import databricks as db_mod
+from ucode import metrics
 from ucode.agents import codex_catalog as catalog
 from ucode.constants import CODEX_HOSTED_MODEL_EFFORTS
 
@@ -664,7 +667,7 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
 
     def get_json(url, token, *, timeout):
         requests.append((url, token, timeout))
-        destination = services[len(requests) - 1]
+        destination = services[names.index(url.rsplit("/", 1)[-1])]
         return {"config": {"routing": {"destinations": [destination]}}}, None
 
     def get_token():
@@ -685,10 +688,10 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
         "/selected/codex", names + names[:1], workspace="https://selected", get_token=get_token
     )
 
-    assert [(url, token) for url, token, _timeout in requests] == [
+    assert sorted((url, token) for url, token, _timeout in requests) == sorted(
         (f"https://selected/api/2.1/unity-catalog/model-services/{name}", "selected-token")
         for name in names
-    ]
+    )
     assert all(0 < timeout <= 5 for _url, _token, timeout in requests)
     assert auth_calls == [True]
     assert validated == [result]
@@ -777,34 +780,139 @@ def test_service_metadata_auth_failure_warns_and_keeps_catalog(monkeypatch, bund
     assert "check your workspace login" in warnings[0]
 
 
-def test_service_metadata_lookups_share_time_budget(monkeypatch, bundled):
-    clock = iter([100, 102, 106])
-    monkeypatch.setattr(catalog, "monotonic", lambda: next(clock))
-    calls = []
+@pytest.fixture
+def model_service_server():
+    """Loopback model-services endpoint; ``routes`` maps a service name to its handler."""
+    routes: dict = {}
 
-    def service(name, workspace, token, *, timeout):
-        calls.append((name, timeout))
-        return None, "network timeout"
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, body = routes[self.path.rsplit("/", 1)[-1]]()
+            payload = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", routes
+    server.shutdown()
+    server.server_close()
+
+
+def _routed(model):
+    return 200, {
+        "config": {"routing": {"destinations": [{"pay_per_token_config": {"model": model}}]}}
+    }
+
+
+def _prepare_with_bundled(monkeypatch, bundled, names, workspace):
     warnings = []
-    monkeypatch.setattr(catalog, "get_model_service", service)
     monkeypatch.setattr(catalog, "print_warning", warnings.append)
     monkeypatch.setattr(
         catalog,
         "_run_catalog_command",
         lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
     )
-
     result = catalog.prepare_codex_catalog(
-        "/selected/codex",
-        ["main.team.first", "main.team.second"],
-        workspace="https://selected",
-        get_token=lambda: "token",
+        "/selected/codex", names, workspace=workspace, get_token=lambda: "token"
+    )
+    return result, [
+        warning for warning in warnings if "Could not resolve Codex metadata" in warning
+    ]
+
+
+def test_service_metadata_lookups_run_concurrently_in_admin_order(
+    monkeypatch, bundled, model_service_server, metrics_recorder
+):
+    workspace, routes = model_service_server
+    names = ["main.team.first", "main.team.missing", "main.team.second", "main.team.denied"]
+    # Every lookup must be in flight before any answers, so sequential lookups fail here.
+    in_flight = threading.Barrier(len(names), timeout=4)
+
+    def answer(response):
+        def handler():
+            in_flight.wait()
+            return response
+
+        return handler
+
+    routes.update(
+        {
+            "main.team.first": answer(_routed("models/system.ai.databricks-gpt-6-1-sol")),
+            "main.team.missing": answer((404, {"error_code": "NOT_FOUND"})),
+            "main.team.second": answer(_routed("models/system.ai.databricks-kimi-k3")),
+            "main.team.denied": answer((403, {"error_code": "PERMISSION_DENIED"})),
+        }
     )
 
-    assert calls == [("main.team.first", 3)]
-    assert len(result["models"]) == 2
-    assert "time budget exhausted" in warnings[1]
+    with metrics.measure(metrics.AGENT_CONFIGURATION_DURATION_MS, workspace=workspace):
+        result, warnings = _prepare_with_bundled(monkeypatch, bundled, names, workspace)
+
+    listed = [model for model in result["models"] if model["visibility"] == "list"]
+    assert [model["slug"] for model in listed] == names
+    hidden = {model["slug"] for model in result["models"] if model["visibility"] == "hide"}
+    assert {"system.ai.databricks-gpt-6-1-sol", "system.ai.databricks-kimi-k3"} <= hidden
+    assert len(warnings) == 2
+    assert "'main.team.missing': HTTP 404" in warnings[0]
+    assert "'main.team.denied': HTTP 403" in warnings[1]
+    # Lookups on worker threads still attribute their HTTP samples to the caller's workspace.
+    samples = [
+        sample_workspace
+        for sample_workspace, name, _value, labels in metrics_recorder.pending
+        if name == metrics.HTTP_REQUEST_DURATION_MS and labels.get("api_operation")
+    ]
+    assert samples
+    assert set(samples) == {metrics.destination(workspace)}
+    # Their statuses don't relabel the caller's own measurement.
+    [configuration] = [
+        labels
+        for _workspace, name, _value, labels in metrics_recorder.pending
+        if name == metrics.AGENT_CONFIGURATION_DURATION_MS
+    ]
+    assert "http_status_code" not in configuration
+
+
+def test_service_metadata_lookups_stop_at_the_shared_deadline(
+    monkeypatch, bundled, model_service_server
+):
+    workspace, routes = model_service_server
+    monkeypatch.setattr(catalog, "_SERVICE_LOOKUP_SECONDS", 0.5)
+    stalled = threading.Event()
+    release = threading.Event()
+
+    def stall():
+        stalled.set()
+        release.wait(timeout=10)
+        return _routed("models/system.ai.databricks-kimi-k3")
+
+    routes.update(
+        {
+            "main.team.slow": stall,
+            "main.team.fast": lambda: _routed("models/system.ai.databricks-gpt-6-1-sol"),
+        }
+    )
+    try:
+        result, warnings = _prepare_with_bundled(
+            monkeypatch, bundled, ["main.team.slow", "main.team.fast"], workspace
+        )
+        # The build returned while the stalled request was still held open by the server.
+        assert stalled.is_set() and not release.is_set()
+    finally:
+        release.set()
+
+    hidden = {model["slug"] for model in result["models"] if model["visibility"] == "hide"}
+    assert "system.ai.databricks-gpt-6-1-sol" in hidden
+    assert "system.ai.databricks-kimi-k3" not in hidden
+    [warning] = warnings
+    assert "'main.team.slow'" in warning
+    assert "time budget exhausted" in warning or "timed out" in warning
 
 
 def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):

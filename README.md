@@ -231,7 +231,7 @@ reasoning levels and input types, the smallest context limits, and common option
 with ordinary tools. Incompatible reasoning levels or input types produce an actionable error.
 UG warns and keeps generic defaults if destinations are unreadable or do not expose a model ID
 (including provisioned endpoints).
-Lookups share a five-second budget. Offline `--from-file` previews keep generic metadata
+Lookups run in parallel and share a five-second budget. Offline `--from-file` previews keep generic metadata
 without signing in; authentication failures also warn and retain generic metadata.
 
 `UG_SKIP_CODEX_CATALOG_BUILD=1` stops ug from rebuilding a managed static list's catalog.

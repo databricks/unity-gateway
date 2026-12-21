@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import os
 import subprocess
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from time import monotonic
 
+from ucode import metrics
 from ucode.codex_config import ModelVisibility
 from ucode.constants import (
     CODEX_HOSTED_MODEL_EFFORTS,
@@ -340,13 +343,26 @@ def _model_service_model_ids(
         return {}
     model_ids = {}
     deadline = monotonic() + _SERVICE_LOOKUP_SECONDS
-    for name in services:
+    exhausted = (None, "metadata lookup time budget exhausted")
+
+    def lookup(context: contextvars.Context, name: str) -> tuple[dict | None, str | None]:
         remaining = deadline - monotonic()
-        service, reason = (
-            get_model_service(name.removesuffix("[1m]"), workspace, token, timeout=remaining)
-            if remaining > 0
-            else (None, "metadata lookup time budget exhausted")
-        )
+        if remaining <= 0:
+            return exhausted
+        return context.run(detached_lookup, name.removesuffix("[1m]"), remaining)
+
+    def detached_lookup(name: str, remaining: float) -> tuple[dict | None, str | None]:
+        with metrics.without_measurement():
+            return get_model_service(name, workspace, token, timeout=remaining)
+
+    pool = ThreadPoolExecutor(max_workers=min(8, len(services)))
+    # Each lookup gets its own context so its HTTP samples keep the caller's workspace binding.
+    futures = [pool.submit(lookup, contextvars.copy_context(), name) for name in services]
+    wait(futures, timeout=max(0, deadline - monotonic()))
+    # Return at the deadline; a lookup still running ends on its own request timeout.
+    pool.shutdown(wait=False, cancel_futures=True)
+    for name, future in zip(services, futures, strict=True):
+        service, reason = future.result() if future.done() and not future.cancelled() else exhausted
         targets = model_service_destination_models(service) if service is not None else None
         if targets:
             model_ids[name] = targets
