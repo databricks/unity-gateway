@@ -16,7 +16,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from subprocess import CalledProcessError, TimeoutExpired
+from subprocess import CalledProcessError, SubprocessError, TimeoutExpired
 from xml.sax.saxutils import unescape
 
 import tomlkit
@@ -2872,6 +2872,7 @@ class LaunchAuth:
     relayed: bool
     login_checked: bool
     routing_unavailable: str | None
+    managed_hooks: bool = False
 
 
 def use_model_service_relay(
@@ -2963,7 +2964,11 @@ def launch_relay_and_routing(
             agents.ensure_minimum_version(
                 AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
             )
-        except RuntimeError as exc:
+            if routed:
+                from ucode.smart_routing import codex_admin
+
+                return replace(auth, managed_hooks=codex_admin.available())
+        except (OSError, RuntimeError, ValueError, SubprocessError) as exc:
             if routed and not provider and not parent_schema:
                 # The ordinary launch may use seats from the managed static list.
                 auth = use_model_service_relay(
@@ -3004,17 +3009,18 @@ def _run_codex(
     if tool_args[:1] == ["update"]:
         # exec replaces ug, so reattach only on a later validated refresh.
         detach_app_model_catalog()
-    if (otel_tracing or relay) and workspace:
-        _launch_codex_with_otel_proxy(
-            state,
-            base_argv,
-            tool_args,
-            workspace,
-            otel_tracing=otel_tracing,
-            relay=relay,
-        )
-    else:
-        exec_or_spawn([*base_argv, *tool_args])
+    with smart_routing_v2.managed_codex_launch_env(None):
+        if (otel_tracing or relay) and workspace:
+            _launch_codex_with_otel_proxy(
+                state,
+                base_argv,
+                tool_args,
+                workspace,
+                otel_tracing=otel_tracing,
+                relay=relay,
+            )
+        else:
+            exec_or_spawn([*base_argv, *tool_args])
 
 
 def _app_server_needs_newer_codex(tool_args: list[str]) -> bool:
@@ -3070,6 +3076,7 @@ def launch(
             state,
             tool_args,
             configured_catalog=options.codex_config_catalog,
+            managed_hooks=options.codex_managed_hooks,
         )
         return
     if workspace and (provider or parent_schema):
@@ -3173,7 +3180,11 @@ def launch(
     if options.launch_smart_routing:
         routing_state = {**state, "_codex_launch_provider": provider}
         _launch_smart_routing(
-            routing_state, tool_args, launch_config=profile_doc, available_models=source_models
+            routing_state,
+            tool_args,
+            launch_config=profile_doc,
+            available_models=source_models,
+            managed_hooks=options.codex_managed_hooks,
         )
         return
     relay = None
@@ -3224,6 +3235,7 @@ def _launch_smart_routing(
     launch_config: dict | None = None,
     available_models: list[str] | None = None,
     configured_catalog: CodexConfigCatalog | None = None,
+    managed_hooks: bool = False,
 ) -> None:
     """Launch the Codex TUI through the smart-routing interposer."""
     binary = SPEC["binary"]
@@ -3258,6 +3270,7 @@ def _launch_smart_routing(
         launch_config=launch_config,
         available_models=models if launch_config is not None or configured_catalog else None,
         configured_catalog_path=configured_catalog.path if configured_catalog else None,
+        managed_hooks=managed_hooks,
     )
 
 

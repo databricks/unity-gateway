@@ -5961,13 +5961,13 @@ def _launch_tool(
         )
         if tool == AGENT_CLAUDE:
             launch_options = replace(launch_options, claude_gateway_catalog=launch_catalog)
-        elif config_catalog:
-            launch_options = replace(launch_options, codex_config_catalog=config_catalog)
+        elif codex_auth is not None:
+            launch_options = replace(
+                launch_options,
+                codex_config_catalog=config_catalog,
+                codex_managed_hooks=codex_auth.managed_hooks,
+            )
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
-        if tool == AGENT_CODEX and (
-            managed_smart_routing_applies or "_codex_managed_routing" in state
-        ):
-            state = {**state, "_codex_managed_routing": managed_smart_routing_applies}
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
     except RuntimeError as exc:

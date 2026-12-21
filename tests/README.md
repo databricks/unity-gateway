@@ -3,8 +3,10 @@
 Published Codex smart-routing component tests in `test_codex_managed_routing.py` and
 `test_published_agent_config.py` cover managed policy composition and refresh, fixed protected
 runtime checks, opt-in and ordinary configure scopes, launch scoping, session toggles and hook
-dispatch. They do not exercise a live
-workspace or native macOS/Windows policy admission.
+dispatch. CLI tests cover the ordinary Codex launch after a hook policy disables routing or its
+runtime check times out. The ordinary configure tests check that an invalid hook list leaves the
+previous policy intact. These tests do not exercise a live workspace or native macOS/Windows
+policy admission.
 
 Copilot catalog component coverage in `test_cli.py` checks configure and live status with
 synthetic scoped-token gateway listings and full-scope UC listings in both credential orders,

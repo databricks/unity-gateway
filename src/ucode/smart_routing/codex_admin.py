@@ -214,11 +214,11 @@ def add_hooks(requirements: dict) -> None:
     native = requirements.get("hooks", {})
     if not isinstance(native, dict):
         raise ValueError("Codex hooks must be a table")
-    groups = hook_groups(*_runtime())
-    for event, entries in groups.items():
-        current = native.setdefault(event, [])
-        if not isinstance(current, list):
+    for event in _EVENTS:
+        if event in native and not isinstance(native[event], list):
             raise ValueError(f"Codex hooks.{event} must be an array")
+    for event, entries in hook_groups(*_runtime()).items():
+        current = native.setdefault(event, [])
         current.extend(entry for entry in entries if entry not in current)
     requirements["hooks"] = native
 
@@ -230,35 +230,27 @@ def available() -> bool:
         doc = tomlkit.parse(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return False
+    features = doc.get("features")
+    if isinstance(features, dict) and features.get("hooks") is False:
+        raise RuntimeError("Codex hooks are disabled by administrator policy.")
     hooks = doc.get("hooks", {})
     if MODULE not in str(hooks):
         return False
     _protected(path)
     try:
-        commands = hooks["PreToolUse"][0]["hooks"][0]["command"]
-        # Foreign hooks may appear first in the current published config.
-        for group in hooks["PreToolUse"]:
-            for hook in group["hooks"]:
-                command = hook.get("command", "")
-                if MODULE in command:
-                    commands = command
-                    break
-            else:
-                continue
-            break
-        parts = shlex.split(commands)
-        if len(parts) != 6 or parts[1:5] != ["-I", "-m", MODULE, "route-subagent"]:
-            raise ValueError("Invalid managed hook command")
-        python, cli = parts[0], parts[5]
-        if (python, cli) != _runtime():
+        groups = hook_groups(*_runtime())
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("The managed Codex hook runtime check timed out.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"The managed Codex hook runtime check failed (exit {exc.returncode})."
+        ) from exc
+    for event, expected in groups.items():
+        installed = hooks.get(event) if isinstance(hooks, dict) else None
+        if not isinstance(installed, list) or any(group not in installed for group in expected):
             raise RuntimeError(
-                "Managed Codex routing requires the protected shared UG installation"
+                "Invalid managed Codex routing policy for the protected shared UG installation."
             )
-        for event, groups in hook_groups(python, cli).items():
-            if not all(group in hooks.get(event, []) for group in groups):
-                raise ValueError("Incomplete managed Codex routing hooks")
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise RuntimeError("Invalid managed Codex routing policy") from exc
     return True
 
 

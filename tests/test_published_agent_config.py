@@ -3043,6 +3043,27 @@ class TestOrdinaryCodexNativeConfig:
         path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
         assert not path.exists() or "hooks" not in tomllib.loads(path.read_text())
 
+    def test_invalid_workspace_hooks_leave_last_policy_intact(self, monkeypatch):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: True)
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        path = managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        policy = "allow_managed_hooks_only = true\n"
+        path.write_text(policy)
+        state = self.state(requirements={"hooks": {"UserPromptSubmit": "invalid"}})
+        state["codex_native_config_manifest"]["enabled_agents"]["codex"][
+            "smart_routing_enabled"
+        ] = True
+        with pytest.raises(
+            machine.ManagedRunError, match=r"hooks\.UserPromptSubmit must be an array"
+        ):
+            machine.reconcile_codex_native_config(state)
+        assert path.read_text() == policy
+
     def test_unprivileged_configure_does_not_promote_workspace_hooks(self, monkeypatch):
         monkeypatch.setattr(machine.system_cross_os, "is_admin", lambda: False)
         state = self.state(

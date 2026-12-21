@@ -2480,7 +2480,7 @@ def _codex_config_model(tool_args: list[str]) -> str | None:
 
 
 @contextmanager
-def _managed_codex_launch_env(value: str | None):
+def managed_codex_launch_env(value: str | None):
     from ucode.smart_routing import codex_admin
 
     previous = os.environ.pop(codex_admin.LAUNCH_ENV, None)
@@ -2506,6 +2506,7 @@ def launch_codex(
     available_models: list[str] | None = None,
     configured_model: str | None = None,
     configured_catalog_path: Path | None = None,
+    managed_hooks: bool = False,
 ) -> NoReturn:
     from ucode.agents.args import explicit_model_arg_value, has_explicit_model_arg
 
@@ -2547,7 +2548,6 @@ def launch_codex(
             overlay["model"] = start_model
     from ucode.smart_routing import codex_admin
 
-    managed_hooks = bool(state.get("_codex_managed_routing")) and codex_admin.available()
     overlay["hooks"] = (
         {}
         if managed_hooks
@@ -2675,7 +2675,7 @@ def launch_codex(
     statusline_config = codex_statusline.launch_config(session_env_path)
     config_io.deep_merge_dict(overlay, statusline_config)
     with (
-        _managed_codex_launch_env(managed_launch),
+        managed_codex_launch_env(managed_launch),
         _codex_session_files(session_env_path, session_file_writes),
         _codex_savings_launch(
             state,

@@ -306,6 +306,7 @@ class TestLaunchCodex:
                     "launch_config": None,
                     "available_models": None,
                     "configured_catalog_path": None,
+                    "managed_hooks": options.codex_managed_hooks,
                 },
             )
         ]

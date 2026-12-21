@@ -427,6 +427,8 @@ def build_codex(
         if managed_smart_routing_enabled(manifest, "codex"):
             try:
                 codex_admin.add_hooks(requirements.doc)
+            except ValueError as exc:
+                raise ManagedRunError(EXIT_USAGE, f"Invalid Codex hook policy: {exc}") from exc
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 if best_effort_hooks:
                     print_warning(f"Managed Codex routing hooks not installed: {exc}")

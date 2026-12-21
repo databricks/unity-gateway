@@ -100,7 +100,8 @@ When a published Codex configuration enables smart routing, global configure pub
 and protected from ordinary-user writes. The CLI must be a native binary in the shared runtime,
 `/usr/local/bin`, `/usr/bin`, or `/opt/homebrew/bin` (Windows: `UnityGateway/bin`). Configure
 fails if the runtime is unsafe. Published administrator hooks and hook restrictions remain in
-force; a policy disabling hooks also disables routing hooks. Reconfigure rebuilds this file from
+force. On a workspace-routed launch, if policy disables hooks or UG cannot validate them, UG
+warns and starts Codex with smart routing off for that session. Reconfigure rebuilds this file from
 the current published configuration, and `--preserve-sessions` defers changes to it. Managed hooks
 apply only to routed `ug codex` sessions; other Codex launches do not activate UG routing.
 

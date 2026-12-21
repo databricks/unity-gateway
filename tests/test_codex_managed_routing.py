@@ -98,7 +98,7 @@ def test_launch_env_and_toggle_remain_scoped(tmp_path, monkeypatch):
     env = {}
     controls = session_env.start_session(env, directory=tmp_path)
     data = codex_admin.launch_data({"workspace": WS}, ["model"], prompt_route_launch=False)
-    with v2._managed_codex_launch_env(data):
+    with v2.managed_codex_launch_env(data):
         assert os.environ[codex_admin.LAUNCH_ENV] == data
         session_env.set_session_environment({ENABLE_SUBAGENT_ROUTING_ENV_VAR: "0"}, env=env)
         assert os.environ[codex_admin.LAUNCH_ENV] == data
@@ -149,12 +149,14 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
 @pytest.mark.parametrize("managed", [True, False], ids=["workspace", "flag-only"])
 def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
     from ucode.agents import codex
+    from ucode.agents.args import LaunchOptions
 
     def available():
         assert managed, "flag-only launches must not inspect managed policy"
         return True
 
     monkeypatch.setattr(codex_admin, "available", available)
+    monkeypatch.setattr(codex, "agent_version", lambda *_a, **_kw: "0.171.0")
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setenv("UCODE_SESSION_ENV_FILE", "")
     monkeypatch.setenv("UCODE_SMART_ROUTER_PYTHON", "")
@@ -172,13 +174,24 @@ def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
     monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: tmp_path)
     monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", lambda: None)
     monkeypatch.setattr(v2, "mark_codex_app_server_session", lambda _path: None)
+    state = {"workspace": WS, "codex_models": ["model"]}
+    auth = codex.launch_relay_and_routing(
+        state,
+        None,
+        provider=None,
+        parent_schema=None,
+        relayed=False,
+        routed=True,
+        managed_routing=managed,
+    )
+    assert auth.routing_unavailable is None
     with pytest.raises(SystemExit):
-        v2.launch_codex(
-            {"workspace": WS, "codex_models": ["model"], "_codex_managed_routing": managed},
+        codex.launch(
+            state,
             ["app-server"],
-            binary="codex",
-            start_model="model",
-            render_overlay=codex.render_overlay,
+            options=LaunchOptions(
+                launch_smart_routing=True, codex_managed_hooks=auth.managed_hooks
+            ),
         )
     if managed:
         launch = json.loads(captured["launch"])
