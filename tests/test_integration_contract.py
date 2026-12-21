@@ -2813,7 +2813,7 @@ def test_integration_checkouts_and_caches_are_safe_for_fork_heads():
 def test_windows_integration_ci_uses_shared_claude_version():
     contents = WORKFLOW.read_text()
 
-    assert "  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}" in contents
+    assert "  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.325' }}" in contents
     assert contents.count('"--claude-version", $env:CLAUDE_VERSION,') == 2
 
 

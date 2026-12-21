@@ -1513,7 +1513,7 @@ The Claude journey also opens `/model` after a plain `ug claude` launch, require
 its native gateway cache to contain `system.ai` models, and checks that a discovered
 model appears in the picker. No managed config, provider, model location, discovery
 flag, or inherited discovery environment variable enables this path. This runs with
-the pinned Claude version (currently 2.1.280 in CI).
+the shared Claude Code version pinned in `integration.yml`.
 
 Desktop credential-helper coverage remains in `../test_desktop_auth.py`,
 `../test_desktop_auth_cli.py`, and `../test_file_lock_cross_os.py`. These component
@@ -2328,9 +2328,8 @@ fork PRs. Its actual OS image is recorded in `versions.json`; GitHub can update
 the image behind the runner label. The two POSIX version-floor journeys are outside this Windows subset.
 It installs only Claude as the runner prerequisite; the five selected checks
 exercise ug and its local helpers, not either agent's inference path.
-A **Windows headless journey · Claude** job installs the temporary Windows-pinned
-Claude version (currently 2.1.278)
-on a native Windows runner from public PyPI and npm,
+A **Windows headless journey · Claude** job installs the same Claude Code version
+as Linux on a native Windows runner from public PyPI and npm,
 reuses the existing e2e workspace/bearer,
 and requires the unpredictable file value in the agent's structured final answer.
 It uploads `integration-headless-windows-claude` evidence and is part of the

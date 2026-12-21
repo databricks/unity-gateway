@@ -2535,7 +2535,7 @@ version-floor journeys are outside this Windows subset. It uploads separate evid
 and is part of the required gate.
 A Windows headless job reuses the Claude prompt-argument journey:
 public configure, real launch, and a completed gateway-backed file task.
-It installs the shared CI Claude version and uploads independent evidence. Codex's Windows CI
+It installs the shared Claude Code pin from `integration.yml` and uploads independent evidence. Codex's Windows CI
 journey is deferred while its npm proxy access is blocked. Native TUI
 and managed-settings coverage remain deferred; a green installation check alone
 does not establish a successful live task.
