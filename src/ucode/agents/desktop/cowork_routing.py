@@ -59,6 +59,9 @@ HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
 
 
+_REFRESH_PENDING = "cowork_router_cleanup_pending"
+
+
 def configure_preference(state: dict, action: str) -> None:
     """Synchronize Cowork routing settings and the user's generated plugin."""
     import typer
@@ -71,6 +74,7 @@ def configure_preference(state: dict, action: str) -> None:
     if (
         action == "uninstall"
         and not cowork.router_installed()
+        and not state.get(_REFRESH_PENDING)
         and not (state.get(INSTALLED_KEY) or state.get(ENABLED_STATE_KEY))
     ):
         return
@@ -83,6 +87,8 @@ def configure_preference(state: dict, action: str) -> None:
     elif action == "uninstall":
         state[INSTALLED_KEY] = False
         state.pop(ENABLED_STATE_KEY, None)
+        if cowork.router_installed():
+            state[_REFRESH_PENDING] = True
     else:
         state.pop(INSTALLED_KEY, None)
         state[ENABLED_STATE_KEY] = action == "on"
@@ -90,7 +96,7 @@ def configure_preference(state: dict, action: str) -> None:
         with session_controls_lock():
             save_state(state)  # Existing sessions stop routing before the plugin refreshes.
             clear_session_cache(state["workspace"], state.get("workspace_id"))
-    if action == "uninstall" and not cowork.router_installed():
+    if action == "uninstall" and not state.get(_REFRESH_PENDING):
         return
     try:
         servers = [
@@ -99,7 +105,7 @@ def configure_preference(state: dict, action: str) -> None:
         ]
         if not cowork.configure_cowork(state, servers, require_routing=action in {"on", "install"}):
             raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
-        if action in {"on", "install"}:
+        if state.pop(_REFRESH_PENDING, None) or action in {"on", "install"}:
             save_state(state)
     except RuntimeError as exc:
         print_err(str(exc))

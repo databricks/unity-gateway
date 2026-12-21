@@ -18,7 +18,7 @@ from ucode.databricks import build_tool_base_url
 from ucode.managed_config import load_managed_state
 from ucode.managed_resolve import resolve_state
 from ucode.smart_routing import codex_hooks, codex_relay_receipts, session_env
-from ucode.state import get_model_location, get_provider_service
+from ucode.state import configured_model_allowlist, get_model_location, get_provider_service
 from ucode.workspace import SELECTOR_HEADER_NAMES, selector_headers, state_workspace_key
 
 _PROVIDER = codex.CODEX_MODEL_PROVIDER_NAME
@@ -109,16 +109,20 @@ def connection(state: dict, home: Path) -> Connection | None:
         ):
             return None
         catalog = doc.get("model_catalog_json")
-        static = state.get("codex_static_models")
+        static = configured_model_allowlist(state, "codex")
         if catalog is not None:
             path = Path(catalog)
             if path not in (codex.CODEX_MODEL_CATALOG_PATH, codex._managed_catalog_path()):
                 return None
             models = codex.external_catalog_models(path) or []
-            if isinstance(static, list) and static:
+            if static is not None:
                 models = [model for model in models if model in static]
         else:
-            if static or get_provider_service(state, "codex") or get_model_location(state, "codex"):
+            if (
+                static is not None
+                or get_provider_service(state, "codex")
+                or get_model_location(state, "codex")
+            ):
                 return None
             models = codex_hooks.routing_models(state)
         return Connection(models, bundled=catalog is None) if models else None
@@ -159,14 +163,21 @@ def _matches_transcript(payload: dict, home: Path, enabled_at: float) -> bool:
             stream.seek(start)
         lines = stream.read(_READ_LIMIT).splitlines()
     matched = False
+    turn_found = False
     for line in reversed(lines):
         record = json.loads(line)
         item = record["payload"]
         if record["type"] == "event_msg" and item.get("type") == "thread_settings_applied":
             if item["thread_settings"]["model_provider_id"] != _PROVIDER:
                 return False
+            if turn_found:
+                return True
+        if turn_found:
+            continue  # Check the last provider change before this turn as well.
         if record["type"] == "event_msg" and item.get("type") in ("task_started", "turn_started"):
-            return matched and item.get("turn_id") == payload["turn_id"]
+            if not matched or item.get("turn_id") != payload["turn_id"]:
+                return False
+            turn_found = True
         if record["type"] == "response_item" and item.get("call_id") == payload["tool_use_id"]:
             if matched or codex_relay_receipts.direct_spawn(item) != (
                 payload["tool_use_id"],
@@ -178,7 +189,7 @@ def _matches_transcript(payload: dict, home: Path, enabled_at: float) -> bool:
             if not -1 <= age <= 60:
                 return False
             matched = True
-    return False
+    return turn_found
 
 
 def claim(pref: dict, payload: dict, home: Path) -> bool:

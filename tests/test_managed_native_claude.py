@@ -110,6 +110,11 @@ def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     native.set_enabled(False)
     assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123") is None
     assert (path.parent / managed.DROP_IN).exists()
+    key = workspace.state_workspace_key(saved)
+    monkeypatch.setattr("ucode.state.load_full_state", lambda: {"workspaces": {key: saved}})
+    monkeypatch.setattr(native, "load_state", lambda: {"workspace": HOST, "workspace_id": "456"})
+    assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="123") is None
+    assert profiles == ["developer"]
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX managed Claude")
@@ -205,11 +210,12 @@ def test_machine_install_encodes_workspace_default_without_user_state(
 
     path, doc = machine
     monkeypatch.setattr(native, "load_state", lambda: pytest.fail("no user state"))
-    monkeypatch.setattr(
-        managed_config,
-        "load_managed_state",
-        lambda key: {"enabled_agents": {"claude": {"smart_routing_enabled": enabled}}},
-    )
+
+    def policy(key):
+        assert key == workspace.workspace_key(HOST, "123")
+        return {"enabled_agents": {"claude": {"smart_routing_enabled": enabled}}}
+
+    monkeypatch.setattr(managed_config, "load_managed_state", policy)
     runner = CliRunner()
     result = runner.invoke(cli.app, ["configure", "smart-router", "install", "--global", "--all"])
     assert result.exit_code == 0, result.output
@@ -227,3 +233,17 @@ def test_legacy_machine_install_without_defaults_keeps_routing_on(machine):
     managed.set_enabled(True)
     (path.parent / managed.DEFAULTS).unlink()
     assert managed.active_policy()[native.DEFAULT_KEY] is True
+
+
+def test_stale_policy_allows_user_opt_out(monkeypatch):
+    def stale():
+        raise RuntimeError("Missing managed agent")
+
+    saved = {"workspace": HOST, "workspace_id": "123"}
+    monkeypatch.setattr(managed, "active_policy", stale)
+    monkeypatch.setattr(native, "load_state", lambda: dict(saved))
+    monkeypatch.setattr(native, "save_state", saved.update)
+    native.set_enabled(False)
+    assert saved[native.ENABLED_KEY] is False
+    with pytest.raises(RuntimeError, match="Missing managed agent"):
+        native.set_enabled(True)

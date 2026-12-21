@@ -1172,9 +1172,8 @@ def test_spawn_validation_timeout_is_not_retried(
     stalls["validations"] = [0.05, 0.05]
     config = _real_transport_config(configured, monkeypatch, url)
     # The spawn validates with the budget it has left, so a shortened budget stands in here.
-    # The validation outlives that budget, so the spawn reports the timeout and makes no
-    # second validation request.
-    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    # Keep the spawn budget strictly below the validation deadline even on coarse clocks.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
     existing_threads = set(threading.enumerate())
     output = cowork_routing.hook_output(spawn(), config)
     assert "timed out" in output["systemMessage"]
@@ -2271,6 +2270,8 @@ def test_unified_smart_router_controls_cowork(cowork_cli):
 
 
 def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_cli):
+    from rich.text import Text
+
     runner, root, _ = cowork_cli
     for args, reason in (
         (["--agents", "cowork,codex"], "codex"),
@@ -2280,7 +2281,9 @@ def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_c
         (["--agents", "cowork,"], "target"),
     ):
         result = runner.invoke(cli.app, ["smart-router", "enable", *args])
-        assert result.exit_code == 2 and reason in result.output.lower(), result.output
+        assert result.exit_code == 2 and reason in Text.from_ansi(result.output).plain.lower(), (
+            result.output
+        )
         assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
         assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
@@ -2379,3 +2382,24 @@ def test_reinstall_preserves_explicit_cowork_default(cowork_cli):
     result = runner.invoke(cli.app, ["configure", "smart-router", "install", "cowork"])
     assert result.exit_code == 0, result.output
     assert cowork_routing.is_enabled(state.load_state())
+
+
+def test_retry_cowork_uninstall_after_native_update_failure(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    command = ["configure", "smart-router"]
+    assert runner.invoke(cli.app, [*command, "enable", "cowork"]).exit_code == 0
+    cached = {"routing": True}
+
+    def update(*args):
+        if cached["routing"]:
+            raise RuntimeError("native update failed")
+        cached["refreshed"] = True
+
+    monkeypatch.setattr(cowork, "_install_plugin", update)
+    uninstall = [*command, "uninstall", "cowork"]
+    assert runner.invoke(cli.app, uninstall).exit_code == 1
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert not cowork_routing.is_enabled(state.load_state())
+    cached["routing"] = False
+    assert runner.invoke(cli.app, uninstall).exit_code == 0
+    assert cached.get("refreshed")
