@@ -27,10 +27,11 @@ MCP servers.
 
 `ug configure --skip-installs` writes the agents' settings files (for example
 `/etc/claude-code/managed-settings.json` and `/etc/codex/`) whether or not the agent is installed.
-For each missing agent it warns once that it is writing settings files only, and that steps needing
-the agent CLI are skipped until it is installed. Those steps are Codex's static model list, Claude
-plugin setup and replacing an existing native MCP entry. They finish on the next configure after
-the agent is installed, which for MDM is the next provisioning run. Installed agents are never
+For each missing agent it issues a missing-install warning that it is writing settings files only,
+and that steps needing the agent CLI are skipped until it is installed. Codex can also warn separately
+about an unavailable static model list or deferred ChatGPT relay sign-in. Those CLI-dependent steps
+include Codex's static model list, Claude plugin setup and replacing an existing native MCP entry.
+They finish on the next configure after the agent is installed, which for MDM is the next provisioning run. Installed agents are never
 upgraded or downgraded under the flag; configure warns when an installed version is outside the
 supported range.
 

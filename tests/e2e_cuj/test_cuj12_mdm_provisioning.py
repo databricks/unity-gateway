@@ -45,7 +45,9 @@ MACHINE_PATHS = (
     CLAUDE_MANAGED_SETTINGS_PATH,
     CODEX_REQUIREMENTS_PATH,
 )
-SHELL_RC_PATHS = ("/etc/bash.bashrc", "/etc/bashrc")
+SHELL_RC_PATHS = ("/etc/bash.bashrc", "/etc/bashrc", "/etc/zsh/zshrc", "/etc/zshrc")
+LEGACY_RC = Path("/etc/bash.bashrc")
+LEGACY_WITNESS = "# CUJ12 unrelated setting"
 PROMPT_DIRECTORY = DEV_HOME / "cuj12"
 PROVISION_TIMEOUT = 200
 
@@ -80,7 +82,7 @@ def _as_developer(session: UserSession, *argv: str, timeout: int = 240, ok: bool
 
 
 def _developer_shell(session: UserSession, script: str, *, timeout: int = 240, ok: bool = True):
-    """A login, interactive bash for the developer, where the system rc aliases load."""
+    """Run in the developer's login, interactive bash."""
     return _as_developer(session, "/bin/bash", "-lic", script, timeout=timeout, ok=ok)
 
 
@@ -146,7 +148,28 @@ class TestCujMdmProvisioning(BaseCujTest):
             text = session.redact(text or "")
             return text.replace(admin_secret, "<redacted>") if admin_secret else text
 
+        assert LEGACY_RC.is_file(), f"Expected {LEGACY_RC} on the Linux runner"
+        for rc in map(Path, SHELL_RC_PATHS):
+            if rc.is_file():
+                assert "# BEGIN unity-gateway" not in rc.read_text(encoding="utf-8"), rc
+        original_rc = LEGACY_RC.read_bytes()
+        seeded = False
         try:
+            legacy = (
+                f"\n{LEGACY_WITNESS}\n# BEGIN unity-gateway\n"
+                "alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'\n"
+                "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'\n"
+                "# END unity-gateway\n"
+            )
+            seeded = True
+            subprocess.run(
+                [sudo, "-n", "tee", "-a", str(LEGACY_RC)],
+                input=legacy,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=60,
+            )
             # Developer accounts exist before MDM runs, as on a real fleet.
             subprocess.run(
                 [sudo, "-n", "useradd", "--create-home", "--shell", "/bin/bash", DEV_USER],
@@ -209,9 +232,23 @@ class TestCujMdmProvisioning(BaseCujTest):
             )
             yield session, _machine_snapshot()
         finally:
-            subprocess.run([sudo, "-n", "pkill", "-KILL", "-u", DEV_USER], check=False, timeout=60)
-            subprocess.run([sudo, "-n", "userdel", "-r", "-f", DEV_USER], check=False, timeout=120)
-            record_machine_wide_leak(request)
+            try:
+                if seeded:
+                    subprocess.run(
+                        [sudo, "-n", "tee", str(LEGACY_RC)],
+                        input=original_rc,
+                        capture_output=True,
+                        check=True,
+                        timeout=60,
+                    )
+            finally:
+                subprocess.run(
+                    [sudo, "-n", "pkill", "-KILL", "-u", DEV_USER], check=False, timeout=60
+                )
+                subprocess.run(
+                    [sudo, "-n", "userdel", "-r", "-f", DEV_USER], check=False, timeout=120
+                )
+                record_machine_wide_leak(request)
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -246,18 +283,12 @@ class TestCujMdmProvisioning(BaseCujTest):
         assert AGENTS_STATE_PATH.is_file(), "A managed run must leave its marker file"
         assert CODEX_REQUIREMENTS_PATH.is_file(), CODEX_REQUIREMENTS_PATH
 
-        for rc in SHELL_RC_PATHS:
-            path = Path(rc)
-            if path.is_file():
-                text = path.read_text(encoding="utf-8")
-                if "# BEGIN unity-gateway" in text:
-                    block = text.split("# BEGIN unity-gateway", 1)[1].split(
-                        "# END unity-gateway", 1
-                    )[0]
-                    assert "alias claude='UG_SKIP_OS_SETTINGS=1 ug claude'" in block, block
-                    assert "alias codex='UG_SKIP_OS_SETTINGS=1 ug codex'" in block, block
-                    return
-        pytest.fail("No system rc file carries the unity-gateway alias block")
+        for rc in map(Path, SHELL_RC_PATHS):
+            if rc.is_file():
+                text = rc.read_text(encoding="utf-8")
+                assert "# BEGIN unity-gateway" not in text, rc
+                assert "# END unity-gateway" not in text, rc
+        assert LEGACY_WITNESS in LEGACY_RC.read_text(encoding="utf-8")
 
     def test_developer_is_not_an_admin(self, mdm):
         """The developer has no sudo rights and cannot modify the machine-wide files."""
@@ -284,19 +315,15 @@ class TestCujMdmProvisioning(BaseCujTest):
             != 0
         )
 
-    def test_login_shell_aliases_launch_the_machine_ug(self, mdm):
-        """`claude` and `codex` in a developer's login shell launch the MDM-installed ug."""
+    def test_developer_can_find_shared_binaries(self, mdm):
+        """The login shell finds the machine ug and the separately installed agents."""
         session, _ = mdm
-        result = _developer_shell(
-            session,
-            "alias claude; alias codex; command -v ug; type -P claude; type -P codex",
-        )
-        out = result.stdout
-        assert "UG_SKIP_OS_SETTINGS=1 ug claude" in out, out
-        assert "UG_SKIP_OS_SETTINGS=1 ug codex" in out, out
-        assert "/usr/local/bin/ug" in out, out
-        assert "/usr/local/bin/claude" in out, out
-        assert "/usr/local/bin/codex" in out, out
+        result = _developer_shell(session, "command -v ug; type -P claude; type -P codex")
+        assert result.stdout.splitlines() == [
+            "/usr/local/bin/ug",
+            "/usr/local/bin/claude",
+            "/usr/local/bin/codex",
+        ], result.stdout
 
     def test_status_reports_the_published_machine_source(self, mdm):
         """`ug status` as the developer reports machine-wide settings from the published configuration."""
@@ -331,7 +358,7 @@ class TestCujMdmProvisioning(BaseCujTest):
         result = _developer_shell(
             session,
             f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
-            f"claude -p {shlex.quote(prompt)} --output-format json --allowedTools Read",
+            f"ug claude -p {shlex.quote(prompt)} --output-format json --allowedTools Read",
         )
         final = assert_claude_headless_model(result, expected)
         assert value in final["result"], final
@@ -349,7 +376,7 @@ class TestCujMdmProvisioning(BaseCujTest):
         result = _developer_shell(
             session,
             f"cd {shlex.quote(str(PROMPT_DIRECTORY))} && "
-            f"codex exec --skip-git-repo-check --json {shlex.quote(prompt)}",
+            f"ug codex -- exec --skip-git-repo-check --json {shlex.quote(prompt)}",
         )
         assert value in result.stdout, result.stdout
 

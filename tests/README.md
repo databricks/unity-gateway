@@ -520,6 +520,8 @@ It does not install real packages, contact Databricks, or establish a macOS/Jamf
 covers Node.js from earlier runs being left alone, http workspace URLs, non-root runs and missing
 arguments, a legacy alias block with no END line, and token parsing that ignores modules in the
 working directory. It does not establish a Linux MDM integration pass.
+`test_provision_parser.py` extracts configure flags from all three provisioning scripts and checks
+the real CLI parser accepts them, including the optional override flags.
 
 `test_security_scan_request.py` verifies the default-branch Security Scan's request
 validation, GitHub-sourced policy metadata, main policy checkout and isolated hosted scan.

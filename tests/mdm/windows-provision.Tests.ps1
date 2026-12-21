@@ -120,7 +120,7 @@ try {
 
   # Provisioning no longer installs Node.js or agents, creates aliases or changes execution policy
   Assert-Equal ($provisionText.Contains('--agents claude,codex --skip-installs @override')) $true
-  foreach ($gone in 'nodejs.org', 'npm_config_prefix', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd') {
+  foreach ($gone in 'nodejs.org', 'npm_config_prefix', 'Set-ExecutionPolicy', 'Get-AgentAliases', 'claude.cmd', 'codex.cmd') {
     Assert-Equal ($provisionText.Contains($gone)) $false
   }
   Write-Output 'PASS: provisioning passes --skip-installs and has no Node.js, alias or execution policy steps'

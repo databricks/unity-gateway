@@ -20,8 +20,8 @@ variables.
    principal's client id and secret as policy parameters.
 2. The script installs `ug` and the Databricks CLI under `/usr/local`, exchanges the credentials
    for a short-lived token, and runs `ug configure --global --mdm --agents claude,codex
-   --skip-installs`. That installs no agents; it warns once per missing agent that it is
-   writing that agent's settings files only. It installs the workspace policy at `/etc/unitygateway/managed-settings.json`
+   --skip-installs`. That installs no agents; it issues a missing-install warning per missing agent
+   that it is writing that agent's settings files only. It installs the workspace policy at `/etc/unitygateway/managed-settings.json`
    and records `mdm_os: Mac` for MDM telemetry. Neither the credentials nor the token are written
    to disk.
 
@@ -98,8 +98,9 @@ The script reinstalls `ug` on each run and installs the Databricks CLI only when
 It installs no agents and no Node.js.
 
 `ug configure --skip-installs` writes the settings files for the agents the workspace enables
-whether or not they are installed. For each missing agent it warns once that it is writing settings
-files only; the steps that need the agent CLI (Codex's static model list, Claude plugin setup,
+whether or not they are installed. For each missing agent it issues a missing-install warning that it
+is writing settings files only. Codex can also warn separately about a static model list or deferred
+ChatGPT relay sign-in. Steps that need the agent CLI (Codex's static model list, Claude plugin setup,
 replacing an existing native MCP entry) finish on the next policy run after the agent is installed.
 A nonzero configure exit fails the policy. Installed agents are never upgraded or downgraded under
 the flag, and configure warns when an installed version is outside the supported range; the script

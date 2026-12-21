@@ -13,8 +13,9 @@ deployment device. Intune runs the installer as SYSTEM; developers use their own
   script installs `uv`, `ug` and the Databricks CLI only; it does not install the agents or
   Node.js. Native installers don't need Node.js. npm installs (for example npm-distributed Codex) and
   `npx`-based stdio MCP servers do. Provisioning writes the agents' settings files whether or not
-  they are installed and warns once per missing agent. Codex's static model list, Claude plugin
-  setup and replacing an existing native MCP entry need the agent CLI and finish on the next
+  they are installed and issues a missing-install warning per missing agent. Codex can also warn
+  separately about a static model list or deferred ChatGPT relay sign-in. Codex's static model list,
+  Claude plugin setup and replacing an existing native MCP entry need the agent CLI and finish on the next
   provisioning run after it is installed, so install the agents before provisioning. The script sees only agents on SYSTEM's PATH, so an
   agent installed outside it doesn't count. To have bare `codex` enforce the static model list, install Codex
   in a machine-wide location on the system PATH; otherwise `ug codex` still applies it, and a list an

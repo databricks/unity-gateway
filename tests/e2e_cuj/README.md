@@ -427,11 +427,13 @@ uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
 
 `test_cuj12_mdm_provisioning.py` uses `https://dbc-d53cee05-369b.cloud.databricks.com`, workspace
 `7474653828925225`. It runs `scripts/mdm/linux-provision.sh` as root on the runner,
-installing ug from the commit under test (`UG_REF`), then creates a non-admin OS user and checks,
-as that user without sudo, the login-shell aliases, `ug status`, and headless Claude Code and Codex
-inference on the published default models. Each headless launch verifies that the machine-wide files
-stay unchanged. Codex runs from a developer-owned directory so its project scan stays within readable
-paths.
+installing ug from the commit under test (`UG_REF`). CI makes the pinned Claude Code and Codex
+binaries and Node.js available on the provisioning and developer PATH before the script runs. The
+scenario seeds a legacy alias block and verifies provisioning removes it without removing an unrelated
+setting, and leaves no marked blocks in the system rc files. A non-admin OS user checks `ug status`
+and runs headless inference with `ug claude` and `ug codex` on the published default models. Each
+headless launch verifies that the machine-wide files stay unchanged. Codex runs from a developer-owned
+directory so its project scan stays within readable paths.
 Its dedicated workspace publishes one `CodingAgentConfig` enabling Claude Code and Codex with no
 overrides. It uses `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET` to provision
 and `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` (non-admin with only consumer access, `CAN_QUERY` on the
