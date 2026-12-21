@@ -429,7 +429,8 @@ uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
 `7474653828925225`. It runs `scripts/mdm/linux-provision.sh` as root on the runner,
 installing ug from the commit under test (`UG_REF`). CI makes the pinned Claude Code and Codex
 binaries and Node.js available on the provisioning and developer PATH before the script runs. The
-scenario seeds a legacy alias block and verifies provisioning removes it without removing an unrelated
+scenario checks provisioning emits no missing-agent warning, seeds a legacy alias block and verifies
+provisioning removes it without removing an unrelated
 setting, and leaves no marked blocks in the system rc files. A non-admin OS user checks `ug status`
 and runs headless inference with `ug claude` and `ug codex` on the published default models. Each
 headless launch verifies that the machine-wide files stay unchanged. Codex runs from a developer-owned

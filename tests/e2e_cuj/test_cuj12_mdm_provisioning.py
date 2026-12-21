@@ -224,6 +224,9 @@ class TestCujMdmProvisioning(BaseCujTest):
                 },
             )
             assert provision.returncode == 0, redact(provision.stderr[-4000:])
+            for binary in ("claude", "codex"):
+                warning = f"`{binary}` was not found and --skip-installs"
+                assert warning not in provision.stdout and warning not in provision.stderr, warning
 
             subprocess.run(
                 [sudo, "-n", "-u", DEV_USER, "mkdir", "-p", str(PROMPT_DIRECTORY)],

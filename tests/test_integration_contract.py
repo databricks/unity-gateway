@@ -1401,6 +1401,11 @@ def test_dedicated_cuj_ci_runs_each_discovered_file_on_its_own_runner():
         "UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && github.sha || '' }}"
         in scheduled_cuj
     )
+    step_name = "      - name: Make pinned agents available machine-wide for MDM provisioning\n"
+    main_step = job.split(step_name, 1)[1].split("\n      - ", 1)[0]
+    scheduled_step = scheduled_cuj.split(step_name, 1)[1].split("\n      - ", 1)[0]
+    assert main_step == scheduled_step
+    assert "matrix.test == 'test_cuj12_mdm_provisioning.py'" in main_step
 
 
 def test_latest_harness_is_scheduled_and_opt_in():
