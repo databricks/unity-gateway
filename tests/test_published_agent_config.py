@@ -19,7 +19,7 @@ import ucode.databricks as databricks_mod
 import ucode.managed_config as managed_config_mod
 import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
-from ucode import ownership
+from ucode import entrypoint, metrics, ownership
 from ucode.agents import claude, codex
 from ucode.mcp import McpRevertResult
 
@@ -1374,6 +1374,26 @@ class TestGlobalCli:
         assert credentials and all(credential == (WS, profile) for credential in credentials)
         assert global_cli == [{"workspace": WS, "profile": profile}]
         assert not managed_files_mod.machine_wide_only()
+
+    def test_published_config_records_configure_duration(
+        self, monkeypatch, writes, global_cli, metrics_recorder
+    ):
+        raw = _raw_config(claude_config={})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        monkeypatch.setattr(machine, "get_databricks_token", lambda *a, **kw: "token")
+        monkeypatch.setenv("UG_ENABLE_METRICS_EXPORT", "1")
+        monkeypatch.setattr(
+            entrypoint.sys,
+            "argv",
+            ["ug", "configure", "--global", "--workspace", WS, "--agents", "claude"],
+        )
+        captured = []
+        monkeypatch.setattr(metrics.Recorder, "flush", lambda self: captured.extend(self.pending))
+        with pytest.raises(SystemExit) as exited:
+            entrypoint.main()
+        assert exited.value.code == 0
+        assert claude.managed_settings_path() in writes[0]
+        assert [n for _, n, _, _ in captured].count(metrics.UG_CONFIGURE_DURATION_MS) == 1
 
     def test_mismatched_profile_host_stops_before_sign_in(self, monkeypatch, writes, global_cli):
         monkeypatch.setattr(

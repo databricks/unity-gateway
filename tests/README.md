@@ -1936,7 +1936,10 @@ real Questionary checkbox with space/Enter input and checks startup/configuratio
 nonterminal input, and unmarked construction/skipped questions. `test_metrics_commands.py` checks
 that `finish()` records one `ug_configure_duration_ms` for `configure` (none for other commands)
 with login/wait labels, and that a failing `ug configure` run through the entry point still
-records it. These component checks do not verify live telemetry uploads.
+records it. `TestGlobalCli::test_published_config_records_configure_duration` in
+`test_published_agent_config.py` checks that a successful published `ug configure --global` run
+through the entry point records exactly one sample. These component checks do not verify live
+telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied
