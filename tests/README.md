@@ -2363,6 +2363,7 @@ integration utilities; only CUJ-specific evidence correlation stays in a test fi
 | `test_sources_{claude,codex}_discovers_mixed_models_and_uses_custom_default` in CUJ9 | Configure mixed model sources, inspect native discovery, and complete a TUI task on the custom default | Exact Claude/Codex picker inventories without an Auto row under the managed default, Codex model/list, native completed answers and paired exact-model HTTP 200 responses |
 | `test_sources_copilot_discovers_mixed_models_and_uses_service_default` in CUJ9 | Configure mixed model sources, inspect the live registry, and complete a TUI task on the hosted GPT default | Exact active registry IDs and wire providers, a native completed answer, paired exact-model HTTP 200 inference, and registry removal on exit |
 | `test_sources_{claude,codex,copilot}_inference_on_each_source_model` in CUJ9 | Run an explicit headless file task on every expanded source model | Each provider deep link, custom service, schema wildcard and provider wildcard contribution serves a hidden-value task; Codex and Copilot never route |
+| `test_sources_{claude,codex}_smart_router_usage` in CUJ9 | Run a TUI file task on each source with savings enabled, then open native Smart Router usage | Completed exact-model inference and native usage without an unavailable estimate |
 | `test_sources_claude_routing_response_selects_an_expanded_source` in CUJ9 | Delegate a real TUI task with Claude-only managed smart routing | At least one routing request; every `routes:select` request names the task, offers Claude models from the expanded catalog, and has its own HTTP 200 response selecting one offered model. Native recovery may issue additional requests; the child and parent must complete their answers |
 | `test_cuj_configuration`, `test_cuj_codex_inference`, `test_cuj_claude_inference`, `test_cuj_claude_mps_smart_routing_header` in `test_cuj2_mps_mcp.py` | Read the permanently preconfigured two-agent MPS/MCP config; run separate configure, Codex TUI, Claude TUI, and Claude smart-routing cases | Configuration verifies both native MPS APIs, generated settings, and sandbox inclusion with web_search excluded; inference cases record the MPS target header, model, paired HTTP 200, and completed greeting. The smart-routing case checks the managed MPS header on first-prompt and delegated-task router requests, their HTTP 200 responses, and completed native turns. The recorder matches the exact greeting prompt, excluding auxiliary session-title requests; offline tests cover both request orderings. Live sandbox execution is deferred because MAS cannot downscope the CI service principal. No workspace config CRUD is performed |
 | `test_ug_configure_claude_databricks` | Configure Databricks Hosted; execute the generated auth helper; launch plain `ug claude`, read a file, and open `/model` | Generated helper invokes `ug` with clean token stdout; assistant returns an unpredictable file value; native discovery caches `system.ai` models and the picker shows a discovered model without an opt-in flag; normal exit; reopen with working keyboard input |
@@ -3094,11 +3095,12 @@ Machine-wide runs from a published configuration write the expanded models into 
 wildcard with no models for an agent and fail closed when a wildcard can't be fetched or the
 sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
 workspace-cache isolation, and per-user wildcard configure failures lack dedicated
-component coverage. CUJ9 collects 15 installed-agent cases for mixed sources and qualified MPS
-inference, expecting smart routing for Claude Code and Codex. The workspace must add the Codex
-Sol source and enable Codex routing before these expectations pass. Tests validate the published
-configuration without a local artifact. Claude and Codex use custom defaults, while Copilot
-uses hosted `system.ai.gpt-6-luna`. 12 of the 15 cases are active; the three
+component coverage. CUJ9 collects 23 installed-agent cases for mixed sources, qualified MPS
+inference, and native Claude/Codex savings reports. Smart routing is expected for Claude Code
+and Codex; the workspace must add the Codex Sol source and enable Codex routing before these
+expectations pass. Tests validate the published configuration without a local artifact. Claude
+and Codex use custom defaults, while Copilot uses hosted `system.ai.gpt-6-luna`.
+20 of the 23 cases are active; the three
 `test_sources_copilot_inference_on_each_source_model` cases are skipped (gap) pending
 investigation (AIGTWY-5588) of a gateway 400 on `mlflow/v1/responses` for the
 provider-service GPT luna model. These are implemented assertions, not a live pass. See the
@@ -3302,7 +3304,7 @@ checks reject missing routes and bad later responses or selections after an earl
 CUJ7 uses the existing native-retry reader for both parent and child inference.
 
 `test_codex_savings.py` covers native response usage, cached input, hosted GPT base
-cache-write pricing (including native `gpt-6.1-sol` aliases), unknown cache-write
+cache-write pricing (including native `gpt-6.1-sol` aliases), missing cache-write rate
 suppression, missing served models with positive cache writes, reasoning output,
 deduplication, routed/unrouted child attribution through both v2 activity and legacy
 collaboration receipts, disabled turns, first-prompt baselines,
@@ -3366,8 +3368,11 @@ custom namespaces, including numeric schemas and names, retain distinct prices a
 Native cost checks keep custom namespaces such as `glm-5.3.1-flash` separate from the
 hosted service `system.ai.glm-5-3-1-flash`, even when their prices differ.
 Older caches with ambiguous numeric keys are discarded before refreshing prices.
-Verified non-GPT billing does not price unknown cache-write TTLs, and an external destination
-with a hosted-looking name remains unpriced.
+Cache writes with no stated lifetime, including every native Codex write, bill at the source's own
+5-minute rate for hosted, custom-service and MPS sources alike. Explicit TTL splits keep their
+per-TTL rates, and a source without a 5-minute rate leaves the estimate unavailable.
+`test_smart_routing_savings.py` and `test_codex_savings.py` cover this, including the CI
+`codex_decoy` snapshot shape.
 
 `test_codex_smart_routing_v2.py` covers launch lifecycle cases with explicit custom
 `--model` and `-m` values in the asynchronous price refresh without adding them to

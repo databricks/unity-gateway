@@ -336,6 +336,75 @@ def _usd_costs(input_cost, output_cost, cache_read, cache_creation=None):
 
 
 @pytest.mark.parametrize("events", ["v2"], indirect=True)
+@pytest.mark.parametrize(
+    "source", ["hosted", "model_service", "mps"], ids=["hosted", "model-service", "mps"]
+)
+def test_identical_endpoint_rates_price_native_cache_writes_for_every_source(
+    events, monkeypatch, source
+):
+    model = {
+        "hosted": "system.ai.gpt-6-luna",
+        "model_service": "team.models.custom",
+        "mps": "team.providers.openai.gpt-6-luna",
+    }[source]
+    rates = [{"model_source": model, "costs": [_usd_costs(2, 10, "0.1", 2.5)]}]
+
+    def get_json(url, _token, **_kwargs):
+        # A custom service's destination is not hosted, so only its own rates can price it.
+        return {
+            "config": {
+                "routing": {
+                    "destinations": [
+                        {
+                            "external_model_config": {"target": {"model": "gpt-6-luna"}},
+                            "traffic_percentage": 100,
+                        }
+                    ]
+                }
+            }
+        }, None
+
+    def post_json(_url, _token, payload, **_kwargs):
+        assert model in payload["model_sources"]
+        return {"endpoint_rates": rates}, None
+
+    monkeypatch.setattr(databricks, "_http_get_json", get_json)
+    monkeypatch.setattr(databricks, "_http_post_json", post_json)
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    events.open(model=model)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    # .7m*2 + .2m*.1 + .1m*2.5 + .1m*10 = $2.67, with the writes at the source's own 5-minute rate.
+    assert "Actual estimated cost:   $2.6700" in events.account.usage_report("root", "usage")
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
+def test_native_cache_writes_stay_unavailable_without_a_five_minute_rate(events, monkeypatch):
+    model = "system.ai.gpt-6-luna"
+    token_costs = [
+        {"token_type": "TOKEN_TYPE_INPUT", "cost": 2},
+        {"token_type": "TOKEN_TYPE_OUTPUT", "cost": 10},
+        {"token_type": "TOKEN_TYPE_CACHE_READ", "cost": "0.1"},
+        {"token_type": "TOKEN_TYPE_CACHE_CREATION_1H", "cost": 4},
+    ]
+    rates = [{"model_source": model, "costs": [{"unit": "USD", "token_costs": token_costs}]}]
+    monkeypatch.setattr(
+        databricks,
+        "_http_post_json",
+        lambda *_args, **_kwargs: ({"endpoint_rates": rates}, None),
+    )
+    v2._refresh_savings_prices(WORKSPACE, "existing-token", [model], events.prices)
+    events.open(model=model)
+    events.start()
+    events.response(usage={**USAGE, "cacheWriteInputTokens": 100_000})
+    events.complete()
+    events.start(turn="usage")
+    assert events.account.usage_report("root", "usage") == codex_savings.USAGE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("events", ["v2"], indirect=True)
 def test_external_custom_service_prices_from_its_own_discounted_rate(events, monkeypatch):
     custom = "team.models.external"
 
@@ -680,7 +749,9 @@ def test_prompt_route_refresh_keeps_persistent_custom_prices_on_outage(tmp_path,
         ("team.models.glm", "system.ai.glm-5-3"),
     ],
 )
-def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model, billing_model):
+def test_native_cache_writes_price_at_the_five_minute_rate_despite_one_hour_rate(
+    events, model, billing_model
+):
     price = ModelPrice(
         input=Decimal(1),
         output=Decimal(2),
@@ -692,7 +763,7 @@ def test_unknown_native_cache_write_ttl_is_not_guessed_from_prices(events, model
     write_price_cache(events.prices, {MAIN: price, model: price})
     events.spawn(model=model)
     events.child_turn(usage={**USAGE, "cacheWriteInputTokens": 1})
-    assert events.display()["savings"] is None
+    assert events.display()["savings"] is not None
 
 
 def test_missing_native_model_with_cache_writes_hides_previous_savings(events):

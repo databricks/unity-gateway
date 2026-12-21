@@ -290,7 +290,7 @@ class TestUsageSavings:
             is None
         )
 
-    def test_bills_entries_without_the_cache_write_split_as_one_hour_writes(
+    def test_bills_entries_without_the_cache_write_split_as_five_minute_writes(
         self, tmp_path, price_cache
     ):
         usage = {
@@ -299,11 +299,11 @@ class TestUsageSavings:
             "output_tokens": 4_000,
         }
 
-        # ug launches Claude with 1-hour caching, so unsplit writes bill at the 1-hour rate, as
-        # SUBAGENT_USAGE does: $0.122 on Sonnet vs $0.305 at Opus rates.
+        # Unsplit writes have no stated lifetime, so they bill at the 5-minute rate, as
+        # test_honors_an_explicit_cache_write_split does: $0.092 on Sonnet vs $0.23 at Opus rates.
         assert priced(
             write_usage(tmp_path, [entry("a1", OPUS_ID, SONNET_ID, usage)]), price_cache
-        ) == saved("$0.18", "60%")
+        ) == saved("$0.14", "60%")
 
     @pytest.mark.parametrize(
         "split",
@@ -316,7 +316,6 @@ class TestUsageSavings:
     def test_uncovered_cache_writes_use_each_models_available_rates(
         self, tmp_path, price_cache, split
     ):
-        # The write tier comes from the published rates, not the served name.
         served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
         rates = ModelPrice(input=Decimal("1"), output=Decimal("5"), cache_write_5m=Decimal("1.25"))
         pricing.write_price_cache(price_cache, {served: rates})
@@ -333,18 +332,16 @@ class TestUsageSavings:
             savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
         )
         report = output["usage"]
-        # The served model bills $0.025 in base writes; Opus bills $0.20 in 1-hour writes.
+        # The served model bills $0.025 in base writes; Opus bills $0.125.
         assert Decimal(report["actual"]) == Decimal("0.046")
-        assert Decimal(report["baseline"]) == Decimal("0.305")
+        assert Decimal(report["baseline"]) == Decimal("0.23")
         assert report["models"][0]["tokens"]["cache_write_5m"] == 20_000
         assert report["models"][0]["tokens"]["cache_write_1h"] == 0
 
     @pytest.mark.parametrize(
         ("native_responses", "saved_segment", "baseline_cost"),
         [
-            # Translated writes carry no TTL split, so ug's 1h caching bills the baseline at 1h.
-            (False, saved("$0.14", "70%"), Decimal("0.20")),
-            # Native Responses omits the TTL, so the baseline keeps the 5m default.
+            (False, saved("$0.07", "52%"), Decimal("0.125")),
             (True, saved("$0.07", "52%"), Decimal("0.125")),
         ],
     )
@@ -373,7 +370,7 @@ class TestUsageSavings:
         assert output["usage"]["models"][0]["tokens"]["cache_write_5m"] == 20_000
         assert output["usage"]["models"][0]["tokens"]["cache_write_1h"] == 0
 
-    def test_native_cache_writes_with_a_published_one_hour_rate_stay_unpriced(
+    def test_native_cache_writes_with_a_published_one_hour_rate_use_five_minute_rate(
         self, tmp_path, price_cache
     ):
         served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
@@ -390,7 +387,7 @@ class TestUsageSavings:
         request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
         request["native_responses"] = True
 
-        assert priced(write_usage(tmp_path, [request]), price_cache) is None
+        assert priced(write_usage(tmp_path, [request]), price_cache) == saved("$0.10", "80%")
 
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
@@ -423,9 +420,8 @@ class TestUsageSavings:
             priced(path, price_cache) is None
         )  # Neither input nor 1h rates replace missing base rates.
 
-    def test_partial_split_bills_the_uncovered_remainder_at_1h(self, tmp_path, price_cache):
-        # The breakdown itself reports 1h writes, so the uncovered remainder bills at 1h too:
-        # $0.0325 on GPT vs $0.1625 at Opus rates.
+    def test_partial_split_bills_the_uncovered_remainder_at_5m(self, tmp_path, price_cache):
+        # The uncovered remainder uses 5m rates: $0.02875 on GPT vs $0.14375 on Opus.
         served = "anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra"
         counts = {
             "cache_creation_input_tokens": 20_000,
@@ -446,7 +442,7 @@ class TestUsageSavings:
 
         assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
             :2
-        ] == (Decimal("0.13"), Decimal("0.1625"))
+        ] == (Decimal("0.115"), Decimal("0.14375"))
 
     @pytest.mark.parametrize(
         ("baseline", "served"),
@@ -466,6 +462,27 @@ class TestUsageSavings:
             tmp_path, [entry("a1", baseline, served, {"cache_creation_input_tokens": 20_000})]
         )
         assert priced(path, price_cache) is None
+
+    @pytest.mark.parametrize(
+        "served",
+        [
+            "system.ai.gpt-6-1-terra",
+            "anthropic-aigw-00000000-system.ai.gpt-6-1-terra",
+            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
+            "anthropic-aigw-01234567-custom-gpt-model",
+        ],
+    )
+    def test_unsplit_cache_writes_price_at_the_five_minute_rate(
+        self, tmp_path, price_cache, served
+    ):
+        pricing.write_price_cache(
+            price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_5m=Decimal("1.25"))}
+        )
+        path = write_usage(
+            tmp_path, [entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})]
+        )
+        # 20k writes: $0.025 at the served 5-minute rate, $0.125 at Opus's.
+        assert priced(path, price_cache) == saved("$0.10", "80%")
 
     def test_honors_an_explicit_cache_write_split(self, tmp_path, price_cache):
         usage = {
@@ -770,7 +787,7 @@ class TestPricerCommand:
         # The per-model tiers and costs are covered by the cache-write tests above; this end-to-end
         # run checks endpoint-rate pricing plus the request-history rows.
         output = json.loads(capsys.readouterr().out)
-        assert output["savings"] == saved("$0.43", "51%")
+        assert output["savings"] == saved("$0.28", "45%")
         report = output["usage"]
         assert report["request_history_complete"] is True
         assert len(report["requests"]) == 3
@@ -973,7 +990,7 @@ def test_inconsistent_cache_splits_hide_the_estimate_and_preserve_snapshots(
     assert usage.read_bytes() == previous
 
 
-@pytest.mark.parametrize("total,amount", [(None, "$0.18"), (30_000, "$0.24")])
+@pytest.mark.parametrize("total,amount", [(None, "$0.18"), (30_000, "$0.22")])
 def test_partial_and_split_only_cache_breakdowns_remain_priceable(
     tmp_path, price_cache, total, amount
 ):
@@ -1200,3 +1217,36 @@ def test_usage_retention_failure_does_not_fail_a_successful_save(tmp_path, monke
     savings._write_usage(current, snapshot)
     assert json.loads(current.read_text()) == snapshot
     assert stale.read_text() == "retained"
+
+
+def test_claude_unsplit_writes_on_a_five_minute_only_source_are_priced(tmp_path):
+    # The CI codex_decoy snapshot: 11,334 unsplit writes against a source with only a 5-minute
+    # write rate, which previously priced them at the missing 1-hour rate and hid the estimate.
+    source = "team.models.gpt_alias"
+    price_cache = tmp_path / "prices.json"
+    pricing.write_price_cache(
+        price_cache,
+        {
+            source: ModelPrice(
+                input=Decimal("0.1"), output=Decimal("0.5"), cache_write_5m=Decimal("0.125")
+            )
+        },
+    )
+    usage = write_usage(
+        tmp_path,
+        [
+            entry(
+                "main",
+                source,
+                source,
+                {"input_tokens": 9, "output_tokens": 194, "cache_creation_input_tokens": 11_334},
+            )
+        ],
+        start_model=source,
+    )
+    result = json.loads(
+        savings.usage_output(usage, price_cache=price_cache, baseline_session_start=False)
+    )
+    # 9 * 0.1 + 11,334 * 0.125 + 194 * 0.5 = 1,514.65 dollars per million tokens.
+    assert Decimal(result["usage"]["actual"]) == Decimal("0.00151465")
+    assert result["usage"]["models"][0]["tokens"]["cache_write_5m"] == 11_334
