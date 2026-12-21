@@ -333,6 +333,8 @@ def test_smart_routing_claude_route_subagent_hook(
     output = json.loads(result.stdout)
     assert output["model"] in CLAUDE_MODELS, output
     assert isinstance(output["rationale"], str), output
+    # A router that names the selected model's canonical name adds it to the output.
+    assert output.get("canonical_model") != "", output
     if SMART_ROUTER_CONFIG_VERSION.endswith("_routed_effort_v0"):
         assert output.get("effort") in (None, "high"), output
         assert set(output) <= {
@@ -341,6 +343,7 @@ def test_smart_routing_claude_route_subagent_hook(
             "effort",
             "decision_id",
             "explanation_summary",
+            "canonical_model",
         }, output
     else:
         # The pointer to the written decision record rides along even when the
@@ -355,6 +358,7 @@ def test_smart_routing_claude_route_subagent_hook(
                 "rationale",
                 "decision_id",
                 "explanation_summary",
+                "canonical_model",
             }
         ), output
 
