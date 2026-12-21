@@ -122,6 +122,20 @@ def _manifest_path() -> Path:
 
 
 def _write_agents(models: list[str]) -> None:
+    from ucode.smart_routing.v2 import _canonical_claude_model_id
+
+    if any(_canonical_claude_model_id(model) != model for model in models):
+        raise RuntimeError(
+            "The gateway catalog includes legacy aliases that cannot be routed exactly."
+        )
+    paths: dict[Path, str] = {}
+    for model in models:
+        path = _agent_path(model)
+        if path in paths and paths[path] != model:
+            raise RuntimeError(
+                f"Claude routing model IDs share an agent name: {paths[path]}, {model}"
+            )
+        paths[path] = model
     for model in models:
         path = _agent_path(model)
         text = _agent_text(model)

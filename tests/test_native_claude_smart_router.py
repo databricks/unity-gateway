@@ -329,3 +329,14 @@ def test_enable_discovers_full_gateway_catalog(monkeypatch):
         lambda host, token, **kwargs: SimpleNamespace(model_ids=models, error_msg=None),
     )
     assert native_claude._discover_models(saved) == models
+
+
+def test_enable_refuses_legacy_alias_instead_of_substituting(native, monkeypatch):
+    saved, settings = native
+    monkeypatch.setattr(
+        native_claude, "_discover_models", lambda state: ["databricks-claude-sonnet-4"]
+    )
+    with pytest.raises(RuntimeError, match="legacy aliases"):
+        native_claude.set_enabled(True)
+    assert native_claude.ENABLED_KEY not in saved
+    assert native_claude.HOOK_COMMAND not in settings.read_text()
