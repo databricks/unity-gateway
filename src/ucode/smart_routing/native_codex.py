@@ -1,9 +1,10 @@
-"""User opt-in to native subagent routing for requests already using the Codex app relay."""
+"""User opt-in to native subagent routing for Codex CLI and Desktop."""
 
 from __future__ import annotations
 
 import json
 import os
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -15,7 +16,13 @@ from ucode.agents import codex
 from ucode.custom_oauth import launch_token
 from ucode.databricks import ug_binary
 from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
-from ucode.smart_routing import codex_hooks, codex_relay_receipts, codex_routing, hooks
+from ucode.smart_routing import (
+    codex_direct,
+    codex_hooks,
+    codex_relay_receipts,
+    codex_routing,
+    hooks,
+)
 from ucode.state import get_model_location, get_provider_service, load_state
 from ucode.workspace import pin, workspace_id_args
 
@@ -54,14 +61,25 @@ def _catalog() -> list[str]:
     return codex._external_catalog_models(Path(catalog)) or []
 
 
-def available(state: dict | None = None) -> bool:
-    state = load_state() if state is None else state
+def _relay_available(state: dict) -> bool:
     listener = background_service.listener(codex.CODEX_RELAY_LISTENER)
     return bool(
         listener
         and listener.host == state.get("workspace")
         and listener.workspace_id == state.get("workspace_id")
         and _catalog()
+    )
+
+
+def available(state: dict | None = None) -> bool:
+    state = load_state() if state is None else state
+    return _relay_available(state) or direct_available(state)
+
+
+def direct_available(state: dict) -> bool:
+    return bool(
+        state.get("workspace")
+        and codex_direct.connection(codex_direct.effective_state(state), _hooks_path().parent)
     )
 
 
@@ -101,15 +119,22 @@ def set_enabled(enabled: bool) -> None:
                 path.unlink(missing_ok=True)
                 return
             state = load_state()
-            if not available(state):
+            direct = not _relay_available(state)
+            if direct and not direct_available(state):
                 raise ValueError(
-                    "Native Codex needs an existing Codex app relay and a UG model catalog for this workspace."
+                    "Native Codex needs a matching Databricks provider and models in plain Codex settings, "
+                    "or an existing Codex app relay and UG model catalog. Run ug configure --agents codex first."
                 )
+            if direct:
+                state = codex_direct.effective_state(state)
             host = state["workspace"]
             selected = _hooks_path()
             if old and old["hooks_path"] != str(selected):
                 _write_hooks(Path(old["hooks_path"]), {})
-            if background_service.ensure_running(codex.CODEX_RELAY_LISTENER) != "ours":
+            if (
+                not direct
+                and background_service.ensure_running(codex.CODEX_RELAY_LISTENER) != "ours"
+            ):
                 raise ValueError("The configured Codex app relay is unavailable.")
             argv = [ug_binary(), HOOK, "--host", host, *workspace_id_args(host)]
             group = {
@@ -118,6 +143,8 @@ def set_enabled(enabled: bool) -> None:
             }
             new = {
                 "generation": uuid.uuid4().hex,
+                "mode": "direct" if direct else "relay",
+                "enabled_at": time.time(),
                 "host": host,
                 "workspace_id": state.get("workspace_id"),
                 "provider": get_provider_service(state, "codex"),
@@ -134,7 +161,7 @@ def set_enabled(enabled: bool) -> None:
 
 def response_observer(resp: httpx.Response):
     pref = preference()
-    if pref.get("generation"):
+    if pref.get("generation") and pref.get("mode") != "direct":
         return codex_relay_receipts.observer(resp, pref)
     return None
 
@@ -146,9 +173,12 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         workspace_id,
     ):
         return None
-    if not codex_relay_receipts.consume(pref, payload):
+    direct = pref.get("mode") == "direct"
+    if not direct and not codex_relay_receipts.consume(pref, payload):
         return None
     state = load_state()
+    if direct:
+        state = codex_direct.effective_state(state)
     if (
         state.get("workspace"),
         state.get("workspace_id"),
@@ -158,7 +188,17 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         return None
     if workspace_id:
         pin(host, workspace_id)
-    models = _catalog()
+    bundled = False
+    if direct:
+        selected = _hooks_path()
+        if pref.get("hooks_path") != str(selected):
+            return None
+        connection = codex_direct.connection(state, selected.parent)
+        if not connection or not codex_direct.claim(pref, payload, selected.parent):
+            return None
+        models, bundled = connection.models, connection.bundled
+    else:
+        models = _catalog()
     if not models:
         return None
     token = launch_token(state, host, allow_login=False)
@@ -166,6 +206,8 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
     if codex_routing.validate_codex_model_list(host, token, models, provider=provider)[
         "routing_disabled"
     ]:
+        return None
+    if preference() != pref:
         return None
     args = payload["tool_input"]
     with metrics.subagent_routing():
@@ -186,6 +228,9 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "allow",
-            "updatedInput": {**args, "model": decision.model},
+            "updatedInput": {
+                **args,
+                "model": codex_routing.codex_model_id(decision.model, bundled_catalog=bundled),
+            },
         }
     }

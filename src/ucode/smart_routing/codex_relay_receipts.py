@@ -69,7 +69,7 @@ def _store(key: str, *, consume: bool) -> bool:
     return True
 
 
-def consume(preference: dict, payload: dict) -> bool:
+def eligible_hook(payload: dict) -> bool:
     if (
         payload.get("tool_name") not in _TOOL_NAMES
         or payload.get("hook_event_name") != "PreToolUse"
@@ -77,11 +77,29 @@ def consume(preference: dict, payload: dict) -> bool:
         return False
     args = payload.get("tool_input")
     thread, turn, call = (payload.get(k) for k in ("session_id", "turn_id", "tool_use_id"))
-    if not (_eligible(args) and _valid_id(thread) and _valid_id(turn) and _valid_id(call)):
-        return False
-    return _store(
-        _key(preference["generation"], thread, turn, call, payload["tool_name"], args), consume=True
+    return _eligible(args) and _valid_id(thread) and _valid_id(turn) and _valid_id(call)
+
+
+def _hook_key(preference: dict, payload: dict) -> str:
+    return _key(
+        preference["generation"],
+        payload["session_id"],
+        payload["turn_id"],
+        payload["tool_use_id"],
+        payload["tool_name"],
+        payload["tool_input"],
     )
+
+
+def consume(preference: dict, payload: dict) -> bool:
+    return eligible_hook(payload) and _store(_hook_key(preference, payload), consume=True)
+
+
+def claim_direct(preference: dict, payload: dict) -> bool:
+    """Record a verified local spawn once, even across concurrent hook processes."""
+    key = _hook_key(preference, payload)
+    _store(key, consume=False)
+    return _store(key, consume=True)
 
 
 def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:
@@ -91,7 +109,13 @@ def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:
         event = json.loads(data)
         if not isinstance(event, dict) or event.get("type") != "response.output_item.done":
             return None
-        item = event.get("item")
+        return direct_spawn(event.get("item"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def direct_spawn(item: object) -> tuple[str, str, dict] | None:
+    try:
         if not isinstance(item, dict) or (item.get("type"), item.get("name")) != (
             "function_call",
             "spawn_agent",
