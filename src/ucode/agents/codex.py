@@ -61,6 +61,7 @@ from ucode.custom_oauth import (
     CustomOAuthConfig,
     build_custom_auth_token_argv,
     launch_token,
+    launch_token_uses_bearer_command,
     state_cli_profile,
 )
 from ucode.databricks import (
@@ -2967,7 +2968,10 @@ def launch_relay_and_routing(
             if routed:
                 from ucode.smart_routing import codex_admin
 
-                return replace(auth, managed_hooks=codex_admin.available())
+                managed_hooks = codex_admin.available() and not launch_token_uses_bearer_command(
+                    state
+                )
+                return replace(auth, managed_hooks=managed_hooks)
         except (OSError, RuntimeError, ValueError, SubprocessError) as exc:
             if routed and not provider and not parent_schema:
                 # The ordinary launch may use seats from the managed static list.

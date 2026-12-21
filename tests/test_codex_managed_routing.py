@@ -9,11 +9,13 @@ import tomlkit
 
 from ucode import cli
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
+from ucode.custom_oauth import DEFAULT_CLI_SCOPES, create_custom_oauth_config
 from ucode.smart_routing import codex_admin, session_env, v2
 
 WS = "https://example.databricks.com"
 PYTHON = "/opt/ug/bin/python"
 CLI = "/usr/bin/databricks"
+SDK_OAUTH = create_custom_oauth_config("app", DEFAULT_CLI_SCOPES)
 
 
 def test_managed_policy_detection_and_foreign_hook(tmp_path, monkeypatch):
@@ -184,13 +186,25 @@ def test_managed_wait_cap_without_readable_controls(
         assert output == ""
 
 
-@pytest.mark.parametrize("managed", [True, False], ids=["workspace", "flag-only"])
-def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
+@pytest.mark.parametrize(
+    ("workspace_routing", "command", "bearer", "custom_oauth", "managed"),
+    [
+        pytest.param(True, "", "", None, True, id="workspace"),
+        pytest.param(False, "", "", None, False, id="flag-only"),
+        pytest.param(True, "broker", "", None, False, id="broker"),
+        pytest.param(True, "broker", "static", None, True, id="static-bearer"),
+        pytest.param(True, "broker", "", {"profile": "saved"}, False, id="cli-profile-broker"),
+        pytest.param(True, "broker", "", SDK_OAUTH, True, id="sdk-oauth"),
+    ],
+)
+def test_app_server_uses_one_hook_source(
+    monkeypatch, tmp_path, workspace_routing, command, bearer, custom_oauth, managed
+):
     from ucode.agents import codex
     from ucode.agents.args import LaunchOptions
 
     def available():
-        assert managed, "flag-only launches must not inspect managed policy"
+        assert workspace_routing, "flag-only launches must not inspect managed policy"
         return True
 
     monkeypatch.setattr(codex_admin, "available", available)
@@ -199,6 +213,9 @@ def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
     monkeypatch.setenv("UCODE_SESSION_ENV_FILE", "")
     monkeypatch.setenv("UCODE_SMART_ROUTER_PYTHON", "")
     monkeypatch.setenv("OAUTH_TOKEN", "")
+    monkeypatch.setenv("DATABRICKS_BEARER_COMMAND", command)
+    monkeypatch.setenv("DATABRICKS_BEARER", bearer)
+    monkeypatch.delenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", raising=False)
     monkeypatch.setenv(codex_admin.LAUNCH_ENV, "outer-session")
     monkeypatch.setenv("UG_SKIP_CODEX_CATALOG_BUILD", "1")
     captured = {}
@@ -206,13 +223,14 @@ def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
     def handoff(argv):
         captured["argv"] = argv
         captured["launch"] = os.environ.get(codex_admin.LAUNCH_ENV)
+        assert os.environ["DATABRICKS_BEARER_COMMAND"] == command
         raise SystemExit(0)
 
     monkeypatch.setattr(v2, "exec_or_spawn", handoff)
     monkeypatch.setattr(v2, "codex_app_server_session_directory", lambda: tmp_path)
     monkeypatch.setattr(v2, "prune_stale_codex_app_server_sessions", lambda: None)
     monkeypatch.setattr(v2, "mark_codex_app_server_session", lambda _path: None)
-    state = {"workspace": WS, "codex_models": ["model"]}
+    state = {"workspace": WS, "codex_models": ["model"], "custom_oauth": custom_oauth}
     auth = codex.launch_relay_and_routing(
         state,
         None,
@@ -220,7 +238,7 @@ def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
         parent_schema=None,
         relayed=False,
         routed=True,
-        managed_routing=managed,
+        managed_routing=workspace_routing,
     )
     assert auth.routing_unavailable is None
     with pytest.raises(SystemExit):
@@ -235,6 +253,8 @@ def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
         launch = json.loads(captured["launch"])
         assert launch["host"] == WS
         assert launch["pid"] == os.getpid()
+    else:
+        assert captured["launch"] is None
     assert any("hooks.PreToolUse=" in arg for arg in captured["argv"]) is (not managed)
     assert os.environ[codex_admin.LAUNCH_ENV] == "outer-session"
 

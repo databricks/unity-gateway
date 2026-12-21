@@ -183,6 +183,10 @@ UG adds its fixed routing hooks to the published
 `hooks` entries; a disabled hooks policy remains authoritative. Other configure modes follow the
 table below.
 
+When `DATABRICKS_BEARER_COMMAND` supplies the session token, `ug codex` uses launch-time
+routing hooks so the command can refresh the token. These require policy to allow launch-time
+hooks, and Codex may prompt for approval.
+
 Bare `ug configure` can also register these hooks when run as administrator with a protected shared
 UG runtime. An unprivileged run leaves hook approval to Codex.
 An unprivileged configure also skips workspace-supplied native hook commands; an administrator

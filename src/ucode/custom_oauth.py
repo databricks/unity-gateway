@@ -306,6 +306,16 @@ def get_custom_client_token(
             ) from exc
 
 
+def launch_token_uses_bearer_command(state: dict) -> bool:
+    custom = state.get("custom_oauth")
+    if isinstance(custom, dict) and not (custom.get("profile") or custom_oauth_cli_enabled(custom)):
+        return False  # SDK OAuth refreshes from its own cache.
+    return bool(
+        os.environ.get("DATABRICKS_BEARER_COMMAND", "").strip()
+        and not os.environ.get("DATABRICKS_BEARER", "").strip()
+    )
+
+
 def launch_token(
     state: dict,
     workspace: str,
