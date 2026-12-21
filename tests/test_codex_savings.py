@@ -1580,9 +1580,11 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     started = threading.Event()
     stop = threading.Event()
     finished = threading.Event()
+    get_paths = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             # The query endpoint answers 404 while its flag is off; the trickling GET follows.
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -1590,6 +1592,7 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             self.close_connection = True
 
         def do_GET(self):
+            get_paths.append(self.path)
             self.send_response(200)
             self.end_headers()
             started.set()
@@ -1615,10 +1618,18 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
     controls = tmp_path / "env.json"
     controls.write_text("{}")
     writes = SessionFileWrites()
+    workspace = f"http://127.0.0.1:{server.server_port}"
     try:
+        # Keep one-time HTTP client initialization outside the short refresh budget.
+        _, reason = databricks._http_post_json(
+            f"{workspace}{databricks._ENDPOINT_RATES_QUERY_API_PATH}",
+            "token",
+            {"model_sources": [model]},
+        )
+        assert reason is not None and reason.startswith("HTTP 404")
         before = time.monotonic()
         with v2._codex_savings_launch(
-            {"workspace": f"http://127.0.0.1:{server.server_port}"},
+            {"workspace": workspace},
             controls,
             "token",
             [model],
@@ -1631,6 +1642,12 @@ def test_orchestrated_app_server_does_not_wait_for_trickling_prices(tmp_path, mo
             # metadata or rates responses that keep sending bytes.
             assert elapsed < 1
             assert started.wait(1)
+            expected_path = (
+                databricks._LEGACY_ENDPOINT_RATES_API_PATH
+                if model.startswith("system.ai.")
+                else "/api/2.1/unity-catalog/model-services/"
+            )
+            assert any(path.startswith(expected_path) for path in get_paths)
         assert refresh is not None
         # End the trickling response before teardown so the abandoned refresh finishes and
         # cannot publish after close or leak into later tests.
