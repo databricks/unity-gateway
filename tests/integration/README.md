@@ -1,5 +1,9 @@
 # Integration tests
 
+Smart Router configure prompts and the separate configuration command have component
+coverage in `../test_smart_router_configure.py`. Live interactive setup with Desktop
+and real workspace authentication has not yet been verified.
+
 Direct Claude Smart Router has synthetic component coverage in
 `../test_native_claude_smart_router.py`. The native Claude component job exercises
 a synthetic hook response and the generated agent with a local Messages fixture.

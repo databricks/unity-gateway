@@ -1666,6 +1666,8 @@ def configure_workspace_command(
     databricks_ai_tools_enabled: bool | None = None,
     custom_oauth: CustomOAuthConfig | None = None,
     offer_optional_setup: bool = False,
+    offer_smart_router_setup: bool = False,
+    smart_router_context: typer.Context | None = None,
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
@@ -1687,6 +1689,11 @@ def configure_workspace_command(
             databricks_ai_tools_enabled=databricks_ai_tools_enabled,
             custom_oauth=custom_oauth,
             offer_optional_setup=offer_optional_setup,
+            **(
+                {"offer_smart_router_setup": True, "smart_router_context": smart_router_context}
+                if offer_smart_router_setup
+                else {}
+            ),
             model_location=model_location,
             provider=provider,
             claude_server_side_web_search=claude_server_side_web_search,
@@ -1704,6 +1711,8 @@ def _configure_workspace_command(
     databricks_ai_tools_enabled: bool | None = None,
     custom_oauth: CustomOAuthConfig | None = None,
     offer_optional_setup: bool = False,
+    offer_smart_router_setup: bool = False,
+    smart_router_context: typer.Context | None = None,
     model_location: str | None = None,
     provider: str | None = None,
     claude_server_side_web_search: bool | None = None,
@@ -1917,6 +1926,8 @@ def _configure_workspace_command(
                     state, managed_mcp_servers=resolved_mcps, sync_cowork=skills_configured
                 )
         _summarize_managed_config(summary_managed, configured_tools, registered_mcps)
+        if offer_smart_router_setup and not is_dry_run() and smart_router_context is not None:
+            _configure_smart_router_for_tools(smart_router_context, configured_tools)
         _fail_machine_wide_run([*failed_tools, *(["kilo"] if kilo_failed else [])])
         return 0
 
@@ -2042,6 +2053,10 @@ def _configure_workspace_command(
     )
     if offer_optional_setup and not is_dry_run():
         _configure_optional_setup(state, picked)
+    if offer_smart_router_setup and not is_dry_run() and smart_router_context is not None:
+        _configure_smart_router_for_tools(
+            smart_router_context, [tool for tool in picked if tool in configured_set]
+        )
     _fail_machine_wide_run([tool_name for tool_name in picked if tool_name not in configured_set])
     return 0
 
@@ -2997,6 +3012,13 @@ def _sync_claude_cowork_plugin(
         configure_claude_cowork(current_state, mcp_servers, sync_plugin=sync_cowork)
 
 
+def _configure_smart_router_for_tools(ctx: typer.Context, tools: list[str]) -> None:
+    """Offer routing only for agents that completed this interactive setup."""
+    from ucode.smart_routing.controls import interactive
+
+    interactive(ctx, configured_tools=set(tools))
+
+
 def _configure_optional_setup(state: dict, tools: list[str]) -> None:
     enabled = prompt_yes_no("Configure MCP servers, skills, and plugins?")
     state["databricks_ai_tools_enabled"] = enabled
@@ -3008,6 +3030,53 @@ def _configure_optional_setup(state: dict, tools: list[str]) -> None:
     configure_mcp_command()
     if "claude" in tools:
         _sync_claude_cowork_plugin()
+
+
+@configure_app.command("smart-router")
+def configure_smart_router(
+    ctx: typer.Context,
+    action: Annotated[str | None, typer.Argument(help="enable, disable, or status")] = None,
+    targets: Annotated[
+        list[str] | None, typer.Argument(help="Agent names, separated by spaces or commas.")
+    ] = None,
+    agents: Annotated[
+        str | None, typer.Option("--agents", help="Comma-separated agent names.")
+    ] = None,
+    all_agents: Annotated[
+        bool, typer.Option("--all", help="Apply to every supported agent.")
+    ] = False,
+    global_scope: Annotated[
+        bool, typer.Option("--global", help="Configure machine-wide routing.")
+    ] = False,
+    user_scope: Annotated[bool, typer.Option("--user", help="Configure per-user routing.")] = False,
+) -> None:
+    """Choose Smart Router preferences for native agent sessions."""
+    from ucode.smart_routing import controls
+
+    parent = ctx.parent.params if ctx.parent else {}
+    global_scope = global_scope or bool(parent.get("global_scope"))
+    user_scope = user_scope or bool(parent.get("user_scope"))
+    if global_scope and user_scope:
+        raise typer.BadParameter("Choose either --global or --user.")
+    if action != "status" and (parent.get("dry_run") or parent.get("preserve_sessions")):
+        raise typer.BadParameter("Smart Router changes require a writable configure run.")
+    if action is None:
+        if targets or agents is not None or all_agents:
+            raise typer.BadParameter("Choose enable or disable when specifying targets.")
+        controls.interactive(ctx, machine=global_scope)
+    elif action in {"enable", "disable"}:
+        controls.change(
+            ctx,
+            enabled=action == "enable",
+            agents=agents,
+            all_agents=all_agents,
+            machine=global_scope,
+            targets=targets,
+        )
+    elif action == "status" and not targets and agents is None and not all_agents:
+        controls.status(machine=global_scope)
+    else:
+        raise typer.BadParameter("Use enable, disable, or status.")
 
 
 @mcp_app.command("add")
@@ -7343,6 +7412,15 @@ def configure(
             )
             if combined_optional_setup:
                 skip_kwargs["offer_optional_setup"] = True
+            if (
+                not flag_driven_workspace
+                and not machine_wide_only()
+                and not dry_run
+                and not preserve_sessions
+                and _stdin_is_interactive()
+            ):
+                skip_kwargs["offer_smart_router_setup"] = True
+                skip_kwargs["smart_router_context"] = ctx
             if workspace_entries is None:
                 configure_workspace_command(**skip_kwargs)
             else:
