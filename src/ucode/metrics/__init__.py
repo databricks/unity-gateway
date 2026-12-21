@@ -136,7 +136,6 @@ INT_LABELS = frozenset({"http_status_code", "attempt", "process_exit_code"})
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.+\-]{1,128}\Z")
 _scope: ContextVar[dict[str, Any] | None] = ContextVar("ug_metric_scope", default=None)
 _runtime: Recorder | None = None
-_CONFIGURE_COMMAND = "configure"
 _AGENT_SESSION_COMMANDS = frozenset(
     {
         "auth-token",
@@ -641,9 +640,7 @@ def mark_login() -> None:
 
 @_best_effort
 def mark_interactive_wait() -> None:
-    if _runtime is not None and (
-        _runtime.startup or _runtime.common.get("command") == _CONFIGURE_COMMAND
-    ):
+    if _runtime is not None:
         _runtime.startup_labels["interactive_wait"] = True
     current = _scope.get()
     while current is not None:
@@ -705,7 +702,7 @@ def finish() -> None:
                 None,
                 runtime.startup_labels,
             )
-        elif runtime.common.get("command") == _CONFIGURE_COMMAND:
+        elif runtime.common.get("command") == "configure":
             runtime.record(
                 UG_CONFIGURE_DURATION_MS,
                 (time.perf_counter() - runtime.started) * 1000,
