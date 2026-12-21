@@ -246,6 +246,12 @@ class FakeCloud:
         assert args[0] == SSH, args
         command = args[-1]
         self.remote_commands.append(command)
+        if command == "bash -s":
+            launch = kwargs["stdin"].read().decode()
+            self.child_commands.append(launch)
+            if match := re.search(r"ug-cloud-([0-9a-f]{32}).*?@ug_cloud ([0-9a-f]+)", launch, re.S):
+                self.terminal_metadata[match[1]] = match[2]
+            return _ok(returncode=self.child_returncode)
         if "list-panes" in command:
             sid = args[-2].split("@sandbox-")[1]
             self.probed_sandboxes.append(sid)
@@ -3953,6 +3959,7 @@ def test_picker_uses_sandbox_id_for_generic_or_unsafe_title(title):
 
 def test_picker_does_not_save_prompts_or_show_secrets_in_titles(fake, monkeypatch):
     interactive(monkeypatch)
+    fake.terminal_status = _ok("live\n")
     result = invoke("--profile", "test", "--id", "existing", "claude", "private-prompt")
     assert result.exit_code == 0, result.output
     terminal = cloud.read_json_safe(cloud.session_path(fake.target(), "claude"))["terminal"]
@@ -4104,8 +4111,7 @@ def test_codex_options_before_command_keep_headless_transport(fake, monkeypatch,
     "args",
     [
         ["--model", "exec"],
-        ["--model", "example-model", "Explain exec"],
-        ["--profile", "review", "Explain this code"],
+        ["--profile", "review"],
         ["--model", "example-model", "--", "review"],
     ],
 )
@@ -6754,3 +6760,156 @@ def test_image_ug_version_without_ug_refuses_clearly(fake, headless_launch):
     message = plain(result.stderr)
     assert "must provide ug" in message and "--ug-version auto" in message
     assert fake.child_commands == [] and fake.deleted == ["test-sbx"]
+
+
+@pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize(
+    ("args", "default", "agent"),
+    [
+        ([], None, "claude"),
+        ([], "codex", "codex"),
+        (["claude"], "codex", "claude"),
+        (["codex"], None, "codex"),
+        (["claude", "--model", "sonnet"], None, "claude"),
+        (["codex", "--model", "example-model"], None, "codex"),
+        (["codex", "--profile", "review"], None, "codex"),
+    ],
+)
+def test_prompt_starts_resumable_session(fake, monkeypatch, args, default, agent, tty):
+    interactive(monkeypatch, tty)
+    _managed_default(monkeypatch, default)
+    fake.terminal_status = _ok("live\n")
+    prompt = "Explain exec and review #142; $(echo ignored)\nsecond line"
+    result = invoke("--profile", "test", *args, prompt)
+    assert result.exit_code == 0, result.output
+    terminal = result.stdout.strip()
+    assert cloud_saved.ID.fullmatch(terminal)
+    assert f"resume {terminal}" in result.stderr
+    assert fake.created_persistence == [True] and not fake.deleted
+    assert not fake.session_argv
+    assert all("Explain exec" not in cmd for cmd in fake.remote_commands)
+    assert "new-session -d" in fake.child_commands[0] and "Explain exec" in fake.child_commands[0]
+    assert json.loads(bytes.fromhex(fake.terminal_metadata[terminal]))[0] == agent
+    # A different client with no shortcut can go straight to the original terminal.
+    cloud.session_path(fake.target(), agent).unlink()
+    fake.rows = [_running("test-sbx")]
+    fake.terminal_sandboxes[terminal] = ("test-sbx",)
+    fake.terminal_states[terminal] = "agent:0:Review"
+    interactive(monkeypatch)
+    resumed = invoke("--profile", "test", "resume", terminal)
+    assert resumed.exit_code == 0, resumed.output
+    assert terminal in fake.session_argv[-1] and "attach-session" in fake.session_argv[-1]
+    assert len(fake.created_names) == 1 and not fake.deleted
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_interactive_id_resumes_exact_live_session(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    first = invoke("--profile", "test", "--id", "existing", agent)
+    term = re.search(r"Session ID: ([a-f0-9]{32})", first.stderr)[1]
+    second = invoke("--profile", "test", "--id", "existing", agent)
+    other = re.search(r"Session ID: ([a-f0-9]{32})", second.stderr)[1]
+    assert term != other
+    fake.rows = [_running("existing")]
+    fake.terminal_states = {term: "agent:0:Same title", other: "agent:0:Same title"}
+    fake.terminal_status = _ok("live\n")
+    result = invoke("--profile", "test", "resume", term)
+    assert result.exit_code == 0, result.output
+    assert term in fake.session_argv[-1] and other not in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_id_reopens_saved_session_after_stop(fake, monkeypatch, agent):
+    interactive(monkeypatch)
+    row = _persistent()
+    fake.rows = [row]
+    terminal, session = _bookmark(fake, row, agent, "First")
+    _bookmark(fake, row, agent, "Second")
+    pattern = ("*-" if agent == "codex" else "") + session + ".jsonl"
+    fake.transcripts[pattern] = "/saved/session.jsonl"
+    result = invoke("--profile", "test", "resume", terminal)
+    assert result.exit_code == 0, result.output
+    assert fake.started == ["existing"] and not fake.created_names
+    assert f"Session ID: {terminal}" in result.stderr
+    assert session in fake.session_argv[-1] and "--last" not in fake.session_argv[-1]
+    # After a restart Codex can have a new terminal keyed by its native ID.
+    claim = cloud_saved.claim_terminal(cloud_saved.namespace(row), agent, session)
+    fake.rows = [_persistent(stopped=False)]
+    fake.terminal_states[claim] = "agent:0:First"
+    fake.terminal_status = _ok("live\n")
+    again = invoke("--profile", "test", "resume", terminal)
+    assert again.exit_code == 0 and f"Session ID: {terminal}" in again.stderr
+    assert claim in fake.session_argv[-1] and "attach-session" in fake.session_argv[-1]
+
+
+@pytest.mark.parametrize("missing", ["invalid", "a" * 32])
+def test_id_never_falls_back_to_latest(fake, monkeypatch, missing):
+    interactive(monkeypatch)
+    cloud.atomic_write_json(cloud.session_path(fake.target(), "codex"), {"sandbox": "existing"})
+    result = invoke("--profile", "test", "resume", missing)
+    assert (
+        result.exit_code != 0
+        and not fake.created_names
+        and not fake.started
+        and not fake.session_argv
+    )
+
+
+@pytest.mark.parametrize(
+    "code,state,cleanup", [(1, "never", True), (255, "unconfirmed", False), (0, "ended", False)]
+)
+def test_detached_failure_preserves_uncertain_handoffs(fake, code, state, cleanup):
+    fake.child_returncode = code
+    fake.terminal_status = _ok(state + "\n")
+    result = invoke("--profile", "test", "codex", "Do something")
+    assert result.exit_code != 0 and not result.stdout
+    assert bool(fake.deleted) == cleanup
+    if not cleanup:
+        assert "resume " in result.stderr
+
+
+def test_no_detached_fallback_to_a_blocking_launch(fake, monkeypatch):
+    probe = fake._probe
+    monkeypatch.setattr(fake, "_probe", lambda cmd: _ok("UG_TERMINAL=script\n" + probe(cmd).stdout))
+    result = invoke("--profile", "test", "codex", "Explain this")
+    assert result.exit_code != 0 and "tmux" in result.stderr
+    assert fake.deleted == ["test-sbx"] and not fake.child_commands and not fake.session_argv
+
+
+@_LINUX_ONLY
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="Needs tmux on the test host")
+def test_detached_terminal_delivers_prompt_and_survives_submitter_exit(
+    tmp_path, monkeypatch, short_home
+):
+    home = short_home()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(home / ".ug-cloud"))
+    terminal = uuid.uuid4().hex
+    target = cloud.Target(WORKSPACE, None, None, str(tmp_path), detached=True)
+    prompt = "Review 'one'; $(touch unexpected)\nline two"
+    program = """
+import sys
+from pathlib import Path
+assert sys.stdin.isatty()
+Path('prompt').write_text(sys.argv[1])
+Path('reply').write_text(input())
+"""
+    cmd = cloud.remote_command(
+        target, [sys.executable, "-c", program, prompt], tty=True, terminal=terminal, agent="codex"
+    )
+    tmux = cloud.tmux_argv(terminal)
+    try:
+        # Skip the login profile to keep this tmux server in the test's private home.
+        subprocess.run(["bash", "-s"], input=shlex.split(cmd)[2], text=True, timeout=10, check=True)
+        subprocess.run(
+            [*tmux, "send-keys", "-t", "=agent:", "more", "Enter"], timeout=5, check=True
+        )
+        end = time.monotonic() + 8
+        while time.monotonic() < end and not (tmp_path / "reply").exists():
+            time.sleep(0.05)
+        assert (tmp_path / "prompt").read_text() == prompt
+        assert (tmp_path / "reply").read_text() == "more"
+        assert not (tmp_path / "unexpected").exists()
+    finally:
+        subprocess.run([*tmux, "kill-server"], capture_output=True, timeout=5)

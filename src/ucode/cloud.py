@@ -61,6 +61,14 @@ AGENT_ARGUMENTS_HINT = 'Put agent arguments after the agent name: ug cloud claud
 class _CloudGroup(TyperGroup):
     """`ug cloud` alone launches an agent, so an option it does not know is an agent argument."""
 
+    def resolve_command(self, ctx: _click.Context, args: list[str]):
+        # A single positional argument other than a known command is a default-agent
+        # prompt. Don't reinterpret malformed multi-argument commands or unknown flags.
+        if len(args) == 1 and not args[0].startswith("-") and not self.get_command(ctx, args[0]):
+            ctx.meta["cloud_default_prompt"] = True
+            return super().resolve_command(ctx, ["claude", *args])
+        return super().resolve_command(ctx, args)
+
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
         try:
             return super().parse_args(ctx, args)
@@ -75,8 +83,8 @@ app = typer.Typer(
     help="Cloud Agents: run coding agents in a Databricks Sandbox (preview).",
     epilog=(
         "ug cloud alone starts the default agent (Claude unless your workspace's agent "
-        "configuration names Codex). Options before the agent name belong to ug cloud; "
-        "everything after it goes to the agent."
+        "configuration names Codex). Include a prompt to start a detached session. "
+        'For example, ug cloud "Fix the failing tests" prints a session ID for ug cloud resume ID.'
     ),
     invoke_without_command=True,
 )
@@ -137,6 +145,7 @@ class Target:
     # Snapshot the chosen record. Another launch can change the latest shortcut at any time.
     selected: dict | None = None
     bookmark_key: str | None = None
+    detached: bool = False
 
     @property
     def key(self) -> str:
@@ -1252,7 +1261,14 @@ def _terminal_activation(terminal: str, attempt: str) -> str:
 
 
 def _terminal_client(
-    terminal: str, launch: str, attach: bool, metadata: str, watcher: str = "", attempt: str = ""
+    terminal: str,
+    launch: str,
+    attach: bool,
+    metadata: str,
+    watcher: str = "",
+    attempt: str = "",
+    *,
+    detached: bool = False,
 ) -> list[str]:
     tmux = tmux_argv(terminal)
     if attach:
@@ -1295,6 +1311,7 @@ def _terminal_client(
         *tmux,
         *options,
         "new-session",
+        *(["-d", "-x", "120", "-y", "40"] if detached else []),
         "-s",
         "agent",
         pane,
@@ -1410,7 +1427,15 @@ def remote_command(
                     session,
                     attempt,
                 )
-            client = _terminal_client(terminal, launch, attach, metadata, watcher, attempt)
+            client = _terminal_client(
+                terminal, launch, attach, metadata, watcher, attempt, detached=t.detached
+            )
+            if t.detached:
+                # tmux supplies the agent's PTY. The submitting SSH connection owns no client.
+                steps.extend(
+                    [_TERMINAL_ENV, f"({_TERMINAL_TOOLS})", f"exec {shlex.join([*env, *client])}"]
+                )
+                return login_shell(" && ".join(steps), managed=managed)
             cmd = shlex.join(
                 [
                     *env,
@@ -2272,7 +2297,39 @@ def launch(
         if t is None:
             with timer.phase("resolve"):
                 t = resolve(ctx)
+        if getattr(ctx, "meta", {}).get("cloud_default_prompt"):
+            agent = _default_agent(t)
         _start(ctx, agent, t, timer)
+
+
+# A single native command or the value of an option is not an initial prompt.
+_NATIVE_COMMANDS = {
+    "claude": frozenset(
+        "auth agents doctor install mcp plugin setup-token update upgrade help config logs attach remote-control".split()
+    ),
+    "codex": frozenset(
+        "exec e review resume fork login logout mcp mcp-server app app-server completion sandbox "
+        "debug apply cloud features help update doctor plugin remote-control".split()
+    ),
+}
+
+
+def _has_prompt(agent: str, args: list[str]) -> bool:
+    """Only detach when the last argument is unambiguously an initial prompt."""
+    if not args or args[-1].startswith("-") or args[-1] in _NATIVE_COMMANDS[agent]:
+        return False
+    options = args[:-1]
+    if agent == "codex":
+        if _codex_command_index(args) != len(options):
+            return False
+    elif options and not (
+        (len(options) == 2 and options[0] in ("--model", "-m"))
+        or (len(options) == 1 and options[0].startswith("--model="))
+    ):
+        return False
+    if not args[-1].strip():
+        raise typer.BadParameter("Supply a non-empty prompt.")
+    return True
 
 
 def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> None:
@@ -2286,7 +2343,7 @@ def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> Non
         )
     if any(a.split("=", 1)[0] in _NESTED_LAUNCH_FLAGS for a in region):
         raise typer.BadParameter(
-            "Detached and nested cloud launches are not supported by ug cloud yet."
+            'Nested agent launches are not supported. To delegate, use ug cloud "prompt".'
         )
     headless = (
         agent == "claude"
@@ -2297,7 +2354,9 @@ def _start(ctx: typer.Context, agent: str, t: Target, timer: _PhaseTimer) -> Non
             "ug cloud resume is for interactive conversations. Use --id <sandbox-id> for a "
             "headless job in an existing Sandbox."
         )
-    if not headless and not _terminal_attached():
+    if not headless and not t.resume and not native_session_requested(agent, region):
+        t.detached = _has_prompt(agent, args)
+    if not headless and not t.detached and not _terminal_attached():
         raise typer.BadParameter(_terminal_hint(agent, region))
     with _termination_signals():
         _run(t, agent, args, region, headless=headless, timer=timer)
@@ -2436,7 +2495,7 @@ def _run(
     reached = False  # The Sandbox was contacted, so its shell/delete hints are meaningful.
     session_hints = False  # An interactive session already printed its own hints.
     exit_code = 0
-    show_progress = not headless and _terminal_attached()
+    show_progress = not headless and not t.detached and _terminal_attached()
     cleanup = contextlib.ExitStack()  # Temp files for the ug build this launch installs.
     try:
         # Before any Sandbox exists, so a refusal here creates nothing to clean up.
@@ -2742,6 +2801,11 @@ def _run(
             )
         # The CLI reads the selected workspace from the environment for list, delete and ssh.
         apply_environment(t)
+        if t.detached and not status.live_terminal:
+            raise RuntimeError(
+                "Detached sessions require tmux, Python 3 and screen-256color terminfo in the Sandbox. "
+                "Check the image or run without a prompt to connect interactively."
+            )
         if not headless and not forked and not attach:
             if status.live_terminal:
                 # A fresh ID per tmux server unless a conversation claim names it: the pane
@@ -2839,7 +2903,36 @@ def _run(
                 require_directory=resumed,
                 require_live_terminal=bool(claim and not fresh_session),
             )
-        if headless:
+        if t.detached:
+            assert terminal
+            # Keep the prompt out of the SSH command line, terminal metadata and diagnostics.
+            # From the moment we send the launch, an SSH failure can mean a lost acknowledgement.
+            with tempfile.TemporaryFile() as request:
+                request.write((remote + "\n").encode())
+                request.seek(0)
+                handed_off = True
+                try:
+                    with timer.phase("agent"):
+                        reply = remote_run(t, endpoint, "bash -s", stdin=request, timeout=90)
+                        state = _terminal_state(t, endpoint, terminal, managed=managed)
+                    if state != "live":
+                        if state == "never" and reply.returncode not in (0, 255):
+                            handed_off = False
+                            if not owned and shortcut_written:
+                                _restore_shortcut(t, agent, sid, terminal, previous_shortcut)
+                            raise RuntimeError(
+                                "Could not start a detached terminal. Check the project directory and tmux in the Sandbox."
+                            )
+                        raise RuntimeError(
+                            "Could not confirm a live agent. Check the session before retrying."
+                        )
+                finally:
+                    if handed_off:
+                        _say(f"Resume: {ug_cloud_command(t, 'resume', terminal)}")
+                        _say(sandbox_retained_hint(t, sid))
+                        session_hints = True
+            typer.echo(terminal)
+        elif headless:
             handed_off = True
             # Stay alive to clean up after the child exits; interactive launches run a session.
             # A terminal's stdin has nothing to forward, and Claude waits seconds for piped
@@ -2856,6 +2949,11 @@ def _run(
             # Spawn the session instead of exec-ing into it, so the hints can print locally
             # after it ends — on a normal exit and on a lost connection alike — without
             # wrapping on a narrow terminal (a remote printf inherits the TUI's columns).
+            if terminal:
+                # A reopened Codex conversation can acquire a new internal tmux name.
+                # Keep the original bookmark ID in the user's resume command.
+                public_id = (t.selected or {}).get("terminal") or terminal
+                _say(f"Session ID: {public_id}")
             terminated = False
             with timer.phase("agent"), _session_terminal():
                 try:
@@ -2943,7 +3041,7 @@ def _run(
 def _agent_help(command: str, display: str) -> str:
     """One string per paragraph, so Rich wraps it to the terminal instead of breaking lines."""
     return (
-        f"Launch {display}. Remaining arguments are forwarded to the Sandbox's ug {command}.\n\n"
+        f"Launch {display} interactively or include a prompt to start a detached session.\n\n"
         "Shared options (--profile, --workspace, --id, --directory) go before the agent name; "
         "see `ug cloud --help`.\n\n"
         f"Everything after the agent name, or after `--`, goes to the Sandbox's ug {command}. "
@@ -3336,10 +3434,14 @@ def _offer_local_shortcut(t: Target, rows: list[dict], problem: str) -> str | No
     )
 
 
-def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
+def _pick_session(
+    t: Target, *, filter_directory: bool, session_id: str | None = None
+) -> dict | str | None:
     """Return a selected terminal, a local shortcut's agent, or None on cancellation."""
     rows = list_sandboxes(t)
     if not _terminal_attached():
+        if session_id:
+            raise RuntimeError("Resuming a cloud session requires a terminal.")
         return _most_recent_agent(t, rows)
     choices: dict[str, tuple[dict, _TerminalState]] = {}
     failed = []
@@ -3365,6 +3467,25 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
                 if not filter_directory or saved["directory"] == t.directory:
                     choices[f"{sid}:{saved['terminal']}"] = (saved, state)
         records, unavailable = bookmarks.result()
+        if session_id:
+            # Resolve before picker deduplication. After reopening a saved Codex session
+            # its new terminal can have a different ID. The original bookmark still names
+            # the exact conversation, whose claim is checked for a live writer at launch.
+            matches = {
+                s["sandbox"]: s
+                for s, _ in records
+                if s["terminal"] == session_id
+                and s["sandbox"] not in failed
+                and (not filter_directory or s["directory"] == t.directory)
+            }
+            matches.update(
+                {s["sandbox"]: s for s, _ in choices.values() if s["terminal"] == session_id}
+            )
+            if len(matches) != 1:
+                raise RuntimeError(
+                    "Could not identify that cloud session. Check your workspace and run ug cloud resume."
+                )
+            return next(iter(matches.values()))
         generation = {sandbox_id(row): cloud_saved.namespace(row) for row in rows}
         # A conversation is one task whatever terminal ID holds it: a live terminal hides the
         # saved records of its own conversation, and the newest saved record hides older ones.
@@ -3427,8 +3548,9 @@ def _pick_session(t: Target, *, filter_directory: bool) -> dict | str | None:
     cls=_ForwardCommand,
     context_settings=_FORWARD,
     help=(
-        "Choose a running or saved Claude Code or Codex session by title. If none are listed, reopen "
-        "the latest local conversation. Pass claude or codex "
+        "Choose a running or saved Claude Code or Codex session by title or pass its session ID. "
+        "With no ID and no listed sessions, reopen the latest local conversation. "
+        "Pass claude or codex "
         "to resume that agent's latest conversation in the current remote directory.\n\n"
         "Shared options (--profile, --workspace, --directory) go before the agent name; see "
         "`ug cloud --help`. Arguments after the agent name, or after `--`, go to the Sandbox's "
@@ -3445,9 +3567,22 @@ def resume(ctx: typer.Context) -> None:
         ctx.args = args
         launch(ctx, agent)
         return
+    session_id = None
+    if args and not args[0].startswith("-"):
+        if len(args) != 1 or not cloud_saved.ID.fullmatch(args[0]):
+            raise typer.BadParameter(
+                "Use the full session ID, claude or codex, or run ug cloud resume."
+            )
+        session_id = args[0]
+        ctx.args = []
+        ctx.meta[_OPTIONS_KEY] = ()
     t = resolve(ctx)
+    if session_id and t.sandbox:
+        raise typer.BadParameter("Use resume SESSION_ID without --id.")
     try:
-        choice = _pick_session(t, filter_directory=ctx.meta["cloud_directory_filter"])
+        choice = _pick_session(
+            t, filter_directory=ctx.meta["cloud_directory_filter"], session_id=session_id
+        )
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         typer.echo(_error_line(_brief(exc)), err=True)
         raise typer.Exit(1) from None

@@ -241,3 +241,71 @@ def test_ug_cloud_kept_sandbox_lifecycle(cloud, ledger):
     deleted = cloud("delete", sandbox_id, "--yes", timeout=300)
     assert deleted.returncode == 0, deleted.tail()
     assert sandbox_id not in ledger.listing()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_prompt_resumes_from_an_empty_client_home(
+    cloud, agent, ledger, tmp_path, profile, ug_binary
+):
+    """Leave the submitting process, reconnect by ID and continue the same conversation."""
+    import time
+    from pathlib import Path
+
+    import pexpect
+
+    from .support import cloud_environment
+
+    a, b = secrets.randbelow(900) + 100, secrets.randbelow(900) + 100
+    source = Path(os.getenv("UG_CLOUD_IT_DATABRICKS_CONFIG") or "~/.databrickscfg").expanduser()
+    client = cloud_environment(tmp_path, profile, source)
+    client.update(TERM="xterm-256color", PROMPT_TOOLKIT_NO_CPR="1")
+    submitted = cloud(agent, f"Calculate {a} + {b}. Reply only ANSWER=<number>. Do not use tools.")
+    created = REPORTED_SANDBOX.search(submitted.stderr)
+    assert created and created[1] not in ledger.before, submitted.tail()
+    sid = created[1]
+    try:
+        assert submitted.returncode == 0, submitted.tail()
+        session = submitted.stdout.strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", session), submitted.tail()
+        assert sid in ledger.listing()
+        with pexpect.spawn(
+            ug_binary,
+            ["cloud", "--profile", profile, "resume", session],
+            env=client,
+            encoding="utf-8",
+            codec_errors="replace",
+            timeout=180,
+            dimensions=(44, 162),
+        ) as child:
+            child.expect_exact("Session ID: " + session)
+
+            # Terminal redraws may interleave escape sequences with streamed output.
+            # Check the final screen if the raw byte stream never contained a whole line.
+            def expect_answer(answer):
+                if child.expect_exact([answer, pexpect.TIMEOUT], timeout=60) == 0:
+                    return
+                pane = ledger.databricks(
+                    "sandbox",
+                    "ssh",
+                    sid,
+                    "--",
+                    "bash",
+                    "-lc",
+                    'export TMUX_TMPDIR="$HOME/.ug-cloud"; '
+                    f"tmux -u -L ug-cloud-{session} -f /dev/null capture-pane -p -S -70 -t agent",
+                )
+                assert pane.returncode == 0 and answer in pane.stdout, "Expected answer missing"
+
+            expect_answer(f"ANSWER={a + b}")
+            child.send(
+                "Add 123 to your previous answer. Reply only TOTAL=<number>. Do not use tools."
+            )
+            time.sleep(0.6)  # Send Enter after the TUI's paste detection interval.
+            child.send("\r")
+            expect_answer(f"TOTAL={a + b + 123}")
+    finally:
+        # Delete through UG so the persistent session's workspace bookmarks go too.
+        if sid in ledger.listing():
+            deleted = cloud("delete", sid, "--yes", timeout=300)
+            assert deleted.returncode == 0, deleted.tail()
+            assert sid not in ledger.listing()
