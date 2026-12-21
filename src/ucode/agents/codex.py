@@ -2805,6 +2805,16 @@ def _has_chatgpt_login(binary: str) -> bool:
     return result.returncode == 0 and any(mode in status for mode in ("ChatGPT", "access token"))
 
 
+def _measure_relay_detection(state: dict):
+    return metrics.measure(
+        metrics.RELAY_DETECTION_DURATION_MS,
+        workspace=state.get("workspace"),
+        agent=AGENT_CODEX,
+        cache_hit=True,
+        continued_with_fallback=True,
+    )
+
+
 def relay_model_services(state: dict, models: list[str], *, configuring: bool) -> list[str]:
     """Return selected ChatGPT relay services, reusing fresh results in this workspace."""
     if machine_wide_only():
@@ -2821,45 +2831,33 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
         and now < entry["expires_at"] <= now + CODEX_RELAY_LOOKUP_MAX_AGE_S
     }
     pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
-    measuring = bool(candidates) and not metrics.in_measurement(metrics.RELAY_DETECTION_DURATION_MS)
-    with (
-        metrics.measure(
-            metrics.RELAY_DETECTION_DURATION_MS,
-            workspace=state.get("workspace"),
-            agent=AGENT_CODEX,
-            cache_hit=not pending,
-            continued_with_fallback=True,
-        )
-        if measuring
-        else nullcontext()
-    ):
-        if pending:
-            metrics.annotate(cache_hit=False)
-            try:
-                token = _launch_token(state, state["workspace"])
-            except RuntimeError:
-                token = None
-            unknown = []
-            for name in pending:
-                entries.pop(name, None)
-                if token is None:
-                    unknown.append(name)
-                    continue
-                result = databricks.codex_model_service_relay_lookup(
-                    state["workspace"], token, name, use_cache=not configuring
-                )
-                if result is RelayLookup.UNKNOWN:
-                    unknown.append(name)
-                else:
-                    entries[name] = {
-                        "relayed": result is RelayLookup.RELAYED,
-                        "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
-                    }
-            if unknown:
-                print_warning(
-                    f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
-                    "use Databricks authentication this time. Run `ug codex` again to retry."
-                )
+    if pending:
+        metrics.annotate(cache_hit=False)
+        try:
+            token = _launch_token(state, state["workspace"])
+        except RuntimeError:
+            token = None
+        unknown = []
+        for name in pending:
+            entries.pop(name, None)
+            if token is None:
+                unknown.append(name)
+                continue
+            result = databricks.codex_model_service_relay_lookup(
+                state["workspace"], token, name, use_cache=not configuring
+            )
+            if result is RelayLookup.UNKNOWN:
+                unknown.append(name)
+            else:
+                entries[name] = {
+                    "relayed": result is RelayLookup.RELAYED,
+                    "expires_at": now + CODEX_RELAY_LOOKUP_MAX_AGE_S,
+                }
+        if unknown:
+            print_warning(
+                f"Couldn't check whether {', '.join(unknown)} need your subscription, so they "
+                "use Databricks authentication this time. Run `ug codex` again to retry."
+            )
     if entries:
         state["codex_relay_detection"] = entries
     else:
@@ -2871,12 +2869,12 @@ def selected_service_overrides_saved_provider(
     state: dict, selected_service: str | None, provider: str | None, explicit_provider: str | None
 ) -> bool:
     """A verified relay service can displace a saved MPS for this launch."""
-    return bool(
-        provider
-        and not explicit_provider
-        and selected_service
-        and relay_model_services(state, [selected_service], configuring=False)
-    )
+    if not (provider and not explicit_provider and selected_service) or machine_wide_only():
+        return False
+    if not custom_model_services([selected_service]):
+        return False
+    with _measure_relay_detection(state):
+        return bool(relay_model_services(state, [selected_service], configuring=False))
 
 
 @dataclass(frozen=True)
@@ -2892,6 +2890,7 @@ def use_model_service_relay(
     *,
     configuring: bool,
     selected_only: bool,
+    record_metrics: bool = True,
 ) -> LaunchAuth:
     """Select per-user relay auth for a static list or an explicitly selected model service."""
     models = [] if selected_only else state.get("codex_static_models")
@@ -2906,13 +2905,7 @@ def use_model_service_relay(
     # Only an explicit selection may start browser login; shared defaults apply to every user.
     selected_relay = False
     login_checked = False
-    with metrics.measure(
-        metrics.RELAY_DETECTION_DURATION_MS,
-        workspace=state.get("workspace"),
-        agent=AGENT_CODEX,
-        cache_hit=True,
-        continued_with_fallback=True,
-    ):
+    with _measure_relay_detection(state) if record_metrics else nullcontext():
         if not configuring and selected_model is not None and selected_model in candidates:
             selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
             candidates = [name for name in candidates if name != selected_model]
@@ -2969,13 +2962,18 @@ def launch_relay_and_routing(
     relayed: bool,
     routed: bool,
     managed_routing: bool,
+    record_relay_metrics: bool = True,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
     check_static_list = not routed and not parent_schema
     if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
         auth = use_model_service_relay(
-            state, selected_model, configuring=False, selected_only=not check_static_list
+            state,
+            selected_model,
+            configuring=False,
+            selected_only=not check_static_list,
+            record_metrics=record_relay_metrics,
         )
     if auth.relayed and (managed_routing or (routed and not provider)):
         return replace(

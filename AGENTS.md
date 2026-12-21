@@ -161,10 +161,10 @@ Authentication and API instrumentation uses these constants (all in `metrics`):
 | `DATABRICKS_LOGIN_OPERATION` | The error operation for login measurements and `failure()` on a nonzero login-process exit; report the exit code without changing the caller's retry behavior. |
 | `CODING_AGENT_CONFIG_FETCH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around fetching the workspace's managed coding-agent configuration. |
 | `MODEL_SERVICE_DISCOVERY_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around listing and classifying model services, with `cache_hit` for the in-process catalog cache. |
-| `RELAY_DETECTION_DURATION_MS` | `measure(continued_with_fallback=True)` around subscription-relay model-service detection on Claude and Codex launches and `ug configure`, with `agent` and `cache_hit`; one sample per launch. Single-service `GET /model-services/<name>` and `/model-provider-services/<name>` report `model_service_get` and `model_provider_service_get`, distinct from the list operations. |
+| `RELAY_DETECTION_DURATION_MS` | `measure(continued_with_fallback=True)` around subscription-relay model-service detection on Claude and Codex launches and `ug configure`, with `agent` and `cache_hit`; emitted once per detection pass at the entry point, with no double-counting inside `use_model_service_relay` or after a saved-provider override. |
 | `CLAUDE_GATEWAY_CATALOG_REFRESH_DURATION_MS` | `timed(reason_result=True, continued_with_fallback=True)` around the best-effort Claude gateway model cache refresh. |
 | `MODEL_SERVICE_ACCESS_CHECK_DURATION_MS` | `timed()` around the model-services access check, including all pages it reads. |
-| `HTTP_REQUEST_DURATION_MS` | `record()` once per HTTP attempt, including failures, with `api_operation`, `http_method`, `attempt`, and `http_status_code` when a response exists; excludes retry backoff. |
+| `HTTP_REQUEST_DURATION_MS` | `record()` once per HTTP attempt, including failures, with `api_operation` (single-service gets report `model_service_get` and `model_provider_service_get`, distinct from list calls), `http_method`, `attempt`, and `http_status_code` when a response exists; excludes retry backoff. |
 | `HTTP_RETRY_COUNT` | `record(..., 1)` before each retry, with `api_operation` and `http_method`; never count the first attempt or count an outer retry twice. |
 
 HTTP helpers annotate the enclosing operation with its final response status. Pass

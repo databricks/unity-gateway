@@ -463,16 +463,6 @@ def record_awaited_duration(name: str, duration_ms: float) -> None:
         current = current["parent"]
 
 
-def in_measurement(name: str) -> bool:
-    """Whether an enclosing `measure` scope for `name` is already active."""
-    current = _scope.get()
-    while current is not None:
-        if current["name"] == name:
-            return True
-        current = current["parent"]
-    return False
-
-
 def error_code(error: BaseException | str) -> str:
     # Categorize locally; exception messages, URLs, response bodies and prompts are never exported.
     text = str(error).lower()

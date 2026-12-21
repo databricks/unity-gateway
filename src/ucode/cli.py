@@ -5600,6 +5600,7 @@ def _launch_tool(
                     provider=provider,
                 ),
                 managed_routing=managed_smart_routing_applies,
+                record_relay_metrics=not overriding_relay_service,
             )
             relayed = codex_auth.relayed
             routing_unavailable = codex_auth.routing_unavailable

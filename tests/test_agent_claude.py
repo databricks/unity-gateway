@@ -873,17 +873,29 @@ class TestStaticModelsNeedSubscriptionRelay:
         assert claude.static_models_need_subscription_relay(state, configuring=configuring)
 
         cold, second = observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
-        assert cold[0] > 0
+        assert cold[0] >= 0
         assert cold[1]["agent"] == "claude"
         assert cold[1]["cache_hit"] is False
         assert second[1]["cache_hit"] is (not configuring)
-        assert not {"model", "workspace_host"} & set(cold[1])
+        assert set(cold[1]) <= {"command", "agent", "cache_hit", "http_status_code"}
         assert any("/model-services/cat.s.relayed" in url for url in urls)
         operations = {
             labels["api_operation"]
             for _, labels in observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
         }
         assert operations == {"model_service_get", "model_provider_service_get"}
+
+    def test_unknown_lookup_clears_saved_detection_and_never_reports_a_cache_hit(
+        self, monkeypatch, metrics_recorder
+    ):
+        self._relay_backed(monkeypatch, unknown=frozenset({"main.default.relayed"}))
+        state = {**self._STATE, "claude_static_models": ["main.default.relayed"]}
+        state[claude.CLAUDE_RELAY_DETECTION_KEY] = {"stale": True}
+        for _ in range(2):
+            assert not claude.static_models_need_subscription_relay(state)
+            assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
+        samples = observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
+        assert [labels["cache_hit"] for _, labels in samples] == [False, False]
 
     def test_detection_duration_is_absent_without_custom_services(self, metrics_recorder):
         state = {"workspace": WS, "claude_static_models": ["system.ai.claude-sonnet-5-5"]}

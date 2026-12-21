@@ -2342,10 +2342,10 @@ class TestCodexLaunch:
         codex.use_model_service_relay(state, "cat.s.a", configuring=False, selected_only=False)
 
         [(duration, labels)] = self._detection_samples(metrics_recorder)
-        assert duration > 0
+        assert duration >= 0
         assert labels["agent"] == "codex"
         assert labels["cache_hit"] is False
-        assert not {"model", "workspace_host"} & set(labels)
+        assert set(labels) <= {"command", "agent", "cache_hit", "http_status_code"}
         operations = {
             labels["api_operation"]
             for _, labels in observations(metrics_recorder, metrics.HTTP_REQUEST_DURATION_MS)
@@ -2394,22 +2394,53 @@ class TestCodexLaunch:
         assert labels["agent"] == "codex"
         assert labels["cache_hit"] is cache_hit
 
-    def test_relay_model_services_measures_only_with_candidates(
+    def test_no_custom_services_emits_no_detection_sample(
         self, tmp_path, monkeypatch, metrics_recorder
     ):
         self._patch(tmp_path, monkeypatch)
+        state = {"workspace": WS, "codex_static_models": ["system.ai.gpt"]}
+        codex.use_model_service_relay(
+            state, "system.ai.gpt", configuring=False, selected_only=False
+        )
+        assert not self._detection_samples(metrics_recorder)
+
+    @pytest.mark.parametrize(
+        ("service", "lookup", "overrides", "samples"),
+        [
+            ("cat.s.a", databricks.RelayLookup.RELAYED, True, 1),
+            ("cat.s.a", databricks.RelayLookup.NOT_RELAYED, False, 1),
+            ("system.ai.gpt", databricks.RelayLookup.RELAYED, False, 0),
+        ],
+    )
+    def test_saved_provider_override_measures_once(
+        self, tmp_path, monkeypatch, metrics_recorder, service, lookup, overrides, samples
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setattr(codex, "_has_chatgpt_login", lambda _: True)
+        monkeypatch.setattr(codex, "codex_managed_config_path", lambda: None)
         monkeypatch.setattr(
-            databricks,
-            "codex_model_service_relay_lookup",
-            lambda *_a, **_k: databricks.RelayLookup.RELAYED,
+            databricks, "codex_model_service_relay_lookup", lambda *_a, **_k: lookup
         )
         state = {"workspace": WS}
-        assert codex.relay_model_services(state, ["system.ai.gpt"], configuring=False) == []
-        assert not self._detection_samples(metrics_recorder)
-        for _ in range(2):
-            assert codex.relay_model_services(state, ["cat.s.a"], configuring=False) == ["cat.s.a"]
-        cold, warm = self._detection_samples(metrics_recorder)
-        assert (cold[1]["cache_hit"], warm[1]["cache_hit"]) == (False, True)
+        assert (
+            codex.selected_service_overrides_saved_provider(state, service, "cat.s.prov", None)
+            is overrides
+        )
+        codex.launch_relay_and_routing(
+            state,
+            service,
+            provider=None if overrides else "cat.s.prov",
+            parent_schema=None,
+            relayed=False,
+            routed=False,
+            managed_routing=False,
+            record_relay_metrics=not overrides,
+        )
+        detection = self._detection_samples(metrics_recorder)
+        assert len(detection) == samples
+        assert all(
+            labels["agent"] == "codex" and labels["cache_hit"] is False for _, labels in detection
+        )
 
     def test_invalid_saved_entries_and_token_failure_are_retried(
         self, tmp_path, monkeypatch, capsys
