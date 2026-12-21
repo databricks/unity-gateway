@@ -3033,7 +3033,9 @@ def _configure_optional_setup(state: dict, tools: list[str]) -> None:
 @configure_app.command("smart-router")
 def configure_smart_router(
     ctx: typer.Context,
-    action: Annotated[str | None, typer.Argument(help="enable, disable, or status")] = None,
+    action: Annotated[
+        str | None, typer.Argument(help="enable, disable, uninstall, or status")
+    ] = None,
     targets: Annotated[
         list[str] | None, typer.Argument(help="Agent names, separated by spaces or commas.")
     ] = None,
@@ -3060,9 +3062,9 @@ def configure_smart_router(
         raise typer.BadParameter("Smart Router changes require a writable configure run.")
     if action is None:
         if targets or agents is not None or all_agents:
-            raise typer.BadParameter("Choose enable or disable when specifying targets.")
+            raise typer.BadParameter("Choose enable, disable or uninstall when specifying targets.")
         controls.interactive(ctx, machine=global_scope)
-    elif action in {"enable", "disable"}:
+    elif action in {"enable", "disable", "uninstall"}:
         controls.change(
             ctx,
             enabled=action == "enable",
@@ -3070,11 +3072,12 @@ def configure_smart_router(
             all_agents=all_agents,
             machine=global_scope,
             targets=targets,
+            uninstall=action == "uninstall",
         )
     elif action == "status" and not targets and agents is None and not all_agents:
         controls.status(machine=global_scope)
     else:
-        raise typer.BadParameter("Use enable, disable, or status.")
+        raise typer.BadParameter("Use enable, disable, uninstall, or status.")
 
 
 @mcp_app.command("add")

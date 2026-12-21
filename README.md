@@ -1341,6 +1341,8 @@ ug configure smart-router enable --agents claude,cowork
 ug configure smart-router enable --all
 ug configure smart-router disable cowork
 ug configure smart-router disable --all
+ug configure smart-router uninstall claude,codex
+ug configure smart-router uninstall --all
 ug configure smart-router status
 ```
 
@@ -1350,6 +1352,12 @@ checklist. Use `ug configure smart-router enable` or `disable` without targets t
 pick integrations for that action. Pass names
 separated by spaces or commas, use `--agents` with a comma-separated list,
 or use `--all` for all supported targets in the selected scope.
+
+Use `uninstall` to remove personal hooks, unchanged UG-installed skills and
+generated agents, including files retained after disabling Claude. Cowork keeps
+its shared plugin and removes the routing components. Restart affected apps
+after removal. Machine installations require an administrator to run
+`ug configure smart-router uninstall --global claude`.
 
 `claude` and `claude-desktop` change one shared preference. The CLI and
 [local Desktop Code sessions](https://code.claude.com/docs/en/desktop#shared-configuration)

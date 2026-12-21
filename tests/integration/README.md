@@ -34,7 +34,7 @@ It does not demonstrate a live gateway rewrite, encrypted or nested calls,
 interactive CLI or Desktop support.
 
 Smart Router configure prompts and the separate configuration command have component
-coverage in `../test_smart_router_configure.py`. Live interactive setup with Desktop
+coverage in `../test_smart_router_configure.py`. Installation cleanup has component coverage only. Live interactive setup with Desktop
 and real workspace authentication has not yet been verified.
 
 Direct Claude Smart Router has synthetic component coverage in

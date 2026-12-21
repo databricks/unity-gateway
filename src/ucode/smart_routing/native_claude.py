@@ -240,8 +240,18 @@ def _write_agents(models: list[str], skill: str | None) -> None:
             config_io.atomic_write_text(path, _agent_text(model))
 
 
+def uninstall() -> None:
+    """Withdraw a personal installation without opting back into a managed one."""
+    state = load_state()
+    if MODELS_KEY in state or state.get(ENABLED_KEY) is True:
+        state[ENABLED_KEY] = False
+        state.pop(MODELS_KEY, None)
+        save_state(state)
+    cleanup()
+
+
 def cleanup() -> None:
-    """Remove our hook and unchanged agent files after a revert."""
+    """Remove our hook and unchanged generated files during uninstall or revert."""
     manifest = _manifest_path()
     if not manifest.exists():
         return

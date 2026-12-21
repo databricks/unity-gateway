@@ -486,3 +486,56 @@ def test_configure_smart_router_controls_native_claude(native):
     assert result.exit_code == 0, result.output
     assert not saved[native_claude.ENABLED_KEY]
     assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+@pytest.mark.parametrize("scope", [[], ["--user"]])
+@pytest.mark.parametrize("targets", [["claude,codex"], ["--all"]])
+def test_uninstall_cleans_disabled_claude_and_codex_without_a_provider(
+    native, scope, targets, monkeypatch
+):
+    from ucode.smart_routing import native_codex
+
+    saved, settings = native
+    native_claude.set_enabled(True)
+    skill = settings.parent / "skills/smart-router/SKILL.md"
+    assert skill.is_file()
+    if targets == ["--all"]:
+        native_claude.set_enabled(False)
+    else:
+        skill.write_text("my edits")
+    # Simulate an earlier Codex installation whose provider has since been removed.
+    home = settings.parent.parent / "codex"
+    home.mkdir()
+    hooks = home / "hooks.json"
+    hooks.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {"hooks": [{"command": "other"}, {"command": "ug " + native_codex.HOOK}]}
+                    ]
+                }
+            }
+        )
+    )
+    native_codex.config_io.atomic_write_json(
+        native_codex.config_io.APP_DIR / "native-codex-routing.json",
+        {"hooks_path": str(hooks), "generation": None},
+    )
+    monkeypatch.setattr(native_codex, "available", lambda: pytest.fail("no provider lookup"))
+    runner = CliRunner()
+    for _ in range(2):
+        result = runner.invoke(
+            cli.app, ["configure", "smart-router", "uninstall", *targets, *scope]
+        )
+        assert result.exit_code == 0, result.output
+    assert not saved[native_claude.ENABLED_KEY]
+    assert "foreign-hook" in settings.read_text()
+    assert native_claude.HOOK_COMMAND not in settings.read_text()
+    assert not native_claude._agent_path(MODEL).exists()
+    if targets == ["--all"]:
+        assert not skill.exists()
+    else:
+        assert skill.read_text() == "my edits"
+    assert native_codex.HOOK not in hooks.read_text() and "other" in hooks.read_text()
+    assert not native_codex.preference()

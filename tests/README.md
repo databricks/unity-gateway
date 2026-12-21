@@ -16,6 +16,8 @@ identity and per-user authentication with temporary settings and synthetic ident
 `test_smart_router_configure.py` checks that interactive workspace setup offers a
 routing picker only for agents configured in that run. It covers user, machine,
 scripted, dry-run and session-preserving scopes and both action and mixed checklists.
+The native Claude, managed Claude and Cowork tests also verify targeted and
+all-agent uninstallation, including retry, retained edits and unrelated hooks.
 These tests do not establish live agent routing.
 
 Unified Smart Router control component tests in `test_cowork_routing.py` cover the

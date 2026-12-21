@@ -2309,3 +2309,16 @@ def test_configure_smart_router_controls_cowork(cowork_cli):
     result = runner.invoke(cli.app, ["configure", "smart-router", "disable", "cowork"])
     assert result.exit_code == 0, result.output
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_uninstall_preserves_unselected_cowork_and_removes_its_routing_only(cowork_cli):
+    runner, root, _ = cowork_cli
+    result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "cowork"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "codex"])
+    assert result.exit_code == 0, result.output
+    assert (root / cowork_routing.CONFIG_FILENAME).exists()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "--all"])
+    assert result.exit_code == 0, result.output
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert (root / ".claude-plugin/plugin.json").exists()
