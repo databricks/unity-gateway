@@ -331,7 +331,13 @@ def available_mcp_clients() -> list[str]:
 
 def _mcp_cli_available(client: str) -> bool:
     binary = MCP_CLIENTS[client].get("binary")
-    return binary is not None and shutil.which(binary) is not None
+    if binary is not None and shutil.which(binary) is not None:
+        return True
+    if client == "cursor":
+        from ucode.agents.desktop import cursor_ide
+
+        return cursor_ide.find_cursor_ide_binary() is not None
+    return False
 
 
 def _config_only_mcp_client(client: str) -> bool:
@@ -1498,9 +1504,10 @@ def reconcile_managed_mcp_servers(
         ]
     )
     configured = set(configured_mcp_clients(state, available_mcp_clients()))
-    if "genie" in agents and "genie" in (state.get("mcp_clients") or []):
-        # An explicitly configured Genie can receive its user TOML before the CLI is installed.
-        configured.add("genie")
+    for explicit_client in ("genie", "cursor"):
+        if explicit_client in agents and explicit_client in (state.get("mcp_clients") or []):
+            # Explicitly configured Genie/Cursor can receive user MCP entries even without the CLI on PATH.
+            configured.add(explicit_client)
     scope = {agent for agent in agents if agent in configured}
     # A managed file can hold a prior workspace's entries even when the fallback state is empty, so
     # reconcile whenever claude/codex is configured (to clear on a switch), not only on selector/scope.
@@ -2657,7 +2664,9 @@ def setup_mcp_clients(
 
     installed_clients = available_mcp_clients()
     explicit_direct = (
-        set(state.get("mcp_clients") or []) & (agents or set()) & CONFIG_WRITABLE_MCP_CLIENTS.keys()
+        set(state.get("mcp_clients") or [])
+        & (agents or set())
+        & (CONFIG_WRITABLE_MCP_CLIENTS.keys() | {"cursor"})
     )
     if not installed_clients and not explicit_direct:
         raise RuntimeError(

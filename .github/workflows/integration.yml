@@ -97,6 +97,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
+  # Let checkout's existing fetch retries recover a stalled connection before the job expires.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   EXPECTED_WORKSPACE: https://eng-ml-inference-team-us-east-1.cloud.databricks.com
   UG_VERSION: ${{ inputs.ug_version || 'checkout' }}
   ENTRY_POINT: ${{ inputs.entry_point || 'ug' }}
@@ -1167,10 +1170,12 @@ jobs:
       UG_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_CUJ_SP_CLIENT_SECRET }}
       UG_BUDGET_CUJ_SP_CLIENT_ID: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_ID }}
       UG_BUDGET_CUJ_SP_CLIENT_SECRET: ${{ secrets.UG_BUDGET_CUJ_SP_CLIENT_SECRET }}
-      MDM_E2E_PROVISION_CLIENT_ID: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_PROVISION_CLIENT_ID || '' }}
-      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_PROVISION_CLIENT_SECRET || '' }}
-      MDM_E2E_CALLER_CLIENT_ID: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_CALLER_CLIENT_ID || '' }}
-      MDM_E2E_CALLER_CLIENT_SECRET: ${{ matrix.test == 'test_cuj10_overrides.py' && secrets.MDM_E2E_CALLER_CLIENT_SECRET || '' }}
+      MDM_E2E_PROVISION_CLIENT_ID: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_PROVISION_CLIENT_ID || '' }}
+      MDM_E2E_PROVISION_CLIENT_SECRET: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_PROVISION_CLIENT_SECRET || '' }}
+      MDM_E2E_CALLER_CLIENT_ID: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_ID || '' }}
+      MDM_E2E_CALLER_CLIENT_SECRET: ${{ (matrix.test == 'test_cuj10_overrides.py' || matrix.test == 'test_cuj12_mdm_provisioning.py') && secrets.MDM_E2E_CALLER_CLIENT_SECRET || '' }}
+      # CUJ12 runs the real MDM script, which installs ug from this git commit (the code under test).
+      UG_REF: ${{ matrix.test == 'test_cuj12_mdm_provisioning.py' && (inputs.ref || github.sha) || '' }}
       # Sharded CUJ files: the conftest keeps only this shard's cases and writes the report.
       UG_LIVE_SHARD: ${{ matrix.shard || '' }}
       UG_LIVE_SHARD_LANE: ${{ matrix.shard && format('cuj-{0}', matrix.test) || '' }}

@@ -3907,3 +3907,56 @@ def test_prompt_pick_keeps_explanation_for_spawn(monkeypatch, tmp_path):
         "summary": "Chosen by a refinement rule.",
         "models": [{"id": "model-b", "name": "Model B", "selected": True}],
     }
+
+
+def test_a_held_spawn_history_lock_cannot_stall_the_hook(monkeypatch, tmp_path):
+    """A spawn-history writer that cannot get the lock gives up at its bound, so a held lock
+    cannot stall the hook past its registered limit."""
+    import time
+
+    from ucode.os_compatibility.file_lock_cross_os import (
+        acquire_exclusive_file_lock,
+        release_file_lock,
+    )
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_SPAWN_HISTORY_LOCK_TIMEOUT_S", 0.2)
+    payload = {"session_id": "s1"}
+    path = orchestrator._session_file(payload, "spawned-tool-uses")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = path.with_name(path.name + ".lock").open("a+")
+    acquire_exclusive_file_lock(holder)
+    try:
+        started = time.monotonic()
+        orchestrator.note_subagent_start(
+            {"session_id": "s1", "agent_id": "a16b921d8775a3651"}, agent=AGENT_CLAUDE
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        release_file_lock(holder)
+        holder.close()
+    assert elapsed < 2.0, elapsed
+    assert not path.exists() or "a16b921d8775a3651" not in path.read_text()
+
+
+def test_owner_pick_past_its_deadline_is_not_written(monkeypatch, tmp_path):
+    """A free lock takes a zero timeout, so the deadline is checked once the lock is held."""
+    import time
+
+    from ucode.smart_routing import routing as routing_module
+
+    monkeypatch.setattr(orchestrator, "session_env_path", lambda: tmp_path / "env.json")
+    monkeypatch.setattr(orchestrator, "_delegating_turn", lambda *_args: True)
+    monkeypatch.setattr(orchestrator, "_owner_roles", lambda *_args: frozenset({"worker"}))
+    monkeypatch.setattr(orchestrator, "owner_task_digest", lambda _payload: "digest")
+    payload = {"session_id": "s1", "tool_input": {"subagent_type": "worker"}}
+    decision = routing_module.RoutingDecision(model="model-a")
+    result = orchestrator.record_owner_pick(
+        payload,
+        decision,
+        agent=AGENT_CLAUDE,
+        task_sha256="digest",
+        deadline=time.monotonic() - 1,
+    )
+    assert result is None
+    assert not orchestrator._session_file(payload, "pick").exists()

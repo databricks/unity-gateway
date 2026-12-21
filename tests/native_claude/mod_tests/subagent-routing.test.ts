@@ -231,7 +231,7 @@ test('animal names stay distinct and stable without changing routed calls or row
     return { type: 'Text', props: {}, children: [`${event.props.tool}(${event.props.input.description}) · Backgrounded agent`] };
   });
 
-  for (let index = 0; index < 101; index++) {
+  for (let index = 0; index <= ANIMALS.length; index++) {
     const id = `animal-${index}`;
     await $.tool.call({ tool: 'Agent', tool_use_id: id, ...input });
     const event = { ...row(id), props: { ...row(id).props, input } };
@@ -251,17 +251,17 @@ test('animal names stay distinct and stable without changing routed calls or row
     }
     expect(forwarded[index]).toEqual({ ...input, tool: 'Agent', tool_use_id: id });
   }
-  expect(new Set(names).size).toBe(101);
-  expect(names.slice(0, 100).every((name) => !name.includes(' '))).toBe(true);
-  expect(names[100]).toMatch(/ 2$/);
+  expect(new Set(names).size).toBe(ANIMALS.length + 1);
+  expect(names.slice(0, ANIMALS.length).every((name) => !name.includes(' '))).toBe(true);
+  expect(names[ANIMALS.length]).toMatch(/ 2$/);
 });
 
 test('the animal list is alphabetical, unique and free of person-like names', () => {
   // Labels sit next to real collaborators in a transcript, so names that read as
   // human first names or common surnames must stay out of the list.
   const personLike = ['Crane', 'Dove', 'Finch', 'Fox', 'Hare', 'Jay', 'Lark', 'Raven', 'Robin', 'Swan', 'Wolf'];
-  expect(ANIMALS).toHaveLength(100);
-  expect(new Set(ANIMALS).size).toBe(100);
+  expect(ANIMALS).toHaveLength(102);
+  expect(new Set(ANIMALS).size).toBe(102);
   expect([...ANIMALS].sort()).toEqual(ANIMALS);
   for (const name of personLike) expect(ANIMALS).not.toContain(name);
 });
@@ -420,13 +420,15 @@ test('a restored label keeps only a true exact-launch verdict', () => {
 });
 
 test('a lone call ignores extra updatedInput and keeps its decision under its own row', async ($, on) => {
+  mock.clock(on);
   const calls: any[] = [];
   const logs: string[] = [];
   on('ui.log', ($, e) => { logs.push(e.text); return { value: undefined }; });
   on('session.id', () => ({ value: 'session-1' }));
   on('process.run', ($, e) => {
     expect(e.argv).toEqual(command);
-    expect(e.init.timeoutMs).toBe(35000);
+    // The kill limit is the ten-second budget plus the hook's startup allowance.
+    expect(e.init.timeoutMs).toBe(13000);
     const payload = JSON.parse(e.init.stdin);
     expect(payload.session_id).toBe('session-1');
     expect(payload.tool_input).toEqual(originalInput);
@@ -1605,7 +1607,8 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   on('ui.log', () => ({ value: undefined }));
   const spawnEvent = (tool_use_id: string, effort?: string) => ({
     tool_use_id, prompt: originalInput.prompt, description: originalInput.description,
-    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
+    // A parent model other than the routed one: the selection still carries the level.
+    subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-opus-5',
     provider: { plugin: 'engine', tier: 'core' as const }, background: false, fork: false,
     name: 'caller-address', permissionMode: 'default' as const,
     parentAgentId: 'main', cwd: '/workspace', ...(effort ? { effort } : {}),
@@ -1630,7 +1633,7 @@ test('the routed effort rides the spawn unless the caller already set one', asyn
   // The receipt lives in the mod's runtime; the card shows what it recorded.
   const card = await $.ui.mount(row('explicit-call'));
   const cardTree = JSON.stringify(await card.drawn());
-  expect(cardTree).toContain('Effort:');
+  expect(cardTree).toContain('Launched Effort:');
   expect(cardTree).toContain('high');
   await card.unmount();
 });
@@ -1784,7 +1787,7 @@ test('a record without an effort, as for a custom service, leaves the spawn unto
   expect('effort' in spawns[1]).toBe(false);
 });
 
-test('routed effort only replaces a native level for the same model', async ($, on) => {
+test('routed effort rides the spawn on any routed model', async ($, on) => {
   const spawns: any[] = [];
   let routed: string | undefined = 'high';
   on('session.id', () => ({ value: 'native-capability' }));
@@ -1809,16 +1812,16 @@ test('routed effort only replaces a native level for the same model', async ($, 
   await spawn('no-native-effort', 'system.ai.claude-sonnet-5');
   expect(spawns[0].effort).toBe('high');
   expect(spawns[1].effort).toBe('high');
-  // A different model keeps its own effort, and a router that sent none leaves the
-  // spawn untouched.
+  // A spawn the route moved to another model still carries the routed level,
+  // and a router that sent none leaves the spawn untouched.
   await spawn('different-model', 'system.ai.claude-opus-5', 'low');
   routed = undefined;
   await spawn('no-effort', 'system.ai.claude-sonnet-5');
-  expect(spawns[2].effort).toBe('low');
+  expect(spawns[2].effort).toBe('high');
   expect('effort' in spawns[3]).toBe(false);
 });
 
-test('missing or invalid parent model preserves effort and allows the spawn', async ($, on) => {
+test('missing or invalid parent model still allows the routed effort', async ($, on) => {
   const spawns: any[] = [];
   on('session.id', () => ({ value: 'invalid-parent' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1837,8 +1840,8 @@ test('missing or invalid parent model preserves effort and allows the spawn', as
     } as any);
   }
   expect(spawns.length).toBe(2);
-  expect(spawns[0].effort).toBe('low');
-  expect(spawns[1].effort).toBe('low');
+  expect(spawns[0].effort).toBe('high');
+  expect(spawns[1].effort).toBe('high');
 });
 
 test('the stream applies routed effort for each distinct tool use', {
@@ -1905,7 +1908,7 @@ test('explicit reasoning_effort prevents a routed override', async ($, on) => {
   expect(spawned.effort).toBe('low');
 });
 
-test('effort is shown only after a successful spawn', async ($, on) => {
+test('a denied spawn shows the proposed effort, never a launched one', async ($, on) => {
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['Native content'] }));
   on('session.id', () => ({ value: 'effort-pending' }));
   on('process.run', () => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({
@@ -1915,14 +1918,16 @@ test('effort is shown only after a successful spawn', async ($, on) => {
   on('agent.spawn', () => ({ deny: 'Denied' }));
   await $.tool.call({ tool: 'Agent', tool_use_id: 'denied-effort', ...originalInput });
   const ui = await $.ui.mount(row('denied-effort'));
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  const tree = JSON.stringify(await ui.drawn());
+  expect(tree).toContain('Selected Effort:');
+  expect(tree).not.toContain('Launched Effort:');
   await $.agent.spawn({
     tool_use_id: 'denied-effort', prompt: originalInput.prompt, description: originalInput.description,
     subagentType: originalInput.subagent_type, parentModel: 'system.ai.claude-sonnet-5',
     provider: { plugin: 'engine', tier: 'core' }, background: false, fork: false,
     permissionMode: 'default', parentAgentId: 'main', cwd: '/workspace', effort: 'low',
   });
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Effort:');
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Launched Effort:');
   await ui.unmount();
 });
 

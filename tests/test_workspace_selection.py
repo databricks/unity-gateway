@@ -13,7 +13,8 @@ import sys
 import urllib.error
 from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -234,6 +235,24 @@ class TestHttpChokepoints:
 
 
 class TestHelperArgv:
+    def test_bookmark_sdk_requests_keep_the_workspace_selector(self):
+        from databricks.sdk.core import ApiClient
+        from databricks.sdk.mixins.workspace import WorkspaceExt
+        from databricks.sdk.service.iam import CurrentUserAPI
+        from databricks.sdk.service.workspace import ImportFormat
+
+        api = object.__new__(ApiClient)
+        api._cfg = SimpleNamespace(host=SHARED, workspace_id=WSID, _custom_headers=dict(SELECTOR))
+        api._api_client = Mock()
+        api._api_client.do.return_value = {}
+        CurrentUserAPI(api).me()
+        workspace = WorkspaceExt(api)
+        workspace.mkdirs("/Users/example/.ug-cloud")
+        workspace.upload("/Users/example/.ug-cloud/session.json", b"{}", format=ImportFormat.RAW)
+        assert len(api._api_client.do.call_args_list) == 3
+        for call in api._api_client.do.call_args_list:
+            assert {key: call.kwargs["headers"].get(key) for key in SELECTOR} == SELECTOR
+
     @pytest.mark.parametrize("harness", ["claude", "codex"])
     def test_demo_preflight_probe_carries_selected_workspace(self, monkeypatch, harness):
         from ucode.smart_routing.demo.preflight import WorkspaceGateway

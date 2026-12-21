@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
+import threading
+import time
 import urllib.error
 from decimal import Decimal
 
@@ -582,6 +585,190 @@ def test_failed_subagent_routing_reports_reason_without_hook_response(monkeypatc
     assert "Review the parser" not in caplog.text
 
 
+def test_late_refusal_still_denies_the_spawn(monkeypatch):
+    declined = threading.Event()
+
+    def late_decline(*_args, **_kwargs):
+        # The classifier's pick settled in time, and the gate's check it earned runs past
+        # the spawn's deadline: the refusal is enforced once the check lands.
+        time.sleep(0.3)
+        declined.set()
+        return "declined"
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "declined",
+        }
+    }
+    # The worker finishes inside the test, so no thread outlives the monkeypatch.
+    assert declined.wait(5)
+
+
+def test_stalled_late_refusal_fails_open(monkeypatch):
+    release = threading.Event()
+
+    def stalled_decline(*_args, **_kwargs):
+        # The gate's check hangs past the grace, as on stuck file or lock I/O.
+        release.wait(5)
+        return "declined"
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", stalled_decline)
+    monkeypatch.setattr(codex_routing, "LATE_DECLINE_GRACE_S", 0.2)
+    started = time.monotonic()
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.1,
+    )
+    release.set()
+    assert time.monotonic() - started < 2
+    assert (output or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+def test_late_refusal_is_logged_as_declined(monkeypatch, tmp_path):
+    def late_decline(*_args, **_kwargs):
+        time.sleep(0.3)
+        return "declined"
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol", rationale="root cost")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "late-session",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # A declined spawn never starts, so nothing is left pending for a later spawn.
+    assert not decisions.exists()
+    (record,) = session_log.read_decisions("codex", "late-session")
+    assert record["rationale"] == "(declined) root cost"
+
+
+def test_late_refusal_log_survives_a_briefly_held_lock(monkeypatch, tmp_path):
+    """A briefly held session log must not drop the late "(declined)" record."""
+    if sys.platform == "win32":
+        pytest.skip("the holder takes a POSIX flock")
+    import fcntl
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(codex_routing, "DECISIONS_PATH", decisions)
+    log_dir = tmp_path / "sessions"
+    monkeypatch.setattr(session_log, "LOG_DIR", log_dir)
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol", rationale="root cost")
+    monkeypatch.setattr(
+        codex_routing, "request_routing_decision", lambda *_a, **_k: (decision, None)
+    )
+
+    def late_decline(*_args, **_kwargs):
+        # The gate's check lands past the spawn's deadline, so only the late
+        # path records the denial (the boundary itself recorded nothing).
+        time.sleep(0.3)
+        return "declined"
+
+    monkeypatch.setattr(codex_routing.orchestrator, "selective_decline", late_decline)
+
+    log_path = log_dir / "codex-late-session.jsonl"
+    holder_armed = threading.Event()
+    holder_holding = threading.Event()
+    real_acquire = session_log.acquire_exclusive_file_lock
+
+    def hold_then_acquire(lock_file, *, timeout=None):
+        # Another writer holds the session log briefly on the first attempt, under
+        # the lock cap the grace leaves: a zero-timeout try fails, a capped one waits.
+        if not holder_armed.is_set():
+            holder_armed.set()
+
+            def hold():
+                with open(log_path, "ab") as holder:
+                    fcntl.flock(holder, fcntl.LOCK_EX)
+                    holder_holding.set()
+                    time.sleep(0.05)
+                    fcntl.flock(holder, fcntl.LOCK_UN)
+
+            threading.Thread(target=hold, daemon=True).start()
+            # The real attempt must land while the holder still holds the lock.
+            assert holder_holding.wait(5)
+
+        return real_acquire(lock_file, timeout=timeout)
+
+    monkeypatch.setattr(session_log, "acquire_exclusive_file_lock", hold_then_acquire)
+    output = codex_routing.route_pre_tool_use(
+        {
+            "session_id": "late-session",
+            "tool_name": "spawn_agent",
+            "tool_input": {"message": "Review the parser"},
+        },
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        audit_decision=True,
+        deadline=time.monotonic() + 0.1,
+    )
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
+    (record,) = session_log.read_decisions("codex", "late-session")
+    assert record["rationale"] == "(declined) root cost"
+
+
+def test_late_pick_keeps_the_spawn(monkeypatch):
+    decided = threading.Event()
+
+    def slow_classifier(*_args, **_kwargs):
+        # The classifier itself answers after the spawn's deadline: its pick is no answer,
+        # so the refusal it earns is not enforced either.
+        time.sleep(0.2)
+        decided.set()
+        return decision, None
+
+    decision = codex_routing.RoutingDecision(model="system.ai.gpt-5-6-sol")
+    monkeypatch.setattr(codex_routing, "request_routing_decision", slow_classifier)
+    monkeypatch.setattr(
+        codex_routing.orchestrator, "selective_decline", lambda *_a, **_k: "declined"
+    )
+    output = codex_routing.route_pre_tool_use(
+        {"tool_name": "spawn_agent", "tool_input": {"message": "Review the parser"}},
+        workspace=WS,
+        token="token",
+        available_models=["system.ai.gpt-5-6-sol"],
+        deadline=time.monotonic() + 0.05,
+    )
+    assert output is None
+    # The worker finishes inside the test, so no thread outlives the monkeypatch.
+    assert decided.wait(5)
+
+
 def test_audited_decision_is_appended_to_session_log(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_routing, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(session_log, "LOG_DIR", tmp_path / "sessions")
@@ -1004,3 +1191,71 @@ def test_spawn_receipt_includes_explanation_and_decision_id(tmp_path, monkeypatc
         }
     assert "Best fit." not in context
     assert "systemMessage" not in output
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "other_input"),
+    [("multi_agent_v1__wait_agent", {"targets": ["child"]}), ("wait_agent", {})],
+)
+def test_wait_hook_clamps_one_hour_without_routing(tmp_path, monkeypatch, tool_name, other_input):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    monkeypatch.setenv("ENABLE_SMART_ROUTING_SUBAGENT_ONLY", "1")
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_: pytest.fail("wait requested a token"))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps(
+            {"tool_name": tool_name, "tool_input": {**other_input, "timeout_ms": 3600000}}
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        **other_input,
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS,
+    }
+
+
+@pytest.mark.parametrize("controls_text", [None, "{not json"], ids=["missing", "corrupt"])
+def test_wait_hook_clamps_when_controls_are_unreadable(tmp_path, monkeypatch, controls_text):
+    controls = tmp_path / "controls.json"
+    if controls_text is not None:
+        controls.write_text(controls_text)
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": 3600000}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["hookSpecificOutput"]["updatedInput"] == {
+        "timeout_ms": cli.CODEX_MAX_WAIT_MS
+    }
+
+
+def test_wait_hook_matcher_covers_wait_agent():
+    import re
+
+    from ucode.smart_routing.codex_hooks import merge_pre_tool_use_hooks
+
+    groups = merge_pre_tool_use_hooks([], {}, available_models=[])
+    assert any(re.search(group["matcher"], "wait_agent") for group in groups)
+    assert any(re.search(group["matcher"], "multi_agent_v1__wait_agent") for group in groups)
+    # Foreign tools whose names merely end in wait_agent must not be clamped.
+    assert not any(re.search(group["matcher"], "custom_wait_agent") for group in groups)
+    assert not any(re.search(group["matcher"], "mcp__jobs__wait_agent") for group in groups)
+
+
+@pytest.mark.parametrize("timeout_ms", [cli.CODEX_MAX_WAIT_MS, 1, None])
+def test_wait_hook_preserves_short_and_default_waits(tmp_path, monkeypatch, timeout_ms):
+    controls = tmp_path / "controls.json"
+    controls.write_text("{}")
+    monkeypatch.setenv(session_env.SESSION_ENV_VAR, str(controls))
+    result = CliRunner().invoke(
+        cli.app,
+        ["codex-router-hook", "wait-agent"],
+        input=json.dumps({"tool_name": "wait_agent", "tool_input": {"timeout_ms": timeout_ms}}),
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
