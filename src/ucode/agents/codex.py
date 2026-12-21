@@ -1578,6 +1578,7 @@ def _reconcile_managed_config(
             requirements_passthrough,
             previous_leaves=previous_leaves,
             snapshots=snapshots,
+            is_shared_list=lambda key: key[:1] == ["hooks"],
             restore_baseline=False,
         )
     conflict_paths: list[list[str]] = [*MANAGED_KEYS]

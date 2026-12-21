@@ -191,6 +191,7 @@ from ucode.managed_resolve import (
     managed_supplies_models,
     managed_unity_catalog_location,
     managed_unservable_models,
+    native_config_section,
     recommended_agent,
     resolve_state,
 )
@@ -5104,8 +5105,9 @@ def _launch_options(
 
 def _managed_smart_routing_enabled(managed: dict | None, tool: str) -> bool:
     """Whether the workspace enabled smart routing for this specific agent."""
-    agent_config = ((managed or {}).get("enabled_agents") or {}).get(tool) or {}
-    return agent_config.get("smart_routing_enabled") is True
+    from ucode.managed_resolve import managed_smart_routing_enabled
+
+    return managed_smart_routing_enabled(managed, tool)
 
 
 def _skip_model_discovery(
@@ -5962,6 +5964,10 @@ def _launch_tool(
         elif config_catalog:
             launch_options = replace(launch_options, codex_config_catalog=config_catalog)
         print_success(f"Starting {TOOL_SPECS[tool]['display']}")
+        if tool == AGENT_CODEX and (
+            managed_smart_routing_applies or "_codex_managed_routing" in state
+        ):
+            state = {**state, "_codex_managed_routing": managed_smart_routing_applies}
         with _smart_routing_v2_flag(True if managed_smart_routing_applies else None, agent=tool):
             launch_agent(tool, state, ctx.args, options=launch_options)
     except RuntimeError as exc:
@@ -7538,6 +7544,23 @@ def _configure_global_from_agent_config(
                 save_requested_mdm_os()
             raise typer.Exit(published_agent_config.EXIT_OK)
         selected = published_agent_config.parse_agents(agents if agents is not None else agent)
+        enabled = normalize_managed_config(raw).get("enabled_agents") or {}
+        native_requirements = (
+            native_config_section(enabled.get("codex") or {}, "codex", "requirements") or {}
+        )
+        if (
+            "codex" in selected
+            and (
+                _managed_smart_routing_enabled({"enabled_agents": enabled}, "codex")
+                or native_requirements.get("hooks")
+            )
+            and not system_cross_os.is_admin()
+            and not dry_run
+        ):
+            raise published_agent_config.ManagedRunError(
+                published_agent_config.EXIT_PRIVILEGES,
+                "Managed Codex hooks require `ug configure --global` to run as administrator.",
+            )
         if not dry_run:
             published_agent_config.check_privileges()
         try:
@@ -7556,7 +7579,6 @@ def _configure_global_from_agent_config(
                 raise published_agent_config.ManagedRunError(
                     published_agent_config.EXIT_WRITE, str(exc)
                 ) from exc
-        enabled = normalize_managed_config(raw).get("enabled_agents") or {}
         if not dry_run and from_file is None:
             # Install missing enabled agents as the merge does, before the build checks versions.
             for tool_name in selected:

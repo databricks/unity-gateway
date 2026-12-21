@@ -178,9 +178,17 @@ A value that replaces a whole object counts as a value for every listed key insi
 `"env": null` is dropped, because it would remove the gateway keys.
 
 For a published global Codex configuration, `allow_managed_hooks_only` and
-`features.hooks` are retained as published. UG adds its fixed routing hooks to the published
+`features.hooks` are retained as published. When the workspace enables smart routing for Codex,
+UG adds its fixed routing hooks to the published
 `hooks` entries; a disabled hooks policy remains authoritative. Other configure modes follow the
 table below.
+
+Bare `ug configure` can also register these hooks when run as administrator with a protected shared
+UG runtime. An unprivileged run leaves hook approval to Codex.
+An unprivileged configure also skips workspace-supplied native hook commands; an administrator
+must run configure to install those as machine policy.
+For a published global configuration containing Codex routing or native hooks, run
+`ug configure --global` as administrator, even when passwordless sudo is available.
 
 Keys that the tables don't list are written as given. Later `ug` releases can reserve more keys.
 Check the tables for the `ug` version that your fleet runs.
@@ -248,8 +256,8 @@ Check the tables for the `ug` version that your fleet runs.
 | `models.new_thread` | Reserved |  | No |  | The default model comes from `default_models.default_model`. |
 | `config_server` | Reserved |  | No |  | It would let another server outrank Unity Gateway's requirements. |
 | `otel.trace_exporter` | Reserved while a feature is on | `tracing` | No |  | It would replace the exporter `ug codex` points at its tracing proxy. |
-| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | Published global Codex policy retains this value; other configure modes reserve it for launch hooks. |
-| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | Published global Codex policy retains this value; other configure modes reserve it for launch hooks. |
+| `allow_managed_hooks_only` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
+| `features.hooks` | Reserved while a feature is on | `smart_routing` | No |  | Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled. |
 | `mcp_servers` | Shared table |  | Yes |  | When you set an allowlist, Unity Gateway adds its MCP servers to it. |
 
 ### Codex: `codex.config`

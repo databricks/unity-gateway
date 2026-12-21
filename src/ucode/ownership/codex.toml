@@ -55,14 +55,14 @@ path = "allow_managed_hooks_only"
 class = "conditionally_reserved"
 feature = "smart_routing"
 in_managed_file = false
-note = "Published global Codex policy retains this value; other configure modes reserve it for launch hooks."
+note = "Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled."
 
 [[requirements]]
 path = "features.hooks"
 class = "conditionally_reserved"
 feature = "smart_routing"
 in_managed_file = false
-note = "Published global Codex policy retains this value; other configure modes reserve it for launch hooks."
+note = "Published global policy retains this value; elevated ordinary configure retains it when managed routing is enabled."
 
 [[requirements]]
 path = "mcp_servers"

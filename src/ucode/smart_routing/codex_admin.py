@@ -219,7 +219,7 @@ def add_hooks(requirements: dict) -> None:
         current = native.setdefault(event, [])
         if not isinstance(current, list):
             raise ValueError(f"Codex hooks.{event} must be an array")
-        current.extend(entries)
+        current.extend(entry for entry in entries if entry not in current)
     requirements["hooks"] = native
 
 

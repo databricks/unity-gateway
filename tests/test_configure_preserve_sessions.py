@@ -41,11 +41,6 @@ def _raw_config(*, claude_config: dict | None = None, codex_config: dict | None 
 def published_env(monkeypatch, tmp_path):
     """Isolated Linux environment for `ug configure --global --preserve-sessions` managed runs."""
     from ucode.agents.desktop import setup as desktop_setup
-    from ucode.smart_routing import codex_admin
-
-    monkeypatch.setattr(
-        codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
-    )
 
     for module, name in (
         (config_io_mod, "_dry_run"),
@@ -112,6 +107,24 @@ def _invoke_global(*args: str):
 
 
 class TestPublishedGlobalPreserveSessions:
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_routing_hooks_are_deferred(self, monkeypatch, published_env, dry_run):
+        from ucode.smart_routing import codex_admin
+
+        monkeypatch.setattr(
+            codex_admin, "_runtime", lambda: ("/opt/ug/bin/python", "/usr/bin/databricks")
+        )
+        monkeypatch.setattr(cli_mod.system_cross_os, "is_admin", lambda: True)
+        raw = _raw_config(codex_config={"smart_routing": {"enabled": True}})
+        monkeypatch.setattr(machine, "get_managed_config", lambda host, token: (raw, None))
+        args = ["--agents", "codex", "--preserve-sessions"]
+        if dry_run:
+            args.append("--dry-run")
+        result = _invoke_global(*args)
+        assert result.exit_code == 0, result.output
+        assert not managed_files_mod.CODEX_SYSTEM_REQUIREMENTS_PATH.exists()
+        assert "skip" in result.output.lower()
+
     def test_skips_gated_files_with_pending_changes_and_updates_safe_files(
         self, monkeypatch, published_env
     ):

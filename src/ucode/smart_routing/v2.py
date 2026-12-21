@@ -2547,7 +2547,7 @@ def launch_codex(
             overlay["model"] = start_model
     from ucode.smart_routing import codex_admin
 
-    managed_hooks = codex_admin.available()
+    managed_hooks = bool(state.get("_codex_managed_routing")) and codex_admin.available()
     overlay["hooks"] = (
         {}
         if managed_hooks

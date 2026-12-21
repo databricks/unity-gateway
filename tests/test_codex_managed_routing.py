@@ -6,7 +6,7 @@ import os
 import pytest
 import tomlkit
 
-from ucode import cli, managed_files
+from ucode import cli
 from ucode.constants import ENABLE_SUBAGENT_ROUTING_ENV_VAR
 from ucode.smart_routing import codex_admin, session_env, v2
 
@@ -17,7 +17,7 @@ CLI = "/usr/bin/databricks"
 
 def test_managed_policy_detection_and_foreign_hook(tmp_path, monkeypatch):
     path = tmp_path / "requirements.toml"
-    monkeypatch.setattr(managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", path)
+    monkeypatch.setattr(codex_admin, "policy_path", lambda: path)
     monkeypatch.setattr(codex_admin, "_protected", lambda _path: None)
     monkeypatch.setattr(codex_admin, "_protected_runtime", lambda _path, **_kw: None)
     monkeypatch.setattr(codex_admin, "_protected_cli", lambda _path: None)
@@ -38,10 +38,17 @@ def test_managed_policy_detection_and_foreign_hook(tmp_path, monkeypatch):
         codex_admin.available()
 
 
+def test_managed_hooks_are_not_added_twice(monkeypatch):
+    monkeypatch.setattr(codex_admin, "_runtime", lambda: (PYTHON, CLI))
+    requirements = {"hooks": codex_admin.hook_groups(PYTHON, CLI)}
+    codex_admin.add_hooks(requirements)
+    assert requirements["hooks"] == codex_admin.hook_groups(PYTHON, CLI)
+
+
 def test_hook_runtime_rejects_unprotected_file(tmp_path):
     unsafe = tmp_path / "python"
     unsafe.write_text("unsafe")
-    with pytest.raises(RuntimeError, match="root-owned|writable"):
+    with pytest.raises(RuntimeError, match="root-owned|writable|administrator|Program Files"):
         codex_admin._protected_runtime(unsafe)
 
 
@@ -136,13 +143,18 @@ def test_dispatch_uses_fixed_cli_and_launch_data(tmp_path, monkeypatch):
     assert calls[0][0] == "route-subagent"
     assert calls[0][1]["host"] == WS
     assert calls[0][1]["model"] == ["model"]
-    assert databricks.databricks_cli_path() == CLI
+    assert databricks.databricks_cli_path() == str(codex_admin.Path(CLI))
 
 
-def test_managed_app_server_launch_uses_only_published_hooks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("managed", [True, False], ids=["workspace", "flag-only"])
+def test_app_server_uses_one_hook_source(monkeypatch, tmp_path, managed):
     from ucode.agents import codex
 
-    monkeypatch.setattr(codex_admin, "available", lambda: True)
+    def available():
+        assert managed, "flag-only launches must not inspect managed policy"
+        return True
+
+    monkeypatch.setattr(codex_admin, "available", available)
     monkeypatch.setattr(v2, "launch_token", lambda *_args, **_kwargs: "token")
     monkeypatch.setenv("UCODE_SESSION_ENV_FILE", "")
     monkeypatch.setenv("UCODE_SMART_ROUTER_PYTHON", "")
@@ -153,7 +165,7 @@ def test_managed_app_server_launch_uses_only_published_hooks(monkeypatch, tmp_pa
 
     def handoff(argv):
         captured["argv"] = argv
-        captured["launch"] = json.loads(os.environ[codex_admin.LAUNCH_ENV])
+        captured["launch"] = os.environ.get(codex_admin.LAUNCH_ENV)
         raise SystemExit(0)
 
     monkeypatch.setattr(v2, "exec_or_spawn", handoff)
@@ -162,15 +174,17 @@ def test_managed_app_server_launch_uses_only_published_hooks(monkeypatch, tmp_pa
     monkeypatch.setattr(v2, "mark_codex_app_server_session", lambda _path: None)
     with pytest.raises(SystemExit):
         v2.launch_codex(
-            {"workspace": WS, "codex_models": ["model"]},
+            {"workspace": WS, "codex_models": ["model"], "_codex_managed_routing": managed},
             ["app-server"],
             binary="codex",
             start_model="model",
             render_overlay=codex.render_overlay,
         )
-    assert captured["launch"]["host"] == WS
-    assert captured["launch"]["pid"] == os.getpid()
-    assert not any("hooks.PreToolUse=" in arg for arg in captured["argv"])
+    if managed:
+        launch = json.loads(captured["launch"])
+        assert launch["host"] == WS
+        assert launch["pid"] == os.getpid()
+    assert any("hooks.PreToolUse=" in arg for arg in captured["argv"]) is (not managed)
     assert os.environ[codex_admin.LAUNCH_ENV] == "outer-session"
 
 
