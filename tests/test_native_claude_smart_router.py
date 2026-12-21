@@ -14,6 +14,17 @@ WORKSPACE = "https://workspace.example.com"
 MODEL = "system.ai.claude-sonnet-4-5"
 
 
+def _spawn(tmp_path, session="first", version="2.1.325"):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(json.dumps({"sessionId": session, "version": version}) + "\n")
+    return {
+        "session_id": session,
+        "transcript_path": str(transcript),
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "do the work"},
+    }
+
+
 @pytest.fixture
 def native(monkeypatch, tmp_path):
     # Editable installs can retain an older wheel copy of the bundled Markdown.
@@ -96,7 +107,7 @@ def test_direct_hook_routes_generic_spawn_and_preserves_permission_review(native
 
     monkeypatch.setattr(v2, "route_claude_subagent", route)
     payload = {
-        "tool_name": "Agent",
+        **_spawn(native[1].parent),
         "tool_input": {"subagent_type": "general-purpose", "prompt": "do the work"},
     }
     environment = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
@@ -137,7 +148,7 @@ def test_direct_hook_requires_matching_workspace_and_skips_ug_launch(native, mon
     monkeypatch.setattr(
         cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
     )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     for env in (
         {},
         {"ANTHROPIC_BASE_URL": "https://other.example/ai-gateway/anthropic"},
@@ -197,7 +208,7 @@ def test_direct_hook_respects_native_model_policy(native, monkeypatch):
     monkeypatch.setattr(
         cli, "_router_hook_token", lambda *_args: pytest.fail("denied model must not authenticate")
     )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     assert (
         native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
@@ -218,7 +229,7 @@ def test_direct_hook_disable_during_selection_keeps_original_spawn(native, monke
         }
 
     monkeypatch.setattr(v2, "route_claude_subagent", select)
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     assert (
         native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
@@ -236,7 +247,7 @@ def test_unvalidated_route_keeps_original_spawn(native, monkeypatch):
         "route_claude_subagent",
         lambda *_args, **_kwargs: pytest.fail("must not select a route"),
     )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     assert (
         native_claude.route(payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"})
         is None
@@ -270,7 +281,7 @@ def test_direct_hook_honors_routing_off_environment(native, monkeypatch):
     monkeypatch.setattr(
         cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
     )
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     env = {
         "ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic",
         **dict.fromkeys(SMART_ROUTING_ENV_KEYS, "0"),
@@ -304,7 +315,7 @@ def test_full_catalog_routes_exact_nonfamily_model(native, monkeypatch, model):
         return v2.routing.RoutingDecision(model=model), None
 
     monkeypatch.setattr(v2.routing, "select_route", select)
-    payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
+    payload = _spawn(native[1].parent)
     result = native_claude.route(
         payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
     )
@@ -366,7 +377,7 @@ def test_skill_controls_one_direct_session_without_a_launcher(native, monkeypatc
     assert saved[native_claude.ENABLED_KEY]
     calls = []
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: calls.append("auth"))
-    payload = {"session_id": "first", "tool_name": "Agent", "tool_input": {"prompt": "work"}}
+    payload = _spawn(native[1].parent)
     env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
     assert native_claude.route(payload, env) is None
     assert not calls
@@ -404,3 +415,21 @@ def test_direct_session_rejects_wrong_workspace_and_unsafe_id(native, monkeypatc
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{WORKSPACE}/ai-gateway/anthropic")
     with pytest.raises(ValueError, match="session ID"):
         native_claude.session_control("off", "../another")
+
+
+@pytest.mark.parametrize("case", ["old", "unknown", "mismatch", "missing", "forced"])
+def test_direct_hook_requires_compatible_running_client(native, monkeypatch, case):
+    native_claude.set_enabled(True)
+    monkeypatch.setattr(
+        cli, "_router_hook_token", lambda *_args: pytest.fail("must not authenticate")
+    )
+    env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
+    version = {"old": "2.1.290", "unknown": "unknown"}.get(case, "2.1.325")
+    payload = _spawn(native[1].parent, version=version)
+    if case == "mismatch":
+        payload["session_id"] = "different"
+    if case == "missing":
+        Path(payload["transcript_path"]).unlink()
+    if case == "forced":
+        env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
+    assert native_claude.route(payload, env) is None

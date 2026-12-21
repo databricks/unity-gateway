@@ -2515,7 +2515,13 @@ def test_direct_claude_applies_native_subagent_target(native_binary, tmp_path):
     hook = tmp_path / "route.py"
     hook.write_text(
         """import json, sys
+from pathlib import Path
+from ucode.smart_routing.native_claude import supports_direct_routing
 payload = json.load(sys.stdin)
+supported = supports_direct_routing(payload)
+Path(__file__).with_suffix(".json").write_text(json.dumps(supported))
+if not supported:
+    sys.exit(0)
 updated = dict(payload["tool_input"], subagent_type=sys.argv[1])
 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}))
 """,
@@ -2585,5 +2591,12 @@ print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updated
         result.stderr,
     )
     children = [r for r in requests if child_prompt in json.dumps(r["messages"][0])]
-    assert children and all(r["model"] == model for r in children), [r["model"] for r in requests]
+    # The binary fixture checks the installed version. The hook must independently
+    # identify the active session and keep delegation working on older clients.
+    compatible = tuple(map(int, os.environ["UCODE_TEST_CLAUDE_VERSION"].split("."))) >= (2, 1, 325)
+    assert json.loads(hook.with_suffix(".json").read_text()) is compatible
+    expected = model if compatible else "claude-sonnet-4-6"
+    assert children and all(r["model"] == expected for r in children), [
+        r["model"] for r in requests
+    ]
     assert any("child completed" in json.dumps(r["messages"]) for r in requests)
