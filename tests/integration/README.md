@@ -2,7 +2,7 @@
 
 Direct Claude Smart Router has synthetic component coverage in
 `../test_native_claude_smart_router.py`. Native end-to-end validation of the generated
-agent, hook rewrite and real gateway decision is still required.
+agent, hook rewrite, skill invocation and real gateway decision is still required.
 
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance

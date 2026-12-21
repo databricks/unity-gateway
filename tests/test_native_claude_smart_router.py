@@ -1,11 +1,12 @@
 """Persistent Claude Smart Router behavior with isolated native settings."""
 
 import json
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from ucode import cli
+from ucode import cli, skills
 from ucode.agents import claude
 from ucode.smart_routing import native_claude, route_validation, v2
 
@@ -15,6 +16,8 @@ MODEL = "system.ai.claude-sonnet-4-5"
 
 @pytest.fixture
 def native(monkeypatch, tmp_path):
+    # Editable installs can retain an older wheel copy of the bundled Markdown.
+    monkeypatch.setattr(skills, "_skills_source", lambda: Path(__file__).parents[1] / "skills")
     settings = tmp_path / "claude" / "settings.json"
     settings.parent.mkdir()
     settings.write_text(
@@ -295,15 +298,11 @@ def test_full_catalog_routes_exact_nonfamily_model(native, monkeypatch, model):
     monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: "test-token")
     captured = []
 
-    def select(payload, **kwargs):
-        captured.extend(kwargs["available_models"])
-        return {
-            "hookSpecificOutput": {
-                "updatedInput": {"subagent_type": v2._routed_claude_agent_name(model)}
-            }
-        }
+    def select(host, token, prompt, options, **kwargs):
+        captured.extend(name for name, _ in options)
+        return v2.routing.RoutingDecision(model=model), None
 
-    monkeypatch.setattr(v2, "route_claude_subagent", select)
+    monkeypatch.setattr(v2.routing, "select_route", select)
     payload = {"tool_name": "Agent", "tool_input": {"prompt": "do the work"}}
     result = native_claude.route(
         payload, {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
@@ -340,3 +339,67 @@ def test_enable_refuses_legacy_alias_instead_of_substituting(native, monkeypatch
         native_claude.set_enabled(True)
     assert native_claude.ENABLED_KEY not in saved
     assert native_claude.HOOK_COMMAND not in settings.read_text()
+
+
+def test_skill_controls_one_direct_session_without_a_launcher(native, monkeypatch):
+    saved, settings = native
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+    monkeypatch.delenv("UCODE_SMART_ROUTER_PYTHON", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{WORKSPACE}/ai-gateway/anthropic")
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    native_claude.set_enabled(True)
+    skill = settings.parent / "skills" / "smart-router" / "SKILL.md"
+    assert "claude-native-router-session" in skill.read_text(encoding="utf-8")
+    runner = CliRunner()
+
+    def toggle(action, session):
+        result = runner.invoke(
+            cli.app, ["claude-native-router-session", action, "--session", session]
+        )
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    assert "off" in toggle("off", "first")
+    assert "off" in toggle("status", "first")
+    assert "is on" in toggle("status", "second")
+    assert saved[native_claude.ENABLED_KEY]
+    calls = []
+    monkeypatch.setattr(cli, "_router_hook_token", lambda *_args: calls.append("auth"))
+    payload = {"session_id": "first", "tool_name": "Agent", "tool_input": {"prompt": "work"}}
+    env = {"ANTHROPIC_BASE_URL": f"{WORKSPACE}/ai-gateway/anthropic"}
+    assert native_claude.route(payload, env) is None
+    assert not calls
+    assert "is on" in toggle("on", "first")
+    native_claude.route(payload, env)
+    assert calls
+    native_claude.cleanup()
+    assert not skill.exists()
+
+
+def test_skill_conflict_stops_enable_and_revert_preserves_edits(native):
+    _, settings = native
+    path = settings.parent / "skills" / "smart-router" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("my skill")
+    with pytest.raises(RuntimeError, match="existing Smart Router skill"):
+        native_claude.set_enabled(True)
+    assert path.read_text() == "my skill"
+    assert native_claude.HOOK_COMMAND not in settings.read_text()
+    path.unlink()
+    native_claude.set_enabled(True)
+    native_claude.set_enabled(True)
+    path.write_text("edited locally")
+    native_claude.cleanup()
+    assert path.read_text() == "edited locally"
+
+
+def test_direct_session_rejects_wrong_workspace_and_unsafe_id(native, monkeypatch):
+    native_claude.set_enabled(True)
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://other.example/ai-gateway/anthropic")
+    with pytest.raises(RuntimeError, match="workspace"):
+        native_claude.session_control("off", "first")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{WORKSPACE}/ai-gateway/anthropic")
+    with pytest.raises(ValueError, match="session ID"):
+        native_claude.session_control("off", "../another")

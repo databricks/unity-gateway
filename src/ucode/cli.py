@@ -4277,14 +4277,34 @@ def smart_router_logs_cmd(
     )
 
 
+@app.command("claude-native-router-session", hidden=True)
+def claude_native_router_session_cmd(
+    action: str, session: str = typer.Option(..., "--session")
+) -> None:
+    """Control subagent routing in one direct Claude Code session."""
+    from ucode.smart_routing.native_claude import session_control
+
+    try:
+        current = session_control(action, session)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from exc
+    typer.echo(f"Smart Router is {current} for this Claude session.")
+
+
 @app.command("claude-native-router-hook", hidden=True)
-def claude_native_router_hook_cmd() -> None:
+def claude_native_router_hook_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
     """Route eligible direct Claude Code subagent calls."""
     from ucode.smart_routing.native_claude import route
 
     try:
         payload = json.loads(sys.stdin.read() or "{}")
-        result = route(payload)
+        if workspace_id:
+            pin(host, workspace_id)
+        result = route(payload, host=host, workspace_id=workspace_id)
         if result is not None:
             sys.stdout.write(json.dumps(result))
     except Exception:  # noqa: BLE001 -- A failed native hook leaves delegation unchanged.

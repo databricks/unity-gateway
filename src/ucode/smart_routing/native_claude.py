@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from ucode.managed_resolve import resolve_state
 from ucode.os_compatibility import subprocess_cross_os
 from ucode.smart_routing import hooks
 from ucode.state import get_model_location, get_provider_service, load_state, save_state
-from ucode.workspace import pin, selector_headers, state_workspace_key
+from ucode.workspace import pin, selector_headers, state_workspace_key, workspace_id_args
 
 ENABLED_KEY = "claude_native_smart_routing_enabled"
 MODELS_KEY = "claude_native_smart_routing_models"
@@ -121,7 +122,61 @@ def _manifest_path() -> Path:
     return config_io.APP_DIR / "native-claude-routing-agents.json"
 
 
-def _write_agents(models: list[str]) -> None:
+def _skill_path() -> Path:
+    return claude.claude_user_settings_path().parent / "skills" / "smart-router" / "SKILL.md"
+
+
+def _skill_update() -> str | None:
+    """Share the bundled skill with UG launches. Never replace a developer's skill."""
+    from ucode.skills import SMART_ROUTER_SKILL, _skills_source, skill_entrypoint
+
+    source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "claude")
+    text = source.read_text(encoding="utf-8")
+    path = _skill_path()
+    if path.is_symlink() or path.parent.is_symlink():
+        raise RuntimeError(f"Smart Router skill path is a symlink: {path}")
+    if path.exists():
+        current = path.read_text(encoding="utf-8")
+        if current == text:
+            return None
+        # A previous routed UG launch can already have installed the pre-native skill.
+        if hashlib.sha256(current.encode()).hexdigest() != (
+            "abb4bb5c843808c9b97d76f5ea1846f57eab68d54d66592fe272061fa4b85ea1"
+        ):
+            raise RuntimeError(f"Refusing to replace an existing Smart Router skill: {path}")
+    return text
+
+
+def _off_marker(state: dict, session: object) -> Path:
+    if not isinstance(session, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+        raise ValueError("Claude did not supply a valid session ID.")
+    key = hashlib.sha256(f"{state_workspace_key(state)}\0{session}".encode()).hexdigest()
+    return config_io.APP_DIR / "native-claude-sessions" / f"{key}.off"
+
+
+def session_control(action: str, session: str) -> str:
+    """Keep a direct Claude session override independent of workspace defaults."""
+    state = load_state()
+    if os.environ.get("UCODE_SESSION_ENV_FILE"):
+        raise RuntimeError("Use the session controls provided by your UG launch.")
+    if state.get(ENABLED_KEY) is not True or not _workspace_matches(state, dict(os.environ)):
+        raise RuntimeError("Direct Claude routing is unavailable for this workspace.")
+    marker = _off_marker(state, session)
+    if action == "off":
+        config_io.atomic_write_json(marker, {"enabled": False})
+    elif action == "on":
+        marker.unlink(missing_ok=True)
+    elif action != "status":
+        raise ValueError("Choose on, off or status.")
+    return "off" if marker.exists() else "on"
+
+
+def _session_disabled(state: dict, payload: dict) -> bool:
+    session = payload.get("session_id")
+    return session is not None and _off_marker(state, session).exists()
+
+
+def _write_agents(models: list[str], skill: str | None) -> None:
     from ucode.smart_routing.v2 import _canonical_claude_model_id
 
     if any(_canonical_claude_model_id(model) != model for model in models):
@@ -143,6 +198,8 @@ def _write_agents(models: list[str]) -> None:
             raise RuntimeError(f"Smart Router agent file was changed: {path}")
 
     def record(doc: dict) -> bool:
+        if skill is not None and not _skill_path().exists():
+            doc[str(_skill_path().absolute())] = hashlib.sha256(skill.encode()).hexdigest()
         for model in models:
             path = _agent_path(model)
             doc[str(path.absolute())] = hashlib.sha256(_agent_text(model).encode()).hexdigest()
@@ -150,6 +207,9 @@ def _write_agents(models: list[str]) -> None:
 
     if not claude._update_claude_config(_manifest_path(), record):
         raise RuntimeError("The native Claude routing agent record is invalid.")
+    if skill is not None:
+        config_io.ensure_parent_dir(_skill_path())
+        config_io.atomic_write_text(_skill_path(), skill)
     for model in models:
         path = _agent_path(model)
         config_io.ensure_parent_dir(path)
@@ -169,10 +229,14 @@ def cleanup() -> None:
     from ucode.smart_routing.v2 import CLAUDE_ROUTED_AGENT_PREFIX
 
     paths = []
+    skills = []
     for name, digest in records.items():
         if not isinstance(name, str) or not isinstance(digest, str):
             raise RuntimeError("The native Claude routing agent record is invalid.")
         path = Path(name)
+        if path.is_absolute() and path.parts[-3:] == ("skills", "smart-router", "SKILL.md"):
+            skills.append((path, digest))
+            continue
         if (
             not path.is_absolute()
             or path.parent.name != "agents"
@@ -196,6 +260,13 @@ def cleanup() -> None:
         content = path.read_bytes()
         if _MARKER.encode() in content and hashlib.sha256(content).hexdigest() == digest:
             path.unlink()
+    for path, digest in skills:
+        if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
+            if hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest() == digest:
+                path.unlink()
+    for marker in (config_io.APP_DIR / "native-claude-sessions").glob("*.off"):
+        if re.fullmatch(r"[a-f0-9]{64}\.off", marker.name):
+            marker.unlink(missing_ok=True)
     manifest.unlink()
 
 
@@ -217,15 +288,18 @@ def set_enabled(enabled: bool) -> None:
                 raise RuntimeError(
                     f"Claude settings at {path} prevent user hooks. Ask your administrator to enable them."
                 )
+        skill = _skill_update()
         models = _discover_models(state)
-        _write_agents(models)
+        _write_agents(models, skill)
     settings_path = claude.claude_user_settings_path()
 
     def update(doc: dict) -> bool:
         groups = {}
         if enabled:
             executable = build_auth_token_argv(workspace, state_cli_profile(state))[0]
-            command = subprocess_cross_os.shell_command([executable, HOOK_COMMAND])
+            command = subprocess_cross_os.shell_command(
+                [executable, HOOK_COMMAND, "--host", workspace, *workspace_id_args(workspace)]
+            )
             groups = {
                 "PreToolUse": [
                     {
@@ -283,7 +357,13 @@ def _workspace_matches(state: dict, environment: dict[str, str]) -> bool:
     return {name: headers[name] for name in selector_names if name in headers} == expected
 
 
-def route(payload: object, environment: dict[str, str] | None = None) -> dict | None:
+def route(
+    payload: object,
+    environment: dict[str, str] | None = None,
+    *,
+    host: str | None = None,
+    workspace_id: str | None = None,
+) -> dict | None:
     """Route only generic fresh spawns in a matching direct Claude session."""
     env = dict(os.environ if environment is None else environment)
     if (
@@ -300,7 +380,13 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     if tool_input.get("subagent_type") not in (None, "general-purpose"):
         return None
     state = load_state()
+    if host is not None and (
+        state.get("workspace") != host or state.get("workspace_id") != workspace_id
+    ):
+        return None
     if state.get(ENABLED_KEY) is not True or not _workspace_matches(state, env):
+        return None
+    if _session_disabled(state, payload):
         return None
     models = _allowed_models(_models(state))
     if not models or any(not _agent_path(model).is_file() for model in models):
@@ -351,7 +437,8 @@ def route(payload: object, environment: dict[str, str] | None = None) -> dict | 
     if latest.get(ENABLED_KEY) is not True or not _workspace_matches(latest, env):
         return None
     if (
-        state_workspace_key(latest) != state_workspace_key(state)
+        _session_disabled(latest, payload)
+        or state_workspace_key(latest) != state_workspace_key(state)
         or state_cli_profile(latest) != state_cli_profile(state)
         or bool(latest.get("use_pat")) != bool(state.get("use_pat"))
         or _allowed_models(_models(latest)) != models
