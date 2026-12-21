@@ -1330,6 +1330,23 @@ project trust. Smart routing selects subagent models; separate role-model
 preferences are ignored and their files are left untouched. See the bundled
 [Smart Router Orchestrator documentation](skills/smart-router-orchestrator/README.md) for details.
 
+### Smart Router controls
+
+Manage persistent Cowork Smart Routing for the configured workspace:
+
+```sh
+ug smart-router enable --agents cowork
+ug smart-router disable --all
+ug smart-router status
+```
+
+Run `ug smart-router` to choose the enabled integrations interactively, or omit
+`--agents` from `enable` or `disable` to select integrations for that action.
+These controls currently support Cowork. The status command lists the other
+agent integrations as not yet supported for direct launches. Cowork requires UG
+and a configured Claude Desktop profile, and Desktop must be restarted after a
+change. `ug cowork-smart-routing on|off|status` remains available.
+
 ### Smart Router demo and doctor
 
 Run a side-by-side comparison in your configured Unity Gateway workspace.

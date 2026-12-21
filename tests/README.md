@@ -1,5 +1,10 @@
 # Test suites and user journeys
 
+Unified Smart Router control component tests in `test_cowork_routing.py` cover the
+Cowork preference and plugin lifecycle, explicit and all-target selections, unsupported
+and invalid targets, interactive changes, and cancellation. They use synthetic Desktop
+state and do not establish live Desktop routing.
+
 Copilot catalog component coverage in `test_cli.py` checks configure and live status with
 synthetic scoped-token gateway listings and full-scope UC listings in both credential orders,
 including open models. It does not exercise a live gateway or Copilot inference.

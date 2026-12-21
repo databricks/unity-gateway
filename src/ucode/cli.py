@@ -2733,10 +2733,24 @@ app.add_typer(
     rich_help_panel="Tools and Skills",
 )
 
+smart_router_app = typer.Typer(
+    cls=_SmartRouterGroup, add_completion=False, invoke_without_command=True, no_args_is_help=False
+)
+
+
+@smart_router_app.callback()
+def smart_router_callback(ctx: typer.Context) -> None:
+    """Manage Smart Router and run demos or diagnostics."""
+    if ctx.invoked_subcommand is None:
+        from ucode.smart_routing.controls import interactive
+
+        interactive(ctx)
+
+
 app.add_typer(
-    typer.Typer(cls=_SmartRouterGroup, add_completion=False, no_args_is_help=True),
+    smart_router_app,
     name="smart-router",
-    help="Smart Router demos and read-only model diagnostics.",
+    help="Manage Smart Router, demos and model diagnostics.",
     rich_help_panel="Tools and Skills",
 )
 

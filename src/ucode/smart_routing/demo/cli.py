@@ -33,6 +33,44 @@ app.add_typer(
 )
 
 
+@app.command("enable")
+def enable_command(
+    ctx: typer.Context,
+    agents: Annotated[
+        str | None, typer.Option("--agents", help="Comma-separated agent names.")
+    ] = None,
+    all_agents: Annotated[bool, typer.Option("--all", help="Enable all supported agents.")] = False,
+) -> None:
+    """Enable Smart Router for future native sessions."""
+    from ucode.smart_routing.controls import change
+
+    change(ctx, enabled=True, agents=agents, all_agents=all_agents)
+
+
+@app.command("disable")
+def disable_command(
+    ctx: typer.Context,
+    agents: Annotated[
+        str | None, typer.Option("--agents", help="Comma-separated agent names.")
+    ] = None,
+    all_agents: Annotated[
+        bool, typer.Option("--all", help="Disable all supported agents.")
+    ] = False,
+) -> None:
+    """Disable Smart Router for native sessions."""
+    from ucode.smart_routing.controls import change
+
+    change(ctx, enabled=False, agents=agents, all_agents=all_agents)
+
+
+@app.command("status")
+def status_command() -> None:
+    """Show native Smart Router support and preferences."""
+    from ucode.smart_routing.controls import status
+
+    status()
+
+
 def demo_root() -> Path:
     return APP_DIR / "smart-router" / "demo"
 

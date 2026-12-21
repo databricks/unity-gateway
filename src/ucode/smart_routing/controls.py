@@ -1,0 +1,84 @@
+"""Persistent Smart Router controls for supported native integrations."""
+
+from __future__ import annotations
+
+import sys
+
+import typer
+
+TARGETS = {
+    "claude": "Claude Code CLI",
+    "codex": "Codex CLI",
+    "cowork": "Claude Desktop Cowork",
+    "claude-desktop": "Claude Desktop Code",
+    "codex-desktop": "Codex Desktop",
+}
+SUPPORTED = frozenset({"cowork"})
+
+
+def _enabled() -> set[str]:
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state
+
+    return {"cowork"} if cowork_routing.is_enabled(load_state()) else set()
+
+
+def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
+    if not sys.stdin.isatty():
+        raise typer.BadParameter("Use --all or --agents in a non-interactive terminal.")
+    from ucode.ui import prompt_for_multi_selection
+
+    return prompt_for_multi_selection(
+        prompt,
+        [(name, TARGETS[name]) for name in TARGETS if name in SUPPORTED],
+        preselected=selected,
+    )
+
+
+def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
+    # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
+    from ucode.cli import cowork_smart_routing_cmd
+
+    if "cowork" in names:
+        cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
+
+
+def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
+    if agents is not None and all_agents:
+        raise typer.BadParameter("Choose --all or --agents.")
+    if all_agents:
+        names = [name for name in TARGETS if name in SUPPORTED]
+        unavailable = [name for name in TARGETS if name not in SUPPORTED]
+        typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
+    elif agents is not None:
+        names = list(dict.fromkeys(name.strip().lower() for name in agents.split(",")))
+        unknown = [name for name in names if name not in TARGETS]
+        if unknown:
+            raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
+        unavailable = [name for name in names if name not in SUPPORTED]
+        if unavailable:
+            raise typer.BadParameter(
+                f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}."
+            )
+    else:
+        names = _select(f"Select agents to {'enable' if enabled else 'disable'}:")
+        if names is None:
+            return
+    _apply(ctx, names, enabled)
+
+
+def interactive(ctx: typer.Context) -> None:
+    current = _enabled()
+    selected = _select("Select agents where Smart Router should be enabled:", selected=current)
+    if selected is None:
+        return
+    chosen = set(selected)
+    _apply(ctx, sorted(current - chosen), False)
+    _apply(ctx, sorted(chosen - current), True)
+
+
+def status() -> None:
+    current = _enabled()
+    for name, label in TARGETS.items():
+        value = "not yet supported" if name not in SUPPORTED else "on" if name in current else "off"
+        typer.echo(f"{label}: {value}")

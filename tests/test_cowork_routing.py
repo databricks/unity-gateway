@@ -2251,3 +2251,51 @@ def test_configure_surfaces_the_resolver_refusal_once_after_the_plugin_installs(
     (tmp_path / "shell" / "resolver.py").chmod(0o666)
     assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
     assert "chmod go-w" in capsys.readouterr().err
+
+
+def test_unified_smart_router_controls_cowork(cowork_cli):
+    runner, root, _ = cowork_cli
+    enabled = runner.invoke(cli.app, ["smart-router", "enable", "--agents", "cowork"])
+    assert enabled.exit_code == 0, enabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert status.exit_code == 0, status.output
+    assert "Claude Desktop Cowork: on" in status.output
+    assert "Codex CLI: not yet supported" in status.output
+    disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert disabled.exit_code == 0, disabled.output
+    assert "claude" in disabled.output and "codex" in disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_cli):
+    runner, root, _ = cowork_cli
+    for args in (
+        ["--agents", "cowork,codex"],
+        ["--agents", "cowork,unknown"],
+        ["--agents", "cowork", "--all"],
+    ):
+        result = runner.invoke(cli.app, ["smart-router", "enable", *args])
+        assert result.exit_code != 0
+        assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monkeypatch):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: ["cowork"])
+    enabled = runner.invoke(cli.app, ["smart-router"])
+    assert enabled.exit_code == 0, enabled.output
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: None)
+    cancelled = runner.invoke(cli.app, ["smart-router"])
+    assert cancelled.exit_code == 0, cancelled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    monkeypatch.setattr(controls, "_select", lambda *args, **kwargs: [])
+    disabled = runner.invoke(cli.app, ["smart-router"])
+    assert disabled.exit_code == 0, disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
