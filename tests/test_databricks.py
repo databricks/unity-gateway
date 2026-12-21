@@ -8522,17 +8522,23 @@ class TestModelServicesNeedSubscriptionRelay:
         assert get_provider.call_count == 2
 
     _AGENT_LOOKUPS = {
-        "claude": (db_mod.model_service_relay_lookup, "anthropic"),
+        "claude": (db_mod.model_service_relay_lookup, "anthropic", True),
         "codex": (
             functools.partial(db_mod.codex_model_service_relay_lookup, use_cache=True),
             "openai",
+            True,
+        ),
+        "codex_refresh": (
+            functools.partial(db_mod.codex_model_service_relay_lookup, use_cache=False),
+            "openai",
+            False,
         ),
     }
 
     @pytest.mark.parametrize("failing", [False, True])
-    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    @pytest.mark.parametrize("agent", ["claude", "codex", "codex_refresh"])
     def test_concurrent_lookups_sharing_a_provider_fetch_it_once(self, monkeypatch, agent, failing):
-        lookup, provider_type = self._AGENT_LOOKUPS[agent]
+        lookup, provider_type, caches_after = self._AGENT_LOOKUPS[agent]
         provider = "main.default.mps"
         # Holds the first fetch until a second concurrent fetch arrives; one never should.
         overlap = threading.Barrier(2, timeout=0.5)
@@ -8559,8 +8565,9 @@ class TestModelServicesNeedSubscriptionRelay:
 
         expected = db_mod.RelayLookup.UNKNOWN if failing else db_mod.RelayLookup.RELAYED
         assert results == [expected, expected]
-        assert lookup("https://ws", "tok", models[0]) is expected
         assert requested == [provider]
+        assert lookup("https://ws", "tok", models[0]) is expected
+        assert requested == ([provider] if caches_after else [provider, provider])
 
     def test_provider_and_model_service_cache_entries_stay_distinct(self, monkeypatch):
         name = "main.default.shared"

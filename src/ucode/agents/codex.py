@@ -2967,30 +2967,34 @@ def launch_relay_and_routing(
     before_relay_detection = state.get("codex_relay_detection")
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
     check_static_list = not routed and not parent_schema
-    if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
-        auth = use_model_service_relay(
-            state, selected_model, configuring=False, selected_only=not check_static_list
-        )
-    if auth.relayed and (managed_routing or (routed and not provider)):
-        auth = replace(
-            auth,
-            routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
-        )
-    elif managed_routing:
-        try:
-            agents.ensure_minimum_version(
-                AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
+    try:
+        if not provider and (
+            selected_model or state.get("codex_default_model") or check_static_list
+        ):
+            auth = use_model_service_relay(
+                state, selected_model, configuring=False, selected_only=not check_static_list
             )
-        except RuntimeError as exc:
-            if routed and not provider and not parent_schema:
-                # The ordinary launch may use seats from the managed static list.
-                auth = use_model_service_relay(
-                    state, selected_model, configuring=False, selected_only=False
+        if auth.relayed and (managed_routing or (routed and not provider)):
+            return replace(
+                auth,
+                routing_unavailable="Smart routing is unavailable with a ChatGPT subscription relay.",
+            )
+        if managed_routing:
+            try:
+                agents.ensure_minimum_version(
+                    AGENT_CODEX, lambda: minimum_version_error(smart_routing_enabled=True)
                 )
-            auth = replace(auth, routing_unavailable=str(exc))
-    if state.get("codex_relay_detection") != before_relay_detection:
-        save_state(state)
-    return auth
+            except RuntimeError as exc:
+                if routed and not provider and not parent_schema:
+                    # The ordinary launch may use seats from the managed static list.
+                    auth = use_model_service_relay(
+                        state, selected_model, configuring=False, selected_only=False
+                    )
+                return replace(auth, routing_unavailable=str(exc))
+        return auth
+    finally:
+        if state.get("codex_relay_detection") != before_relay_detection:
+            save_state(state)
 
 
 def _ensure_chatgpt_login(binary: str) -> None:

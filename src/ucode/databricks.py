@@ -2997,7 +2997,6 @@ def clear_model_services_cache() -> None:
         _RELAY_BACKED_MODEL_SERVICES_CACHE.clear()
         _RELAY_LOOKUP_FAILED_AT.clear()
         _CODEX_RELAY_LOOKUP_CACHE.clear()
-        _RELAY_IN_FLIGHT_LOCKS.clear()
 
 
 def has_cached_model_provider_services(workspace: str, parent: str | None = None) -> bool:
@@ -4462,13 +4461,15 @@ def model_services_need_subscription_relay(workspace: str, token: str, models: l
 
 
 CODEX_RELAY_LOOKUP_MAX_AGE_S = 24 * 60 * 60
-_CODEX_RELAY_LOOKUP_CACHE: dict[tuple[str, str, str], tuple[RelayLookup, float]] = {}
+_CODEX_RELAY_LOOKUP_CACHE: dict[tuple[str, str, str], tuple[RelayLookup, float, int]] = {}
+_CODEX_RELAY_LOOKUP_GENERATION = 0
 
 
 def codex_model_service_relay_lookup(
     workspace: str, token: str, model: str, *, use_cache: bool
 ) -> RelayLookup:
     """Check primary and fallback destinations for a ChatGPT subscription relay."""
+    global _CODEX_RELAY_LOOKUP_GENERATION
     parts = custom_model_parts(model)
     if not parts:
         return RelayLookup.NOT_RELAYED
@@ -4476,16 +4477,19 @@ def codex_model_service_relay_lookup(
     service_kind = "model_provider_service" if len(parts) == 4 else "model_service"
     key = (workspace, service_kind, ".".join(parts[:3]))
 
-    def cached() -> RelayLookup | None:
+    with _RELAY_LOOKUP_LOCK:
+        entry = _CODEX_RELAY_LOOKUP_CACHE.get(key)
+        if use_cache and entry and time.monotonic() < entry[1]:
+            return entry[0]
+        observed_generation = entry[2] if entry else 0
+    with _relay_inflight_lock(("codex", *key)):
         with _RELAY_LOOKUP_LOCK:
             entry = _CODEX_RELAY_LOOKUP_CACHE.get(key)
-        return entry[0] if use_cache and entry and time.monotonic() < entry[1] else None
-
-    if (hit := cached()) is not None:
-        return hit
-    with _relay_inflight_lock(("codex", *key)):
-        if (hit := cached()) is not None:
-            return hit
+            if entry and (
+                (use_cache and time.monotonic() < entry[1])
+                or (not use_cache and entry[2] != observed_generation)
+            ):
+                return entry[0]
         result = _fetch_model_service_relay_lookup(
             name, workspace, token, OPENAI_PROVIDER_TYPE, True
         )
@@ -4495,7 +4499,12 @@ def codex_model_service_relay_lookup(
             else CODEX_RELAY_LOOKUP_MAX_AGE_S
         )
         with _RELAY_LOOKUP_LOCK:
-            _CODEX_RELAY_LOOKUP_CACHE[key] = (result, time.monotonic() + ttl)
+            _CODEX_RELAY_LOOKUP_GENERATION += 1
+            _CODEX_RELAY_LOOKUP_CACHE[key] = (
+                result,
+                time.monotonic() + ttl,
+                _CODEX_RELAY_LOOKUP_GENERATION,
+            )
     return result
 
 

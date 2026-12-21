@@ -2402,37 +2402,56 @@ class TestCodexLaunch:
         assert requested == ["cat.s.new", "cat.s.new-mps"]
         assert set(state["codex_relay_detection"]) == {"cat.s.new", "cat.s.seat"}
 
-    @pytest.mark.parametrize("mode", ["user", "dry_run", "global"])
+    @pytest.mark.parametrize("mode", ["user", "dry_run", "global", "raises"])
     def test_launch_saves_relay_detection_without_managed_values(self, monkeypatch, mode):
         # The static list comes from the managed overlay, which must never reach state.json.
-        serve_relay_lookups(monkeypatch, {})
+        serve_relay_lookups(monkeypatch, {"cat.s.oss": "openai"} if mode == "raises" else {})
         monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_k: "tok")
         monkeypatch.setattr(config_io, "_dry_run", mode == "dry_run")
         managed_files.set_machine_wide_only(mode == "global")
+        if mode == "raises":
+            monkeypatch.setattr(codex, "codex_managed_config_path", lambda: Path("/tmp/m.toml"))
+            monkeypatch.setattr(
+                codex,
+                "_prepare_managed_relay",
+                lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("policy blocked")),
+            )
         state = {
             "workspace": WS,
             "codex_static_models": ["cat.s.oss"],
             state_mod.MANAGED_OVERLAY_KEY: {"codex_static_models": None},
         }
         try:
-            auth = codex.launch_relay_and_routing(
-                state,
-                None,
-                provider=None,
-                parent_schema=None,
-                relayed=False,
-                routed=False,
-                managed_routing=False,
-            )
+            if mode == "raises":
+                with pytest.raises(RuntimeError, match="policy blocked"):
+                    codex.launch_relay_and_routing(
+                        state,
+                        "cat.s.oss",
+                        provider=None,
+                        parent_schema=None,
+                        relayed=False,
+                        routed=False,
+                        managed_routing=False,
+                    )
+            else:
+                auth = codex.launch_relay_and_routing(
+                    state,
+                    None,
+                    provider=None,
+                    parent_schema=None,
+                    relayed=False,
+                    routed=False,
+                    managed_routing=False,
+                )
+                assert not auth.relayed
         finally:
             managed_files.set_machine_wide_only(False)
 
-        assert not auth.relayed
-        if mode != "user":
+        if mode in ("dry_run", "global"):
             assert not state_mod.STATE_PATH.exists()
             return
         saved = state_mod.load_state()
-        assert saved["codex_relay_detection"]["cat.s.oss"]["relayed"] is False
+        assert saved["codex_relay_detection"]["cat.s.oss"]["relayed"] is (mode == "raises")
         assert state_mod.MANAGED_OVERLAY_KEY not in saved
         assert "codex_static_models" not in saved
 

@@ -1044,16 +1044,16 @@ class TestStaticModelsNeedSubscriptionRelay:
             "main.default.oss",
         }
 
-    @pytest.mark.parametrize("dry_run", [False, True])
-    def test_results_are_saved_at_once_without_managed_values(self, monkeypatch, dry_run):
+    @pytest.mark.parametrize("mode", ["launch", "configure", "dry_run"])
+    def test_results_are_saved_at_once_without_managed_values(self, monkeypatch, mode):
         # The static list comes from the managed overlay, which must never reach state.json.
         self._serve(monkeypatch)
-        monkeypatch.setattr(config_io, "_dry_run", dry_run)
+        monkeypatch.setattr(config_io, "_dry_run", mode == "dry_run")
         state = {**self._STATE, MANAGED_OVERLAY_KEY: {"claude_static_models": None}}
 
-        claude.static_models_need_subscription_relay(state)
+        claude.static_models_need_subscription_relay(state, configuring=mode == "configure")
 
-        if dry_run:
+        if mode != "launch":
             assert not state_mod.STATE_PATH.exists()
             return
         saved = state_mod.load_state()

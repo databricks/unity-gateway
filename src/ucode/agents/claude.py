@@ -2068,7 +2068,7 @@ def _detect_relay_backed_services(
         state[CLAUDE_RELAY_DETECTION_KEY] = entries
     else:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
-    if state.get(CLAUDE_RELAY_DETECTION_KEY) != saved:
+    if not configuring and state.get(CLAUDE_RELAY_DETECTION_KEY) != saved:
         save_state(state)
     return [name for name in dict.fromkeys(candidates) if entries.get(name, {}).get("relayed")]
 
