@@ -2453,6 +2453,50 @@ class TestCodexLaunch:
             ).relayed
 
     @pytest.mark.parametrize(
+        ("selected_model", "lookup_result", "expected_lookups", "expect_error"),
+        [
+            (None, databricks.RelayLookup.NOT_RELAYED, [], False),
+            ("cat.s.explicit", databricks.RelayLookup.NOT_RELAYED, ["cat.s.explicit"], False),
+            ("cat.s.explicit", databricks.RelayLookup.RELAYED, ["cat.s.explicit"], True),
+        ],
+        ids=["static-list-skipped", "explicit-not-relayed-checks-one", "explicit-relayed-raises"],
+    )
+    def test_launch_skips_static_list_relay_lookups_when_managed_auth_is_pinned(
+        self, tmp_path, monkeypatch, selected_model, lookup_result, expected_lookups, expect_error
+    ):
+        self._patch(tmp_path, monkeypatch)
+        monkeypatch.setenv("CODEX_ACCESS_TOKEN", "seat")
+        monkeypatch.setattr(codex, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(
+            codex, "codex_managed_config_path", lambda: tmp_path / "managed_config.toml"
+        )
+        (tmp_path / "requirements.toml").write_text('model_provider = "Databricks"')
+        looked_up: list[str] = []
+
+        def fake_lookup(_ws, _token, model, **_kwargs):
+            looked_up.append(model)
+            return lookup_result
+
+        monkeypatch.setattr(databricks, "codex_model_service_relay_lookup", fake_lookup)
+        state = {
+            "workspace": WS,
+            "codex_default_model": "cat.s.default",
+            "codex_static_models": ["cat.s.default", "cat.s.other", "cat.s.explicit"],
+        }
+        if expect_error:
+            with pytest.raises(
+                RuntimeError, match=r"Model service cat\.s\.explicit.*model_provider"
+            ):
+                codex.use_model_service_relay(
+                    state, selected_model=selected_model, configuring=False, selected_only=False
+                )
+        else:
+            assert not codex.use_model_service_relay(
+                state, selected_model=selected_model, configuring=False, selected_only=False
+            ).relayed
+        assert looked_up == expected_lookups
+
+    @pytest.mark.parametrize(
         ("provider", "checked", "saved"),
         [
             (None, True, False),

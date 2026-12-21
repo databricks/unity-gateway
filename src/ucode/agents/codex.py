@@ -2896,8 +2896,27 @@ def use_model_service_relay(
     if not configuring and selected_model is not None and selected_model in candidates:
         selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
         candidates = [name for name in candidates if name != selected_model]
+    path = codex_managed_config_path()
+    managed_checked = False
     if not selected_relay:
-        if not candidates or not relay_model_services(state, candidates, configuring=configuring):
+        if not candidates:
+            return workspace_auth
+        # A launch cannot relax machine-wide provider pins, so skip static-list lookups when blocked.
+        if not configuring and not _explicit_configure and path:
+            managed_checked = True
+            try:
+                blocker = _prepare_managed_relay(path, state)
+            except RuntimeError as exc:
+                databricks._debug("codex relay", f"skipping static-list relay lookup: {exc}")
+                return workspace_auth
+            if blocker:
+                policy, conflicts = blocker
+                databricks._debug(
+                    "codex relay",
+                    f"skipping static-list relay lookup: {policy} defines {', '.join(conflicts)}",
+                )
+                return workspace_auth
+        if not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth
         login_checked = bool(
             os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
@@ -2909,8 +2928,7 @@ def use_model_service_relay(
                 "authentication."
             )
             return workspace_auth
-    path = codex_managed_config_path()
-    if path:
+    if path and not managed_checked:
         try:
             blocker = _prepare_managed_relay(path, state)
         except RuntimeError as exc:
