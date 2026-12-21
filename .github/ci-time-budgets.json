@@ -678,6 +678,13 @@
         "total": 1220
       }
     },
+    "copilot-native-config": {
+      "Managed config · Copilot · Linux": {
+        "setup": 60,
+        "run": 300,
+        "total": 360
+      }
+    },
     "copilot-seat": {
       "Full journeys · Copilot seat relay · Linux": {
         "setup": 60,

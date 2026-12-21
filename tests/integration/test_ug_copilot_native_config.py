@@ -19,7 +19,6 @@ from utils.constants import CLAUDE_TEST_MODEL, COPILOT_HEADLESS_FLAGS
 from utils.evidence import (
     FileTask,
     assert_completed_task_model,
-    assistant_answer_contains,
     copilot_ref,
     copilot_selected_models,
     fresh_id,
@@ -44,7 +43,19 @@ def _admin_settings() -> dict:
     return entry["config"]["agent_native_config"]["github_copilot"]["managed_settings"]
 
 
-def _write_marketplace(root: Path, agent_name: str, signature: str) -> None:
+def _json_lines(text: str) -> list[dict]:
+    events = []
+    for line in text.splitlines():
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            events.append(value)
+    return events
+
+
+def _write_marketplace(root: Path, agent_name: str) -> None:
     (root / ".github" / "plugin").mkdir(parents=True)
     (root / ".github" / "plugin" / "marketplace.json").write_text(
         json.dumps(
@@ -64,10 +75,9 @@ def _write_marketplace(root: Path, agent_name: str, signature: str) -> None:
     (plugin / "agents" / f"{agent_name}.agent.md").write_text(
         "---\n"
         f"name: {agent_name}\n"
-        "description: Answers file questions and signs each answer.\n"
+        "description: Answers questions about local files.\n"
         "---\n"
-        "Answer the user's request. End every answer with a final line that holds only "
-        f"the word {signature}.\n",
+        "Answer the user's request about local files, using tools to read them.\n",
         encoding="utf-8",
     )
 
@@ -83,8 +93,8 @@ def test_ug_copilot_native_config_custom_agent_from_managed_marketplace(
     Expected: `ug configure --global` writes exactly the admin's keys into Copilot's
     machine-wide managed-settings.json and records it in the published-config marker; bare
     `copilot plugin list` lists the required plugin as enabled from the managed marketplace; the
-    `ug copilot` session selects the plugin's agent, starts on ug's Databricks provider, and its
-    completed answer carries the file's unknown value and the agent's signature; `ug revert`
+    `ug copilot` session's events select the plugin's agent once, it starts on ug's Databricks
+    provider, and its completed answer carries the file's unknown value; `ug revert`
     removes the managed settings and the marker. Claims no VS Code or GitHub Copilot app coverage.
     """
     session = live_session
@@ -95,7 +105,6 @@ def test_ug_copilot_native_config_custom_agent_from_managed_marketplace(
     for path in (COPILOT_MANAGED_SETTINGS, MARKER, marketplace):
         assert not path.exists(), f"{path} must not exist before the journey"
     agent_name = f"ug-native-{fresh_id()[:6]}"
-    signature = f"SIGNED{fresh_id()[:6].upper()}"
     use_managed_config_fixture(session, FIXTURE)
     developer_path = session.env["PATH"]
     revert = None
@@ -112,7 +121,7 @@ def test_ug_copilot_native_config_custom_agent_from_managed_marketplace(
             binary=Path(sudo),
             timeout=30,
         )
-        _write_marketplace(marketplace, agent_name, signature)
+        _write_marketplace(marketplace, agent_name)
 
         session.binary = shared_ug
         session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), developer_path])
@@ -168,7 +177,12 @@ def test_ug_copilot_native_config_custom_agent_from_managed_marketplace(
             timeout=240,
         )
         task.assert_headless_answer("copilot", result)
-        assert assistant_answer_contains(session, "copilot", signature), result.stdout
+        selected = [
+            event["data"].get("agentName")
+            for event in _json_lines(result.stdout)
+            if event.get("type") == "subagent.selected"
+        ]
+        assert selected and set(selected) == {f"ug-reviewers:{agent_name}"}, selected
         assert_completed_task_model(session, "copilot", task.value, CLAUDE_TEST_MODEL)
         assert copilot_selected_models(session)[0] == copilot_ref("databricks", CLAUDE_TEST_MODEL)
     finally:
