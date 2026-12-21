@@ -135,8 +135,10 @@ an offered source model. It also requires completed child and parent answers.
 The workspace directly publishes CodingAgentConfig
 `coding-agent-configs/d55f1e06-54bf-42cd-9b2c-19db77da968f`, created on 2026-11-16,
 with the sources and defaults above. Claude is the default agent, tracing is off
-for all three agents, and Copilot VS Code integration is off. The suite reads and
-validates this live configuration; it does not load a local configuration artifact.
+for all three agents, and Copilot VS Code integration is off. Each case validates its own
+agent's settings and catalogs; Claude and Copilot also require matching provider sources.
+Codex source and catalog checks run only for Codex cases. The suite reads this live
+configuration; it does not load a local configuration artifact.
 The CUJ service principal needs access to the workspace and named services.
 Tests never change the published configuration, services, or grants.
 Claude discovery requires the exact source-model picker inventory with no Auto row

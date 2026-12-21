@@ -1423,6 +1423,163 @@ def test_cuj9_resolves_provider_case_without_changing_other_models(provider):
         assert cuj9._resolved_models(models, contract) == expected
 
 
+@pytest.fixture
+def cuj9_published_config():
+    provider = "ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5"
+    settings = {
+        "CODING_AGENT_CLAUDE_CODE": (
+            [provider, "ug_e2e.models.claude_sonnet", "ug_e2e.other_models.*"],
+            "ug_e2e.models.claude_sonnet",
+            True,
+        ),
+        "CODING_AGENT_CODEX": (
+            [
+                "ug_e2e.providers.openai.gpt-6-luna",
+                "ug_e2e.models.gpt_luna",
+                "ug_e2e.other_models.*",
+            ],
+            "ug_e2e.models.gpt_luna",
+            False,
+        ),
+        "CODING_AGENT_GITHUB_COPILOT": (
+            [provider, "system.ai.gpt-6-luna", "ug_e2e.providers.openai.*"],
+            "system.ai.gpt-6-luna",
+            False,
+        ),
+    }
+    return {
+        "default_agent": "CODING_AGENT_CLAUDE_CODE",
+        "enabled_agents": [
+            {
+                "agent": agent,
+                "config": {
+                    "models": {"sources": sources},
+                    "default_models": {"default_model": default},
+                    "smart_routing": {"enabled": routing},
+                    "tracing": {"enabled": False},
+                    "vscode_integration": {"enabled": False},
+                },
+            }
+            for agent, (sources, default, routing) in settings.items()
+        ],
+    }
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX, COPILOT])
+def test_cuj9_codex_source_change_only_affects_codex(agent, cuj9_published_config):
+    configs = Workspace.agent_configs(cuj9_published_config)
+    configs[constants.CodingAgent.CODEX]["models"]["sources"].append("system.ai.gpt-6-1-sol")
+    if agent == CODEX:
+        with pytest.raises(AssertionError):
+            cuj9._assert_source_config(cuj9_published_config, agent)
+    else:
+        assert cuj9._assert_source_config(cuj9_published_config, agent)[0] == (
+            "ug_e2e.providers.bedrock_runtime.us.anthropic.claude-haiku-5-5"
+        )
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX, COPILOT])
+@pytest.mark.parametrize("field", ["sources", "default", "routing", "tracing"])
+def test_cuj9_rejects_each_agents_own_config_mismatch(agent, field, cuj9_published_config):
+    configs = Workspace.agent_configs(cuj9_published_config)
+    config = configs[constants.CODING_AGENT_BY_CLI_NAME[agent]]
+    if field == "sources":
+        config["models"]["sources"].append("unexpected")
+    elif field == "default":
+        config["default_models"]["default_model"] = "unexpected"
+    elif field == "routing":
+        config["smart_routing"]["enabled"] = not config["smart_routing"]["enabled"]
+    else:
+        config["tracing"]["enabled"] = True
+    with pytest.raises(AssertionError):
+        cuj9._assert_source_config(cuj9_published_config, agent)
+
+
+def test_cuj9_rejects_copilot_vscode_integration(cuj9_published_config):
+    configs = Workspace.agent_configs(cuj9_published_config)
+    configs[constants.CodingAgent.GITHUB_COPILOT]["vscode_integration"]["enabled"] = True
+    with pytest.raises(AssertionError):
+        cuj9._assert_source_config(cuj9_published_config, COPILOT)
+
+
+@pytest.mark.parametrize("markers", [[], [CLAUDE, CODEX]])
+def test_cuj9_source_contract_requires_exactly_one_agent(markers):
+    request = SimpleNamespace(node=SimpleNamespace(get_closest_marker=lambda name: name in markers))
+    with pytest.raises(AssertionError, match="exactly one agent"):
+        cuj9.source_contract.__wrapped__((None, None, None), request, {})
+
+
+@pytest.mark.parametrize("agent", [CLAUDE, CODEX, COPILOT])
+def test_cuj9_source_contract_checks_only_relevant_catalogs(
+    agent, cuj9_published_config, monkeypatch
+):
+    if agent != CODEX:
+        configs = Workspace.agent_configs(cuj9_published_config)
+        configs[constants.CodingAgent.CODEX]["models"]["sources"].append("system.ai.gpt-6-1-sol")
+    calls = []
+
+    def provider(name):
+        calls.append(("provider", name))
+        target = (
+            constants.SOURCE_OPENAI_TARGET
+            if name.endswith(constants.SOURCE_OPENAI_PROVIDER)
+            else "us.anthropic.claude-haiku-5-5"
+        )
+        return SimpleNamespace(
+            config=SimpleNamespace(allow_all_targets=False, targets=[SimpleNamespace(model=target)])
+        )
+
+    def model_service(name):
+        calls.append(("service", name))
+        return SimpleNamespace(name=name)
+
+    def catalog(_method, path, **_kwargs):
+        calls.append(("catalog", path))
+        if path == "/ai-gateway/anthropic/v1/models":
+            return {
+                "data": [
+                    {"id": cuj9.claude.discovery_model_id(model)}
+                    for model in (constants.SOURCE_CLAUDE_ALIAS, constants.SOURCE_CODEX_ALIAS)
+                ],
+                "has_more": False,
+            }
+        assert path == "/ai-gateway/codex/v1/models"
+        return {"models": [{"visibility": "list", "slug": constants.SOURCE_CODEX_ALIAS}]}
+
+    workspace = SimpleNamespace(
+        config=lambda: cuj9_published_config,
+        client=SimpleNamespace(
+            ai_gateway=SimpleNamespace(
+                get_model_provider_service=provider, get_model_service=model_service
+            ),
+            api_client=SimpleNamespace(do=catalog),
+        ),
+    )
+    request = SimpleNamespace(node=SimpleNamespace(get_closest_marker=lambda name: name == agent))
+    monkeypatch.setattr(cuj9.shutil, "which", lambda _name: "/installed/copilot")
+    cache = {}
+    result = cuj9.source_contract.__wrapped__((None, workspace, None), request, cache)
+    assert cuj9.source_contract.__wrapped__((None, workspace, None), request, cache) == result
+    expected = {
+        CLAUDE: {
+            ("provider", "model-provider-services/ug_e2e.providers.bedrock_runtime"),
+            ("service", "model-services/ug_e2e.models.claude_sonnet"),
+            ("catalog", "/ai-gateway/anthropic/v1/models"),
+        },
+        CODEX: {
+            ("provider", "model-provider-services/ug_e2e.providers.openai"),
+            ("service", "model-services/ug_e2e.models.gpt_luna"),
+            ("catalog", "/ai-gateway/codex/v1/models"),
+        },
+        COPILOT: {
+            ("provider", "model-provider-services/ug_e2e.providers.bedrock_runtime"),
+            ("provider", "model-provider-services/ug_e2e.providers.openai"),
+            ("service", "model-services/system.ai.gpt-6-luna"),
+        },
+    }
+    assert len(calls) == len(expected[agent]) and set(calls) == expected[agent]
+
+
 def test_cuj2_mcp_listing_retries_a_banner_only_claude_listing(tmp_path, monkeypatch):
     suffix = ".EXE" if sys.platform == "win32" else ""
     for agent in (CLAUDE, CODEX, COPILOT):

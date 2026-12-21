@@ -30,6 +30,7 @@ from .helpers.constants import (
     CLAUDE_SONNET_MODEL_SERVICE,
     CODEX,
     CODEX_LUNA_MODEL_SERVICE,
+    CODING_AGENT_BY_CLI_NAME,
     COPILOT,
     SOURCE_CLAUDE_ALIAS,
     SOURCE_CODEX_ALIAS,
@@ -93,10 +94,12 @@ def _selected_claude_source(configs):
     return claude_source, *providers[claude_source]
 
 
-def _assert_source_config(published):
+def _assert_source_config(published, agent):
     assert published["default_agent"] == "CODING_AGENT_CLAUDE_CODE", published
     configs = Workspace.agent_configs(published)
-    claude_source, claude_provider, claude_target = _selected_claude_source(configs)
+    claude_source, claude_provider, claude_target = (
+        (None, None, None) if agent == CODEX else _selected_claude_source(configs)
+    )
     sources_and_defaults = {
         "CODING_AGENT_CLAUDE_CODE": (
             [claude_source, CLAUDE_SONNET_MODEL_SERVICE, f"{SOURCE_SCHEMA}.*"],
@@ -119,53 +122,73 @@ def _assert_source_config(published):
         ),
     }
     assert configs.keys() == sources_and_defaults.keys(), configs
-    for agent, (sources, default, routing) in sources_and_defaults.items():
-        config = configs[agent]
-        assert config["models"]["sources"] == sources, (agent, config)
-        assert config["default_models"]["default_model"] == default, (agent, config)
-        assert config["smart_routing"]["enabled"] is routing, (agent, config)
-        assert config["tracing"]["enabled"] is False, (agent, config)
-    assert configs["CODING_AGENT_GITHUB_COPILOT"]["vscode_integration"]["enabled"] is False
+    coding_agent = CODING_AGENT_BY_CLI_NAME[agent]
+    sources, default, routing = sources_and_defaults[coding_agent]
+    config = configs[coding_agent]
+    assert config["models"]["sources"] == sources, (coding_agent, config)
+    assert config["default_models"]["default_model"] == default, (coding_agent, config)
+    assert config["smart_routing"]["enabled"] is routing, (coding_agent, config)
+    assert config["tracing"]["enabled"] is False, (coding_agent, config)
+    if agent == COPILOT:
+        assert config["vscode_integration"]["enabled"] is False
     return claude_source, claude_provider, claude_target
 
 
 @pytest.fixture(scope="class")
-def source_contract(cuj):
-    """Validate the workspace's published sources and independent upstream catalogs."""
+def source_contract_cache():
+    return {}
+
+
+@pytest.fixture
+def source_contract(cuj, request, source_contract_cache):
+    """Validate each agent's published sources and upstream catalogs once per class."""
+    agents = [agent for agent in (CLAUDE, CODEX, COPILOT) if request.node.get_closest_marker(agent)]
+    assert len(agents) == 1, f"CUJ9 case must select exactly one agent: {agents}"
+    agent = agents[0]
+    if agent in source_contract_cache:
+        return source_contract_cache[agent]
     _, workspace, _ = cuj
-    claude_source, claude_provider, claude_target = _assert_source_config(workspace.config())
-    assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
+    claude_source, claude_provider, claude_target = _assert_source_config(workspace.config(), agent)
+    if agent == COPILOT:
+        assert shutil.which(COPILOT), "Install the pinned Copilot CLI before running CUJ9"
+    providers = []
+    if agent != CODEX:
+        providers.append((claude_provider, claude_target))
+    if agent != CLAUDE:
+        providers.append((SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET))
     provider_targets = {}
-    for provider, target in (
-        (claude_provider, claude_target),
-        (SOURCE_OPENAI_PROVIDER, SOURCE_OPENAI_TARGET),
-    ):
+    for provider, target in providers:
         service = workspace.client.ai_gateway.get_model_provider_service(
             f"model-provider-services/{provider}"
         )
         assert service.config and service.config.allow_all_targets is not True, provider
         provider_targets[provider] = [item.model for item in service.config.targets or []]
         assert target in provider_targets[provider], provider
-    for model in (
-        CLAUDE_SONNET_MODEL_SERVICE,
-        CODEX_LUNA_MODEL_SERVICE,
-        SOURCE_COPILOT_DEFAULT_MODEL,
-    ):
-        service = workspace.client.ai_gateway.get_model_service(f"model-services/{model}")
-        assert service.name == f"model-services/{model}", model
+    model = {
+        CLAUDE: CLAUDE_SONNET_MODEL_SERVICE,
+        CODEX: CODEX_LUNA_MODEL_SERVICE,
+        COPILOT: SOURCE_COPILOT_DEFAULT_MODEL,
+    }[agent]
+    service = workspace.client.ai_gateway.get_model_service(f"model-services/{model}")
+    assert service.name == f"model-services/{model}", model
     headers = {MODEL_SERVICE_PARENT_SCHEMA_HEADER: SOURCE_SCHEMA}
-    payload = workspace.client.api_client.do(
-        "GET", "/ai-gateway/anthropic/v1/models", headers=headers, query={"limit": "1000"}
-    )
-    page = parse_anthropic_provider_page(payload)
-    assert not page.has_more, "CUJ9's two-model schema unexpectedly needs pagination"
-    assert {model for model, _ in page.models} == {
-        claude.discovery_model_id(SOURCE_CLAUDE_ALIAS),
-        claude.discovery_model_id(SOURCE_CODEX_ALIAS),
-    }
-    payload = workspace.client.api_client.do("GET", "/ai-gateway/codex/v1/models", headers=headers)
-    assert set(parse_codex_provider_catalog(payload)) == {SOURCE_CODEX_ALIAS}
-    return claude_source, provider_targets
+    if agent == CLAUDE:
+        payload = workspace.client.api_client.do(
+            "GET", "/ai-gateway/anthropic/v1/models", headers=headers, query={"limit": "1000"}
+        )
+        page = parse_anthropic_provider_page(payload)
+        assert not page.has_more, "CUJ9's two-model schema unexpectedly needs pagination"
+        assert {model for model, _ in page.models} == {
+            claude.discovery_model_id(SOURCE_CLAUDE_ALIAS),
+            claude.discovery_model_id(SOURCE_CODEX_ALIAS),
+        }
+    elif agent == CODEX:
+        payload = workspace.client.api_client.do(
+            "GET", "/ai-gateway/codex/v1/models", headers=headers
+        )
+        assert set(parse_codex_provider_catalog(payload)) == {SOURCE_CODEX_ALIAS}
+    source_contract_cache[agent] = (claude_source, provider_targets)
+    return source_contract_cache[agent]
 
 
 @pytest.fixture(autouse=True)

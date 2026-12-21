@@ -3070,8 +3070,10 @@ sources expand to nothing (`test_published_agent_config.py`). Launch fallback,
 workspace-cache isolation, and per-user wildcard configure failures lack dedicated
 component coverage. CUJ9 collects 14 installed-agent cases for mixed sources and qualified MPS
 inference, with smart routing only for Claude Code. The workspace directly publishes
-its configuration as of 2026-11-16; tests validate it without a local configuration
-artifact. Claude and Codex use custom defaults, while Copilot uses hosted
+its configuration as of 2026-11-16; Codex settings and catalogs are validated only for Codex cases,
+while Claude and Copilot still require matching provider sources. Component tests check that a
+Codex-only source change does not block Claude or Copilot. Claude and Codex use custom defaults,
+while Copilot uses hosted
 `system.ai.gpt-6-luna`. 11 of the 14 cases are active; the three
 `test_sources_copilot_inference_on_each_source_model` cases are skipped (gap) pending
 investigation (AIGTWY-5588) of a gateway 400 on `mlflow/v1/responses` for the
