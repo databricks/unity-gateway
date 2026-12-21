@@ -21,6 +21,7 @@ import ucode.managed_files as managed_files_mod
 import ucode.published_agent_config as machine
 from ucode import entrypoint, metrics, ownership
 from ucode.agents import claude, codex
+from ucode.constants import UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR
 from ucode.mcp import McpRevertResult
 
 WS = "https://example.cloud.databricks.com"
@@ -717,6 +718,35 @@ class TestCodexFiles:
         assert (machine.codex_machine_catalog_path() in removals) is earlier_run
         assert any("could not be built locally" in w for w in plan.warnings)
         assert "`ug codex` still applies the list" in " ".join(plan.warnings)
+
+    @pytest.mark.parametrize(
+        ("on_disk", "recorded"),
+        [(False, False), (True, True), (True, False)],
+        ids=["fresh", "earlier-catalog", "catalog-ug-did-not-write"],
+    )
+    def test_skip_env_var_keeps_the_machine_catalog_as_is(self, monkeypatch, on_disk, recorded):
+        monkeypatch.setattr(
+            machine,
+            "prepare_codex_catalog",
+            lambda *a, **k: pytest.fail("the catalog must not be built"),
+        )
+        monkeypatch.setenv(UG_SKIP_CODEX_CATALOG_BUILD_ENV_VAR, "1")
+        cat = machine.codex_machine_catalog_path()
+        if on_disk:
+            cat.parent.mkdir(parents=True)
+            cat.write_text('{"models": [{"slug": "cat.sch.gpt-a"}]}\n')
+        previous = {"agents": {"codex": {"paths": [str(cat)]}}} if recorded else None
+        [plan] = machine.plan_agents(self._static(), WS, ["codex"], {}, previous)
+        config = tomllib.loads(plan.files[managed_files_mod.CODEX_SYSTEM_CONFIG_PATH])
+        if recorded:
+            # The earlier catalog stays named, byte for byte, and the marker still records it.
+            assert config["model_catalog_json"] == str(cat)
+            assert machine.file_action(cat, plan.files[cat]) == machine.UNCHANGED
+            assert cat in machine._written_paths(plan)
+        else:
+            # Only a catalog an earlier run wrote is kept, so config.toml names none.
+            assert "model_catalog_json" not in config
+            assert cat not in plan.files
 
     def test_the_marker_records_the_files_and_revert_removes_them(
         self, monkeypatch, writes, catalog

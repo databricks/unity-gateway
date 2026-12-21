@@ -451,6 +451,10 @@ a scoped catalog, smart routing keeps the native menu and adds only missing rout
 Existing UG-managed catalogs refresh current native metadata through `ug configure --agents codex`.
 For a published agent configuration, an administrator must instead run
 `sudo ug configure --global`; ordinary configure leaves its machine-wide files unchanged.
+`UG_SKIP_CODEX_CATALOG_BUILD` under
+`ug configure --global` has component coverage in `test_agent_codex.py` and
+`test_published_agent_config.py`: no build runs, a machine-wide catalog an earlier run wrote and
+its reference stay unchanged, and a first run or a catalog ug did not write names no catalog.
 Launches never rewrite managed catalogs; an old catalog that disables code mode produces
 a refresh warning. If current bundled metadata still disables code mode, configure preserves
 that capability: use a Codex version with code-mode support and refresh again. Until then,
