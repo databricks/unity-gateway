@@ -364,6 +364,15 @@ These fixtures have small catalogs. The allow-all Bedrock startup and oversized-
 remain separate staging validation and are not established by these CUJs.
 CI pins Codex 0.165.0 for CUJ7, matching CUJ4's routing-capable version.
 
+`test_ug_codex_model_location_spawn_keeps_the_routers_system_ai_id` launches Codex with
+`--model-location system.ai` and smart routing, then asks for a subagent without naming a model.
+The recorder narrows the live Codex model listing to `system.ai.gpt-*`, so the router can only pick
+a GPT model, the ids a bundled-catalog launch renames to slugs; routing and inference stay live.
+The pick, the decision's spawn id, the child's native model and its inference model must match
+exactly. `assert_subagent_routing_evidence` takes the launch's `bundled_catalog` choice: only a
+bundled launch compares canonically, because only it spawns under Codex's slug. This case has not
+run live yet; it needs CUJ7's service-principal credentials.
+
 ## Config overrides in CUJ10
 
 `test_cuj10_overrides.py` uses `https://dbc-02932cb9-3883.cloud.databricks.com`, workspace

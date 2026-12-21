@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import threading
 import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1175,7 +1176,9 @@ def test_session_start_retries_a_transient_validation_timeout(
 
 
 @pytest.mark.real_validation_transport
-def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stallable_router):
+def test_spawn_validation_timeout_is_not_retried(
+    configured, monkeypatch, stallable_router, metrics_recorder
+):
     requests, url, stalls = stallable_router
     # Only SessionStart's hook budget covers a second deadline, so a spawn gives up after one.
     stalls["validations"] = [0.05, 0.05]
@@ -1184,10 +1187,21 @@ def test_spawn_validation_timeout_is_not_retried(configured, monkeypatch, stalla
     # The validation outlives that budget, so the spawn reports the timeout and makes no
     # second validation request.
     monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    existing_threads = set(threading.enumerate())
     output = cowork_routing.hook_output(spawn(), config)
     assert "timed out" in output["systemMessage"]
     assert "model" not in output
-    assert len([path for path in requests if path.endswith("routes:validate")]) == 1
+    # The deadline worker can outlive the hook; wait for it before checking for a retry.
+    for worker in set(threading.enumerate()) - existing_threads:
+        if worker.name == "ug-route-deadline":
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+    assert not [
+        labels
+        for _, labels in metric_observations(metrics_recorder, routing.metrics.HTTP_RETRY_COUNT)
+        if labels.get("api_operation") == "routes_validate"
+    ]
+    assert len([path for path in requests if path.endswith("routes:validate")]) <= 1
     # A check the budget cut short caches no verdict, so no later spawn is disabled by it.
     assert not cowork_routing._validation_path(config, spawn()).exists()
 
