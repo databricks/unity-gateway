@@ -55,7 +55,7 @@ permissions:
 
 env:
   PYTHONUTF8: 1
-  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.290' }}
+  CLAUDE_VERSION: ${{ inputs.claude_version || '2.1.323' }}
   CLAUDE_DESKTOP_WINDOWS_URL: https://downloads.claude.ai/releases/win32/x64/2.42304.2/Claude-af65c0e384c1657459441aac3083c6e622789afe.msix
   CLAUDE_DESKTOP_WINDOWS_SHA256: D737861F0DA3175C6B663172AF0E602494CD99FF1B350D57DAE5910A49519FC9
   CLAUDE_DESKTOP_MACOS_URL: https://downloads.claude.ai/releases/darwin/universal/4.23118.0/Claude-8175c354eda704cea00fdeddfa69cea329dd321a.zip
@@ -555,20 +555,20 @@ jobs:
         id: cowork-cli-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          path: ${{ runner.temp }}/cowork-claude-2.1.323
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.323
       - name: Install pinned Claude CLI
         if: ${{ steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         run: |
           "$(command -v python)" scripts/ci_npm_install.py "$(command -v npm)" install \
-            --prefix "$RUNNER_TEMP/cowork-claude-2.1.290" --save-exact --no-audit --fund=false \
-            --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.290'
+            --prefix "$RUNNER_TEMP/cowork-claude-2.1.323" --save-exact --no-audit --fund=false \
+            --registry https://registry.npmjs.org --fetch-retries=0 --fetch-timeout=30000 '@anthropic-ai/claude-code@2.1.323'
       - name: Save pinned Claude CLI
         if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.ref == '' && steps.cowork-cli-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ${{ runner.temp }}/cowork-claude-2.1.290
-          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.290
+          path: ${{ runner.temp }}/cowork-claude-2.1.323
+          key: cowork-claude-${{ runner.os }}-${{ runner.arch }}-node-22.19.0-2.1.323
       - name: Restore desktop runtime dependencies
         if: ${{ inputs.ref == '' }}
         id: cowork-runtime-cache

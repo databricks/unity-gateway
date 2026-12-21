@@ -734,7 +734,7 @@ def install_native_agent(
 def exact_npm_version(value: str) -> str:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", value):
         raise argparse.ArgumentTypeError(
-            "Use an exact version, for example 2.1.268; not latest/^/~."
+            "Use an exact version, for example 2.1.323; not latest/^/~."
         )
     return value
 
