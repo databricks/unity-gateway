@@ -266,3 +266,203 @@ def test_legacy_direct_spawn_accepts_v1_plaintext_without_v2_metadata(configured
     observe(_event(namespace="multi_agent_v1").replace(b'"encrypted_function_args": [], ', b""))
     assert not receipts.consume(native_codex.preference(), _hook())
     assert receipts.consume(native_codex.preference(), _hook(tool_name="spawn_agent"))
+
+
+@pytest.fixture
+def direct(configured, monkeypatch):
+    from ucode import managed_files
+    from ucode.smart_routing import codex_direct, session_env
+
+    native_codex.set_enabled(False)
+    monkeypatch.delenv(session_env.SESSION_ENV_VAR, raising=False)
+    monkeypatch.setattr(codex_direct, "load_managed_state", lambda _: None)
+    monkeypatch.setattr(native_codex, "pin", lambda *_: None)
+    monkeypatch.setattr(native_codex.background_service, "listener", lambda _: None)
+    monkeypatch.setattr(
+        native_codex.background_service, "ensure_running", lambda _: pytest.fail("Unexpected relay")
+    )
+    monkeypatch.setattr(
+        native_codex, "launch_token", lambda *_a, **_kw: pytest.fail("Unexpected auth")
+    )
+    state = native_codex.load_state()
+    state["profile"] = "synthetic"
+    path = native_codex.codex.CODEX_MODEL_CATALOG_PATH
+    path.write_text(
+        json.dumps({"models": [{"slug": MODEL}, {"slug": "unlisted", "visibility": "hide"}]})
+    )
+    (configured / "config.toml").write_text(
+        f"model_catalog_json={json.dumps(str(path))}\n"
+        'model_provider="Databricks"\n'
+        '[model_providers.Databricks]\nname="Databricks Unity Gateway"\n'
+        f'base_url="{HOST}/ai-gateway/codex/v1"\nwire_api="responses"\n'
+        "[model_providers.Databricks.http_headers]\n"
+        + "".join(f'{name}="{value}"\n' for name, value in selector_headers(WS).items())
+    )
+    monkeypatch.setattr(
+        managed_files, "CODEX_SYSTEM_REQUIREMENTS_PATH", configured / "requirements.toml"
+    )
+    return configured
+
+
+def _transcript(home, *, provider="Databricks", turn="turn", **changes):
+    from datetime import UTC, datetime
+
+    stamp = datetime.now(UTC).isoformat()
+    item = json.loads(_event(**changes)[6:])["item"]
+    rows = [
+        {
+            "type": "session_meta",
+            "payload": {
+                "model_provider": provider,
+                "id": "thread",
+                "timestamp": stamp,
+                "cli_version": "0.179.0",
+            },
+        },
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+        {"type": "response_item", "payload": item, "timestamp": stamp},
+    ]
+    path = home / "sessions" / "rollout-2026-thread.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return _hook(transcript_path=str(path))
+
+
+@pytest.mark.parametrize("scope", [[], ["--user"], ["--global"]])
+def test_direct_codex_native_configuration(direct, scope, monkeypatch):
+    from ucode import state
+
+    monkeypatch.setattr(state, "load_state", native_codex.load_state)
+    config = direct / "config.toml"
+    before = config.read_bytes()
+    cli_runner = CliRunner()
+    result = cli_runner.invoke(cli.app, ["configure", "smart-router", "enable", "codex", *scope])
+    assert config.read_bytes() == before
+    if scope == ["--global"]:
+        assert result.exit_code != 0
+        assert not native_codex.preference()
+        assert native_codex.HOOK not in (direct / "hooks.json").read_text()
+        return
+    assert result.exit_code == 0, result.output
+    assert HOST in result.output and WS in result.output
+    assert native_codex.HOOK in (direct / "hooks.json").read_text()
+    assert native_codex.response_observer(_response()) is None
+    status = cli_runner.invoke(cli.app, ["configure", "smart-router", "status"])
+    assert status.exit_code == 0 and HOST in status.output
+    outcome = cli_runner.invoke(
+        cli.app, ["configure", "smart-router", "disable", "codex-desktop", *scope]
+    )
+    assert outcome.exit_code == 0
+    assert config.read_bytes() == before
+    assert "some-other-hook" in (direct / "hooks.json").read_text()
+    assert native_codex.HOOK not in (direct / "hooks.json").read_text()
+
+
+@pytest.mark.parametrize("kind", ["user", "system", "legacy", "requirements", "bundled"])
+def test_direct_codex_routes_once_with_saved_provider(direct, kind, monkeypatch):
+    config = direct / "config.toml"
+    doc = config.read_text()
+    ref, provider = doc.split("\n", 1)
+    selected = MODEL
+    expected = MODEL
+    if kind == "bundled":
+        selected = "system.ai.gpt-5-5"
+        expected = "gpt-5.5"
+        native_codex.load_state()["codex_models"] = [selected]
+        config.write_text(provider)
+    elif kind != "user":
+        config.write_text(ref + "\n")
+        machine = direct / (kind + ".toml")
+        machine.write_text(provider)
+        if kind in ("system", "legacy"):
+            monkeypatch.setattr(
+                native_codex.codex,
+                "codex_system_config_path" if kind == "system" else "codex_managed_config_path",
+                lambda: machine,
+            )
+    native_codex.set_enabled(True)
+    captured = []
+
+    def select(host, token, message, models, **kwargs):
+        captured.append((host, message, models))
+        return RoutingDecision(selected), None
+
+    monkeypatch.setattr(native_codex, "launch_token", lambda *_a, **_kw: "synthetic")
+    monkeypatch.setattr(
+        native_codex.codex_routing,
+        "validate_codex_model_list",
+        lambda *_a, **_kw: {"routing_disabled": False},
+    )
+    monkeypatch.setattr(native_codex.codex_routing, "request_routing_decision", select)
+    payload = _transcript(direct)
+    result = native_codex.route(payload, HOST, WS)
+    assert result["hookSpecificOutput"]["updatedInput"] == {**ARGS, "model": expected}
+    assert native_codex.route(payload, HOST, WS) is None
+    assert captured == [(HOST, ARGS["message"], [selected])]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"provider": "openai"},
+        {"turn": "other"},
+        {"call_id": "other"},
+        {"encrypted_function_args": ["message"]},
+        {"arguments": json.dumps(dict(ARGS, message="unrelated"))},
+    ],
+)
+def test_direct_codex_rejects_unrelated_or_encrypted_calls(direct, override):
+    native_codex.set_enabled(True)
+    assert native_codex.route(_transcript(direct, **override), HOST, WS) is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "url",
+        "selector",
+        "policy",
+        "other_workspace",
+        "old_session",
+        "launcher",
+        "explicit",
+        "role",
+        "nested",
+        "review",
+        "bad_transcript",
+        "catalog",
+    ],
+)
+def test_direct_codex_skips_unverified_tasks_before_auth(direct, scenario, monkeypatch):
+    from ucode.smart_routing import session_env
+
+    old = _transcript(direct)
+    native_codex.set_enabled(True)
+    config = direct / "config.toml"
+    if scenario == "old_session":
+        assert native_codex.route(old, HOST, WS) is None
+        return
+    payload = _transcript(direct)
+    if scenario == "url":
+        config.write_text(config.read_text().replace(HOST, "https://another.invalid"))
+    elif scenario == "selector":
+        config.write_text(config.read_text().replace(f'"{WS}"', '"999"'))
+    elif scenario == "policy":
+        (direct / "requirements.toml").write_text("allow_managed_hooks_only=true")
+    elif scenario == "other_workspace":
+        native_codex.load_state()["workspace_id"] = "999"
+    elif scenario == "launcher":
+        monkeypatch.setenv(session_env.SESSION_ENV_VAR, "another-session")
+    elif scenario == "explicit":
+        payload["tool_input"] = dict(ARGS, model=MODEL)
+    elif scenario == "role":
+        payload["tool_input"] = dict(ARGS, agent_type="reviewer")
+    elif scenario == "nested":
+        payload["parent_tool_use_id"] = "outer"
+    elif scenario == "review":
+        payload["review_only"] = True
+    elif scenario == "bad_transcript":
+        payload["transcript_path"] = None
+    elif scenario == "catalog":
+        native_codex.codex.CODEX_MODEL_CATALOG_PATH.write_text("{}")
+    assert native_codex.route(payload, HOST, WS) is None

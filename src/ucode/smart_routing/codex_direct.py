@@ -146,6 +146,7 @@ def _matches_transcript(payload: dict, home: Path, enabled_at: float) -> bool:
             or meta.get("session_id", thread) != thread
             or meta.get("model_provider") != _PROVIDER
             or meta.get("parent_thread_id")
+            or (codex._parse_version(str(meta.get("cli_version", ""))) or (0,)) < (0, 179, 0)
             or datetime.fromisoformat(meta["timestamp"]).timestamp() < enabled_at
         ):
             return False

@@ -41,10 +41,10 @@ def _eligible(args: object) -> TypeGuard[dict]:
     )
 
 
-def _store(key: str, *, consume: bool) -> bool:
+def _store(key: str, *, consume: bool, used: bool = False) -> bool:
     directory = config_io.APP_DIR / "native-codex-receipts"
     if not consume:
-        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "receipts.sqlite"
     if consume and not path.exists():
         return False
@@ -62,11 +62,13 @@ def _store(key: str, *, consume: bool) -> bool:
                 == 1
             )
         db.execute("DELETE FROM receipts WHERE expires <= ?", (now,))
-        db.execute(
-            "INSERT OR IGNORE INTO receipts SELECT ?, ?, 0 WHERE (SELECT count(*) FROM receipts) < ?",
-            (key, now + _LIFETIME, _MAX_RECEIPTS),
+        return (
+            db.execute(
+                "INSERT OR IGNORE INTO receipts SELECT ?, ?, ? WHERE (SELECT count(*) FROM receipts) < ?",
+                (key, now + _LIFETIME, used, _MAX_RECEIPTS),
+            ).rowcount
+            == 1
         )
-    return True
 
 
 def eligible_hook(payload: dict) -> bool:
@@ -97,9 +99,7 @@ def consume(preference: dict, payload: dict) -> bool:
 
 def claim_direct(preference: dict, payload: dict) -> bool:
     """Record a verified local spawn once, even across concurrent hook processes."""
-    key = _hook_key(preference, payload)
-    _store(key, consume=False)
-    return _store(key, consume=True)
+    return _store(_hook_key(preference, payload), consume=False, used=True)
 
 
 def _direct_spawn(data: bytes) -> tuple[str, str, dict] | None:

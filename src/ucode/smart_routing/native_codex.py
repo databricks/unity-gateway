@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -83,6 +84,41 @@ def direct_available(state: dict) -> bool:
     )
 
 
+def _skill_path(hooks_path: Path) -> Path:
+    return hooks_path.parent / "skills" / "smart-router" / "SKILL.md"
+
+
+def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
+    """Leave a pre-existing skill in place. Track only our own file."""
+    from ucode.skills import SMART_ROUTER_SKILL, _skills_source, skill_entrypoint
+
+    path = _skill_path(hooks_path)
+    if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
+        return None
+    if path.exists():
+        return (
+            previous
+            if previous and hashlib.sha256(path.read_bytes()).hexdigest() == previous
+            else None
+        )
+    source = skill_entrypoint(_skills_source() / SMART_ROUTER_SKILL, "codex")
+    data = source.read_bytes()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    config_io.atomic_write_text(path, data.decode("utf-8"))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _remove_skill(pref: dict) -> None:
+    if not pref.get("skill_digest"):
+        return
+    path = _skill_path(Path(pref["hooks_path"]))
+    if not any(p.is_symlink() for p in (path, path.parent, path.parent.parent)) and path.is_file():
+        if hashlib.sha256(path.read_bytes()).hexdigest() == pref["skill_digest"]:
+            path.unlink()
+            if not any(path.parent.iterdir()):
+                path.parent.rmdir()
+
+
 def _write_hooks(path: Path, groups: dict) -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing to change symlinked Codex hooks: {path}")
@@ -116,6 +152,7 @@ def set_enabled(enabled: bool) -> None:
                 if old:
                     config_io.atomic_write_json(path, {**old, "generation": None})
                     _write_hooks(Path(old["hooks_path"]), {})
+                    _remove_skill(old)
                 path.unlink(missing_ok=True)
                 return
             state = load_state()
@@ -131,6 +168,7 @@ def set_enabled(enabled: bool) -> None:
             selected = _hooks_path()
             if old and old["hooks_path"] != str(selected):
                 _write_hooks(Path(old["hooks_path"]), {})
+                _remove_skill(old)
             if (
                 not direct
                 and background_service.ensure_running(codex.CODEX_RELAY_LISTENER) != "ours"
@@ -154,6 +192,13 @@ def set_enabled(enabled: bool) -> None:
             # Retain an inert cleanup record if either subsequent write is interrupted.
             config_io.atomic_write_json(path, {**new, "generation": None})
             _write_hooks(selected, {"PreToolUse": [group]})
+            if direct:
+                previous = (
+                    old.get("skill_digest") if old.get("hooks_path") == str(selected) else None
+                )
+                new["skill_digest"] = _install_skill(selected, previous)
+            elif old and old.get("hooks_path") == str(selected):
+                _remove_skill(old)
             config_io.atomic_write_json(path, new)
         finally:
             release_file_lock(lock)
