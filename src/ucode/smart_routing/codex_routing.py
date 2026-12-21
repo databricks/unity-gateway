@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 # Re-exported so tests can patch the shared ``urlopen`` seam via
@@ -31,8 +32,12 @@ from ucode.smart_routing import (
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
 from ucode.smart_routing.config import routed_effort_accepted
+from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.routing import RoutingDecision
 from ucode.smart_routing.session_env import session_revision
+
+# How long a spawn whose pick settled in budget waits for the price gate's late check.
+LATE_DECLINE_GRACE_S = 1.0
 
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
@@ -163,12 +168,19 @@ def route_pre_tool_use(
     audit_decision: bool = False,
     provider: str | None = None,
     show_notice: bool = True,
+    bundled_catalog: bool = True,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    if deadline is None:
+        deadline = time.monotonic() + min(timeout, routing.SPAWN_ROUTE_BUDGET_S)
     record = None
     decision_id = None
     explanation = None
     decline: str | None = None
+    pick_in_budget = threading.Event()
+    decided = threading.Event()
+    settled: tuple[str, RoutingDecision] | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -179,7 +191,7 @@ def route_pre_tool_use(
     if audit_decision:
         started = time.monotonic()
 
-        def record(payload, task, decision, requested):
+        def record(payload, task, decision, requested, deadline_s):
             nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
@@ -206,7 +218,13 @@ def route_pre_tool_use(
                 )
             explanation = logged.explanation
             decision_id = session_log.append_decision(
-                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
+                AGENT_CODEX,
+                payload,
+                task,
+                logged,
+                requested,
+                routing_ms=routing_ms,
+                deadline=deadline_s,
             )
 
     orchestrator.note_spawn(payload, agent=AGENT_CODEX)
@@ -222,53 +240,86 @@ def route_pre_tool_use(
     user_instruction = _latest_user_instruction() if policy_version else None
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
-        nonlocal decline
-        pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
-        explorer_root_fallback = False
-        if pinned is None:
-            pinned = orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
-            explorer_root_fallback = pinned is not None
-        if pinned is not None:
-            decision, reason = pinned, None
-        else:
-            # The spawn's own task text drives the attachment payload; the
-            # child's Codex session is not born yet, so the routing hook's
-            # session id is the parent the child inherits items from.
-            attachments, request_timeout = routing_payload_within(
-                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
+        nonlocal decline, settled
+        try:
+            pinned = orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
+            explorer_root_fallback = False
+            if pinned is None:
+                pinned = orchestrator.explorer_root_pick(
+                    payload, available_models, agent=AGENT_CODEX
+                )
+                explorer_root_fallback = pinned is not None
+            if pinned is not None:
+                decision, reason = pinned, None
+            else:
+                # The spawn's own task text drives the attachment payload; the
+                # child's Codex session is not born yet, so the routing hook's
+                # session id is the parent the child inherits items from.
+                attachments, request_timeout = routing_payload_within(
+                    max(0.0, deadline - time.monotonic()),
+                    task,
+                    None,
+                    payload.get("session_id"),
+                    agent=AGENT_CODEX,
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return routing.BUDGET_SPENT
+                decision, reason = request_routing_decision(
+                    workspace,
+                    token,
+                    task,
+                    available_models,
+                    timeout=min(request_timeout, remaining),
+                    attribution_headers=attribution,
+                    policy_version=policy_version,
+                    latest_user_instruction=user_instruction,
+                    attachment_context=attachments,
+                    **({"provider": provider} if provider else {}),
+                )
+            # An in-budget pick is an answer, so its refusal is enforced even if the gate lands late.
+            if commit(deadline, lambda: True):
+                settled = (task, decision) if decision is not None else None
+                pick_in_budget.set()
+            # An unknown price does not establish that the pick costs at least the root;
+            # a failed router call likewise leaves the original delegation unchanged.
+            decline = (
+                orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+                if decision is not None and not explorer_root_fallback
+                else None
             )
-            decision, reason = request_routing_decision(
-                workspace,
-                token,
-                task,
-                available_models,
-                timeout=request_timeout,
-                attribution_headers=attribution,
-                policy_version=policy_version,
-                latest_user_instruction=user_instruction,
-                attachment_context=attachments,
-                **({"provider": provider} if provider else {}),
-            )
-        # An unknown price does not establish that the pick costs at least the root;
-        # a failed router call likewise leaves the original delegation unchanged.
-        decline = (
-            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None and not explorer_root_fallback
-            else None
-        )
-        return decision, reason
+            return decision, reason
+        finally:
+            decided.set()
 
     output = routing.route_spawn_tool(
         payload,
         is_spawn_agent=is_spawn_agent_tool,
         decision_fn=decide,
-        model_id_mapper=codex_model_id,
+        model_id_mapper=lambda model: codex_model_id(model, bundled_catalog=bundled_catalog),
         notice_config=replace(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
+        deadline=deadline,
     )
-    if decline:
+    # A late gate check is waited out only for an in-budget pick, and only for a short grace.
+    gate_landed = True
+    if output is None and pick_in_budget.is_set() and not decided.is_set():
+        gate_landed = decided.wait(LATE_DECLINE_GRACE_S)
+    if decline and pick_in_budget.is_set() and gate_landed:
+        if output is None and record is not None and settled is not None:
+            # The boundary recorded nothing for the timed-out spawn; log the late denial.
+            task, decision = settled
+            # The spawn's deadline is already spent, so append_decision's lock wait would be
+            # zero and a briefly held log would drop the record; allow the grace instead.
+            record(
+                payload,
+                task,
+                decision,
+                codex_model_id(decision.model, bundled_catalog=bundled_catalog),
+                time.monotonic() + LATE_DECLINE_GRACE_S,
+            )
         return orchestrator.deny_output(decline)
     if output is not None:
         fields = session_log.receipt_fields(explanation, decision_id)
@@ -311,13 +362,23 @@ def clear_routing_artifacts() -> None:
     routing.clear_artifacts((CANARY_PATH, AUDIT_PATH, DECISIONS_PATH))
 
 
-def codex_model_id(model: str) -> str:
+def catalog_is_bundled(*, provider: str | None, model_location: str | None) -> bool:
+    """Whether Codex's model list is the bundled catalog, not a model location's or provider's."""
+    return not (provider or model_location)
+
+
+def codex_model_id(model: str, *, bundled_catalog: bool = True) -> str:
     """Map a UC GPT service ID to Codex's bundled catalog slug.
 
     Codex's bundled GPT catalog owns the model metadata for these aliases,
     while the Unity Gateway resolves them back to the matching ``system.ai`` service.
     Leave non-GPT models unchanged because their metadata comes from the gateway catalog.
+
+    A model location or provider replaces the list Codex offers, and the slug alias is
+    only a hidden entry there, which spawns and model switches reject. Those ids pass through.
     """
+    if not bundled_catalog:
+        return model
     tail = model.rsplit("/", 1)[-1]
     if tail in {"databricks-gpt-5-2-codex", "databricks-gpt-5-4-nano"}:
         return tail

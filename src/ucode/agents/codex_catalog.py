@@ -32,7 +32,13 @@ from ucode.ui import print_warning
 
 _TIMEOUT_SECONDS = 30
 _SERVICE_LOOKUP_SECONDS = 5
-_DEFAULT_CONTEXT_WINDOW = 32768
+_DEFAULT_CONTEXT_WINDOW = 200_000
+
+
+def _reasoning_levels(efforts) -> list[dict]:
+    return [
+        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
+    ]
 
 
 class CodexNotInstalledError(RuntimeError):
@@ -62,8 +68,8 @@ _HOSTED_DEFAULTS = {
     "input_modalities": ["text"],
     "context_window": _DEFAULT_CONTEXT_WINDOW,
     "max_context_window": _DEFAULT_CONTEXT_WINDOW,
-    "default_reasoning_level": "none",
-    "supported_reasoning_levels": [{"effort": "none", "description": "Default model behavior"}],
+    "default_reasoning_level": "medium",
+    "supported_reasoning_levels": _reasoning_levels(GPT_FALLBACK_EFFORTS),
     "default_reasoning_summary": "none",
     "supports_image_detail_original": False,
     "supports_search_tool": False,
@@ -78,6 +84,7 @@ _HOSTED_DEFAULTS = {
     "additional_speed_tiers": [],
     "service_tiers": [],
     "availability_nux": None,
+    "comp_hash": None,
     "upgrade": None,
 }
 
@@ -95,12 +102,6 @@ def _model_key(slug: str) -> str:
         .removeprefix("databricks-")
         .replace(".", "-")
     )
-
-
-def _reasoning_levels(efforts) -> list[dict]:
-    return [
-        {"effort": effort, "description": f"{effort.capitalize()} reasoning"} for effort in efforts
-    ]
 
 
 def _fallback_metadata(
@@ -121,10 +122,12 @@ def _fallback_metadata(
     model = copy.deepcopy(baseline)
     model.update(copy.deepcopy(_HOSTED_DEFAULTS))
     # Pre-GPT-5 models reject reasoning efforts, so they keep the none-only default.
-    if missing_gpt and not key.startswith(PRE_REASONING_GPT_PREFIXES):
+    if missing_gpt and key.startswith(PRE_REASONING_GPT_PREFIXES):
         model.update(
-            default_reasoning_level="medium",
-            supported_reasoning_levels=_reasoning_levels(GPT_FALLBACK_EFFORTS),
+            default_reasoning_level="none",
+            supported_reasoning_levels=[
+                {"effort": "none", "description": "Default model behavior"}
+            ],
         )
     capabilities = match_codex_hosted_model(model_id, _HOSTED_CAPABILITIES)
     if capabilities:
@@ -136,6 +139,8 @@ def _fallback_metadata(
             default_reasoning_level=efforts[-1],
             supported_reasoning_levels=_reasoning_levels(efforts),
         )
+    if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
+        model["auto_compact_token_limit"] = model["context_window"]
     model["description"] = f"{name} served on the Databricks Unity Gateway."
     model["display_name"] = model_picker_label(name)
     return model
@@ -183,6 +188,8 @@ def _shared_metadata(name: str, model: dict, destinations: list[dict]) -> dict:
             item.get(field) or item.get("context_window") or _DEFAULT_CONTEXT_WINDOW
             for item in destinations
         )
+    if (model.get("auto_compact_token_limit") or 0) > model["context_window"]:
+        model["auto_compact_token_limit"] = model["context_window"]
     model["effective_context_window_percent"] = min(
         item.get("effective_context_window_percent") or 95 for item in destinations
     )

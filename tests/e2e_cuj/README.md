@@ -364,6 +364,15 @@ These fixtures have small catalogs. The allow-all Bedrock startup and oversized-
 remain separate staging validation and are not established by these CUJs.
 CI pins Codex 0.165.0 for CUJ7, matching CUJ4's routing-capable version.
 
+`test_ug_codex_model_location_spawn_keeps_the_routers_system_ai_id` launches Codex with
+`--model-location system.ai` and smart routing, then asks for a subagent without naming a model.
+The recorder narrows the live Codex model listing to `system.ai.gpt-*`, so the router can only pick
+a GPT model, the ids a bundled-catalog launch renames to slugs; routing and inference stay live.
+The pick, the decision's spawn id, the child's native model and its inference model must match
+exactly. `assert_subagent_routing_evidence` takes the launch's `bundled_catalog` choice: only a
+bundled launch compares canonically, because only it spawns under Codex's slug. This case has not
+run live yet; it needs CUJ7's service-principal credentials.
+
 ## Config overrides in CUJ10
 
 `test_cuj10_overrides.py` uses `https://dbc-02932cb9-3883.cloud.databricks.com`, workspace
@@ -412,4 +421,23 @@ unforced launches use the installed config.
 ```bash
 uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
   --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj11_opt_in_config.py -v
+```
+
+## CUJ 12 · MDM provisioning
+
+`test_cuj12_mdm_provisioning.py` uses `https://dbc-d53cee05-369b.cloud.databricks.com`, workspace
+`7474653828925225`. It runs `scripts/mdm/linux-provision.sh` as root on the runner,
+installing ug from the commit under test (`UG_REF`), then creates a non-admin OS user and checks,
+as that user without sudo, the login-shell aliases, `ug status`, and headless Claude Code and Codex
+inference on the published default models. Each headless launch verifies that the machine-wide files
+stay unchanged. Codex runs from a developer-owned directory so its project scan stays within readable
+paths.
+Its dedicated workspace publishes one `CodingAgentConfig` enabling Claude Code and Codex with no
+overrides. It uses `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET` to provision
+and `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` (non-admin with only consumer access, `CAN_QUERY` on the
+default models) as the developer. It needs a disposable Linux runner with passwordless sudo.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj12_mdm_provisioning.py -v
 ```

@@ -197,14 +197,14 @@ the following two default instructions DO NOT APPLY to this phase:
 This procedure explicitly OVERRIDES BOTH timing defaults during delegated waiting.
 If either default conflicts with this procedure, follow this procedure. Do not
 compromise by waking every 60 seconds merely to announce that work continues.
-Give one brief status, then enter one native completion wait for the actual child
-IDs. Use the maximum documented wait duration, shortened only for an explicit
-user-requested update cadence or an actionable deadline. Never choose a 60-second
-wait solely to satisfy the default commentary or blocking-wait guidance.
+Give one brief status, then enter a native completion wait for the actual child
+IDs. Set each `wait_agent` timeout to at most 600000 ms (10 minutes), or less for
+an explicit user-requested update cadence or an actionable deadline.
 If a wait yields, resume its exact returned cell ID; do not start a duplicate wait.
-An empty timeout or informational progress message means CONTINUE WAITING. It does
-not authorize a status-list call, progress request, interruption, reassignment,
-duplicate investigation, or another progress-only parent message.
+After each timeout, print one short status line with elapsed time, then continue
+waiting. A timeout or informational progress message does not authorize a
+status-list call, progress request, interruption, reassignment, or duplicate
+investigation.
 Resume substantive parent work on completion, a concrete failure, an actionable
 child request, new user input, or an explicit deadline. Explicit user instructions
 about progress frequency, takeover, and stopping remain binding.
@@ -220,8 +220,9 @@ expansion. Return partial evidence if blocked.
 
 Use native peer messaging for concrete dependencies, or relay through the root.
 Children report plan-changing outcomes, unresolved dependencies, and final
-results with evidence, checks, and limitations. Reuse children for follow-ups when
-supported; no recursive teams. Return architectural, API, security, scope, or
+results with evidence, checks, and limitations. Reuse an open child for follow-ups
+when supported and close unneeded returned v1 children before new spawns; no
+recursive teams. Return architectural, API, security, scope, or
 ambiguous decisions to the root for integration, conflict resolution, and final
 verification.
 
@@ -234,11 +235,11 @@ retry another spelling, invent aliases, or substitute a successor. Omit `reasoni
 so the model selected by routing uses its supported default. Send the role scope
 and contract in `message`; use `fork_turns="none"` if overrides require fresh context. Use the
 host's native follow-up, message, and wait tools. Do not choose a custom
-role that pins a different model or effort. Close only a child that is still
-running and must be stopped, or a returned child you will not follow up with
-before you spawn another agent: completed children keep occupying a concurrency
-slot until closed. When the session will not spawn again, a child whose result
-has returned needs no close call.
+role that pins a different model or effort. When `close_agent` is available,
+close a returned child you will not follow up with before you spawn another agent:
+v1 children keep occupying a concurrency slot until closed. Close a child that is
+still running only if it must be stopped. When the session will not spawn again, a returned child
+needs no close call.
 
 Native spawning needs no role TOMLs or global `[agents]` defaults. Never simulate
 delegation with nested CLIs. Read-only role scope is instructional unless the host

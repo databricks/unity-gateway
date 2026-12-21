@@ -3933,6 +3933,7 @@ class TestWriteToolConfigManagedSettings:
             {"apiKeyHelper": "enterprise-helper"},
             {"env": {"ANTHROPIC_API_KEY": "enterprise-key"}},
             {"env": {"ANTHROPIC_AUTH_TOKEN": "enterprise-token"}},
+            *({"env": {key: "1"}} for key in claude.CLAUDE_BLANKED_PROVIDER_ENV_KEYS),
         ],
     )
     def test_relayed_fails_on_conflicting_managed_auth(self, monkeypatch, managed_auth):
@@ -3947,6 +3948,43 @@ class TestWriteToolConfigManagedSettings:
             claude.write_tool_config(state, "databricks-claude-sonnet-4", relayed=True)
 
         assert managed_writes == []
+
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_PROVIDER_ENV_KEYS)
+    @pytest.mark.parametrize(
+        ("value", "enabled"),
+        [
+            ("1", True),
+            ("true", True),
+            ("YES", True),
+            (" On ", True),
+            ("0", False),
+            ("false", False),
+            ("no", False),
+            ("off", False),
+            ("", False),
+            (1, True),
+            (False, False),
+        ],
+    )
+    def test_managed_relayed_provider_conflicts_only_when_enabled(
+        self, tmp_path, monkeypatch, key, value, enabled
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == (
+            [f"env.{key}"] if enabled else []
+        )
+
+    @pytest.mark.parametrize("key", claude.CLAUDE_BLANKED_CREDENTIAL_ENV_KEYS)
+    @pytest.mark.parametrize("value", ["0", "false"])
+    def test_managed_relayed_credentials_conflict_when_nonempty(
+        self, tmp_path, monkeypatch, key, value
+    ):
+        monkeypatch.setattr(
+            claude, "read_managed_file", lambda _path: json.dumps({"env": {key: value}})
+        )
+        assert claude._managed_relayed_conflicts(tmp_path / "managed.json") == [f"env.{key}"]
 
     def test_relayed_rejects_invalid_managed_json(self, monkeypatch):
         private_writes: list = []
@@ -6238,6 +6276,26 @@ class TestWriteToolConfigPrunesStaleModelEnv:
         assert "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME" not in env
 
 
+class TestClaudeSettingSources:
+    @pytest.mark.parametrize(
+        ("args", "include_user"),
+        [
+            ([], True),
+            (["--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local"], False),
+            (["--setting-sources="], False),
+            (["--setting-sources", ""], False),
+            (["--setting-sources=user", "--setting-sources", "project,local"], False),
+            (["--setting-sources=project,local", "--setting-sources=user"], True),
+            (["--", "--setting-sources=project,local"], True),
+            (["--setting-sources", " local, user "], True),
+            (["--append-system-prompt", "--setting-sources=project,local"], True),
+        ],
+    )
+    def test_user_scope_follows_options(self, args, include_user):
+        assert claude.setting_sources_include_user(args) is include_user
+
+
 class TestBuildClaudeArgv:
     @pytest.mark.parametrize("caller_form", ["inline", "file", "equals"])
     @pytest.mark.parametrize("launch_mode", ["direct", "relayed", "routing"])
@@ -6328,29 +6386,40 @@ class TestBuildClaudeArgv:
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
         assert "--setting-sources" not in argv
 
-    def test_relayed_excludes_user_scope_via_setting_sources(self, monkeypatch):
-        # Relayed must drop the user scope so a stale ~/.claude/settings.json
-        # apiKeyHelper can't merge through and shadow the subscription OAuth.
+    @pytest.mark.parametrize("token", [None, "headless-token"])
+    def test_relayed_oauth_override_depends_on_process_env(self, monkeypatch, token):
+        if token is None:
+            monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        env = claude._relayed_credential_override()["env"]
+        assert env["CLAUDE_CODE_OAUTH_TOKEN"] == (token or "")
+
+    def test_relayed_loads_default_scopes_without_injecting_mcp(self, monkeypatch):
         monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
         argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--setting-sources" in argv
-        src = argv[argv.index("--setting-sources") + 1]
-        assert src == claude._RELAYED_SETTING_SOURCES
-        assert "user" not in src
-        # ucode's gateway credentials are composed into the per-launch settings.
-        assert "--settings" in argv
-        settings = json.loads(argv[argv.index("--settings") + 1])
-        assert settings["apiKeyHelper"] == ""
+        assert "--setting-sources" not in argv
+        assert "--mcp-config" not in argv
+        assert json.loads(argv[argv.index("--settings") + 1])["apiKeyHelper"] == ""
 
     def test_relayed_always_suppresses_credentials_and_keeps_preferences(
         self, tmp_path, monkeypatch
     ):
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "headless-token")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        user_settings = tmp_path / "settings.json"
+        user_settings.write_text(
+            json.dumps({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "stale-user-token"}})
+        )
         gateway_settings = tmp_path / "ucode-settings.json"
         gateway_settings.write_text(
             json.dumps(
                 {
                     "apiKeyHelper": "gateway-helper",
-                    "env": {"ANTHROPIC_BASE_URL": "http://localhost"},
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "http://localhost",
+                        "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
+                    },
                 }
             )
         )
@@ -6358,7 +6427,18 @@ class TestBuildClaudeArgv:
         args = [
             "--settings",
             json.dumps(
-                {"apiKeyHelper": "caller", "model": "example", "statusLine": {"type": "command"}}
+                {
+                    "apiKeyHelper": "caller",
+                    "model": "example",
+                    "statusLine": {"type": "command"},
+                    "otelHeadersHelper": "headers",
+                    "forceLoginMethod": "claudeai",
+                    "env": {
+                        "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+                        "OTHER": "keep",
+                        **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, "bad"),
+                    },
+                }
             ),
         ]
 
@@ -6368,68 +6448,43 @@ class TestBuildClaudeArgv:
         assert settings["apiKeyHelper"] == ""
         assert settings["env"] == {
             "ANTHROPIC_BASE_URL": "http://localhost",
-            "ANTHROPIC_API_KEY": "",
-            "ANTHROPIC_AUTH_TOKEN": "",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Team: a",
+            "CLAUDE_CODE_OAUTH_TOKEN": "headless-token",
+            "OTHER": "keep",
+            **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
         }
         assert settings["model"] == "example"
         assert settings["statusLine"] == {"type": "command"}
-        assert argv[argv.index("--setting-sources") + 1] == "project,local"
-
-    def test_relayed_with_caller_settings_keeps_setting_sources(self, monkeypatch):
-        # Even when composing a caller --settings, relayed still excludes user scope.
-        monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
-        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
-        argv = claude._build_claude_argv("claude", ["--settings", caller], relayed=True)
-        assert argv[:3] == ["claude", "--setting-sources", claude._RELAYED_SETTING_SOURCES]
-        assert argv.count("--settings") == 1
-
-    def _write_user_mcp(self, tmp_path, monkeypatch, servers):
-        config = tmp_path / ".claude.json"
-        config.write_text(json.dumps({"mcpServers": servers, "projects": {"/r": {"x": 1}}}))
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        monkeypatch.setattr(claude, "CLAUDE_SETTINGS_PATH", tmp_path / "ucode-settings.json")
-
-    def test_relayed_passes_user_scope_mcp_servers_back(self, tmp_path, monkeypatch):
-        # --setting-sources project,local also drops user-scope mcpServers, where `ug mcp add`
-        # registers managed servers; the relayed launch must hand them back via --mcp-config.
-        servers = {"system-ai-slack": {"type": "stdio", "command": "ug", "args": ["mcp-proxy"]}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        i = argv.index("--mcp-config")
-        assert json.loads(argv[i + 1]) == {"mcpServers": servers}
-        # Variadic --mcp-config must be closed by an option, not swallow the prompt.
-        assert argv[i + 2] == "--settings"
-        assert argv[-2:] == ["-p", "hi"]
-
-    def test_relayed_mcp_servers_kept_with_caller_settings(self, tmp_path, monkeypatch):
-        servers = {"genie": {"type": "http", "url": "https://w/mcp"}}
-        self._write_user_mcp(tmp_path, monkeypatch, servers)
-        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
-        argv = claude._build_claude_argv("claude", ["--settings", caller], relayed=True)
-        i = argv.index("--mcp-config")
-        assert json.loads(argv[i + 1]) == {"mcpServers": servers}
-        assert argv[i + 2] == "--settings"
-
-    def test_non_relayed_does_not_pass_mcp_config(self, tmp_path, monkeypatch):
-        # Normal launches read user scope themselves; no duplicate --mcp-config.
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=False)
+        assert settings["otelHeadersHelper"] == "headers"
+        assert settings["forceLoginMethod"] == "claudeai"
+        assert (
+            json.loads(user_settings.read_text())["env"]["CLAUDE_CODE_OAUTH_TOKEN"]
+            == "stale-user-token"
+        )
+        assert "--setting-sources" not in argv
         assert "--mcp-config" not in argv
 
-    def test_relayed_respects_caller_strict_mcp_config(self, tmp_path, monkeypatch):
-        self._write_user_mcp(tmp_path, monkeypatch, {"s": {"type": "http", "url": "u"}})
+    @pytest.mark.parametrize(
+        "sources", [["--setting-sources", "project,local"], ["--setting-sources=project,local"]]
+    )
+    def test_relayed_with_caller_settings_keeps_setting_sources(self, monkeypatch, sources):
+        monkeypatch.setattr(claude, "read_json_safe", lambda p: {"env": {}})
+        caller = json.dumps({"statusLine": {"type": "command", "command": "sl"}})
+        argv = claude._build_claude_argv("claude", ["--settings", caller, *sources], relayed=True)
+        assert argv[-len(sources) :] == sources
+        assert (
+            sum(arg == "--setting-sources" or arg.startswith("--setting-sources=") for arg in argv)
+            == 1
+        )
+        assert argv.count("--settings") == 1
+
+    def test_relayed_respects_caller_strict_mcp_config(self, monkeypatch):
+        monkeypatch.setattr(claude, "read_json_safe", lambda path: {})
         argv = claude._build_claude_argv(
             "claude", ["--strict-mcp-config", "--mcp-config", "{}"], relayed=True
         )
         assert argv.count("--mcp-config") == 1
-
-    @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"mcpServers": {}})])
-    def test_relayed_without_user_mcp_servers_adds_nothing(self, tmp_path, monkeypatch, content):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-        if content is not None:
-            (tmp_path / ".claude.json").write_text(content)
-        argv = claude._build_claude_argv("claude", ["-p", "hi"], relayed=True)
-        assert "--mcp-config" not in argv
+        assert argv[-3:] == ["--strict-mcp-config", "--mcp-config", "{}"]
 
     def test_inline_caller_settings_merged_into_single_flag(self, monkeypatch):
         ucode_settings = {
@@ -6913,22 +6968,31 @@ class TestHasSubscriptionLogin:
         return calls
 
     def test_subscription_login_counts(self, monkeypatch):
+        monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
         calls = self._status(monkeypatch, '{"loggedIn": true, "authMethod": "claude.ai"}')
 
         assert claude._has_subscription_login() is True
-        # Same scopes as the relayed session, with credentials forced to the subscription path.
-        assert calls == [
-            [
-                claude.SPEC["binary"],
-                "--setting-sources",
-                "project,local",
-                "--settings",
-                '{"apiKeyHelper":"","env":{"ANTHROPIC_AUTH_TOKEN":"","ANTHROPIC_API_KEY":""}}',
-                "auth",
-                "status",
-                "--json",
-            ]
-        ]
+        argv = calls[0]
+        assert "--setting-sources" not in argv
+        assert argv[-3:] == ["auth", "status", "--json"]
+        assert json.loads(argv[argv.index("--settings") + 1]) == {
+            "apiKeyHelper": "",
+            "env": {
+                **dict.fromkeys(claude.CLAUDE_BLANKED_ENV_KEYS, ""),
+                "CLAUDE_CODE_OAUTH_TOKEN": "",
+            },
+        }
+
+    def test_status_argv_never_contains_process_oauth_token(self, monkeypatch):
+        token = "sensitive-headless-token"
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+        calls = self._status(monkeypatch, '{"authMethod":"claude.ai"}')
+        assert claude._has_subscription_login()
+        argv = calls[0]
+        assert all(token not in arg for arg in argv)
+        assert (
+            json.loads(argv[argv.index("--settings") + 1])["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+        )
 
     @pytest.mark.parametrize("auth_method", ["api_key_helper", "api_key", "oauth_token", "none"])
     def test_other_credentials_need_a_subscription_login(self, monkeypatch, auth_method):
@@ -8000,22 +8064,28 @@ def test_gateway_refresh_does_not_forward_client_identity(monkeypatch, tmp_path)
     }
 
 
-def test_relayed_routing_ignores_user_picker_for_refresh(monkeypatch):
+@pytest.mark.parametrize(
+    ("args", "include_user"),
+    [
+        ([], True),
+        (["--setting-sources", "project,local"], False),
+    ],
+)
+def test_relayed_routing_respects_user_picker_for_refresh(monkeypatch, args, include_user):
     monkeypatch.delenv(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR, raising=False)
     monkeypatch.setattr(claude, "_relayed_proxy", lambda state: nullcontext())
     monkeypatch.setattr(claude, "_resolve_launch_binary", lambda binary: binary)
-    monkeypatch.setattr(
-        v2, "model_picker_catalog", lambda *, include_user=True: object() if include_user else None
-    )
-    refresh = Mock()
-    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", refresh)
+    picker = Mock(side_effect=lambda *, include_user: object() if include_user else None)
+    monkeypatch.setattr(v2, "model_picker_catalog", picker)
+    monkeypatch.setattr(claude, "_refresh_gateway_models_cache", Mock())
     monkeypatch.setattr(v2, "launch_claude", Mock())
     claude.launch(
         {"workspace": WS, "claude_relayed": True},
-        [],
+        args,
         options=LaunchOptions(launch_smart_routing=True),
     )
-    assert os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1"
+    picker.assert_called_once_with(include_user=include_user)
+    assert (os.environ.get(claude.GATEWAY_MODEL_DISCOVERY_ENV_VAR) == "1") is not include_user
 
 
 def test_routed_launch_reuses_refreshed_gateway_catalog(monkeypatch, tmp_path):

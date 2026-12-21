@@ -2,8 +2,8 @@
 
 The hook ``orchestrator.sync_hooks`` registers runs this module's parent
 (``python -m ucode.smart_routing.orchestrator``) directly, so this module owns
-its token discipline and its router call; cli.py keeps its own token helpers for
-its subagent hooks and the two must stay aligned. Run with ``--refresh-token``
+its token discipline and its router call; CLI subagent hooks reuse its public
+token helper. Run with ``--refresh-token``
 it is the hook's refresh child: it prints one JSON line (``{"token": ...}`` or
 null) and nothing else, so an abandoned refresh dies with its process group.
 """
@@ -16,16 +16,15 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
-from collections.abc import Callable
 from contextlib import redirect_stdout, suppress
-from contextvars import copy_context
 
-from ucode import custom_oauth, metrics, tls
+from ucode import custom_oauth, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing.attachment_context import ROUTE_REQUEST_RESERVE_S
+from ucode.smart_routing.deadline import run_with_deadline
 from ucode.state import load_full_state
 from ucode.workspace import pin, workspace_id_args
 from ucode.workspace_key import workspace_key
@@ -46,8 +45,6 @@ ROUTE_SELECTION_TIMEOUT_S = 20.0
 # the PTY hook (cli.claude_router_hook_cmd) waits on the same value, and print mode
 # (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
 CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
-# The least time the routing request keeps when the attachment resolver runs first.
-MIN_ROUTE_REQUEST_S = 5.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
@@ -58,6 +55,40 @@ REFRESH_KILL_GRACE_S = 2.0
 # under the registered timeout.
 EMISSION_MARGIN_S = 2.0
 KILL_RESERVE_S = 2 * REFRESH_KILL_GRACE_S + 1.0
+
+
+def refresh_deadline(deadline: float) -> float:
+    """When a refresh under the routing ``deadline`` must end.
+
+    The full kill reserve stays even for a short budget: a refresh that cannot finish its
+    terminate-then-kill sequence before the hook exits is never started, so it cannot be
+    orphaned.
+    """
+    return deadline - KILL_RESERVE_S
+
+
+# The reply is written and the hook exits before the native cutoff, so the hook's own cutoff
+# is this much earlier.
+CUTOFF_EMISSION_MARGIN_S = 0.5
+
+
+def hook_budget_s(payload: dict, default_s: float) -> float:
+    """The routing budget a spawn hook may use, from the mod's remaining time and its cutoff."""
+    budget = default_s
+    remaining_ms = payload.get("_routing_timeout_ms")
+    if isinstance(remaining_ms, (int, float)) and not isinstance(remaining_ms, bool):
+        budget = min(budget, mod_spawn_budget_s(remaining_ms))
+    # The native caller's absolute cutoff: a pick that would land after it is never requested,
+    # however long interpreter startup took.
+    cutoff_ms = payload.get("_routing_cutoff_epoch_ms")
+    if isinstance(cutoff_ms, (int, float)) and not isinstance(cutoff_ms, bool):
+        budget = min(budget, max(0.0, cutoff_ms / 1000 - time.time() - CUTOFF_EMISSION_MARGIN_S))
+    return budget
+
+
+def mod_spawn_budget_s(remaining_ms: float) -> float:
+    """The spawn budget left once the mod's process limit keeps the hook's emission margin."""
+    return max(0.0, remaining_ms / 1000 - EMISSION_MARGIN_S)
 
 
 def _routing_deadline(started_at: float) -> float:
@@ -175,11 +206,11 @@ def _refresh_token_child(
     return token if isinstance(token, str) and token else None
 
 
-def _router_hook_token(
+def router_hook_token(
     host: str,
     profile: str | None,
     use_pat: bool,
-    refresh_before: float,
+    refresh_before: float | None = None,
     *,
     allow_short_refresh: bool = False,
 ):
@@ -197,6 +228,12 @@ def _router_hook_token(
     oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
     if _oauth_token_is_fresh(oauth_token):
         return oauth_token
+    if refresh_before is None:
+        state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
+        try:
+            return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
+        except RuntimeError:
+            return None
     remaining = refresh_before - time.monotonic()
     if remaining <= 0 or (not allow_short_refresh and remaining < TOKEN_REFRESH_SUBPROCESS_S):
         # Not even the first token subprocess fits: the hook fails open to native.
@@ -205,40 +242,6 @@ def _router_hook_token(
     return _refresh_token_child(
         host, profile, force_refresh=bool(oauth_token), deadline=refresh_before
     )
-
-
-def run_with_deadline[T](
-    call: Callable[[], T],
-    deadline: float | None,
-    *,
-    message: str,
-    clock: Callable[[], float] = time.monotonic,
-) -> T | None:
-    """Discard late results, preserving metric context in the worker."""
-    if deadline is None:
-        return call()
-    if deadline <= clock():
-        return None
-    done = threading.Event()
-    result: list[T] = []
-    errors: list[Exception] = []
-    context = copy_context()
-
-    def run() -> None:
-        try:
-            result.append(context.run(call))
-        except Exception as error:  # propagate completed worker failures to the hook
-            errors.append(error)
-        finally:
-            done.set()
-
-    threading.Thread(target=run, daemon=True, name="claude-prompt-route").start()
-    if not done.wait(max(0.0, deadline - clock())) or clock() >= deadline:
-        metrics.failure(metrics.ROUTING_DECISION_OPERATION, message, continued_with_fallback=True)
-        return None
-    if errors:
-        raise errors[0]
-    return result[0]
 
 
 def prompt_route_decision(
@@ -266,14 +269,14 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
     prompt = payload.get("prompt")
     if agent == AGENT_CLAUDE:
         token = (
-            _router_hook_token(
-                host, profile, use_pat, deadline - KILL_RESERVE_S, allow_short_refresh=True
+            router_hook_token(
+                host, profile, use_pat, refresh_deadline(deadline), allow_short_refresh=True
             )
             if host
             else None
         )
     else:
-        token = _router_hook_token(host, profile, use_pat, deadline) if host else None
+        token = router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None
     remaining = deadline - time.monotonic()
@@ -293,7 +296,7 @@ def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provi
         prompt,
         payload.get("session_id"),
         agent=agent,
-        budget=remaining - MIN_ROUTE_REQUEST_S,
+        budget=remaining - ROUTE_REQUEST_RESERVE_S,
     )
     remaining = deadline - time.monotonic()
     if remaining <= 0:

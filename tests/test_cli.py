@@ -16,7 +16,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import ANY, MagicMock, call, patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -2441,7 +2441,7 @@ class TestSubcommandRouting:
         assert result.output == ""
 
     @staticmethod
-    def _invoke_codex_subagent_hook(token_env):
+    def _invoke_subagent_hook(token_env, agent):
         routed = {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -2451,17 +2451,20 @@ class TestSubcommandRouting:
         }
         with (
             patch(
-                "ucode.custom_oauth.get_databricks_token", return_value="fresh-token"
+                "ucode.smart_routing.prompt_route._refresh_token_child",
+                return_value="fresh-token",
             ) as mock_token,
             patch(
-                "ucode.smart_routing.codex_routing.route_pre_tool_use",
+                "ucode.smart_routing.codex_routing.route_pre_tool_use"
+                if agent == "codex"
+                else "ucode.cli.smart_routing_v2.route_claude_subagent",
                 return_value=routed,
             ) as mock_route,
         ):
             result = runner.invoke(
                 app,
                 [
-                    "codex-router-hook",
+                    f"{agent}-router-hook",
                     "route-subagent",
                     "--host",
                     "https://example.com",
@@ -2470,7 +2473,12 @@ class TestSubcommandRouting:
                     "--model",
                     "system.ai.gpt-5-6-sol",
                 ],
-                input='{"tool_name":"collaboration.spawn_agent","tool_input":{"message":"fix it"}}',
+                input=json.dumps(
+                    {
+                        "tool_name": "collaboration.spawn_agent" if agent == "codex" else "Agent",
+                        "tool_input": {"message": "fix it", "prompt": "fix it"},
+                    }
+                ),
                 env={"ENABLE_SMART_ROUTING_V2": "1", **token_env},
             )
 
@@ -2571,49 +2579,112 @@ class TestSubcommandRouting:
         assert result.exit_code == 0, result.output
         assert orchestrator.synthetic_prompt(hand_back)
 
-    def test_codex_subagent_hook_reuses_fresh_oauth_token(self, monkeypatch):
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    @pytest.mark.parametrize("source", ["fresh_oauth", "bearer"])
+    def test_subagent_hook_reuses_a_usable_token_without_refreshing(
+        self, monkeypatch, agent, source
+    ):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
-        token = _jwt(time.time() + 300)
+        # Built inside the test so its expiry is measured from the run, not from collection.
+        if source == "fresh_oauth":
+            token_env = {"OAUTH_TOKEN": _jwt(time.time() + 300)}
+            expected_token = token_env["OAUTH_TOKEN"]
+        else:
+            token_env = {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}
+            expected_token = "pat-token"
 
-        mock_token, mock_route = self._invoke_codex_subagent_hook({"OAUTH_TOKEN": token})
+        mock_token, mock_route = self._invoke_subagent_hook(token_env, agent)
 
         mock_token.assert_not_called()
-        assert mock_route.call_args.kwargs["token"] == token
+        assert mock_route.call_args.kwargs["token"] == expected_token
 
-    def test_codex_subagent_hook_refreshes_near_expiry_oauth_token(self, monkeypatch):
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_subagent_hook_refreshes_near_expiry_oauth_token(self, monkeypatch, agent):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
 
-        mock_token, mock_route = self._invoke_codex_subagent_hook(
-            {"OAUTH_TOKEN": _jwt(time.time() + 90)}
+        mock_token, mock_route = self._invoke_subagent_hook(
+            {"OAUTH_TOKEN": _jwt(time.time() + 90)}, agent
         )
 
-        mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
+        mock_token.assert_called_once_with(
+            "https://example.com", "my-profile", force_refresh=True, deadline=ANY
+        )
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
-    def test_codex_subagent_hook_refreshes_opaque_oauth_token(self, monkeypatch):
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_subagent_hook_refreshes_opaque_oauth_token(self, monkeypatch, agent):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
 
-        mock_token, mock_route = self._invoke_codex_subagent_hook({"OAUTH_TOKEN": "opaque-token"})
+        mock_token, mock_route = self._invoke_subagent_hook({"OAUTH_TOKEN": "opaque-token"}, agent)
 
-        mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=True)
+        mock_token.assert_called_once_with(
+            "https://example.com", "my-profile", force_refresh=True, deadline=ANY
+        )
         assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
-    def test_codex_subagent_hook_takes_the_cached_token_without_a_launch_token(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("timeout_ms", "cutoff_in_s", "routed"),
+        [
+            pytest.param(10000, -1.0, False, id="native-cutoff-expired"),
+            pytest.param(10000, 12.0, True, id="native-cutoff-ahead"),
+            pytest.param(6000, None, False, id="refresh-reserve-does-not-fit"),
+            pytest.param(12000, None, True, id="refresh-reserve-fits"),
+        ],
+    )
+    def test_mod_spawn_respects_native_cutoff_and_refresh_reserve(
+        self, monkeypatch, timeout_ms, cutoff_in_s, routed
+    ):
+        monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
+        refresh_room = []
+
+        def refresh(*_args, deadline, **_kwargs):
+            refresh_room.append(deadline - time.monotonic())
+            return "fresh-token"
+
+        with (
+            patch("ucode.smart_routing.prompt_route._refresh_token_child", side_effect=refresh),
+            patch(
+                "ucode.cli.smart_routing_v2.route_claude_subagent",
+                return_value={"model": "sonnet", "rationale": ""},
+            ) as mock_route,
+        ):
+            payload = {
+                "tool_name": "Agent",
+                "tool_input": {"prompt": "fix it"},
+                "_routing_timeout_ms": timeout_ms,
+            }
+            if cutoff_in_s is not None:
+                # A hook that started late must not request a pick native will discard.
+                payload["_routing_cutoff_epoch_ms"] = (time.time() + cutoff_in_s) * 1000
+            result = runner.invoke(
+                app,
+                ["claude-router-hook", "route-subagent-mod", "--host", "https://example.com"],
+                input=json.dumps(payload),
+                env={"ENABLE_SMART_ROUTING_V2": "1", "OAUTH_TOKEN": "opaque-token"},
+            )
+
+        assert result.exit_code == 0, result.output
+        if cutoff_in_s is not None:
+            assert bool(mock_route.called) is routed
+        elif routed:
+            assert len(refresh_room) == 1
+            assert 4 < refresh_room[0] <= 5
+            assert mock_route.call_args.kwargs["token"] == "fresh-token"
+        else:
+            assert refresh_room == []
+            mock_route.assert_not_called()
+
+    @pytest.mark.parametrize("agent", ["claude", "codex"])
+    def test_subagent_hook_takes_the_cached_token_without_a_launch_token(self, monkeypatch, agent):
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         monkeypatch.delenv("OAUTH_TOKEN", raising=False)
 
-        mock_token, mock_route = self._invoke_codex_subagent_hook({})
+        mock_token, mock_route = self._invoke_subagent_hook({}, agent)
 
-        mock_token.assert_called_once_with("https://example.com", "my-profile", force_refresh=False)
-        assert mock_route.call_args.kwargs["token"] == "fresh-token"
-
-    def test_codex_subagent_hook_reuses_bearer(self):
-        mock_token, mock_route = self._invoke_codex_subagent_hook(
-            {"DATABRICKS_BEARER": "pat-token", "OAUTH_TOKEN": "opaque-token"}
+        mock_token.assert_called_once_with(
+            "https://example.com", "my-profile", force_refresh=False, deadline=ANY
         )
-
-        mock_token.assert_not_called()
-        assert mock_route.call_args.kwargs["token"] == "pat-token"
+        assert mock_route.call_args.kwargs["token"] == "fresh-token"
 
     def test_claude_v2_subagent_hook_uses_v2_router(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
@@ -2698,6 +2769,7 @@ class TestSubcommandRouting:
                 available_models=["system.ai.claude-opus-4-8"],
                 audit_decision=True,
                 hook_output=False,
+                deadline=ANY,
             )
         else:
             assert result.output == ""
@@ -2740,26 +2812,15 @@ class TestSubcommandRouting:
         assert result.output == json.dumps(validation)
         assert session_log.read_records("claude", "s1", session_log.ROUTE_VALIDATION_TYPE) == []
 
-    def test_claude_mod_route_refreshes_through_custom_oauth_client(self, monkeypatch):
+    def test_claude_mod_route_uses_the_refresh_child_token(self, monkeypatch):
         monkeypatch.setenv("ENABLE_SMART_ROUTING_V2", "1")
-        monkeypatch.setenv("ENABLE_CUSTOM_OAUTH_FROM_CLI", "1")
         monkeypatch.delenv("DATABRICKS_BEARER", raising=False)
         monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
-        custom = {
-            "client_id": "custom-client",
-            "redirect_url": "http://localhost:8020",
-            "scopes": ["offline_access", "all-apis"],
-            "profile": "custom-profile",
-        }
         with (
             patch(
-                "ucode.cli.load_full_state",
-                return_value={"workspaces": {"https://example.com": {"custom_oauth": custom}}},
-            ),
-            patch("ucode.custom_oauth.get_databricks_token") as default_token,
-            patch(
-                "ucode.custom_oauth.get_custom_client_token", return_value="custom-token"
-            ) as custom_token,
+                "ucode.smart_routing.prompt_route._refresh_token_child",
+                return_value="refreshed-token",
+            ) as refresh,
             patch(
                 "ucode.cli.smart_routing_v2.route_claude_subagent", return_value={"model": "m"}
             ) as route,
@@ -2778,17 +2839,10 @@ class TestSubcommandRouting:
                 env={"OAUTH_TOKEN": _jwt(time.time() - 60)},
             )
         assert result.exit_code == 0, result.output
-        default_token.assert_not_called()
-        assert custom_token.call_args.args == (
-            "https://example.com",
-            "custom-client",
-            "http://localhost:8020",
+        refresh.assert_called_once_with(
+            "https://example.com", "my-profile", force_refresh=True, deadline=ANY
         )
-        options = custom_token.call_args.kwargs
-        assert options["scopes"] == ["offline_access", "all-apis"]
-        assert options["profile"] == "custom-profile" and options["use_saved_cli_profile"]
-        assert options["force_refresh"]
-        assert route.call_args.kwargs["token"] == "custom-token"
+        assert route.call_args.kwargs["token"] == "refreshed-token"
 
 
 class TestManagedConfigLaunchSourceGuard:
@@ -6982,12 +7036,69 @@ def test_cursor_launch_uses_unity_gateway_branding():
     with (
         patch("ucode.cli.shutil.which", return_value="/usr/local/bin/cursor-agent"),
         patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
-        patch("ucode.agents.cursor.launch"),
+        patch("ucode.agents.cursor.launch") as mock_launch,
     ):
         result = runner.invoke(app, ["cursor"])
 
     assert result.exit_code == 0, result.output
     assert "Unity Gateway with Cursor" in result.output
+    assert "--experimental" not in result.output
+    mock_launch.assert_called_once_with(
+        MINIMAL_STATE, [], binary="/usr/local/bin/cursor-agent", experimental=False
+    )
+
+
+def test_cursor_launch_experimental_flag_forwarded():
+    with (
+        patch("ucode.cli.shutil.which", return_value="/usr/local/bin/cursor-agent"),
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.cursor.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor", "--experimental", "--resume"])
+
+    assert result.exit_code == 0, result.output
+    assert "temporary" in result.output
+    assert "2026.12.14" in result.output
+    mock_launch.assert_called_once_with(
+        MINIMAL_STATE, ["--resume"], binary="/usr/local/bin/cursor-agent", experimental=True
+    )
+
+
+def test_cursor_ide_and_experimental_flag_are_hidden_from_help():
+    root_help = runner.invoke(app, ["--help"])
+    assert root_help.exit_code == 0
+    assert "cursor-ide" not in root_help.output
+
+    cursor_help = runner.invoke(app, ["cursor", "--help"])
+    assert cursor_help.exit_code == 0
+    assert "--experimental" not in cursor_help.output
+
+
+def test_cursor_ide_requires_experimental_flag():
+    with (
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.desktop.cursor_ide.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor-ide"])
+
+    assert result.exit_code == 1
+    assert "--experimental" in result.output
+    assert "3.34" in result.output
+    mock_launch.assert_not_called()
+
+
+def test_cursor_ide_launch_uses_unity_gateway_branding():
+    with (
+        patch("ucode.cli.load_state", return_value=MINIMAL_STATE),
+        patch("ucode.agents.desktop.cursor_ide.launch") as mock_launch,
+    ):
+        result = runner.invoke(app, ["cursor-ide", "--experimental", "/tmp/project"])
+
+    assert result.exit_code == 0, result.output
+    assert "Unity Gateway with Cursor IDE" in result.output
+    assert "temporary" in result.output
+    assert "3.34" in result.output
+    mock_launch.assert_called_once_with(MINIMAL_STATE, ["/tmp/project"])
 
 
 @pytest.mark.parametrize(

@@ -67,6 +67,7 @@ def messages_api(
     *,
     route: Callable[[dict], dict] | None = None,
     headers: list[dict[str, str]] | None = None,
+    message_path: str = "/v1/messages",
 ) -> Iterator[tuple[str, list[dict]]]:
     requests: list[dict] = []
     lock = threading.Lock()
@@ -85,7 +86,7 @@ def messages_api(
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if self.path.split("?")[0] != "/v1/messages":
+            if self.path.split("?")[0] != message_path:
                 self.send_error(404)
                 return
             with lock:

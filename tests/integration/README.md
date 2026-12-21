@@ -587,8 +587,13 @@ a wrong resumed child, a failed send, or a missing/crossed tool result.
 
 `../test_agent_claude.py` covers relayed argv construction and settings merging: credential blanks
 override caller values while preferences survive, normal launches remain unchanged, and managed
-settings conflicts remain rejected. Subscription-status argv uses the fixed credential blanks.
-These component checks do not establish native or live subscription/gateway behavior.
+settings conflicts remain rejected. User scope and MCP are left to native loading unless the caller
+selects sources. Subscription-status argv uses credential and provider blanks; process OAuth is
+pinned in private launch settings.
+These component checks do not establish native or live subscription/gateway behavior. `../native_claude/test_credentials.py` also tests native user hooks,
+skills, MCP, scope exclusion, headless OAuth pinning and credential isolation through a local relay
+and simulated upstream;
+CI is configured for Claude 2.1.290 and 2.1.325. It does not test a live gateway or browser OAuth.
 
 `../test_claude_launch_settings.py` covers oversized Windows Claude launch
 settings with controlled process boundaries: UTF-16 command length, merged
@@ -3301,6 +3306,13 @@ macOS Cowork local-command component cases cover window loss after a validated r
 a recorded VM reinstall, both immediately and while waiting for rendered output. Original-task
 reopen is bounded to once without command replay; invalid output, inference, unrelated errors
 and repeated loss still fail. Native macOS verification is outstanding.
+
+The managed Codex fallback journey checks the generated 200K catalog entry, its cleared
+`comp_hash`, a compaction limit within the window, its `medium` reasoning default, and the
+native model picker. This suite has no live fallback
+compaction-boundary or `comp_hash` model-switch journey; provider overflow for services with
+smaller windows and reasoning-effort rejections from non-reasoning backends remain unverified.
+See [component coverage](../README.md) for the fallback defaults.
 
 Desktop startup/cleanup follow-up component coverage checks delayed sidebar transitions under
 startup deadlines, separate warm-up completion time, snapshot polling before relaunch,
