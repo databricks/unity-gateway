@@ -70,6 +70,12 @@ def main() -> None:
         print(version)
         return
 
+    if sys.argv[1:3] == ["codex-native-router-hook", "--prompt-only"]:
+        from ucode.smart_routing.codex_prompt import dispatch
+
+        if dispatch(sys.argv[3:]):
+            return
+
     from ucode import metrics, tls
 
     # Before any import that could open a connection, so every client sees the same trust store.

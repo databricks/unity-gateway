@@ -3095,7 +3095,9 @@ def _configure_optional_setup(state: dict, tools: list[str]) -> None:
 @configure_app.command("smart-router")
 def configure_smart_router(
     ctx: typer.Context,
-    action: Annotated[str | None, typer.Argument(help="enable, disable, or status")] = None,
+    action: Annotated[
+        str | None, typer.Argument(help="enable, disable, uninstall, or status")
+    ] = None,
     targets: Annotated[
         list[str] | None, typer.Argument(help="Agent names, separated by spaces or commas.")
     ] = None,
@@ -3122,9 +3124,9 @@ def configure_smart_router(
         raise typer.BadParameter("Smart Router changes require a writable configure run.")
     if action is None:
         if targets or agents is not None or all_agents:
-            raise typer.BadParameter("Choose enable or disable when specifying targets.")
+            raise typer.BadParameter("Choose enable, disable or uninstall when specifying targets.")
         controls.interactive(ctx, machine=global_scope)
-    elif action in {"enable", "disable"}:
+    elif action in {"enable", "disable", "uninstall"}:
         controls.change(
             ctx,
             enabled=action == "enable",
@@ -3132,11 +3134,12 @@ def configure_smart_router(
             all_agents=all_agents,
             machine=global_scope,
             targets=targets,
+            uninstall=action == "uninstall",
         )
     elif action == "status" and not targets and agents is None and not all_agents:
         controls.status(machine=global_scope)
     else:
-        raise typer.BadParameter("Use enable, disable, or status.")
+        raise typer.BadParameter("Use enable, disable, uninstall, or status.")
 
 
 @mcp_app.command("add")
@@ -4412,6 +4415,7 @@ def claude_native_router_session_cmd(
 @app.command("codex-native-router-hook", hidden=True)
 def codex_native_router_hook_cmd(
     host: Annotated[str, typer.Option("--host")],
+    prompt_only: Annotated[bool, typer.Option("--prompt-only", hidden=True)] = False,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Route an eligible Codex spawn using the configured native integration."""
@@ -4421,6 +4425,10 @@ def codex_native_router_hook_cmd(
         if workspace_id:
             pin(host, workspace_id)
         payload = json.loads(sys.stdin.buffer.read(256 * 1024))
+        if prompt_only and (
+            not isinstance(payload, dict) or payload.get("hook_event_name") != "UserPromptSubmit"
+        ):
+            return
         if isinstance(payload, dict) and (result := route(payload, host, workspace_id)):
             sys.stdout.write(json.dumps(result))
     except Exception:

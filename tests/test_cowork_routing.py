@@ -2324,7 +2324,41 @@ def test_configure_smart_router_controls_cowork(cowork_cli):
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 
 
+def test_uninstall_preserves_unselected_cowork_and_removes_its_routing_only(cowork_cli):
+    runner, root, _ = cowork_cli
+    result = runner.invoke(cli.app, ["configure", "smart-router", "enable", "cowork"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "codex"])
+    assert result.exit_code == 0, result.output
+    assert (root / cowork_routing.CONFIG_FILENAME).exists()
+    result = runner.invoke(cli.app, ["configure", "smart-router", "uninstall", "--all"])
+    assert result.exit_code == 0, result.output
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert (root / ".claude-plugin/plugin.json").exists()
+
+
 def test_smart_router_noninteractive_help():
     result = CliRunner().invoke(cli.app, ["smart-router"])
     assert result.exit_code == 0, result.output
     assert "demo" in result.output and "status" in result.output
+
+
+def test_retry_cowork_uninstall_after_native_update_failure(cowork_cli, monkeypatch):
+    runner, root, _ = cowork_cli
+    command = ["configure", "smart-router"]
+    assert runner.invoke(cli.app, [*command, "enable", "cowork"]).exit_code == 0
+    cached = {"routing": True}
+
+    def update(*args):
+        if cached["routing"]:
+            raise RuntimeError("native update failed")
+        cached["refreshed"] = True
+
+    monkeypatch.setattr(cowork, "_install_plugin", update)
+    uninstall = [*command, "uninstall", "cowork"]
+    assert runner.invoke(cli.app, uninstall).exit_code == 1
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+    assert not cowork_routing.is_enabled(state.load_state())
+    cached["routing"] = False
+    assert runner.invoke(cli.app, uninstall).exit_code == 0
+    assert cached.get("refreshed")

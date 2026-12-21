@@ -23,6 +23,8 @@ from ucode.smart_routing import (
     codex_relay_receipts,
     codex_routing,
     hooks,
+    native_sessions,
+    session_env,
 )
 from ucode.state import get_model_location, get_provider_service, load_state
 from ucode.workspace import pin, workspace_id_args
@@ -94,23 +96,25 @@ def _skill_path(hooks_path: Path) -> Path:
 
 def _install_skill(hooks_path: Path, previous: str | None) -> str | None:
     """Leave a pre-existing skill in place. Track only our own file."""
-    from ucode.skills import bundled_router_skill
+    from ucode.skills import bundled_router_skill, previous_router_skill
 
     path = _skill_path(hooks_path)
     if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
         return None
-    if path.exists():
-        return (
-            previous
-            if previous and hashlib.sha256(path.read_bytes()).hexdigest() == previous
-            else None
-        )
+    owned = not path.exists()
+    if not owned:
+        current = path.read_bytes()
+        owned = previous is not None and hashlib.sha256(current).hexdigest() == previous
+        if not owned and not previous_router_skill(
+            current.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        ):
+            return None
     text = bundled_router_skill("codex")
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(text.replace("\n", os.linesep).encode()).hexdigest()
     _record_pending_skill(digest)
     config_io.atomic_write_text(path, text)
-    return digest
+    return digest if owned else None
 
 
 def _record_pending_skill(digest: str) -> None:
@@ -141,15 +145,16 @@ def _write_hooks(path: Path, groups: dict) -> None:
         doc = {}
     if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
         raise ValueError(f"Invalid native hooks file: {path}")
-    if "PreToolUse" in doc.get("hooks", {}) and not isinstance(doc["hooks"]["PreToolUse"], list):
-        raise ValueError(f"Invalid PreToolUse hooks in {path}.")
+    for event in ("PreToolUse", "UserPromptSubmit"):
+        if event in doc.get("hooks", {}) and not isinstance(doc["hooks"][event], list):
+            raise ValueError(f"Invalid {event} hooks in {path}.")
     before = json.dumps(doc)
     hooks.sync_managed_hooks(doc, HOOK, groups)
     if json.dumps(doc) != before:
         config_io.atomic_write_json(path, doc)
 
 
-def set_enabled(enabled: bool) -> None:
+def set_enabled(enabled: bool, *, default_enabled: bool = True) -> None:
     path = _pref_path()
     if not enabled and not path.exists():
         return
@@ -164,6 +169,7 @@ def set_enabled(enabled: bool) -> None:
                     config_io.atomic_write_json(path, {**old, "generation": None})
                     _write_hooks(Path(old["hooks_path"]), {})
                     _remove_skill(old)
+                native_sessions.cleanup("codex")
                 path.unlink(missing_ok=True)
                 return
             state = load_state()
@@ -193,6 +199,7 @@ def set_enabled(enabled: bool) -> None:
             new = {
                 "generation": uuid.uuid4().hex,
                 "mode": "direct" if direct else "relay",
+                "default_enabled": default_enabled,
                 "enabled_at": time.time(),
                 "host": host,
                 "workspace_id": state.get("workspace_id"),
@@ -203,14 +210,57 @@ def set_enabled(enabled: bool) -> None:
             # Retain an inert cleanup record if either subsequent write is interrupted.
             previous = old.get("skill_digest") if old.get("hooks_path") == str(selected) else None
             config_io.atomic_write_json(path, {**new, "generation": None, "skill_digest": previous})
-            _write_hooks(selected, {"PreToolUse": [group]})
-            if direct:
-                new["skill_digest"] = _install_skill(selected, previous)
-            elif old and old.get("hooks_path") == str(selected):
-                _remove_skill(old)
+            prompt = {
+                "hooks": [
+                    codex_hooks.routing_command_hook(
+                        [argv[0], HOOK, "--prompt-only", "--host", host, *workspace_id_args(host)]
+                    )
+                ]
+            }
+            _write_hooks(selected, {"PreToolUse": [group], "UserPromptSubmit": [prompt]})
+            new["skill_digest"] = _install_skill(selected, previous)
             config_io.atomic_write_json(path, new)
         finally:
             release_file_lock(lock)
+
+
+def _session_enabled(pref: dict, payload: dict) -> bool:
+    return native_sessions.enabled(
+        "codex",
+        pref["generation"],
+        payload.get("session_id"),
+        pref.get("default_enabled", True) is True,
+    )
+
+
+def _prompt_control(pref: dict, payload: dict) -> dict | None:
+    """Only a standalone user command may change the current root thread."""
+    prompt = payload.get("prompt")
+    if payload.get("agent_id") or payload.get("agent_type") or not isinstance(prompt, str):
+        return None
+    parts = prompt.strip().rsplit(maxsplit=1)
+    if len(parts) != 2 or parts[1] not in {"on", "off", "status"}:
+        return None
+    skill = _skill_path(_hooks_path())
+    if parts[0] not in {
+        "$smart-router",
+        f"[$smart-router]({skill})",
+        f"[$smart-router]({skill.as_posix()})",
+    }:
+        return None
+    status = native_sessions.control(
+        "codex",
+        pref["generation"],
+        payload.get("session_id"),
+        pref.get("default_enabled", True) is True,
+        parts[1],
+    )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": f"Smart Router is {status} for this Codex session. Report this result and stop. No commands are needed.",
+        }
+    }
 
 
 def response_observer(resp: httpx.Response):
@@ -226,6 +276,12 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
         host,
         workspace_id,
     ):
+        return None
+    if os.environ.get(session_env.SESSION_ENV_VAR) or pref.get("hooks_path") != str(_hooks_path()):
+        return None
+    if payload.get("hook_event_name") == "UserPromptSubmit":
+        return _prompt_control(pref, payload)
+    if not codex_relay_receipts.eligible_hook(payload) or not _session_enabled(pref, payload):
         return None
     direct = pref.get("mode") == "direct"
     if not direct and not codex_relay_receipts.consume(pref, payload):
@@ -245,8 +301,6 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
     bundled = False
     if direct:
         selected = _hooks_path()
-        if pref.get("hooks_path") != str(selected):
-            return None
         connection = codex_direct.connection(state, selected.parent)
         if not connection or not codex_direct.claim(pref, payload, selected.parent):
             return None
@@ -271,7 +325,7 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
     )
     if not verdict or verdict.get("routing_disabled") is not False:
         return None
-    if preference() != pref:
+    if preference() != pref or not _session_enabled(pref, payload):
         return None
     args = payload["tool_input"]
     with metrics.subagent_routing():
@@ -293,7 +347,12 @@ def route(payload: dict, host: str, workspace_id: str | None) -> dict | None:
     if not result:
         return None
     decision, _ = result
-    if not decision or decision.model not in models or preference() != pref:
+    if (
+        not decision
+        or decision.model not in models
+        or preference() != pref
+        or not _session_enabled(pref, payload)
+    ):
         return None
     return {
         "hookSpecificOutput": {

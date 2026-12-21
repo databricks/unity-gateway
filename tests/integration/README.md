@@ -8,6 +8,7 @@ requested the selected child model and kept its parent model with user, legacy
 managed and required provider settings. Authentication, router decisions, the
 provider endpoint and hook registration were fixtures. Live workspace routing,
 interactive hook approval and native Desktop, macOS and Windows remain unverified.
+Native session toggles have component coverage with synthetic hook events.
 
 A Codex 0.179.0 experiment
 used the real Linux `codex exec` client with local synthetic Responses streams.
@@ -34,7 +35,7 @@ It does not demonstrate a live gateway rewrite, encrypted or nested calls,
 interactive CLI or Desktop support.
 
 Smart Router configure prompts and the separate configuration command have component
-coverage in `../test_smart_router_configure.py`. Live interactive setup with Desktop
+coverage in `../test_smart_router_configure.py`. Installation cleanup has component coverage only. Live interactive setup with Desktop
 and real workspace authentication has not yet been verified.
 
 Direct Claude Smart Router has synthetic component coverage in

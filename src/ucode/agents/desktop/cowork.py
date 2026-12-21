@@ -897,6 +897,12 @@ def _json_bytes(payload: object) -> bytes:
     return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
 
 
+def router_installed() -> bool:
+    return (
+        _marketplace_root() / "plugins" / PLUGIN_NAME / cowork_routing.CONFIG_FILENAME
+    ).is_file()
+
+
 def _marketplace_root() -> Path:
     return config_io.APP_DIR / MARKETPLACE_DIRECTORY_NAME
 

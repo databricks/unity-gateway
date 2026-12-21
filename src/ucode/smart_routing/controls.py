@@ -82,7 +82,7 @@ def _select(
     )
 
 
-def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
+def _apply(ctx: typer.Context, names: list[str], enabled: bool, *, uninstall: bool = False) -> None:
     # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
     from ucode.agents.desktop.cowork_routing import configure_preference
     from ucode.state import load_state
@@ -92,14 +92,22 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
         from ucode.smart_routing import native_claude
 
         try:
-            native_claude.set_enabled(enabled)
+            if uninstall:
+                native_claude.uninstall()
+            else:
+                native_claude.set_enabled(enabled)
         except (OSError, RuntimeError, ValueError) as exc:
             typer.echo(f"Claude Code: {exc}", err=True)
             failed = True
         else:
-            typer.echo(
-                f"Shared CLI and local Desktop Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
-            )
+            if uninstall:
+                typer.echo(
+                    "Claude Code user integration removed. Managed installations are unchanged."
+                )
+            else:
+                typer.echo(
+                    f"Shared CLI and local Desktop Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude Code (requires 2.1.325+)."
+                )
     if "codex" in names:
         from ucode.smart_routing import native_codex
 
@@ -118,12 +126,17 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
                     "A profile or runtime override reusing the Databricks provider name "
                     "can still send tasks here even if inference goes elsewhere."
                 )
-            typer.echo(
-                f"Native Codex CLI and Desktop routing is {'on' if enabled else 'off'}. Restart Codex and review the hook in /hooks if prompted."
-            )
+            if uninstall:
+                typer.echo("Codex CLI and Desktop user integration removed.")
+            else:
+                typer.echo(
+                    f"Native Codex CLI and Desktop routing is {'on' if enabled else 'off'}. Restart Codex and review the hook in /hooks if prompted."
+                )
     if "cowork" in names:
         try:
-            configure_preference(load_state(), "on" if enabled else "off")
+            configure_preference(
+                load_state(), "uninstall" if uninstall else "on" if enabled else "off"
+            )
         except typer.Exit as exc:
             if exc.exit_code:
                 failed = True
@@ -139,8 +152,15 @@ def change(
     all_agents: bool,
     machine: bool = False,
     targets: list[str] | None = None,
+    uninstall: bool = False,
 ) -> None:
-    supported = frozenset({"claude"}) if machine else supported_targets()
+    if machine:
+        supported = frozenset({"claude"})
+    elif uninstall:
+        # Cleanup must still work after a provider change or interrupted install.
+        supported = SUPPORTED | {"codex"}
+    else:
+        supported = supported_targets()
     if targets:
         if agents is not None or all_agents:
             raise typer.BadParameter("Choose target names, --agents or --all.")
@@ -149,13 +169,13 @@ def change(
         raise typer.BadParameter("Choose --all or --agents.")
     if all_agents:
         names = [name for name in TARGETS if name in supported]
-        if not enabled and not machine:
+        if not enabled and not machine and not uninstall:
             current = _enabled()
             names = [name for name in names if name in current]
         unavailable = [
             name for name in TARGETS if name not in supported and name != "codex-desktop"
         ]
-        if unavailable:
+        if unavailable and not uninstall:
             typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
         # Local Code sessions share the CLI's settings, hooks, skills and agents.
@@ -182,9 +202,8 @@ def change(
                 f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}.{reason}"
             )
     else:
-        names = _select(
-            f"Select agents to {'enable' if enabled else 'disable'}:", supported=supported
-        )
+        action = "uninstall Smart Router from" if uninstall else "enable" if enabled else "disable"
+        names = _select(f"Select agents to {action}:", supported=supported)
         if names is None:
             return
     if machine:
@@ -200,7 +219,7 @@ def change(
                 f"Managed Smart Router for the CLI and local Desktop Code is {'enabled' if enabled else 'disabled'}. Restart Claude Code (requires 2.1.325+)."
             )
         return
-    _apply(ctx, names, enabled)
+    _apply(ctx, names, enabled, uninstall=uninstall)
 
 
 def interactive(

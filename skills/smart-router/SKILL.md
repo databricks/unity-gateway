@@ -3,7 +3,7 @@ name: smart-router
 description: Enable or disable Unity Gateway subagent model routing for the current smart-routed Claude or Codex session, along with Smart Router Orchestrator when opted in. View opt-in savings with smart-router usage.
 allowed-tools: ug_smart_router, Bash(ug claude-native-router-session on --session *), Bash(ug claude-native-router-session off --session *), Bash(ug claude-native-router-session status --session *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli claude --disable-smart-routing --smart-router-feedback *), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --enable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli codex --disable-smart-routing), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table), Bash("$UCODE_SMART_ROUTER_PYTHON" -m ucode.cli smart-router-logs --harness codex --session "$CODEX_SESSION_ID" --format table --decision *)
 metadata:
-  version: "1.16.0"
+  version: "1.17.0"
 ---
 
 # Smart Router
@@ -36,13 +36,13 @@ that no requests have completed yet. `/usage` keeps Claude's original screen. If
 `usage` reaches this skill fallback in Claude, ask the user to restart with an updated
 Unity Gateway; do not estimate costs or run a toggle command.
 
-In Codex opened directly, if the native `ug_smart_router` tool and the
-`UCODE_SESSION_ENV_FILE` launcher setting are both absent, subagent routing
-is managed by the installed native hook. For status, run
-`ug configure smart-router status`. For changes, tell the user that
-`ug configure smart-router` controls their persistent CLI and Desktop preference.
-A session-only toggle or usage report is unavailable here. Do not change a
-persistent preference in response to a session command. Stop here.
+In Codex opened directly, when the native `ug_smart_router` tool and the
+`UCODE_SESSION_ENV_FILE` launcher setting are absent, the installed prompt hook
+handles standalone `$smart-router on`, `$smart-router off` and `$smart-router status`.
+Relay only the current hook result for this chat and stop. If no current result
+arrived, explain that session controls are unavailable. Check hook approval in
+`/hooks` or install with `ug configure smart-router enable codex` and start a new chat.
+Never assume success, change persistent settings, or run toggle commands yourself.
 
 In Codex, for `$smart-router usage`, call the native `ug_smart_router` tool with
 `{"action":"usage"}`. Reply with ONLY a fenced `text` code block containing the

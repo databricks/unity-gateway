@@ -62,6 +62,7 @@ def test_configure_router_action_and_targets_forwarded(monkeypatch):
     assert result.exit_code == 0, result.output
     assert observed[-1] == {
         "enabled": True,
+        "uninstall": False,
         "agents": None,
         "all_agents": False,
         "machine": False,

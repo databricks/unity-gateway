@@ -536,6 +536,91 @@ def test_direct_codex_preserves_personal_and_edited_skills(direct, existing):
     assert skill.read_text() == "personal"
 
 
+def _control(prompt, **extra):
+    return native_codex.route(
+        {"hook_event_name": "UserPromptSubmit", "session_id": "thread", "prompt": prompt, **extra},
+        HOST,
+        WS,
+    )
+
+
+def test_native_codex_session_prompt_commands_and_isolation(direct, monkeypatch):
+    native_codex.set_enabled(True, default_enabled=False)
+    hooks = json.loads((direct / "hooks.json").read_text())["hooks"]
+    command = hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+    assert native_codex.HOOK in command and "--workspace-id 551" in command
+    assert native_codex.route(_transcript(direct), HOST, WS) is None
+    for text in (
+        "Please use $smart-router on",
+        "$smart-router on later",
+        "`$smart-router on`",
+        "[$smart-router](/unrelated) on",
+    ):
+        assert _control(text) is None
+    assert _control("$smart-router on", agent_id="worker") is None
+    assert "off" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    skill = direct / "skills/smart-router/SKILL.md"
+    assert (
+        "on" in _control(f"[$smart-router]({skill}) on")["hookSpecificOutput"]["additionalContext"]
+    )
+    assert (
+        "off"
+        in _control("$smart-router status", session_id="elsewhere")["hookSpecificOutput"][
+            "additionalContext"
+        ]
+    )
+    assert "is on" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    assert "off" in _control("$smart-router off")["hookSpecificOutput"]["additionalContext"]
+    assert native_codex.route(_transcript(direct), HOST, WS) is None
+    monkeypatch.setenv("UCODE_SESSION_ENV_FILE", "launcher")
+    assert _control("$smart-router on") is None
+    monkeypatch.delenv("UCODE_SESSION_ENV_FILE")
+    assert "off" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("during", ["validation", "selection", "never"])
+def test_native_codex_checks_session_while_routing(direct, monkeypatch, during):
+    native_codex.set_enabled(True, default_enabled=False)
+    assert _control("$smart-router on")
+    monkeypatch.setattr(native_codex, "launch_token", lambda *_a, **_kw: "synthetic")
+
+    def validate(*_a, **_kw):
+        if during == "validation":
+            _control("$smart-router off")
+        return {"routing_disabled": False}
+
+    def select(*_a, **_kw):
+        assert during != "validation"
+        if during == "selection":
+            _control("$smart-router off")
+        return RoutingDecision(MODEL), None
+
+    monkeypatch.setattr(native_codex.codex_routing, "validate_codex_model_list", validate)
+    monkeypatch.setattr(native_codex.codex_routing, "request_routing_decision", select)
+    result = native_codex.route(_transcript(direct), HOST, WS)
+    if during == "never":
+        assert result["hookSpecificOutput"]["updatedInput"]["model"] == MODEL
+    else:
+        assert result is None
+
+
+def test_relay_session_off_skips_authentication_and_reinstall_resets_session(
+    configured, monkeypatch
+):
+    monkeypatch.setattr(
+        native_codex, "launch_token", lambda *a, **kw: pytest.fail("auth while off")
+    )
+    assert (configured / "skills/smart-router/SKILL.md").is_file()
+    assert _control("$smart-router off")
+    native_codex.response_observer(_response())(_event())
+    assert native_codex.route(_hook(), HOST, WS) is None
+    assert "is off" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+    native_codex.set_enabled(False)
+    assert not (configured / "skills/smart-router/SKILL.md").exists()
+    native_codex.set_enabled(True)
+    assert "is on" in _control("$smart-router status")["hookSpecificOutput"]["additionalContext"]
+
+
 def test_incomplete_record_does_not_prevent_revert(configured):
     config_io.atomic_write_json(
         config_io.APP_DIR / "native-codex-routing.json", {"generation": "old"}
@@ -560,6 +645,28 @@ def test_interrupted_skill_install_remains_removable(direct, monkeypatch):
     assert skill.exists()
     native_codex.set_enabled(False)
     assert not skill.exists()
+
+
+def test_ordinary_prompt_exits_before_cli_or_router_import(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    program = (
+        "import sys; from ucode.entrypoint import main; "
+        "sys.argv = ['ug', 'codex-native-router-hook', '--prompt-only', '--host', 'https://example.test']; "
+        "main(); assert 'ucode.cli' not in sys.modules and 'ucode.smart_routing.native_codex' not in sys.modules"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        input=json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "ordinary"}),
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+        check=True,
+    )
+    assert result.stdout == ""
 
 
 def test_direct_static_wildcards_use_only_saved_expansions(direct):

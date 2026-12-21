@@ -1,6 +1,8 @@
 # Test suites and user journeys
 
-`test_native_codex_smart_router.py` feeds a synthetic upstream Responses SSE stream into the existing relay and invokes the native hook through the CLI. It checks the selected model, replay and workspace isolation, opaque and nested calls, native controls and hook cleanup. Direct-provider tests exercise saved URL and selector comparison, per-user, legacy managed and required provider definitions, exact custom model IDs, bundled aliases, transcript correlation, all configure scopes and preservation of personal skills.
+`test_native_codex_smart_router.py` feeds a synthetic upstream Responses SSE stream into the existing relay and invokes the native hook through the CLI. It checks the selected model, replay and workspace isolation, opaque and nested calls, native controls and hook cleanup. Direct-provider tests exercise saved URL and selector comparison, per-user, legacy managed and required provider definitions, exact custom model IDs, bundled aliases, transcript correlation, all configure scopes and preservation of personal skills. Native session tests cover standalone Codex
+commands, Claude and Codex chat isolation, off-by-default routing, avoiding
+authentication while off, and rechecking session state during selection.
 
 `test_native_claude_smart_router.py` checks direct Claude's generic-spawn routing
 hook, workspace/provider and model-policy gates, opt-out and permission preservation,
@@ -16,6 +18,8 @@ identity and per-user authentication with temporary settings and synthetic ident
 `test_smart_router_configure.py` checks that interactive workspace setup offers a
 routing picker only for agents configured in that run. It covers user, machine,
 scripted, dry-run and session-preserving scopes and both action and mixed checklists.
+The native Claude, managed Claude and Cowork tests also verify targeted and
+all-agent uninstallation, including retry, retained edits and unrelated hooks.
 These tests do not establish live agent routing.
 
 Unified Smart Router control component tests in `test_cowork_routing.py` cover the
