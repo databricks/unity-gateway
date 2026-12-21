@@ -90,7 +90,14 @@ def test_user_identity_and_duplicate_hook_suppression(machine, monkeypatch):
     monkeypatch.setattr(
         v2.routing, "select_route", lambda *a, **kw: (v2.routing.RoutingDecision(MODEL), None)
     )
-    payload = {"session_id": "new", "tool_name": "Agent", "tool_input": {"prompt": "Help"}}
+    transcript = path.parent / "test-session.jsonl"
+    transcript.write_text(json.dumps({"sessionId": "new", "version": "2.1.325"}))
+    payload = {
+        "session_id": "new",
+        "transcript_path": str(transcript),
+        "tool_name": "Agent",
+        "tool_input": {"prompt": "Help"},
+    }
     assert native.route(payload, doc["env"]) is None
     assert native.route(payload, doc["env"], managed=True, host=HOST, workspace_id="999") is None
     assert not profiles
