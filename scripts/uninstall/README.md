@@ -39,11 +39,11 @@ By default the scripts run `ug revert`, sweep ug-owned files and the Codex telem
 `ug` and legacy `ucode`, and leave companion tools installed. macOS reverts machine-wide files as
 `root` and then reverts each selected user with `UG_SKIP_OS_SETTINGS=1`. Linux does the same, running
 per-user revert and file cleanup under each user's own privileges through
-`runuser -u <user> -- env -i` (explicit homes resolve through `getent` with `/etc/passwd` fallback;
-local-user enumeration reads `/etc/passwd` and applies `UID_MIN` from `/etc/login.defs`, defaulting to
-1000; symlinked homes or linked parent paths are refused), stripping the managed alias blocks from
+`runuser -u <user> -- env -i` (homes and user enumeration use `getent` with `/etc/passwd` fallback;
+`UID_MIN` from `/etc/login.defs` defaults to 1000; absent enumerated homes are skipped and symlinked
+homes or linked parent paths are refused), stripping the managed alias blocks from
 `/etc/bash.bashrc`, `/etc/bashrc`, `/etc/zsh/zshrc` and `/etc/zshrc`, and disabling/stopping then
-removing the per-user systemd units and wants links the background service installed. Windows reverts and cleans
+removing UG-marked per-user systemd units and wants links. `--skip-revert` leaves these units running. Windows reverts and cleans
 the machine plus the invoking elevated user's own profile; when running as `SYSTEM` (for example via
 Intune), it delegates per-user revert and cleanup to a one-shot Limited-token scheduled task running
 as each target user (`Interactive` for logged-on users, `S4U` for logged-off users). If a
@@ -54,8 +54,8 @@ If `ug` is missing, revert fails, or `--skip-revert` / `-SkipRevert` is passed, 
 back to ownership-aware direct cleanup:
 - Unrelated shared managed policy files (`managed-settings.json`, foreign Desktop policy,
   `/etc/codex/*.toml`, `/etc/kilo/kilo.json` / `ProgramData\OpenAI\Codex\*.toml`) are **preserved**
-  (with a warning) rather than deleted. The device-wide Copilot URL is cleared only by machine `ug revert`;
-  user-owned background-service files never authorize root to strip it.
+  (with a warning) rather than deleted. On Linux, the device-wide Copilot URL is cleared only by
+  machine `ug revert`; user-owned background-service files never authorize root to strip it.
 - Owned Claude Desktop MDM policy (macOS plist matching ug's helper; Windows
   `HKLM\SOFTWARE\Policies\Claude` values recorded in `ownership.json`) is removed before deleting
   the helper files. Linux has no Claude Desktop MDM policy.
@@ -63,9 +63,9 @@ back to ownership-aware direct cleanup:
   `agents-state.json`) and the `ug` runtime are
   **retained** when revert did not succeed or Desktop policy could not be removed so `ug revert`
   can be retried without breaking referenced policy helpers, unless `--purge-agent-settings` /
-  `-PurgeAgentSettings` is explicitly passed (on macOS and Linux, user-owned
+  `-PurgeAgentSettings` is explicitly passed. On Linux, user-owned
   `~/.ucode/managed-backups/manifest.json` is always preserved and retains the runtime, even when
-  `ug revert` exits successfully or purge is requested).
+  `ug revert` exits successfully or purge is requested.
 
 ## Options
 
@@ -82,8 +82,9 @@ back to ownership-aware direct cleanup:
 
 Without user selection, macOS uses `SUDO_USER` or the console user (falling back to all local users
 when running as `root` with no console user, e.g. at `loginwindow`); Linux uses `SUDO_USER` or all
-real local users (from `/etc/passwd`, applying `UID_MIN` from `/etc/login.defs` or defaulting to
-1000, excluding `nobody`/`nfsnobody`/65534) when it runs unattended as `root`; Windows uses the elevated user, or all real local profiles
+real users with local homes (from `getent passwd`, or `/etc/passwd` as fallback, applying `UID_MIN`
+from `/etc/login.defs` or defaulting to 1000, excluding `nobody`/`nfsnobody`/65534) when it runs
+unattended as `root`; Windows uses the elevated user, or all real local profiles
 when running as
 `SYSTEM`. `--user` and `--all-users` (or their Windows counterparts) are mutually exclusive. Jamf
 passes its three standard arguments before any macOS script options, and the Linux script tolerates

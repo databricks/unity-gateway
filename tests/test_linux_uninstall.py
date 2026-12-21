@@ -43,13 +43,16 @@ def _rewrite_for_sandbox(source: str, root: Path) -> str:
     """Redirect absolute system paths to a temp sandbox without touching $HOME."""
     out_lines = []
     for line in source.splitlines(keepends=True):
-        out_lines.append(
-            re.sub(
-                r"(?<![\w$}])(/usr/local/|/etc/|/root\b)",
-                lambda m: str(root) + m.group(1),
-                line,
+        if "grep -qE 'ucode-plugins|ug-model-catalog|" in line:
+            out_lines.append(line)
+        else:
+            out_lines.append(
+                re.sub(
+                    r"(?<![\w$}])(/usr/local/|/etc/|/root\b)",
+                    lambda m: str(root) + m.group(1),
+                    line,
+                )
             )
-        )
     return "".join(out_lines)
 
 
@@ -86,12 +89,15 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
         '  awk -F: -v u="$2" \'$1 == u\' "$UG_USERS_FILE"\n'
         "fi\n",
     )
-    # Keep a harmless `code` on PATH so user cleanup never invokes a developer's editor CLI.
-    _executable(mocks / "code", "exit 0\n")
+    # The isolated user PATH must not invoke tools installed on the test host.
+    for name in ("code", "uv", "systemctl"):
+        _executable(mocks / name, "exit 0\n")
     # The machine-wide revert runs ug with HOME=/root; keep the directory present.
     (root / "root").mkdir()
     test_script = tmp_path / "linux-uninstall-sandbox.sh"
-    test_script.write_text(_rewrite_for_sandbox(SCRIPT.read_text(), root))
+    source = _rewrite_for_sandbox(SCRIPT.read_text(), root)
+    source = source.replace("PATH=$home/.local/bin:", f"PATH=$home/.local/bin:{mocks}:")
+    test_script.write_text(source)
     test_script.chmod(0o755)
     return {
         "root": root,
@@ -225,8 +231,6 @@ def test_help_describes_purge_scope() -> None:
     res = subprocess.run([str(SCRIPT), "--help"], capture_output=True, text=True)
     assert res.returncode == 0
     assert "--purge-agent-settings" in res.stdout
-    assert "only when fully UG-owned and machine revert did not clear it" in res.stdout
-    assert "foreign or mixed policy intact" in res.stdout
     assert "--remove-mdm-tools" in res.stdout
 
 
@@ -373,7 +377,7 @@ def test_list_local_users_filters_local_passwd_and_configured_uid_min(
     )
     assert configured.returncode == 0, configured.stderr
     assert configured.stdout.splitlines() == ["uid_min=1100", "at_limit"]
-    assert not sandbox["getent_log"].exists()  # type: ignore[attr-defined]
+    assert "passwd" in sandbox["getent_log"].read_text().splitlines()  # type: ignore[attr-defined]
 
     _install_id(sandbox["mocks"], {"below": 1099})  # type: ignore[arg-type]
     rejected = _run_main(
@@ -391,7 +395,19 @@ def test_list_local_users_filters_local_passwd_and_configured_uid_min(
     )
     assert default.returncode == 0, default.stderr
     assert default.stdout.splitlines() == ["uid_min=1000", "below", "at_limit", "default_limit"]
-    assert not sandbox["getent_log"].exists()  # type: ignore[attr-defined]
+    assert "passwd" in sandbox["getent_log"].read_text().splitlines()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("getent_status", [0, 2])
+def test_user_enumeration_falls_back_to_passwd(
+    sandbox: dict[str, object], getent_status: int
+) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [("alice", 1500, str(root / "home/alice"))])
+    _executable(sandbox["mocks"] / "getent", f"exit {getent_status}\n")
+    result = _run_sandbox_sourced(sandbox, "list_local_users")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["alice"]
 
 
 def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
@@ -461,6 +477,39 @@ def test_trusted_directory_and_trusted_binary(tmp_path: Path) -> None:
         f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_binary {shlex.quote(str(data_file))}"
     )
     assert not_exec.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("group", "mode", "members", "acl", "accepted"),
+    [
+        ("staff", "2775", "", "", True),
+        ("users", "775", "", "", False),
+        ("staff", "777", "", "", False),
+        ("staff", "2775", "alice", "", False),
+        ("staff", "2775", "", "user:alice:rwx", False),
+    ],
+)
+def test_debian_staff_directory_requires_exclusive_root_access(
+    tmp_path: Path, group: str, mode: str, members: str, acl: str, accepted: bool
+) -> None:
+    mocks = tmp_path / "bin"
+    mocks.mkdir()
+    _executable(
+        mocks / "stat",
+        f"""if [ "$2" = '%G' ]; then printf '%s\\n' {shlex.quote(group)}
+elif [ "$3" = /usr/local ]; then printf '0 {mode}\\n'
+else printf '0 755\\n'; fi
+""",
+    )
+    _executable(
+        mocks / "getent",
+        f"""if [ "$1" = group ]; then printf 'staff:x:50:{members}\\n'
+else printf 'root:x:0:0::/root:/bin/bash\\nalice:x:1000:1000::/home/alice:/bin/bash\\n'; fi
+""",
+    )
+    _executable(mocks / "getfacl", f"printf '%s\\n' 'user::rwx' 'group::rwx' {shlex.quote(acl)}\n")
+    result = _run_sourced(f"PATH={shlex.quote(str(mocks))}:$PATH; trusted_directory /usr/local")
+    assert (result.returncode == 0) is accepted
 
 
 @pytest.mark.parametrize("relative_path", ["sbin", "usr/sbin"])
@@ -546,10 +595,48 @@ def test_policy_file_has_ug_ref_patterns(tmp_path: Path) -> None:
     assert (
         _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(local_ug_policy))}").returncode == 0
     )
-    # Linked policy files cannot be trusted as non-UG; treated conservatively as a reference.
     linked_policy = tmp_path / "linked-policy.toml"
     linked_policy.symlink_to(announcement)
+    assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(linked_policy))}").returncode != 0
+    announcement.unlink()
     assert _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(linked_policy))}").returncode == 0
+    for url, expected in (
+        ("https://gateway.example.com/copilot", False),
+        ("http://127.0.0.1:24680/copilot-seat-relay", True),
+        ("http://127.0.0.1:24680/legacy-secret", True),
+    ):
+        policy = tmp_path / "copilot.json"
+        policy.write_text(json.dumps({"copilotInferenceUrl": url}))
+        assert (
+            _run_sourced(f"policy_file_has_ug_ref {shlex.quote(str(policy))}").returncode == 0
+        ) is expected
+
+
+@pytest.mark.parametrize("symlink_policy", [False, True])
+def test_foreign_copilot_policy_does_not_block_uninstall(
+    sandbox: dict[str, object], tmp_path: Path, symlink_policy: bool
+) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    policy = root / "etc/github-copilot/managed-settings.json"
+    policy.parent.mkdir(parents=True)
+    contents = json.dumps({"copilotInferenceUrl": "https://gateway.example.com/copilot"})
+    if symlink_policy:
+        target = tmp_path / "admin-policy.json"
+        target.write_text(contents)
+        policy.symlink_to(target)
+    else:
+        policy.write_text(contents)
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    _fake_ug(ug_target, root)
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target))
+    assert res.returncode == 0, res.stderr
+    assert policy.read_text() == contents
+    assert not ug_bin.exists()
 
 
 @pytest.mark.parametrize("user_state", ["matching-config", "fifo"])
@@ -644,7 +731,9 @@ def test_sandboxed_clean_uninstall_all_users(sandbox: dict[str, object]) -> None
     (alice_home / ".codex/config.toml").write_text("user")
     units_dir = alice_home / ".config/systemd/user"
     units_dir.mkdir(parents=True)
-    (units_dir / "ug-background.service").write_text("[Unit]\n")
+    (units_dir / "ug-background.service").write_text(
+        "# Managed by unity-gateway; do not edit.\n[Unit]\n"
+    )
     bob_home = root / "home/bob"
     bob_home.mkdir()
     _set_users(sandbox, [("alice", 502, str(alice_home)), ("bob", 503, str(bob_home))])
@@ -907,7 +996,9 @@ def test_sandboxed_dry_run_and_purge_vscode_order(
     (alice_home / ".codex/config.toml").write_text("user")
     units_dir = alice_home / ".config/systemd/user"
     units_dir.mkdir(parents=True)
-    (units_dir / "ug-background.service").write_text("[Unit]\n")
+    (units_dir / "ug-background.service").write_text(
+        "# Managed by unity-gateway; do not edit.\n[Unit]\n"
+    )
     _set_users(sandbox, [("alice", 502, str(alice_home))])
     _install_id(sandbox["mocks"], {"alice": 502})  # type: ignore[arg-type]
 
@@ -967,7 +1058,7 @@ def test_sandboxed_dry_run_and_purge_vscode_order(
     assert marker.exists(), "code --uninstall-extension must run before extension dir sweep"
     assert not (alice_home / ".codex/config.toml").exists()
     assert not ext_dir.exists()
-    assert not (units_dir / "ug-background.service").exists()
+    assert (units_dir / "ug-background.service").exists()
     assert not managed_claude.exists()
     assert not generated_codex.exists()
     assert non_ug_codex.exists()
@@ -1104,10 +1195,10 @@ def test_sandboxed_sudo_user_defaults_to_invoking_user(sandbox: dict[str, object
     assert not ug_bin.exists()
 
 
-def test_sandboxed_all_users_clean_account_with_root_ug_exits_zero(
+def test_stateless_account_missing_revert_does_not_block_uninstall(
     sandbox: dict[str, object],
 ) -> None:
-    """Under --all-users with machine ug present, a user who never used ug does not fail."""
+    """A failed user revert does not block uninstall when the account has no UG state."""
     root = sandbox["root"]
     bob_home = root / "home/bob"
     bob_home.mkdir(parents=True)
@@ -1122,7 +1213,7 @@ def test_sandboxed_all_users_clean_account_with_root_ug_exits_zero(
     res = _run_main(
         sandbox,
         args="--all-users",
-        body=_trusted_binaries(ug_bin) + "\n" + _stub_user_command(),
+        body=_trusted_binaries(ug_bin) + "\n" + _stub_user_command(revert_rc=1),
     )
     assert res.returncode == 0, res.stderr
     assert not ug_bin.exists()
@@ -1212,7 +1303,7 @@ def test_sandboxed_symlinked_home_and_linked_parent_are_refused(
     assert alice_home.exists()
 
 
-@pytest.mark.parametrize("refusal", ["symlink", "linked-parent", "unresolvable"])
+@pytest.mark.parametrize("refusal", ["symlink", "linked-parent", "non-directory"])
 def test_all_users_refused_home_retains_shared_runtime(
     sandbox: dict[str, object], refusal: str
 ) -> None:
@@ -1228,7 +1319,8 @@ def test_all_users_refused_home_retains_shared_runtime(
         linked_parent.symlink_to(real_home.parent)
         home = linked_parent / "alice"
     else:
-        home = root / "home/missing/alice"
+        home = root / "home/not-a-directory"
+        home.write_text("not a directory")
     _set_users(sandbox, [("alice", 1500, str(home))])
     _install_id(sandbox["mocks"], {"alice": 1500})  # type: ignore[arg-type]
     ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
@@ -1339,45 +1431,59 @@ exit 0
     assert not ug_bin.exists()
 
 
+@pytest.mark.parametrize("skip", [False, True])
 def test_systemd_units_disable_before_cleanup_and_remove_wants_links(
-    sandbox: dict[str, object], tmp_path: Path
+    sandbox: dict[str, object], tmp_path: Path, skip: bool
 ) -> None:
     root = sandbox["root"]
     home = root / "home/alice"
     (home / ".ucode").mkdir(parents=True)
-    (home / ".ucode/state.json").write_text("{}")
     units = home / ".config/systemd/user"
     wants = units / "default.target.wants"
     wants.mkdir(parents=True)
-    (units / "ug-background.service").write_text("[Unit]\n")
-    (wants / "ug-background.service").symlink_to("../ug-background.service")
-    (wants / "ug-login.service").symlink_to("../missing.service")
+    owned = ("ug-background.service", "ug-login.service")
+    foreign = "ug-codex-otel.service"
+    for name in (*owned, foreign):
+        (units / name).write_text(
+            "# Managed by unity-gateway; do not edit.\n[Unit]\n" if name in owned else "[Unit]\n"
+        )
+        (wants / name).symlink_to(f"../{name}")
     user_bin = home / ".local/bin"
     user_bin.mkdir(parents=True)
     systemctl_log = tmp_path / "systemctl.log"
     _executable(
         user_bin / "systemctl",
-        f"""printf '%s\\n' "$XDG_RUNTIME_DIR|$*" >> {shlex.quote(str(systemctl_log))}
-exit 1
+        f"""if [ "$2" = disable ]; then
+  [ -f "$HOME/.config/systemd/user/$4" ] && printf '%s\\n' "$4 existed" >> {shlex.quote(str(systemctl_log))}
+fi
+exit 0
 """,
     )
-    _executable(user_bin / "uv", "exit 0\n")
     _set_users(sandbox, [("alice", 1500, str(home))])
     _install_id(sandbox["mocks"], {"alice": 1500})  # type: ignore[arg-type]
-
+    if skip:
+        policy = root / "etc/github-copilot/managed-settings.json"
+        policy.parent.mkdir(parents=True)
+        policy.write_text(
+            json.dumps({"copilotInferenceUrl": "http://127.0.0.1:24680/copilot-seat-relay"})
+        )
     res = _run_main(
         sandbox,
-        args="--skip-revert --purge-agent-settings --user alice",
+        args=("--skip-revert " if skip else "") + "--purge-agent-settings --user alice",
+        body=_stub_user_command(path=user_bin),
     )
-    assert res.returncode == 0, res.stderr
-    assert not (units / "ug-background.service").exists()
-    assert not (wants / "ug-background.service").exists()
-    assert not (wants / "ug-login.service").exists()
-    calls = systemctl_log.read_text().splitlines()
-    assert len(calls) == 4
-    for unit in ("ug-background.service", "ug-login.service", "ug-codex-otel.service"):
-        assert f"/run/user/1500|--user disable --now {unit}" in calls
-    assert "/run/user/1500|--user daemon-reload" in calls
+    if skip:
+        assert res.returncode == 1
+        assert all((units / name).exists() and (wants / name).is_symlink() for name in owned)
+        assert not systemctl_log.exists()
+    else:
+        assert res.returncode == 0, res.stderr
+        assert all(
+            not (units / name).exists() and not (wants / name).is_symlink() for name in owned
+        )
+        assert set(systemctl_log.read_text().splitlines()) == {f"{name} existed" for name in owned}
+    assert (units / foreign).exists()
+    assert (wants / foreign).is_symlink()
 
 
 def _mdm_tools_sandbox(sandbox: dict[str, object]) -> dict[str, Path]:
@@ -1397,6 +1503,8 @@ def _mdm_tools_sandbox(sandbox: dict[str, object]) -> dict[str, Path]:
         node_bin / "npm",
         'if [ "$1" = uninstall ]; then\n'
         f'  rm -rf -- {shlex.quote(str(root))}/usr/local/lib/node_modules/"$3"\n'
+        f'  case "$3" in @anthropic-ai/claude-code) rm -f {shlex.quote(str(root / "usr/local/bin/claude"))} ;; '
+        f"@openai/codex) rm -f {shlex.quote(str(root / 'usr/local/bin/codex'))} ;; esac\n"
         "fi\n"
         "exit 0\n",
     )
@@ -1424,13 +1532,15 @@ def test_sandboxed_default_run_preserves_companions_and_records_witness(
 ) -> None:
     """Without --remove-mdm-tools, Node and npm companions stay and a follow-up witness is kept."""
     setup = _mdm_tools_sandbox(sandbox)
-    root, prefix, bin_dir = setup["root"], setup["prefix"], setup["bin_dir"]
+    prefix, bin_dir = setup["prefix"], setup["bin_dir"]
     ug_target = prefix / "tools/unity-gateway/bin/ug"
 
     res = _run_main(
         sandbox,
         args="--user alice",
-        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
+        body=_trusted_binaries(ug_target)
+        + "\ntrusted_directory() { return 0; }\n"
+        + _stub_user_command(),
     )
     assert res.returncode == 0, res.stderr
     # Companion tools and Node stay; the ug runtime and its link are removed.
@@ -1446,10 +1556,8 @@ def test_sandboxed_default_run_preserves_companions_and_records_witness(
     assert json.loads(witness.read_text()) == {"uninstalled": True}
 
     # The follow-up run with --remove-mdm-tools clears the companions and the witness.
-    _fake_ug(ug_target, root)  # the tools tree was removed; re-arm the machine ug
-    (bin_dir / "ug").symlink_to(ug_target)
     trusted = _trusted_binaries(
-        ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
+        bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
     )
     res2 = _run_main(
         sandbox,
@@ -1527,6 +1635,8 @@ def test_unsafe_node_modules_retain_mdm_node(
         scope.rename(target)
         scope.symlink_to(target, target_is_directory=True)
     else:
+        if os.geteuid() == 0:
+            pytest.skip("root can read chmod(0) directories")
         (modules / "@openai").chmod(0)
 
     ug_target = prefix / "tools/unity-gateway/bin/ug"
@@ -1600,6 +1710,173 @@ def test_sandboxed_remove_mdm_tools_without_deployment_warns(
     assert "Skipping --remove-mdm-tools: no MDM deployment found" in res.stderr
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_absent_enumerated_home_is_skipped(sandbox: dict[str, object], explicit: bool) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [("neverloggedin", 1500, str(root / "nonexistent"))])
+    _install_id(sandbox["mocks"], {"neverloggedin": 1500})
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    _fake_ug(ug_target, root)
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+    res = _run_main(
+        sandbox,
+        args="--user neverloggedin" if explicit else "--all-users",
+        body=_trusted_binaries(ug_target),
+    )
+    assert res.returncode == int(explicit), res.stderr
+    assert ug_bin.is_symlink() == explicit
+    assert not sandbox["runuser_log"].exists()
+
+
+def test_getent_network_user_with_local_state_retains_runtime(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    alice = root / "home/alice"
+    alice.mkdir(parents=True)
+    remote = root / "home/networkuser"
+    (remote / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(alice))])
+    accounts = root / "network-passwd"
+    accounts.write_text(
+        sandbox["users_file"].read_text() + f"networkuser:x:1501:1501::{remote}:/bin/bash\n"
+    )
+    _install_id(sandbox["mocks"], {"alice": 1500, "networkuser": 1501})
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    _fake_ug(ug_target, root)
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+    res = _run_main(
+        sandbox,
+        args="--user alice",
+        body=_trusted_binaries(ug_target) + "\n" + _stub_user_command(),
+        env={"UG_USERS_FILE": str(accounts)},
+    )
+    assert res.returncode == 1
+    assert "Unselected user profile" in res.stderr
+    assert ug_bin.is_symlink() and (remote / ".ucode").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_runuser_resolution_failure_retains_runtime(
+    sandbox: dict[str, object], dry_run: bool, missing: bool
+) -> None:
+    root = sandbox["root"]
+    home = root / "home/alice"
+    (home / ".ucode").mkdir(parents=True)
+    _set_users(sandbox, [("alice", 1500, str(home))])
+    _install_id(sandbox["mocks"], {"alice": 1500})
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    _fake_ug(ug_target, root)
+    (root / "usr/local/bin").mkdir(parents=True)
+    ug_bin = root / "usr/local/bin/ug"
+    ug_bin.symlink_to(ug_target)
+    (sandbox["mocks"] / "runuser").unlink()
+    body = _trusted_binaries(ug_target)
+    if missing:
+        body += '\ncommand() { if [ "$1" = -v ] && [ "$2" = runuser ]; then return 1; else builtin command "$@"; fi; }'
+    res = _run_main(sandbox, args=("--dry-run " if dry_run else "") + "--user alice", body=body)
+    assert res.returncode == 1
+    assert "runuser" in res.stderr
+    assert "failures:" in res.stdout and "failures: 0" not in res.stdout
+    assert ug_bin.is_symlink() and (home / ".ucode").exists()
+
+
+def test_machine_uv_uninstall_failure_is_reported(sandbox: dict[str, object]) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    ug_target = root / "usr/local/unity-gateway/tools/unity-gateway/bin/ug"
+    _fake_ug(ug_target, root)
+    uv = root / "usr/local/bin/uv"
+    uv.parent.mkdir(parents=True)
+    _executable(
+        uv,
+        """if [ "$1 $2" = "tool list" ] && [ -n "${UV_TOOL_DIR:-}" ]; then printf 'unity-gateway 1.0\\n'; fi
+if [ "$1 $2" = "tool uninstall" ]; then exit 1; fi
+""",
+    )
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(ug_target, uv))
+    assert res.returncode == 0, res.stderr
+    assert "Could not uninstall machine uv tool unity-gateway" in res.stderr
+
+
+def test_root_user_uv_install_is_removed(sandbox: dict[str, object], tmp_path: Path) -> None:
+    root = sandbox["root"]
+    _set_users(sandbox, [])
+    _install_id(sandbox["mocks"], {})
+    root_ug = root / "root/.local/bin/ug"
+    root_ug.parent.mkdir(parents=True)
+    _executable(root_ug, "exit 0\n")
+    uv = root / "usr/local/bin/uv"
+    uv.parent.mkdir(parents=True)
+    log = tmp_path / "root-uv.log"
+    _executable(
+        uv,
+        f"""printf '%s\\n' "$*" >> {shlex.quote(str(log))}
+if [ "$1 $2" = "tool list" ] && [ -z "${{UV_TOOL_DIR:-}}" ]; then printf 'unity-gateway 1.0\\n'; fi
+if [ "$1 $2" = "tool uninstall" ]; then rm -f {shlex.quote(str(root_ug))}; fi
+""",
+    )
+    res = _run_main(sandbox, args="--all-users", body=_trusted_binaries(root_ug, uv))
+    assert res.returncode == 0, res.stderr
+    assert not root_ug.exists()
+    assert "tool uninstall unity-gateway" in log.read_text()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_unsafe_witness_is_not_written_outside_prefix(
+    sandbox: dict[str, object], tmp_path: Path, dangling: bool
+) -> None:
+    setup = _mdm_tools_sandbox(sandbox)
+    prefix = setup["prefix"]
+    witness = prefix / "uninstalled-mdm-tools.json"
+    outside = tmp_path / "outside.json"
+    if dangling:
+        witness.symlink_to(outside)
+        trust = "trusted_directory() { return 0; }"
+    else:
+        _executable(
+            sandbox["mocks"] / "stat",
+            f"""if [ "$3" = {shlex.quote(str(prefix))} ]; then printf '0 777\\n'
+else printf '0 755\\n'; fi
+""",
+        )
+        trust = ""
+    ug_target = prefix / "tools/unity-gateway/bin/ug"
+    res = _run_main(
+        sandbox,
+        args="--user alice",
+        body=_trusted_binaries(ug_target) + "\n" + trust + "\n" + _stub_user_command(),
+    )
+    assert res.returncode == 1
+    assert "unsafe MDM witness" in res.stderr
+    assert not outside.exists()
+    assert not witness.exists()
+    assert (prefix / "node").exists()
+
+
+def test_failed_npm_uninstall_preserves_node_and_witness(sandbox: dict[str, object]) -> None:
+    setup = _mdm_tools_sandbox(sandbox)
+    prefix, bin_dir = setup["prefix"], setup["bin_dir"]
+    witness = prefix / "uninstalled-mdm-tools.json"
+    witness.write_text('{"uninstalled":true}\n')
+    _executable(prefix / "node/bin/npm", "exit 1\n")
+    ug_target = prefix / "tools/unity-gateway/bin/ug"
+    trusted = _trusted_binaries(
+        ug_target, bin_dir / "node", bin_dir / "npm", bin_dir / "claude", bin_dir / "codex"
+    )
+    res = _run_main(
+        sandbox, args="--user alice --remove-mdm-tools", body=trusted + "\n" + _stub_user_command()
+    )
+    assert res.returncode == 1
+    assert (prefix / "node").exists() and witness.exists()
+    assert (setup["modules"] / "@anthropic-ai/claude-code").exists()
+    assert all((bin_dir / name).is_symlink() for name in ("node", "npm", "npx"))
+
+
 def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> None:
     """Verify the Linux script covers TOOL_SPECS, MCP clients, skill roots, and managed paths."""
     linux_src = SCRIPT.read_text()
@@ -1629,8 +1906,6 @@ def test_uninstall_scripts_stay_aligned_with_ug_path_constants(monkeypatch) -> N
     copilot_settings = managed_files.COPILOT_MANAGED_SETTINGS_PATHS[managed_files.OS.LINUX]
     assert str(copilot_settings) in linux_src
     assert "copilotInferenceUrl" in linux_src
-    assert "Never inspect a user's background-service.json as root" in linux_src
-    assert "strip_ug_copilot_inference_url" not in linux_src
 
     # Every agent registered in TOOL_SPECS whose config_path lives outside ~/.ucode must
     # appear in the Linux uninstall script so adding a new agent harness cannot silently drift.

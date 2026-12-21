@@ -527,12 +527,13 @@ CLI parsing and exit codes (including runner positional prefixes), user selectio
 machine revert behind trusted-directory/binary checks with ownership-aware fallback that preserves
 shared policy and recovery state, fully-UG-owned purge boundaries, managed-backup retention even
 after successful revert, isolated Python JSON helpers, and device Copilot policy isolation from
-user-owned files. Linux coverage also checks local `/etc/passwd` enumeration and `UID_MIN`,
-`runuser` resolution, systemd disable/link cleanup, rc failures retaining runtime, failed user sweeps
-skipping uv removal, and Node preservation for unrelated or unsafe global npm paths. It also covers
-foreign Node symlinks, the standalone Databricks CLI, follow-up witnesses, and path-constant
-alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots, and background services.
-The Linux suite also exercises the script's runuser handoff arguments through a recording stub. These
+user-owned files. Linux coverage also checks `getent` account enumeration and `UID_MIN`,
+`runuser` resolution, owned and foreign systemd unit cleanup, rc failures retaining runtime, failed
+user sweeps skipping uv removal, and Node preservation for unrelated or unsafe global npm paths.
+It covers foreign Node symlinks, the standalone Databricks CLI, witness-only follow-up removal,
+and path-constant alignment with `ucode`'s managed files, TOOL_SPECS, MCP clients, skill roots,
+and background services. The Linux sandbox isolates per-user commands from host tools and records
+the script's runuser handoff arguments in a stub. These
 checks do not execute a real `ug revert`, an MDM runner, or an end-to-end uninstall on a provisioned
 device.
 
