@@ -637,6 +637,9 @@ def test_claude_mod_legs_mirror_ci_yml():
     ci = _workflow_jobs("ci.yml")["claude-mod"]
     flaky = _workflow_jobs("scheduled-flaky-tests.yml")["flaky-claude-mod"]
     assert _matrix_include(flaky) == _matrix_include(ci)
+    for job, name in ((ci, "Validate and test"), (flaky, "quarantined native Claude tests")):
+        native_step = job.split(name, 1)[1].split("\n      - ", 1)[0]
+        assert "MANAGED_POLICY: ${{ matrix.managed-policy }}" in native_step
 
 
 def test_e2e_classes_mirror_ci_yml_e2e_shards():

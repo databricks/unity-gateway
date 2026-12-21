@@ -25,19 +25,19 @@ note = "Use `default_models` in the agent configuration."
 [[managed_config]]
 path = "provider.databricks-anthropic"
 class = "reserved"
-note = "The AI Gateway provider for Claude models."
+note = "The AI Gateway provider for Claude models. Unity Gateway writes only its `whitelist`, from the managed model list."
 
 [[managed_config]]
 path = "provider.databricks-google"
 class = "reserved"
-note = "The AI Gateway provider for Gemini models."
+note = "The AI Gateway provider for Gemini models. Unity Gateway writes only its `whitelist`, from the managed model list."
 
 [[managed_config]]
 path = "provider.databricks-oss"
 class = "reserved"
-note = "The AI Gateway provider for open-weight models."
+note = "The AI Gateway provider for open-weight models. Unity Gateway writes only its `whitelist`, from the managed model list."
 
 [[managed_config]]
 path = "provider.databricks-openai"
 class = "reserved"
-note = "The AI Gateway provider for GPT models."
+note = "The AI Gateway provider for GPT models. Unity Gateway writes only its `whitelist`, from the managed model list."

@@ -10,6 +10,7 @@ write into the box first clears it. Terminal traffic is otherwise forwarded unch
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import fcntl
 import json
 import math
@@ -36,7 +37,7 @@ from ucode.smart_routing.claude_hooks import (
     held_prompt_digest,
     held_prompt_record,
 )
-from ucode.smart_routing.prompt_route import run_with_deadline
+from ucode.smart_routing.deadline import run_with_deadline
 from ucode.smart_routing.v2 import ClaudeRoutingSetupError, format_routing_notice
 
 MAX_MODEL_NAME_LEN = 200
@@ -433,7 +434,14 @@ def serve_first_prompt_socket(
             with contextlib.suppress(OSError):
                 _retire_hold(path)
 
-    thread = threading.Thread(target=serve, name="claude-first-prompt", daemon=True)
+    # Run in the launch's context so a scoped selector (smart_routing.config.version_scope)
+    # still reads on this thread after the launch consumed the environment's selector.
+    thread = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(serve,),
+        name="claude-first-prompt",
+        daemon=True,
+    )
     thread.start()
     return thread
 
