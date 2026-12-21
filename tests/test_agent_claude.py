@@ -1073,6 +1073,24 @@ class TestRelayBlockingManagedSettings:
         assert not claude.static_models_need_subscription_relay(state)
         assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
 
+    def test_published_managed_configure_note_points_to_global_configure(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        path = tmp_path / "managed-settings.json"
+        path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a: "fixture")
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lambda *_a: RelayLookup.RELAYED)
+        state = {"workspace": WS, "claude_static_models": ["main.default.relayed"]}
+
+        assert not claude.static_models_need_subscription_relay(state, configuring=True)
+        out = capsys.readouterr().out
+        assert "ug configure --global" in out
+        assert "ug revert" not in out
+
     def test_published_managed_fixed_relay_still_checks_models(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)

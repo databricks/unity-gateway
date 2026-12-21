@@ -2905,9 +2905,16 @@ def use_model_service_relay(
         if not configuring and not _explicit_configure and path:
             managed_checked = True
             try:
-                if _prepare_managed_relay(path, state):
-                    return workspace_auth
-            except RuntimeError:
+                blocker = _prepare_managed_relay(path, state)
+            except RuntimeError as exc:
+                print_note(f"Using Databricks authentication for this model list: {exc}")
+                return workspace_auth
+            if blocker:
+                policy, conflicts = blocker
+                databricks._debug(
+                    "codex relay",
+                    f"skipping static-list relay lookup: {policy} defines {', '.join(conflicts)}",
+                )
                 return workspace_auth
         if not relay_model_services(state, candidates, configuring=configuring):
             return workspace_auth

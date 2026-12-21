@@ -2004,10 +2004,16 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if configuring:
         conflicts = _relay_blocking_managed_settings(state)
         if conflicts:
+            remediation = (
+                "Ask your administrator or run `ug configure --global` to update machine-wide "
+                "settings."
+                if published_agent_config_used()
+                else "If ug created them, run `ug revert`, then `ug configure`."
+            )
             print_note(
                 f"{', '.join(relay_backed)} need your Claude subscription, but Claude Code's "
                 f"managed settings define {', '.join(conflicts)}, so ug keeps Databricks "
-                "authentication. If ug created them, run `ug revert`, then `ug configure`."
+                f"authentication. {remediation}"
             )
             return False
     return True
