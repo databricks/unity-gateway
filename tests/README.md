@@ -483,7 +483,10 @@ traffic default.
 Region- and provider-prefixed GPT targets reuse native metadata and deduplicate with unprefixed destinations;
 component checks cover fallbacks, missing GPT metadata, and preserved incompatibility errors.
 Selected-credential lookup uses controlled time; the separate deadline case advances it
-to verify that exhausted lookups do not run. Every explicit `system.ai.*` destination
+to verify that exhausted lookups do not run. `UG_SKIP_CODEX_CATALOG_BUILD` under
+`ug configure --global` has component coverage in `test_agent_codex.py` and
+`test_published_agent_config.py`: no build runs, a machine-wide catalog an earlier run wrote and
+its reference stay unchanged, and a first run or a catalog ug did not write names no catalog. Every explicit `system.ai.*` destination
 gets hidden catalog aliases, including its native GPT ID when translated. The first-listed
 destination copies the service's metadata; additional destinations use their own bundled
 metadata when available, otherwise the service's metadata. Component cases mirror a
