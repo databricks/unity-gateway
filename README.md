@@ -1370,9 +1370,20 @@ require `ug` on PATH. Explicit models, specialized agents, resumed agents
 and UG-routed sessions retain their existing behavior. Direct sessions omit
 first-prompt routing, savings and automatic orchestration.
 
-Native Codex CLI and Desktop sessions currently lack a verified workspace in
-their spawn hooks. The full routing integration also relies on starting a
-separate Codex app-server. Both targets report unsupported in `status`.
+For plain `codex` and Codex Desktop, `ug configure smart-router enable codex` and
+`ug configure smart-router enable codex-desktop` control the same per-user hook.
+Both require an already configured `DatabricksRelay` connection and its UG
+model catalog. Restart Codex and approve the UG hook through the native hook
+review if prompted. Administrators must permit user hooks. Plain Codex starts without a UG wrapper or a separate app-server.
+
+For a top-level direct, plaintext `spawn_agent` call, the existing relay
+records a one-minute fingerprint of the workspace, installation generation, thread,
+turn, call ID and arguments. The hook checks that evidence before sending the
+assignment to the workspace router. It preserves explicitly selected models
+and roles. Direct gateway connections, encrypted or nested code-mode calls,
+and streams without matching evidence continue with Codex's own selection.
+This provides subagent model selection only. Native CLI and Desktop verification
+against a live workspace is outstanding.
 
 Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a

@@ -1,5 +1,31 @@
 # Integration tests
 
+Native Codex relay-based routing has [synthetic transport and hook coverage](../test_native_codex_smart_router.py). Live CLI and Desktop checks still need a configured relay workspace, an approved native hook and a correlated child request using the selected model.
+
+A Codex 0.179.0 experiment
+used the real Linux `codex exec` client with local synthetic Responses streams.
+A managed PreToolUse hook selected a different child model, confirmed by the
+child request. The transcript showed the same provider ID in every hook case.
+
+| Configuration | Workspace observed on the wire |
+| --- | --- |
+| User provider named `Databricks-ws551` | 551 |
+| Same ID with a profile, command-line override or resume pointing elsewhere | 999 |
+| Legacy managed configuration with an environment header override | 888 |
+| Full provider definition and selection in `requirements.toml` with the tested CLI, environment header or resume overrides | 551 |
+
+The hook could see the call ID and plaintext marker in the transcript. It could
+not tell which destination handled the request. Reading a local policy file
+also leaves [higher-priority enterprise and MDM requirements](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/config/src/loader/mod.rs#L144-L158)
+unaccounted for. Keep the per-request workspace check for the relay.
+
+In two additional runs without a hook, the fixture supplied a model in a
+plaintext `collaboration.spawn_agent` call. Codex requested that model for the
+child, including `catalog.schema.specialist` when present in the local model
+catalog. This tests client behavior only. The fixture supplied the selection.
+It does not demonstrate a live gateway rewrite, encrypted or nested calls,
+interactive CLI or Desktop support.
+
 Smart Router configure prompts and the separate configuration command have component
 coverage in `../test_smart_router_configure.py`. Live interactive setup with Desktop
 and real workspace authentication has not yet been verified.

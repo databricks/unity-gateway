@@ -1,5 +1,7 @@
 # Test suites and user journeys
 
+`test_native_codex_smart_router.py` feeds a synthetic upstream Responses SSE stream into the existing relay and invokes the native hook through the CLI. It checks the selected model, replay and workspace isolation, opaque and nested calls, native controls and hook cleanup.
+
 `test_native_claude_smart_router.py` checks direct Claude's generic-spawn routing
 hook, workspace/provider and model-policy gates, opt-out and permission preservation,
 catalog discovery including custom and non-Claude models, local file ownership, skill installation, session isolation and cleanup

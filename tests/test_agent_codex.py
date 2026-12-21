@@ -4471,7 +4471,7 @@ class TestCodexManagedConfig:
         codex.write_tool_config(dict(state), relayed=True)
 
         app_path = codex._legacy_config_path()
-        relay_catalog = codex._desktop_relay_catalog_path()
+        relay_catalog = codex.desktop_relay_catalog_path()
         doc = read_toml_safe(app_path)
         assert doc["model_provider"] == codex.CODEX_APP_RELAY_PROVIDER_NAME
         assert doc["model_catalog_json"] == str(relay_catalog)
@@ -4568,7 +4568,7 @@ class TestCodexManagedConfig:
         assert updated["auth"] == gateway["auth"]
         assert updated["base_url"] == gateway["base_url"]
         assert updated["http_headers"][codex.MODEL_SERVICE_PARENT_SCHEMA_HEADER] == "main.team"
-        assert codex._desktop_relay_catalog_path().exists()
+        assert codex.desktop_relay_catalog_path().exists()
         assert background_service.listeners() == {
             "codex-relay": _relay_listener(WS, model_service=True)
         }
@@ -4577,7 +4577,7 @@ class TestCodexManagedConfig:
             managed,
             codex.CODEX_CONFIG_PATH,
             codex._legacy_config_path(),
-            codex._desktop_relay_catalog_path(),
+            codex.desktop_relay_catalog_path(),
             background_service.config_path(),
             background_service.service_path(background_service.SERVICE),
             managed_files.CODEX_SYSTEM_CONFIG_PATH,
@@ -4617,7 +4617,7 @@ class TestCodexManagedConfig:
         assert not state.get("codex_relayed")
         assert "auth" in read_toml_safe(codex.CODEX_CONFIG_PATH)["model_providers"]["Databricks"]
         assert "invalid catalog" in " ".join(capsys.readouterr().err.split())
-        assert not codex._desktop_relay_catalog_path().exists()
+        assert not codex.desktop_relay_catalog_path().exists()
 
     @pytest.mark.parametrize(
         "value",
@@ -4648,7 +4648,7 @@ class TestCodexManagedConfig:
         self._sudo_counting_env(tmp_path, monkeypatch)
         path = codex._legacy_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        catalog = codex._desktop_relay_catalog_path()
+        catalog = codex.desktop_relay_catalog_path()
         catalog.parent.mkdir(parents=True, exist_ok=True)
         catalog.write_text('{"models":[]}')
         path.write_text(

@@ -2513,15 +2513,20 @@ def revert() -> int:
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    from ucode.smart_routing import managed_native_claude, native_claude
+    from ucode.smart_routing import managed_native_claude, native_claude, native_codex
 
     try:
         native_claude.cleanup()
         managed_native_claude.revert()
-        native_claude_cleanup_failed = False
+        native_router_cleanup_failed = False
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning(f"Could not remove native Claude Smart Router: {exc}. Run ug revert again.")
-        native_claude_cleanup_failed = True
+        native_router_cleanup_failed = True
+    try:
+        native_codex.set_enabled(False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print_warning(f"Could not remove native Codex Smart Router: {exc}. Run ug revert again.")
+        native_router_cleanup_failed = True
     pi_settings_restored = restore_file(
         PI_SETTINGS_PATH, PI_SETTINGS_BACKUP_PATH, bool(managed_configs.get("pi"))
     )
@@ -2554,10 +2559,8 @@ def revert() -> int:
             f"{spec['display']} MCP config",
             "restored" if mcp_results.removed.get(client) else "unchanged",
         )
-    if native_claude_cleanup_failed:
-        print_warning(
-            "ug state retained. Fix the Claude Smart Router cleanup and run ug revert again."
-        )
+    if native_router_cleanup_failed:
+        print_warning("ug state retained. Fix the Smart Router cleanup and run ug revert again.")
         return 1
     if desktop_result == "failed":
         print_warning("ug state retained. Fix the Claude Desktop error and run ug revert again.")
@@ -4404,6 +4407,24 @@ def claude_native_router_session_cmd(
         print_err(str(exc))
         raise typer.Exit(1) from exc
     typer.echo(f"Smart Router is {current} for this Claude session.")
+
+
+@app.command("codex-native-router-hook", hidden=True)
+def codex_native_router_hook_cmd(
+    host: Annotated[str, typer.Option("--host")],
+    workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
+) -> None:
+    """Route an eligible native Codex spawn observed by the existing app relay."""
+    from ucode.smart_routing.native_codex import route
+
+    try:
+        if workspace_id:
+            pin(host, workspace_id)
+        payload = json.loads(sys.stdin.buffer.read(256 * 1024))
+        if isinstance(payload, dict) and (result := route(payload, host, workspace_id)):
+            sys.stdout.write(json.dumps(result))
+    except Exception:
+        pass  # A routing failure must preserve native delegation.
 
 
 @app.command("claude-native-router-hook", hidden=True)

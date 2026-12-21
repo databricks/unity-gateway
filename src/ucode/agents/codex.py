@@ -516,7 +516,7 @@ def revert_legacy_shared_config() -> bool:
     CODEX_MODEL_CATALOG_PATH.unlink(missing_ok=True)
     # Launch-scoped catalogs from _model_catalog_path; only the reverted ug profile names them.
     for path in CODEX_MODEL_CATALOG_PATH.parent.glob(f"{CODEX_MODEL_CATALOG_PATH.stem}-*.json"):
-        if path != _desktop_relay_catalog_path():
+        if path != desktop_relay_catalog_path():
             path.unlink(missing_ok=True)
     # The relay first: it takes an earlier ug's Codex service out without starting ug's login
     # service just to stop it again.
@@ -1117,6 +1117,7 @@ def otel_route(args: dict, port: int) -> object:
 def relay_route(args: dict, port: int) -> object:
     """The background service's entry point for the Codex app's ChatGPT or model service relay."""
     from ucode import gateway_proxy
+    from ucode.smart_routing.native_codex import response_observer
 
     host, workspace_id = _route_args(args)
     state = _saved_service_state(host, workspace_id, export_pat=False)
@@ -1129,6 +1130,7 @@ def relay_route(args: dict, port: int) -> object:
         routes_to_subscription_relay=(
             _model_service_relay_routes(host) if args.get("model_service") else None
         ),
+        response_observer=response_observer,
         bind=False,
     )
     return server
@@ -1294,7 +1296,7 @@ def request_explicit_configure(requested: bool = True) -> None:
     _explicit_configure = requested
 
 
-def _desktop_relay_catalog_path() -> Path:
+def desktop_relay_catalog_path() -> Path:
     return CODEX_MODEL_CATALOG_PATH.with_name("codex-model-catalog-desktop-relay.json")
 
 
@@ -1326,7 +1328,7 @@ def _sync_desktop_relay(
         current = (
             providers.get(CODEX_APP_RELAY_PROVIDER_NAME) if isinstance(providers, dict) else None
         )
-        catalog_path = _desktop_relay_catalog_path()
+        catalog_path = desktop_relay_catalog_path()
         previous_catalog = doc.get("model_catalog_json")
         if previous_catalog == str(catalog_path) and not skip_catalog_build:
             del doc["model_catalog_json"]
@@ -2429,7 +2431,7 @@ def _is_desktop_relay_catalog_reference(value: object) -> bool:
     return (
         isinstance(value, str)
         and bool(value)
-        and Path(value).expanduser() == _desktop_relay_catalog_path()
+        and Path(value).expanduser() == desktop_relay_catalog_path()
     )
 
 
@@ -2488,7 +2490,7 @@ def _external_catalog_is_ug_owned(path: Path) -> bool:
         return (
             _is_ug_owned_catalog_reference(str(path))
             or path == CODEX_MODEL_CATALOG_PATH.resolve()
-            or path == _desktop_relay_catalog_path().resolve()
+            or path == desktop_relay_catalog_path().resolve()
             or _is_scoped_model_catalog_path(path)
             or (machine is not None and path == machine.resolve())
             or (
@@ -2500,7 +2502,7 @@ def _external_catalog_is_ug_owned(path: Path) -> bool:
         return True
 
 
-def _external_catalog_models(path: Path) -> list[str] | None:
+def external_catalog_models(path: Path) -> list[str] | None:
     catalog = read_json_safe(path)
     rows = catalog.get("models")
     if (
@@ -2576,7 +2578,7 @@ def configured_external_catalog(tool_args: list[str]) -> CodexConfigCatalog | No
         return None
     if _external_catalog_is_ug_owned(path):
         return None
-    models = _external_catalog_models(path)
+    models = external_catalog_models(path)
     return CodexConfigCatalog(path, models) if models else None
 
 
@@ -2662,7 +2664,7 @@ def sync_app_model_catalog(catalog: dict) -> None:
     existing = doc.get("model_catalog_json")
     if not _explicit_configure and doc.get("model_provider") == CODEX_APP_RELAY_PROVIDER_NAME:
         return
-    if existing == str(_desktop_relay_catalog_path()):
+    if existing == str(desktop_relay_catalog_path()):
         if not _explicit_configure:
             return
     elif existing is not None and not _is_ucode_catalog_reference(existing):

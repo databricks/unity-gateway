@@ -257,6 +257,26 @@ class TestHelperArgv:
         assert result.exit_code == 0, result.output
         assert observed == [(True, SELECTOR)]
 
+    def test_native_codex_relay_hook_pins_workspace_before_handling_input(
+        self, selected, monkeypatch
+    ):
+        from ucode.smart_routing import native_codex
+
+        observed = []
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        monkeypatch.setattr(
+            native_codex,
+            "route",
+            lambda payload, host, workspace_id: observed.append(
+                (workspace_id, workspace_headers(host))
+            ),
+        )
+        args = [native_codex.HOOK, "--host", SHARED, *workspace_id_args(SHARED)]
+        activate(None, None)
+        result = CliRunner().invoke(cli.app, args, input="{}")
+        assert result.exit_code == 0, result.output
+        assert observed == [(WSID, SELECTOR)]
+
     def test_direct_claude_hook_checks_selected_workspace_before_routing(
         self, selected, monkeypatch
     ):
