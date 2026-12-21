@@ -1,0 +1,108 @@
+# Observe native window events independently of the UI Automation search.
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public sealed class CoworkFolderDialogEvents : IDisposable {
+    private delegate void WinEventProc(IntPtr hook, uint evt, IntPtr window, int objectId, int childId, uint thread, uint eventTick);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Message { public IntPtr window; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; public uint privateData; }
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int GetMessage(out Message message, IntPtr window, uint first, uint last);
+    [DllImport("user32.dll")]
+    private static extern bool PeekMessage(out Message message, IntPtr window, uint first, uint last, uint remove);
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessage(ref Message message);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostThreadMessage(uint thread, uint message, UIntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maximum);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")]
+    public static extern uint GetTickCount();
+
+    public sealed class Observation {
+        public uint Event { get; set; }
+        public uint EventTick { get; set; }
+        public uint ReceivedTick { get; set; }
+        public long Window { get; set; }
+        public uint Process { get; set; }
+        public bool Visible { get; set; }
+    }
+    private readonly List<Observation> observations = new List<Observation>();
+    private readonly ManualResetEventSlim ready = new ManualResetEventSlim();
+    private readonly WinEventProc callback;
+    private readonly Thread worker;
+    private uint workerId;
+    private Exception startupError;
+    public bool Overflow { get; private set; }
+    public string Error { get { return startupError == null ? null : startupError.GetType().Name; } }
+
+    public CoworkFolderDialogEvents() {
+        callback = Record;
+        worker = new Thread(Run) { IsBackground = true };
+        worker.Start();
+        if (!ready.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Window event listener did not start");
+        if (startupError != null) throw new InvalidOperationException("Window event listener could not start", startupError);
+    }
+
+    private void Run() {
+        var hooks = new List<IntPtr>();
+        try {
+            workerId = GetCurrentThreadId();
+            Message ignored;
+            PeekMessage(out ignored, IntPtr.Zero, 0, 0, 0);
+            foreach (uint evt in new uint[] { 0x8000, 0x8002, 0x800C }) {
+                IntPtr hook = SetWinEventHook(evt, evt, IntPtr.Zero, callback, 0, 0, 0);
+                if (hook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+                hooks.Add(hook);
+            }
+            ready.Set();
+            int status;
+            while ((status = GetMessage(out ignored, IntPtr.Zero, 0, 0)) > 0) DispatchMessage(ref ignored);
+            if (status < 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        } catch (Exception error) {
+            startupError = error;
+            ready.Set();
+        } finally {
+            foreach (IntPtr hook in hooks) UnhookWinEvent(hook);
+        }
+    }
+
+    private void Record(IntPtr hook, uint evt, IntPtr window, int objectId, int childId, uint thread, uint eventTick) {
+        try {
+            if (window == IntPtr.Zero || objectId != 0 || childId != 0) return;
+            var title = new StringBuilder(64);
+            GetWindowText(window, title, title.Capacity);
+            if (title.ToString() != "Add folders to this session") return;
+            uint process;
+            GetWindowThreadProcessId(window, out process);
+            lock (observations) {
+                if (observations.Count == 32) { Overflow = true; return; }
+                observations.Add(new Observation { Event = evt, EventTick = eventTick, ReceivedTick = GetTickCount(), Window = window.ToInt64(), Process = process, Visible = IsWindowVisible(window) });
+            }
+        } catch { /* Diagnostics must not affect the test. */ }
+    }
+
+    public Observation[] Snapshot() { lock (observations) return observations.ToArray(); }
+    public void Dispose() {
+        if (worker.IsAlive) {
+            if (!PostThreadMessage(workerId, 0x0012, UIntPtr.Zero, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!worker.Join(TimeSpan.FromSeconds(5))) throw new TimeoutException("Window event listener did not stop");
+        }
+    }
+}
+'@

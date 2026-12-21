@@ -83,6 +83,52 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $form.Dispose()
         Remove-Item -LiteralPath $activationPath -Force
     }
+
+    . "$PSScriptRoot/folder-dialog-events.ps1"
+    $observer = [CoworkFolderDialogEvents]::new()
+    $eventForm = [Windows.Forms.Form]::new()
+    $eventEvidencePath = [IO.Path]::GetTempFileName()
+    try {
+        $eventForm.Text = 'private-prompt-not-for-artifacts'
+        $eventForm.Show()
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 300
+        if ($observer.Snapshot().Count -ne 0) { throw 'Unrelated window must not be recorded' }
+        $eventForm.Hide()
+        $eventForm.Text = 'Add folders to this session'
+        $eventForm.Show()
+        [Windows.Forms.Application]::DoEvents()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            if (@($observer.Snapshot() | Where-Object { $_.Visible }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        try { throw 'controlled picker timeout' }
+        catch { $eventReport = @{ error = $_.Exception.Message } }
+        finally {
+            $observer.Dispose()
+            $eventReport.folderEvents = @($observer.Snapshot())
+            $eventReport.folderEventsOverflow = $observer.Overflow
+            $eventReport | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $eventEvidencePath
+        }
+        $captured = Get-Content -LiteralPath $eventEvidencePath -Raw | ConvertFrom-Json
+        if ($captured.error -ne 'controlled picker timeout' -or $captured.folderEvents.Count -eq 0 -or
+            $captured.folderEvents[0].Process -ne $PID -or $captured.folderEvents[0].Window -ne $eventForm.Handle.ToInt64() -or
+            $captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long] -or
+            @($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0 -or $captured.folderEventsOverflow) {
+            throw 'Failure evidence must retain the original error and the native window event'
+        }
+        $allowedEvents = @('Event', 'EventTick', 'ReceivedTick', 'Window', 'Process', 'Visible')
+        if (@($captured.folderEvents | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowedEvents }).Count -or
+            (Get-Content -LiteralPath $eventEvidencePath -Raw).Contains('private-prompt-not-for-artifacts')) {
+            throw 'Window events must contain only bounded metadata'
+        }
+    } finally {
+        $eventForm.Dispose()
+        $observer.Dispose()
+        Remove-Item -LiteralPath $eventEvidencePath -Force
+    }
 }
 $launchEvidencePath = [IO.Path]::GetTempFileName()
 $launchProcess = $null
