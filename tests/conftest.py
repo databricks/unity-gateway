@@ -771,6 +771,64 @@ def metric_observations(recorder, name):
     return [(value, labels) for _, metric, value, labels in recorder.pending if metric == name]
 
 
+def fake_relay_gateway(monkeypatch, provider_type: str) -> list[str]:
+    """Fake the HTTP transport behind relay detection; every service routes to a relayed
+    provider of `provider_type`. Returns the requested URLs."""
+    from ucode import databricks
+
+    class Response:
+        status = 200
+        headers: dict = {}
+
+        def __init__(self, payload):
+            self._body = json.dumps(payload).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return self._body
+
+    urls: list[str] = []
+
+    def http_open(request, timeout=None):
+        urls.append(request.full_url)
+        if "/model-provider-services/" in request.full_url:
+            return Response(
+                {
+                    "name": "model-provider-services/cat.s.prov",
+                    "config": {
+                        "provider_type": f"EXTERNAL_MODEL_PROVIDER_TYPE_{provider_type.upper()}",
+                        provider_type: {"relayed": {}},
+                    },
+                }
+            )
+        return Response(
+            {
+                "config": {
+                    "routing": {
+                        "destinations": [
+                            {
+                                "external_model_config": {
+                                    "model_provider_service": "model-provider-services/cat.s.prov"
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        )
+
+    monkeypatch.setattr(databricks, "_http_open", http_open)
+    monkeypatch.setattr(databricks, "_RELAY_BACKED_MODEL_SERVICES_CACHE", {})
+    monkeypatch.setattr(databricks, "_CODEX_RELAY_LOOKUP_CACHE", {})
+    monkeypatch.setattr(databricks, "_RELAY_LOOKUP_FAILED_AT", {})
+    return urls
+
+
 def write_fake_executable(directory: Path, name: str, python_body: str) -> str:
     """Write a python-backed fake CLI (a `.cmd` shim on Windows) and return the path to invoke."""
     script = directory / f"{name}.py"

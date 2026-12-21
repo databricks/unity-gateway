@@ -805,6 +805,28 @@ def test_resolve_endpoint_reports_its_own_operation():
     assert metrics.api_operation(listing) == "coding_agent_config_fetch"
 
 
+@pytest.mark.parametrize(
+    ("path", "operation"),
+    [
+        ("model-services/cat.s.svc", "model_service_get"),
+        ("model-services", "model_services_list"),
+        ("model-services/", "model_services_list"),
+        ("model-provider-services/cat.s.prov", "model_provider_service_get"),
+        ("model-provider-services", "model_provider_services_list"),
+    ],
+)
+def test_api_operation_distinguishes_single_service_from_list(path, operation):
+    assert metrics.api_operation(f"https://ws/api/2.1/unity-catalog/{path}") == operation
+
+
+def test_relay_detection_duration_is_a_known_metric(metrics_recorder):
+    with metrics.measure(metrics.RELAY_DETECTION_DURATION_MS, agent="codex", cache_hit=True):
+        pass
+    [(_, labels)] = observations(metrics_recorder, metrics.RELAY_DETECTION_DURATION_MS)
+    assert labels["agent"] == "codex"
+    assert labels["cache_hit"] is True
+
+
 def test_resolve_duration_is_a_known_metric(metrics_recorder):
     with metrics.measure(metrics.CODING_AGENT_CONFIG_RESOLVE_DURATION_MS):
         pass

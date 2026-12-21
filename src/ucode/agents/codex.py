@@ -13,10 +13,13 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
+from typing import Any
 from xml.sax.saxutils import unescape
 
 import tomlkit
@@ -145,6 +148,7 @@ from ucode.ui import print_note, print_success, print_warning, print_warning_err
 from ucode.workspace import (
     mcp_entry_matches_workspace,
     pin,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -2804,6 +2808,27 @@ def _has_chatgpt_login(binary: str) -> bool:
     return result.returncode == 0 and any(mode in status for mode in ("ChatGPT", "access token"))
 
 
+_relay_metrics_labels: ContextVar[dict[str, Any] | None] = ContextVar(
+    "_codex_relay_metrics_labels", default=None
+)
+
+
+@contextmanager
+def _measure_relay_detection(state: dict) -> Iterator[None]:
+    with metrics.measure(
+        metrics.RELAY_DETECTION_DURATION_MS,
+        workspace=state_workspace_key(state),
+        agent=AGENT_CODEX,
+        cache_hit=True,
+        continued_with_fallback=True,
+    ) as labels:
+        token = _relay_metrics_labels.set(labels)
+        try:
+            yield
+        finally:
+            _relay_metrics_labels.reset(token)
+
+
 def relay_model_services(state: dict, models: list[str], *, configuring: bool) -> list[str]:
     """Return selected ChatGPT relay services, reusing fresh results in this workspace."""
     if machine_wide_only():
@@ -2821,6 +2846,8 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
     }
     pending = [name for name in dict.fromkeys(candidates) if configuring or name not in entries]
     if pending:
+        if (labels := _relay_metrics_labels.get()) is not None:
+            labels["cache_hit"] = False
         try:
             token = _launch_token(state, state["workspace"])
         except RuntimeError:
@@ -2857,12 +2884,12 @@ def selected_service_overrides_saved_provider(
     state: dict, selected_service: str | None, provider: str | None, explicit_provider: str | None
 ) -> bool:
     """A verified relay service can displace a saved MPS for this launch."""
-    return bool(
-        provider
-        and not explicit_provider
-        and selected_service
-        and relay_model_services(state, [selected_service], configuring=False)
-    )
+    if not (provider and not explicit_provider and selected_service) or machine_wide_only():
+        return False
+    if not custom_model_services([selected_service]):
+        return False
+    with _measure_relay_detection(state):
+        return bool(relay_model_services(state, [selected_service], configuring=False))
 
 
 @dataclass(frozen=True)
@@ -2870,6 +2897,7 @@ class LaunchAuth:
     relayed: bool
     login_checked: bool
     routing_unavailable: str | None
+    relay_measured: bool = field(default=False, compare=False)
 
 
 def use_model_service_relay(
@@ -2878,6 +2906,7 @@ def use_model_service_relay(
     *,
     configuring: bool,
     selected_only: bool,
+    record_metrics: bool = True,
 ) -> LaunchAuth:
     """Select per-user relay auth for a static list or an explicitly selected model service."""
     models = [] if selected_only else state.get("codex_static_models")
@@ -2886,17 +2915,25 @@ def use_model_service_relay(
     if isinstance(selection, str) and selection not in candidates:
         candidates.append(selection)
     candidates = custom_model_services(candidates)
-    workspace_auth = LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
     if not candidates or machine_wide_only():
-        return workspace_auth
+        return LaunchAuth(relayed=False, login_checked=False, routing_unavailable=None)
+    workspace_auth = LaunchAuth(
+        relayed=False, login_checked=False, routing_unavailable=None, relay_measured=record_metrics
+    )
     # Only an explicit selection may start browser login; shared defaults apply to every user.
     selected_relay = False
     login_checked = False
-    if not configuring and selected_model is not None and selected_model in candidates:
-        selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
-        candidates = [name for name in candidates if name != selected_model]
+    with _measure_relay_detection(state) if record_metrics else nullcontext():
+        if not configuring and selected_model is not None and selected_model in candidates:
+            selected_relay = bool(relay_model_services(state, [selected_model], configuring=False))
+            candidates = [name for name in candidates if name != selected_model]
+        relayed_candidates = (
+            not selected_relay
+            and bool(candidates)
+            and bool(relay_model_services(state, candidates, configuring=configuring))
+        )
     if not selected_relay:
-        if not candidates or not relay_model_services(state, candidates, configuring=configuring):
+        if not relayed_candidates:
             return workspace_auth
         login_checked = bool(
             os.environ.get("CODEX_ACCESS_TOKEN") or _has_chatgpt_login(SPEC["binary"])
@@ -2931,7 +2968,12 @@ def use_model_service_relay(
                 "Run `ug configure --agents codex` to enable subscription models."
             )
             return workspace_auth
-    return LaunchAuth(relayed=True, login_checked=login_checked, routing_unavailable=None)
+    return LaunchAuth(
+        relayed=True,
+        login_checked=login_checked,
+        routing_unavailable=None,
+        relay_measured=record_metrics,
+    )
 
 
 def launch_relay_and_routing(
@@ -2943,13 +2985,18 @@ def launch_relay_and_routing(
     relayed: bool,
     routed: bool,
     managed_routing: bool,
+    record_relay_metrics: bool = True,
 ) -> LaunchAuth:
     """Choose the launch credentials and report why smart routing must be disabled."""
     auth = LaunchAuth(relayed=relayed, login_checked=False, routing_unavailable=None)
     check_static_list = not routed and not parent_schema
     if not provider and (selected_model or state.get("codex_default_model") or check_static_list):
         auth = use_model_service_relay(
-            state, selected_model, configuring=False, selected_only=not check_static_list
+            state,
+            selected_model,
+            configuring=False,
+            selected_only=not check_static_list,
+            record_metrics=record_relay_metrics,
         )
     if auth.relayed and (managed_routing or (routed and not provider)):
         return replace(
@@ -2965,7 +3012,11 @@ def launch_relay_and_routing(
             if routed and not provider and not parent_schema:
                 # The ordinary launch may use seats from the managed static list.
                 auth = use_model_service_relay(
-                    state, selected_model, configuring=False, selected_only=False
+                    state,
+                    selected_model,
+                    configuring=False,
+                    selected_only=False,
+                    record_metrics=record_relay_metrics and not auth.relay_measured,
                 )
             return replace(auth, routing_unavailable=str(exc))
     return auth

@@ -166,6 +166,7 @@ from ucode.workspace import (
     SELECTOR_HEADER_NAMES,
     WORKSPACE_ID_ENV_VAR,
     mcp_entry_matches_workspace,
+    state_workspace_key,
     workspace_headers,
     workspace_id_args,
 )
@@ -1986,9 +1987,16 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
     if not candidates:
         state.pop(CLAUDE_RELAY_DETECTION_KEY, None)
         return False
-    relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
-    if relay_backed is None:
-        relay_backed = _detect_relay_backed_services(state, candidates)
+    with metrics.measure(
+        metrics.RELAY_DETECTION_DURATION_MS,
+        workspace=state_workspace_key(state),
+        agent=AGENT_CLAUDE,
+        continued_with_fallback=True,
+    ):
+        relay_backed = None if configuring else _saved_relay_backed_services(state, candidates)
+        metrics.annotate(cache_hit=relay_backed is not None)
+        if relay_backed is None:
+            relay_backed = _detect_relay_backed_services(state, candidates)
     if not relay_backed:
         return False
     if not (os.environ.get(CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR) or _has_subscription_login()):
