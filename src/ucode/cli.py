@@ -2501,10 +2501,11 @@ def revert() -> int:
         for tool, spec in TOOL_SPECS.items()
     }
     claude_agent.cleanup_auto_configuration(alias_targets=auto_targets)
-    from ucode.smart_routing import native_claude
+    from ucode.smart_routing import managed_native_claude, native_claude
 
     try:
         native_claude.cleanup()
+        managed_native_claude.revert()
         native_claude_cleanup_failed = False
     except (OSError, RuntimeError, ValueError) as exc:
         print_warning(f"Could not remove native Claude Smart Router: {exc}. Run ug revert again.")
@@ -4295,6 +4296,7 @@ def claude_native_router_session_cmd(
 @app.command("claude-native-router-hook", hidden=True)
 def claude_native_router_hook_cmd(
     host: Annotated[str, typer.Option("--host")],
+    managed: Annotated[bool, typer.Option("--managed", hidden=True)] = False,
     workspace_id: Annotated[str | None, typer.Option("--workspace-id", hidden=True)] = None,
 ) -> None:
     """Route eligible direct Claude Code subagent calls."""
@@ -4304,7 +4306,7 @@ def claude_native_router_hook_cmd(
         payload = json.loads(sys.stdin.read() or "{}")
         if workspace_id:
             pin(host, workspace_id)
-        result = route(payload, host=host, workspace_id=workspace_id)
+        result = route(payload, host=host, workspace_id=workspace_id, managed=managed)
         if result is not None:
             sys.stdout.write(json.dumps(result))
     except Exception:  # noqa: BLE001 -- A failed native hook leaves delegation unchanged.

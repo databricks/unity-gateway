@@ -1355,6 +1355,33 @@ supported for direct launches. Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a
 change. `ug cowork-smart-routing on|off|status` remains available.
 
+#### Admin deployment for direct Claude Code
+
+For macOS and Linux machines with a shared, administrator-owned UG installation,
+configure Claude Code with a managed static picker and the standard shared
+`ug auth-token --host` helper. Then run as an administrator.
+
+```sh
+ug smart-router enable --global --agents claude
+ug smart-router status --global
+ug smart-router disable --global --agents claude
+```
+
+Enable adds a hook in `managed-settings.d/ug-native-smart-router.json`, exact
+model definitions in `.claude/agents/`, the `.claude/skills/smart-router/SKILL.md`
+skill and an ownership record named `ug-native-smart-router-files.json` beside
+the managed settings. To deploy via MDM, install UG at the same shared location
+and distribute the base settings plus these assets at the same relative paths.
+Keep them root-owned and readable by developers. The provisioning account's
+credentials and profile stay off the target machines. Each developer needs
+their own gateway sign-in. Restart Claude after applying the change.
+
+The machine hook takes precedence over a user hook. A personal disable or
+session off still applies. Rerun machine enable after updating the managed
+picker or helper. Machine disable and administrator revert remove the recorded
+files, stopping if an administrator edited one. The administrator command
+does not provision Cowork, Codex or the desktop Code tab.
+
 ### Smart Router demo and doctor
 
 Run a side-by-side comparison in your configured Unity Gateway workspace.

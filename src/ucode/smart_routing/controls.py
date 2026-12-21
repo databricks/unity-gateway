@@ -18,24 +18,26 @@ SUPPORTED = frozenset({"claude", "cowork"})
 
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
-    from ucode.smart_routing.native_claude import ENABLED_KEY
+    from ucode.smart_routing.native_claude import ENABLED_KEY, _runtime_state
     from ucode.state import load_state
 
     state = load_state()
     result = {"cowork"} if cowork_routing.is_enabled(state) else set()
-    if state.get(ENABLED_KEY) is True:
+    if _runtime_state().get(ENABLED_KEY) is True:
         result.add("claude")
     return result
 
 
-def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
+def _select(
+    prompt: str, *, selected: set[str] | None = None, supported: frozenset[str] = SUPPORTED
+) -> list[str] | None:
     if not sys.stdin.isatty():
         raise typer.BadParameter("Use --all or --agents in a non-interactive terminal.")
     from ucode.ui import prompt_for_multi_selection
 
     return prompt_for_multi_selection(
         prompt,
-        [(name, TARGETS[name]) for name in TARGETS if name in SUPPORTED],
+        [(name, TARGETS[name]) for name in TARGETS if name in supported],
         preselected=selected,
     )
 
@@ -67,30 +69,53 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
         raise typer.Exit(1)
 
 
-def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
+def change(
+    ctx: typer.Context,
+    *,
+    enabled: bool,
+    agents: str | None,
+    all_agents: bool,
+    machine: bool = False,
+) -> None:
+    supported = frozenset({"claude"}) if machine else SUPPORTED
     if agents is not None and all_agents:
         raise typer.BadParameter("Choose --all or --agents.")
     if all_agents:
-        names = [name for name in TARGETS if name in SUPPORTED]
-        if not enabled:
+        names = [name for name in TARGETS if name in supported]
+        if not enabled and not machine:
             current = _enabled()
             names = [name for name in names if name in current]
-        unavailable = [name for name in TARGETS if name not in SUPPORTED]
+        unavailable = [name for name in TARGETS if name not in supported]
         typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
         names = list(dict.fromkeys(name.strip().lower() for name in agents.split(",")))
         unknown = [name for name in names if name not in TARGETS]
         if unknown:
             raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
-        unavailable = [name for name in names if name not in SUPPORTED]
+        unavailable = [name for name in names if name not in supported]
         if unavailable:
             raise typer.BadParameter(
                 f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}."
             )
     else:
-        names = _select(f"Select agents to {'enable' if enabled else 'disable'}:")
+        names = _select(
+            f"Select agents to {'enable' if enabled else 'disable'}:", supported=supported
+        )
         if names is None:
             return
+    if machine:
+        if "claude" in names:
+            from ucode.smart_routing import managed_native_claude
+
+            try:
+                managed_native_claude.set_enabled(enabled)
+            except (OSError, ValueError, RuntimeError) as exc:
+                typer.echo(f"Managed Claude Code: {exc}", err=True)
+                raise typer.Exit(1) from exc
+            typer.echo(
+                f"Managed Claude Code Smart Router is {'enabled' if enabled else 'disabled'}. Restart Claude."
+            )
+        return
     _apply(ctx, names, enabled)
 
 
@@ -104,7 +129,17 @@ def interactive(ctx: typer.Context) -> None:
     _apply(ctx, sorted(chosen - current), True)
 
 
-def status() -> None:
+def status(*, machine: bool = False) -> None:
+    from ucode.smart_routing import managed_native_claude
+
+    try:
+        managed = managed_native_claude.active_policy()
+    except (OSError, RuntimeError, ValueError) as exc:
+        typer.echo(f"Managed Claude Code: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if machine:
+        typer.echo("Claude Code CLI (managed): " + ("installed" if managed else "off"))
+        return
     current = _enabled()
     for name, label in TARGETS.items():
         value = (
@@ -114,4 +149,6 @@ def status() -> None:
             if name in current
             else "off (preference)"
         )
+        if name == "claude" and managed:
+            value = "on (managed)" if name in current else "off (user override)"
         typer.echo(f"{label}: {value}")

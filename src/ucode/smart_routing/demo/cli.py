@@ -36,6 +36,9 @@ app.add_typer(
 @app.command("enable")
 def enable_command(
     ctx: typer.Context,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -44,12 +47,15 @@ def enable_command(
     """Enable Smart Router for future native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=True, agents=agents, all_agents=all_agents)
+    change(ctx, enabled=True, agents=agents, all_agents=all_agents, machine=machine)
 
 
 @app.command("disable")
 def disable_command(
     ctx: typer.Context,
+    machine: Annotated[
+        bool, typer.Option("--global", help="Manage the machine-wide Claude Code installation.")
+    ] = False,
     agents: Annotated[
         str | None, typer.Option("--agents", help="Comma-separated agent names.")
     ] = None,
@@ -60,15 +66,17 @@ def disable_command(
     """Disable Smart Router for native sessions."""
     from ucode.smart_routing.controls import change
 
-    change(ctx, enabled=False, agents=agents, all_agents=all_agents)
+    change(ctx, enabled=False, agents=agents, all_agents=all_agents, machine=machine)
 
 
 @app.command("status")
-def status_command() -> None:
+def status_command(
+    machine: Annotated[bool, typer.Option("--global", help="Show machine-wide routing.")] = False,
+) -> None:
     """Show native Smart Router support and preferences."""
     from ucode.smart_routing.controls import status
 
-    status()
+    status(machine=machine)
 
 
 def demo_root() -> Path:

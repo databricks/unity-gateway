@@ -242,7 +242,7 @@ class TestHelperArgv:
 
         observed = []
 
-        def capture(payload, *, host, workspace_id):
+        def capture(payload, *, host, workspace_id, managed):
             observed.append((host, workspace_id, workspace_headers(host)))
 
         monkeypatch.setattr(workspace_mod, "_pinned", False)
