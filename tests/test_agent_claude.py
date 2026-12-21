@@ -1044,6 +1044,52 @@ class TestRelayBlockingManagedSettings:
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
         assert claude._relay_blocking_managed_settings({"workspace": WS}) == ["apiKeyHelper"]
 
+    def test_launch_skips_relay_lookups_when_published_managed_settings_pin_gateway_auth(
+        self, monkeypatch, tmp_path
+    ):
+        from ucode import databricks
+
+        path = tmp_path / "managed-settings.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "apiKeyHelper": "ug auth-token",
+                    "env": {"ANTHROPIC_BASE_URL": f"{WS}/ai-gateway/anthropic"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setattr(
+            claude, "get_databricks_token", lambda *_a, **_k: pytest.fail("no token fetch needed")
+        )
+        monkeypatch.setattr(
+            databricks, "_http_get_json", lambda *_a, **_k: pytest.fail("no HTTP lookup needed")
+        )
+        state = {"workspace": WS, "claude_static_models": ["main.default.opus", "main.default.oss"]}
+
+        assert not claude.static_models_need_subscription_relay(state)
+        assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
+
+    def test_published_managed_fixed_relay_still_checks_models(self, monkeypatch, tmp_path):
+        path = tmp_path / "managed-settings.json"
+        monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
+        monkeypatch.setattr(claude, "machine_managed_file_is_trusted", lambda p: p == path)
+        monkeypatch.setattr(claude, "managed_settings_skipped", lambda: True)
+        monkeypatch.setattr(claude, "published_agent_config_used", lambda: True)
+        monkeypatch.setenv(claude.CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR, "fixture-subscription")
+        state = {"workspace": WS, "claude_static_models": ["main.default.relayed"]}
+        settings, _ = claude.render_overlay(
+            WS, None, relayed=True, relayed_base_url=claude.CLAUDE_RELAY_BASE_URL
+        )
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        monkeypatch.setattr(claude, "get_databricks_token", lambda *_a: "fixture")
+        monkeypatch.setattr(claude, "model_service_relay_lookup", lambda *_a: RelayLookup.RELAYED)
+
+        assert claude.static_models_need_subscription_relay(state)
+
 
 class TestRenderOverlayOtelTracing:
     def test_otel_tracing_off_by_default(self):
