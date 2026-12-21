@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -306,18 +307,36 @@ class TestUsageSavings:
         ) == saved("$0.18", "60%")
 
     @pytest.mark.parametrize(
-        ("served", "split"),
+        ("served", "split", "billing_model"),
         [
-            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra", None),
-            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra[1m]", {}),
+            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra", None, None),
+            ("anthropic-aigw-bf79c578-system.ai.gpt-6-1-terra[1m]", {}, None),
             (
                 "anthropic-aigw-12e8d1ee-system.ai.gpt-5-6-sol",
                 {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
+                None,
             ),
+            ("system.ai.gpt-6-1-terra", None, None),
+            (
+                "ai_devtools_prod.default.gpt-6-1-terra",
+                None,
+                "system.ai.databricks-gpt-6-1-terra",
+            ),
+            ("system.ai.gemini-4-neon", None, None),
+            ("anthropic-aigw-00000000-system.ai.gpt-6-1-terra", None, None),
+            ("anthropic-aigw-77df06ea-system.ai.glm-5-3-flash", None, None),
+            ("anthropic-aigw-01234567-custom-gpt-model", None, None),
         ],
     )
-    def test_translated_gpt_cache_writes_use_base_rates(self, tmp_path, price_cache, served, split):
-        rates = ModelPrice(input=Decimal("1"), output=Decimal("5"), cache_write_5m=Decimal("1.25"))
+    def test_uncovered_cache_writes_use_each_models_available_rates(
+        self, tmp_path, price_cache, served, split, billing_model
+    ):
+        rates = ModelPrice(
+            input=Decimal("1"),
+            output=Decimal("5"),
+            cache_write_5m=Decimal("1.25"),
+            billing_model=billing_model,
+        )
         pricing.write_price_cache(price_cache, {served: rates})
         counts = {
             "input_tokens": 1_000,
@@ -328,10 +347,60 @@ class TestUsageSavings:
             counts["cache_creation"] = split
         path = write_usage(tmp_path, [entry("a1", OPUS_ID, served, counts)])
 
-        # The same base-write token class costs $0.125 on Opus and $0.025 on GPT.
-        assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
-            :2
-        ] == (Decimal("0.184"), Decimal("0.23"))
+        output = json.loads(
+            savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
+        )
+        report = output["usage"]
+        # The served model bills $0.025 in base writes; Opus bills $0.20 in 1-hour writes.
+        assert Decimal(report["actual"]) == Decimal("0.046")
+        assert Decimal(report["baseline"]) == Decimal("0.305")
+        assert report["models"][0]["tokens"]["cache_write_5m"] == 20_000
+        assert report["models"][0]["tokens"]["cache_write_1h"] == 0
+
+    @pytest.mark.parametrize("native_responses", [False, True])
+    def test_custom_gemini_cache_writes_use_available_rates(
+        self, tmp_path, price_cache, native_responses
+    ):
+        served = "ai_devtools_prod.default.gemini-4-neon"
+        pricing.write_price_cache(
+            price_cache,
+            {
+                served: ModelPrice(
+                    input=Decimal("3"),
+                    cache_read=Decimal("0.15"),
+                    cache_write_5m=Decimal("3"),
+                    billing_model="system.ai.databricks-gemini-4-neon",
+                )
+            },
+        )
+        request = entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})
+        request["native_responses"] = native_responses
+        path = write_usage(tmp_path, [request])
+
+        output = json.loads(
+            savings.usage_output(path, price_cache=price_cache, baseline_session_start=False)
+        )
+        assert output["savings"] == saved("$0.14", "70%")
+        assert Decimal(output["usage"]["actual"]) == Decimal("0.06")
+        assert Decimal(output["usage"]["baseline"]) == Decimal("0.20")
+        assert output["usage"]["models"][0]["tokens"]["cache_write_5m"] == 20_000
+        assert output["usage"]["models"][0]["tokens"]["cache_write_1h"] == 0
+
+    def test_routed_gpt_cache_writes_require_cached_served_model(self, tmp_path, price_cache):
+        counts = {
+            "input_tokens": 1_000,
+            "cache_creation_input_tokens": 20_000,
+            "output_tokens": 4_000,
+        }
+        path = write_usage(
+            tmp_path,
+            [entry("a1", OPUS_ID, "ai_devtools_prod.default.gpt-6-1-terra", counts)],
+        )
+
+        assert (
+            savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)
+            is None
+        )
 
     def test_translated_gpt_cache_writes_keep_splits_and_require_used_rates(
         self, tmp_path, price_cache
@@ -355,7 +424,7 @@ class TestUsageSavings:
         pricing.write_price_cache(price_cache, {served: rates})
         assert savings.usage_savings(path, price_cache=price_cache, baseline_session_start=False)[
             :2
-        ] == (Decimal("0.115"), Decimal("0.14375"))
+        ] == (Decimal("0.13"), Decimal("0.1625"))
         pricing.write_price_cache(
             price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_1h=Decimal("2"))}
         )
@@ -364,22 +433,25 @@ class TestUsageSavings:
         )  # Neither input nor 1h rates replace missing base rates.
 
     @pytest.mark.parametrize(
-        "served",
+        ("baseline", "served"),
         [
-            "system.ai.gpt-6-1-terra",
-            "anthropic-aigw-00000000-system.ai.gpt-6-1-terra",
-            "anthropic-aigw-77df06ea-system.ai.glm-5-3-flash",
-            "anthropic-aigw-01234567-custom-gpt-model",
+            (OPUS_ID, "system.ai.glm-5-3"),
+            (OPUS_ID, "system.ai.kimi-k3"),
+            ("system.ai.glm-5-3", OPUS_ID),
         ],
     )
-    def test_unrecognized_cache_write_models_keep_conservative_pricing(
-        self, tmp_path, price_cache, served
+    def test_missing_cache_write_rates_keep_conservative_pricing(
+        self, tmp_path, price_cache, baseline, served
     ):
         pricing.write_price_cache(
-            price_cache, {served: ModelPrice(input=Decimal("1"), cache_write_5m=Decimal("1.25"))}
+            price_cache,
+            {
+                "system.ai.glm-5-3": ModelPrice(input=Decimal("1")),
+                "system.ai.kimi-k3": ModelPrice(input=Decimal("1")),
+            },
         )
         path = write_usage(
-            tmp_path, [entry("a1", OPUS_ID, served, {"cache_creation_input_tokens": 20_000})]
+            tmp_path, [entry("a1", baseline, served, {"cache_creation_input_tokens": 20_000})]
         )
         assert priced(path, price_cache) is None
 
@@ -612,6 +684,98 @@ class TestPricerCommand:
             timeout=30,
             check=False,
         )
+
+    def test_prices_claude_session_with_gpt_and_gemini_from_endpoint_rates(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        gpt = "ai_devtools_prod.default.gpt-6-1-terra"
+        gemini = "ai_devtools_prod.default.gemini-4-neon"
+        rates = [
+            (
+                OPUS_ID,
+                {
+                    "INPUT": "5",
+                    "OUTPUT": "25",
+                    "CACHE_READ": "0.5",
+                    "CACHE_CREATION": "6.25",
+                    "CACHE_CREATION_1H": "10",
+                },
+            ),
+            (gpt, {"INPUT": "1", "OUTPUT": "5", "CACHE_READ": "0.1", "CACHE_CREATION": "1.25"}),
+            (gemini, {"INPUT": "3", "OUTPUT": "15", "CACHE_READ": "0.15", "CACHE_CREATION": "3"}),
+        ]
+        prices = pricing.prices_from_endpoint_rates(
+            [
+                {
+                    "model_service": model,
+                    "costs": [
+                        {
+                            "unit": "USD",
+                            "token_costs": [
+                                {"token_type": f"TOKEN_TYPE_{token_type}", "cost": rate}
+                                for token_type, rate in costs.items()
+                            ],
+                        }
+                    ],
+                }
+                for model, costs in rates
+            ]
+        )
+        for model, billing_model in (
+            (gpt, "system.ai.databricks-gpt-6-1-terra"),
+            (gemini, "system.ai.databricks-gemini-4-neon"),
+        ):
+            prices[model] = replace(prices[model], billing_model=billing_model)
+        price_cache = tmp_path / "model-prices.json"
+        pricing.write_price_cache(price_cache, prices)
+        counts = {
+            "input_tokens": 1_000,
+            "output_tokens": 1_000,
+            "cache_read_input_tokens": 100_000,
+            "cache_creation_input_tokens": 20_000,
+        }
+        entries = [
+            entry("main", OPUS_ID, OPUS_ID, counts, routed=False),
+            entry("gpt-child", OPUS_ID, gpt, counts),
+            entry("gemini-child", OPUS_ID, gemini, counts),
+        ]
+        usage = write_usage(tmp_path, entries)
+        document = json.loads(usage.read_text())
+        document.update(
+            session_id="session",
+            main_model=OPUS_ID,
+            first_main_model=OPUS_ID,
+            first_prompt_seen=True,
+            pending_steps=0,
+            incomplete_usage=False,
+            requests=[{"entry": row, "at": at} for at, row in enumerate(entries, start=1)],
+            request_history_complete=True,
+        )
+        usage.write_text(json.dumps(document))
+        argv = savings.pricer_argv(
+            python=sys.executable, price_cache=price_cache, baseline_session_start=False
+        )
+        monkeypatch.setenv("ENABLE_SMART_ROUTING_SAVINGS", "1")
+        monkeypatch.delenv("UCODE_SESSION_ENV_FILE", raising=False)
+
+        assert savings.main([*argv[4:], "--usage", str(usage)]) == 0
+
+        output = json.loads(capsys.readouterr().out)
+        assert output["savings"] == saved("$0.43", "51%")
+        report = output["usage"]
+        assert Decimal(report["actual"]) == Decimal("0.414")
+        assert Decimal(report["baseline"]) == Decimal("0.84")
+        models = {row["model"]: row for row in report["models"]}
+        assert set(models) == {"claude-opus-4-8", gpt, gemini}
+        assert Decimal(models["claude-opus-4-8"]["cost"]) == Decimal("0.28")
+        assert models["claude-opus-4-8"]["tokens"]["cache_write_1h"] == 20_000
+        assert models["claude-opus-4-8"]["tokens"]["cache_write_5m"] == 0
+        for model, cost in ((gpt, "0.041"), (gemini, "0.093")):
+            assert Decimal(models[model]["cost"]) == Decimal(cost)
+            assert models[model]["tokens"]["cache_write_5m"] == 20_000
+            assert models[model]["tokens"]["cache_write_1h"] == 0
+        assert report["request_history_complete"] is True
+        assert len(report["requests"]) == 3
 
     @pytest.mark.parametrize("persist", [False, True])
     def test_prints_exactly_one_json_line(self, tmp_path, price_cache, persist):
