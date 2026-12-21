@@ -1,7 +1,7 @@
 - date: 2026-12-21
 - test: `scripts/codex_provider_probe.py` (isolated fork experiment)
 - kind: test bug
-- PR: pending
+- PR: #2618
 
 The native Codex fixture stubbed the saved routing preference in a new home
 without creating its parent directory, which normal configure creates. The
