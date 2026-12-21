@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 
 # Re-exported so tests can patch the shared ``urlopen`` seam via
@@ -21,7 +22,7 @@ from typing import Any
 
 from ucode.codex_config import provider_http_headers
 from ucode.config_io import APP_DIR
-from ucode.constants import AGENT_CODEX, ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, TRUE_ENV_VALUES
+from ucode.constants import AGENT_CODEX
 from ucode.smart_routing import (
     orchestrator,
     route_validation,
@@ -30,7 +31,13 @@ from ucode.smart_routing import (
     session_log,
 )
 from ucode.smart_routing.attachment_context import routing_payload_within
+from ucode.smart_routing.config import routed_effort_accepted
+from ucode.smart_routing.deadline import commit
 from ucode.smart_routing.routing import RoutingDecision
+from ucode.smart_routing.session_env import session_revision
+
+# How long a spawn whose pick settled in budget waits for the price gate's late check.
+LATE_DECLINE_GRACE_S = 1.0
 
 ROUTER_NAME = routing.ROUTER_NAME
 ROUTING_PATH = routing.ROUTING_PATH
@@ -114,9 +121,12 @@ def request_routing_decision(
         }
         url = workspace.rstrip("/") + ROUTING_PATH
         log(f"[ROUTE] request POST {url}: {json.dumps(payload, separators=(',', ':'))}")
-    environment = session_env.effective_environment(agent=AGENT_CODEX)
-    effort_enabled = (
-        environment.get(ENABLE_SMART_ROUTING_EFFORT_ENV_VAR, "").strip().lower() in TRUE_ENV_VALUES
+    # Routed effort is revision-scoped: a codex select accepts an effort level
+    # only on a revision that enables it (a routed session only), and a
+    # session's explicit effort off beats the revision.
+    revision = session_revision()
+    accept_effort = routed_effort_accepted(
+        revision, session_env.effective_environment(agent=AGENT_CODEX)
     )
     return routing.select_route(
         workspace,
@@ -127,7 +137,7 @@ def request_routing_decision(
         timeout=timeout,
         attribution_headers=attribution_headers,
         attachment_context=attachment_context,
-        **({"accept_reasoning_effort": True} if effort_enabled else {}),
+        **({"accept_reasoning_effort": True} if accept_effort else {}),
         **({"provider": provider} if provider else {}),
         **(
             {
@@ -161,10 +171,18 @@ def route_pre_tool_use(
     native_models: list[str] | None = None,
     skip_orchestrator: bool = False,
     route_is_current: Callable[[], bool] | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Route one Codex ``spawn_agent`` call and rewrite its model."""
+    if deadline is None:
+        deadline = time.monotonic() + min(timeout, routing.SPAWN_ROUTE_BUDGET_S)
     record = None
+    decision_id = None
+    explanation = None
     decline: str | None = None
+    pick_in_budget = threading.Event()
+    decided = threading.Event()
+    settled: tuple[str, RoutingDecision] | None = None
     attribution = routing.attribution_headers(
         "codex",
         session_id=payload.get("session_id"),
@@ -175,7 +193,8 @@ def route_pre_tool_use(
     if audit_decision:
         started = time.monotonic()
 
-        def record(payload, task, decision, requested):
+        def record(payload, task, decision, requested, deadline_s):
+            nonlocal decision_id, explanation
             routing_ms = round((time.monotonic() - started) * 1000)
             logged = (
                 replace(decision, rationale="(declined) " + decision.rationale)
@@ -191,7 +210,7 @@ def route_pre_tool_use(
                 else None,
             )
             # The decisions file is the pending store subagent starts reconcile
-            # against, and a declined reviewer never starts: writing its pick
+            # against, and a declined agent never starts: writing its pick
             # would leave a decision pending that a later spawn in the session
             # gets attributed to. The declined pick and the router call it cost
             # stay visible in the session log, marked "(declined)".
@@ -199,8 +218,15 @@ def route_pre_tool_use(
                 routing.write_decision_record(
                     DECISIONS_PATH, payload, task, audit, requested, include_task_text=False
                 )
-            session_log.append_decision(
-                AGENT_CODEX, payload, task, logged, requested, routing_ms=routing_ms
+            explanation = logged.explanation
+            decision_id = session_log.append_decision(
+                AGENT_CODEX,
+                payload,
+                task,
+                logged,
+                requested,
+                routing_ms=routing_ms,
+                deadline=deadline_s,
             )
 
     if skip_orchestrator:
@@ -221,49 +247,64 @@ def route_pre_tool_use(
         user_instruction = _latest_user_instruction() if policy_version else None
 
     def decide(task: str) -> tuple[RoutingDecision | None, str | None]:
-        nonlocal decline
-        pinned = (
-            None
-            if skip_orchestrator
-            else (
-                orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
-                or orchestrator.explorer_root_pick(payload, available_models, agent=AGENT_CODEX)
+        nonlocal decline, settled
+        try:
+            pinned = (
+                None if skip_orchestrator else orchestrator.pinned_pick(payload, agent=AGENT_CODEX)
             )
-        )
-        if pinned is not None:
-            decision, reason = pinned, None
-        else:
-            # The spawn's own task text drives the attachment payload; the
-            # child's Codex session is not born yet, so the routing hook's
-            # session id is the parent the child inherits items from.
-            attachments, request_timeout = routing_payload_within(
-                timeout, task, None, payload.get("session_id"), agent=AGENT_CODEX
+            explorer_root_fallback = False
+            if pinned is None and not skip_orchestrator:
+                pinned = orchestrator.explorer_root_pick(
+                    payload, available_models, agent=AGENT_CODEX
+                )
+                explorer_root_fallback = pinned is not None
+            if pinned is not None:
+                decision, reason = pinned, None
+            else:
+                # The spawn's own task text drives the attachment payload; the
+                # child's Codex session is not born yet, so the routing hook's
+                # session id is the parent the child inherits items from.
+                attachments, request_timeout = routing_payload_within(
+                    max(0.0, deadline - time.monotonic()),
+                    task,
+                    None,
+                    payload.get("session_id"),
+                    agent=AGENT_CODEX,
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return routing.BUDGET_SPENT
+                decision, reason = request_routing_decision(
+                    workspace,
+                    token,
+                    task,
+                    available_models,
+                    timeout=min(request_timeout, remaining),
+                    attribution_headers=attribution,
+                    policy_version=policy_version,
+                    latest_user_instruction=user_instruction,
+                    attachment_context=attachments,
+                    **({"provider": provider} if provider else {}),
+                )
+            if decision is not None and route_is_current is not None and not route_is_current():
+                return None, "routing configuration changed during selection"
+            if decision is not None and native_models is not None:
+                if codex_model_id(decision.model) not in native_models:
+                    return None, "router selected a model unavailable to native Codex"
+            # An in-budget pick is an answer, so its refusal is enforced even if the gate lands late.
+            if commit(deadline, lambda: True):
+                settled = (task, decision) if decision is not None else None
+                pick_in_budget.set()
+            # An unknown price does not establish that the pick costs at least the root;
+            # a failed router call likewise leaves the original delegation unchanged.
+            decline = (
+                orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
+                if decision is not None and not explorer_root_fallback and not skip_orchestrator
+                else None
             )
-            decision, reason = request_routing_decision(
-                workspace,
-                token,
-                task,
-                available_models,
-                timeout=request_timeout,
-                attribution_headers=attribution,
-                policy_version=policy_version,
-                latest_user_instruction=user_instruction,
-                attachment_context=attachments,
-                **({"provider": provider} if provider else {}),
-            )
-        if decision is not None and route_is_current is not None and not route_is_current():
-            return None, "routing configuration changed during selection"
-        if decision is not None and native_models is not None:
-            if codex_model_id(decision.model) not in native_models:
-                return None, "router selected a model unavailable to native Codex"
-        # An unknown price does not establish that the pick costs at least the root;
-        # a failed router call likewise leaves the original delegation unchanged.
-        decline = (
-            orchestrator.selective_decline(payload, decision.model, agent=AGENT_CODEX)
-            if decision is not None and not skip_orchestrator
-            else None
-        )
-        return decision, reason
+            return decision, reason
+        finally:
+            decided.set()
 
     output = routing.route_spawn_tool(
         payload,
@@ -274,8 +315,42 @@ def route_pre_tool_use(
             SUBAGENT_NOTICE_CONFIG, name_suffix=name_suffix, show_message=show_notice
         ),
         record_decision=record,
+        deadline=deadline,
     )
-    return orchestrator.deny_output(decline) if decline else output
+    # A late gate check is waited out only for an in-budget pick, and only for a short grace.
+    gate_landed = True
+    if output is None and pick_in_budget.is_set() and not decided.is_set():
+        gate_landed = decided.wait(LATE_DECLINE_GRACE_S)
+    if decline and pick_in_budget.is_set() and gate_landed:
+        if output is None and record is not None and settled is not None:
+            # The boundary recorded nothing for the timed-out spawn; log the late denial.
+            task, decision = settled
+            # The spawn's deadline is already spent, so append_decision's lock wait would be
+            # zero and a briefly held log would drop the record; allow the grace instead.
+            record(
+                payload,
+                task,
+                decision,
+                codex_model_id(decision.model),
+                time.monotonic() + LATE_DECLINE_GRACE_S,
+            )
+        return orchestrator.deny_output(decline)
+    if output is not None and not skip_orchestrator:
+        fields = session_log.receipt_fields(explanation, decision_id)
+        if fields:
+            # Like the Claude receipt, this names the model the rewrite
+            # launched, so "report only that model" stays unambiguous when the
+            # launched and requested models differ.
+            receipt = {
+                "launched_model": output["hookSpecificOutput"]["updatedInput"].get("model"),
+                **fields,
+            }
+            output["hookSpecificOutput"]["additionalContext"] = (
+                f"Smart Router decision: {json.dumps(receipt)}. Report only the launched model in "
+                "ordinary updates and answers; do not compare it with the requested model unless "
+                "the user asks about the difference."
+            )
+    return output
 
 
 def is_spawn_agent_tool(tool_name: Any) -> bool:

@@ -119,7 +119,7 @@ def test_missing_gpt_uses_generic_compatibility_metadata(bundled, name):
     assert model["base_instructions"] == bundled[0]["base_instructions"]
     assert model["tool_mode"] is None
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
     assert model["default_reasoning_level"] == "medium"
     assert model["supported_reasoning_levels"] == [
         {"effort": "low", "description": "Low reasoning"},
@@ -166,6 +166,200 @@ def test_legacy_gpt_alias_uses_native_metadata(bundled):
     assert models[1]["visibility"] == "hide"
 
 
+@pytest.mark.parametrize(
+    "target,alias_slugs",
+    [
+        ("system.ai.gpt-6-astra", ["system.ai.gpt-6-astra", "gpt-6-astra"]),
+        ("system.ai.kimi-k3", ["system.ai.kimi-k3"]),
+    ],
+)
+def test_custom_service_gets_hidden_system_destination_aliases(bundled, target, alias_slugs):
+    name = "main.team.opaque"
+    bundled[2]["experimental_supported_tools"] = ["tool_search"]
+    original = copy.deepcopy(bundled)
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"]
+
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == [name]
+    aliases = {model["slug"]: model for model in models if model["visibility"] == "hide"}
+    assert set(aliases) == set(alias_slugs)
+    for slug, alias in aliases.items():
+        assert alias == {**models[0], "slug": slug, "visibility": "hide"}
+        alias["future_field"]["nested"].append(2)
+    assert models[0]["future_field"]["nested"] == [1]
+    assert bundled == original
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        [],
+        ["gpt-6-astra"],
+        ["another.team.opaque"],
+        ["gpt-6-astra", "gpt-5.6-sol"],
+    ],
+)
+def test_custom_service_without_system_destinations_gets_no_aliases(bundled, targets):
+    name = "main.team.opaque"
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"]
+
+    assert [(model["slug"], model["visibility"]) for model in models] == [(name, "list")]
+
+
+@pytest.mark.parametrize("fallback_native_available", [True, False])
+@pytest.mark.parametrize(
+    "primary,fallback,short_aliases",
+    [
+        (
+            "system.ai.databricks-gpt-6-luna",
+            "system.ai.databricks-gpt-5-6-luna",
+            [],
+        ),
+        ("system.ai.gpt-6-luna", "system.ai.gpt-5-6-luna", ["gpt-6-luna", "gpt-5.6-luna"]),
+    ],
+)
+def test_multiple_system_destinations_get_primary_and_fallback_metadata(
+    bundled, fallback_native_available, primary, fallback, short_aliases
+):
+    name = "ai_devtools_prod.default.gpt-6-luna"
+    primary_native = {**bundled[2], "slug": "gpt-6-luna"}
+    fallback_native = {
+        **bundled[1],
+        "slug": "gpt-5.6-luna",
+        "context_window": 128000,
+        "input_modalities": ["text"],
+        "experimental_supported_tools": ["tool_search"],
+    }
+    native = [*bundled, primary_native]
+    if fallback_native_available:
+        native.append(fallback_native)
+    original = copy.deepcopy(native)
+
+    models = catalog.build_codex_catalog(native, [name], model_ids={name: [primary, fallback]})[
+        "models"
+    ]
+
+    service = models[0]
+    assert (service["slug"], service["visibility"]) == (name, "list")
+    aliases = {model["slug"]: model for model in models[1:]}
+    assert set(aliases) == {primary, fallback, *short_aliases}
+    fallback_source = fallback_native if fallback_native_available else service
+    for slug, alias in aliases.items():
+        source = fallback_source if slug in {fallback, "gpt-5.6-luna"} else service
+        assert alias == {**source, "slug": slug, "visibility": "hide"}
+        alias["future_field"]["nested"].append(2)
+    assert service["future_field"]["nested"] == [1]
+    assert native == original
+    if fallback_native_available:
+        assert aliases[fallback]["tool_mode"] == "code_mode_only"
+        assert aliases[fallback]["experimental_supported_tools"] == ["tool_search"]
+        assert service["tool_mode"] is None
+
+
+@pytest.mark.parametrize(
+    "targets,system_target",
+    [
+        (["gpt-6-astra", "system.ai.gpt-6-astra"], "system.ai.gpt-6-astra"),
+        (["system.ai.gpt-6-astra", "gpt-6-astra"], "system.ai.gpt-6-astra"),
+        (["gpt-6-astra", "system.ai.kimi-k3"], "system.ai.kimi-k3"),
+    ],
+)
+def test_mixed_destination_identities_alias_only_system_targets(bundled, targets, system_target):
+    name = "main.team.opaque"
+
+    models = catalog.build_codex_catalog(bundled, [name], model_ids={name: targets})["models"]
+
+    aliases = {model["slug"] for model in models if model["visibility"] == "hide"}
+    expected = {system_target}
+    if system_target == "system.ai.gpt-6-astra":
+        expected.add("gpt-6-astra")
+    assert aliases == expected
+
+
+@pytest.mark.parametrize("visible_slug", ["system.ai.gpt-6-astra", "gpt-6-astra"])
+@pytest.mark.parametrize("custom_first", [True, False])
+@pytest.mark.parametrize("destination_index", [0, 1])
+def test_destination_alias_does_not_replace_explicit_model(
+    bundled, visible_slug, custom_first, destination_index
+):
+    name = "main.team.opaque"
+    names = [name, visible_slug] if custom_first else [visible_slug, name]
+    targets = ["system.ai.gpt-5-6-sol"]
+    targets.insert(destination_index, "system.ai.gpt-6-astra")
+
+    models = catalog.build_codex_catalog(bundled, names, model_ids={name: targets})["models"]
+
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == names
+    matches = [model for model in models if model["slug"] == visible_slug]
+    assert len(matches) == 1
+    assert matches[0]["visibility"] == "list"
+    assert matches[0]["display_name"] == bundled[2]["display_name"]
+    assert matches[0]["priority"] == names.index(visible_slug)
+
+
+@pytest.mark.parametrize("second_order", ["same", "reversed"])
+@pytest.mark.parametrize("first_destination_index", [0, 1])
+def test_shared_destination_aliases_keep_first_selected_service(
+    bundled, first_destination_index, second_order
+):
+    names = ["main.team.first", "main.team.second"]
+    target = "system.ai.gpt-6-astra"
+    other = "system.ai.gpt-5-6-sol"
+    targets = [other]
+    targets.insert(first_destination_index, target)
+    second_targets = targets if second_order == "same" else list(reversed(targets))
+
+    models = catalog.build_codex_catalog(
+        bundled, names, model_ids={names[0]: targets, names[1]: second_targets}
+    )["models"]
+
+    for slug in (target, "gpt-6-astra"):
+        aliases = [model for model in models if model["slug"] == slug]
+        source = bundled[2] if first_destination_index else models[0]
+        assert aliases == [{**source, "slug": slug, "visibility": "hide"}]
+
+
+def test_prepared_aliases_follow_live_primary_then_error_and_budget_fallbacks(monkeypatch, bundled):
+    name = "main.team.opaque"
+    primary = "system.ai.gpt-6-astra"
+    fallback = "system.ai.gpt-5-6-sol"
+    budget = "system.ai.kimi-k3"
+
+    def destination(target, **kwargs):
+        return {"pay_per_token_config": {"model": f"models/{target}"}, **kwargs}
+
+    service = {
+        "config": {
+            "routing": {
+                "fallback": {"destinations": [destination(fallback)]},
+                "budget_fallbacks": [{"destination": destination(budget)}],
+                "destinations": [
+                    destination("system.ai.deleted", is_deleted=True),
+                    destination("system.ai.idle", traffic_percentage=0),
+                    destination(primary, traffic_percentage=100),
+                ],
+            }
+        }
+    }
+    monkeypatch.setattr(catalog, "get_model_service", lambda *a, **kw: (service, None))
+    monkeypatch.setattr(
+        catalog,
+        "_run_catalog_command",
+        lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
+    )
+
+    models = catalog.prepare_codex_catalog(
+        "/selected/codex", [name], workspace="https://selected", get_token=lambda: "token"
+    )["models"]
+
+    aliases = {model["slug"]: model for model in models if model["visibility"] == "hide"}
+    assert set(aliases) == {primary, "gpt-6-astra", fallback, "gpt-5.6-sol", budget}
+    assert aliases[primary] == {**models[0], "slug": primary, "visibility": "hide"}
+    assert aliases[fallback] == {**bundled[1], "slug": fallback, "visibility": "hide"}
+    assert aliases[budget] == {**models[0], "slug": budget, "visibility": "hide"}
+
+
 def test_custom_services_use_destination_metadata_and_keep_request_identity(bundled):
     names = [
         "mlops_ont.models.codegen-gpt-6-luna",
@@ -184,7 +378,7 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
 
     models = catalog.build_codex_catalog(bundled, names, model_ids=targets)["models"]
 
-    assert [model["slug"] for model in models] == names
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == names
     for key, value in bundled[2].items():
         if key not in {"slug", "display_name", "priority", "visibility", "supported_in_api"}:
             assert models[0][key] == value
@@ -201,14 +395,19 @@ def test_custom_services_use_destination_metadata_and_keep_request_identity(bund
     assert bundled == original
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "unknown-deployment", "eu/unknown-deployment"])
-def test_destination_identity_overrides_misleading_gpt_service_name(bundled, target):
+@pytest.mark.parametrize(
+    "target,expected_default",
+    [("gpt-4o", "none"), ("unknown-deployment", "medium"), ("eu/unknown-deployment", "medium")],
+)
+def test_destination_identity_overrides_misleading_gpt_service_name(
+    bundled, target, expected_default
+):
     name = "main.team.gpt-6-astra"
     model = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"][0]
 
     assert model["slug"] == name
-    assert model["default_reasoning_level"] == "none"
-    assert model["context_window"] == 32768
+    assert model["default_reasoning_level"] == expected_default
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
 
 
 @pytest.mark.parametrize(
@@ -219,7 +418,7 @@ def test_destination_model_resource_uses_native_metadata(bundled, target):
     name = "main.team.opaque"
     models = catalog.build_codex_catalog(bundled, [name], model_ids={name: [target]})["models"]
 
-    assert [model["slug"] for model in models] == [name]
+    assert [model["slug"] for model in models if model["visibility"] == "list"] == [name]
     assert models[0]["base_instructions"] == bundled[2]["base_instructions"]
     assert models[0]["supported_reasoning_levels"] == bundled[2]["supported_reasoning_levels"]
     assert models[0]["context_window"] == bundled[2]["context_window"]
@@ -278,7 +477,9 @@ def test_provider_prefixed_gpt_fallback_preserves_service_identity(bundled, nati
     assert model["slug"] == name
     expected_efforts = ["high"] if native_available else ["low", "medium", "high"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
-    assert model["context_window"] == (bundled[1]["context_window"] if native_available else 32768)
+    assert model["context_window"] == (
+        bundled[1]["context_window"] if native_available else catalog._DEFAULT_CONTEXT_WINDOW
+    )
 
 
 def test_mixed_destinations_use_only_shared_capabilities(bundled):
@@ -349,6 +550,7 @@ def test_mixed_destinations_use_only_shared_capabilities(bundled):
         (["gpt-6-astra", "gpt-5.6-sol"], "high", ["high"]),
         (["gpt-99", "gpt-98"], "medium", ["low", "medium", "high"]),
         (["gpt-99", "system.ai.kimi-k3"], "low", ["low", "high"]),
+        (["gpt-6-astra", "eu/unknown-deployment"], "high", ["high"]),
         (
             ["system.ai.databricks-kimi-k3", "system.ai.databricks-kimi-k3-1-pro"],
             "max",
@@ -389,11 +591,14 @@ def test_mixed_reasoning_uses_shared_native_or_fallback_levels(
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == expected_efforts
 
 
-@pytest.mark.parametrize("target", ["gpt-4o", "eu/gpt-4o", "eu/unknown-deployment"])
-def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, target):
+@pytest.mark.parametrize(
+    "targets",
+    [["gpt-6-astra", "gpt-4o"], ["gpt-6-astra", "eu/gpt-4o"], ["gpt-4o", "eu/unknown-deployment"]],
+)
+def test_mixed_destinations_without_shared_effort_fail_actionably(bundled, targets):
     with pytest.raises(RuntimeError, match="no reasoning effort supported by every destination"):
         catalog.build_codex_catalog(
-            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": ["gpt-6-astra", target]}
+            bundled, ["main.team.opaque"], model_ids={"main.team.opaque": targets}
         )
 
 
@@ -487,7 +692,11 @@ def test_prepare_catalog_resolves_custom_destinations_with_selected_credentials(
     assert all(0 < timeout <= 5 for _url, _token, timeout in requests)
     assert auth_calls == [True]
     assert validated == [result]
-    assert [model["slug"] for model in result["models"]] == names
+    assert [model["slug"] for model in result["models"] if model["visibility"] == "list"] == names
+    assert {model["slug"] for model in result["models"] if model["visibility"] == "hide"} == {
+        "system.ai.databricks-gpt-6-1-sol",
+        "system.ai.databricks-kimi-k3",
+    }
     assert result["models"][0]["default_reasoning_level"] == "high"
     assert result["models"][0]["base_instructions"] == native["base_instructions"]
     assert result["models"][1]["default_reasoning_level"] == "medium"
@@ -521,7 +730,7 @@ def test_unresolved_destinations_warn_without_guessing_metadata(
         get_token=lambda: "token",
     )
 
-    assert result["models"][0]["default_reasoning_level"] == "none"
+    assert result["models"][0]["default_reasoning_level"] == "medium"
     assert len(warnings) == 1
     assert "Could not resolve Codex metadata" in warnings[0]
     assert (reason or "backing model identities") in warnings[0]
@@ -606,10 +815,12 @@ def test_generic_non_gpt_uses_conservative_ordinary_tool_defaults(bundled):
     assert first["future_field"] == bundled[0]["future_field"]
     assert first["tool_mode"] is None
     assert first["input_modalities"] == ["text"]
-    assert first["context_window"] == first["max_context_window"] == 32768
-    assert first["default_reasoning_level"] == "none"
-    assert first["supported_reasoning_levels"] == [
-        {"effort": "none", "description": "Default model behavior"}
+    assert first["context_window"] == first["max_context_window"] == 200_000
+    assert first["default_reasoning_level"] == "medium"
+    assert [level["effort"] for level in first["supported_reasoning_levels"]] == [
+        "low",
+        "medium",
+        "high",
     ]
     assert first["default_reasoning_summary"] == "none"
     assert first["supports_search_tool"] is False
@@ -669,8 +880,36 @@ def test_hosted_modalities_and_efforts_share_exact_keys():
 def test_unknown_uc_names_do_not_infer_gpt_or_hosted_capabilities(bundled, name):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
     assert model["input_modalities"] == ["text"]
-    assert model["context_window"] == 32768
-    assert model["default_reasoning_level"] == "none"
+    assert model["context_window"] == catalog._DEFAULT_CONTEXT_WINDOW
+    assert model["default_reasoning_level"] == "medium"
+
+
+@pytest.mark.parametrize(
+    "name,targets",
+    [
+        ("main.team.custom", None),
+        ("system.ai.kimi-k3", None),
+        ("main.team.opaque", ["gpt-6-astra", "eu/unknown-deployment"]),
+    ],
+)
+@pytest.mark.parametrize("baseline_limit", [2_000_000, 250_000])
+def test_fallback_caps_inherited_compaction_limit_at_its_window(
+    bundled, name, targets, baseline_limit
+):
+    bundled[0]["auto_compact_token_limit"] = baseline_limit
+    model_ids = {name: targets} if targets else None
+    model = catalog.build_codex_catalog(bundled, [name], model_ids=model_ids)["models"][0]
+    assert model["auto_compact_token_limit"] == min(baseline_limit, model["context_window"])
+
+
+def test_fallback_clears_baseline_comp_hash_while_native_gpt_keeps_its_own(bundled):
+    bundled[0]["comp_hash"] = "2911"
+    bundled[2]["comp_hash"] = "3000"
+    fallback, native = catalog.build_codex_catalog(bundled, ["main.team.custom", "gpt-6-astra"])[
+        "models"
+    ][:2]
+    assert fallback["comp_hash"] is None
+    assert native["comp_hash"] == "3000"
 
 
 def test_native_non_gpt_metadata_takes_precedence(bundled):
@@ -741,6 +980,49 @@ def test_unscoped_routing_catalog_retains_native_menu(monkeypatch, bundled):
     assert [m["slug"] for m in result[len(bundled) :]] == ["system.ai.glm-5-3-flash"]
     assert result[-1]["visibility"] == "list"
     assert result[-1]["priority"] > max(m["priority"] for m in bundled)
+    assert bundled == original
+
+
+@pytest.mark.parametrize("native_slug", ["gpt-6-astra", "system.ai.gpt-6-astra"])
+def test_unscoped_destination_alias_preserves_bundled_entry(monkeypatch, bundled, native_slug):
+    name = "main.team.opaque"
+    target = "system.ai.gpt-6-astra"
+    bundled[2]["slug"] = native_slug
+    bundled[2]["visibility"] = "list"
+    original = copy.deepcopy(bundled)
+    service = {
+        "config": {
+            "routing": {"destinations": [{"pay_per_token_config": {"model": f"models/{target}"}}]}
+        }
+    }
+    monkeypatch.setattr(catalog, "get_model_service", lambda *a, **kw: (service, None))
+    monkeypatch.setattr(
+        catalog,
+        "_run_catalog_command",
+        lambda *a: subprocess.CompletedProcess([], 0, json.dumps({"models": bundled})),
+    )
+
+    models = catalog.prepare_codex_catalog(
+        "/selected/codex",
+        [name],
+        workspace="https://selected",
+        get_token=lambda: "token",
+        include_bundled=True,
+    )["models"]
+
+    assert models[: len(bundled)] == original
+    slugs = [model["slug"] for model in models]
+    assert len(slugs) == len(set(slugs))
+    assert {model["slug"] for model in models[len(bundled) :] if model["visibility"] == "list"} == {
+        name
+    }
+    alias = next(
+        model
+        for model in models
+        if model["visibility"] == "hide" and model["slug"] in {target, "gpt-6-astra"}
+    )
+    custom = next(model for model in models if model["slug"] == name)
+    assert alias["base_instructions"] == custom["base_instructions"]
     assert bundled == original
 
 

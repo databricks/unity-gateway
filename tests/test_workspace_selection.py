@@ -13,7 +13,8 @@ import sys
 import urllib.error
 from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -259,6 +260,52 @@ class TestHelperArgv:
             }
         )
         assert "--workspace-id " + WSID in group["hooks"][0]["command"]
+
+    def test_bookmark_sdk_requests_keep_the_workspace_selector(self):
+        from databricks.sdk.core import ApiClient
+        from databricks.sdk.mixins.workspace import WorkspaceExt
+        from databricks.sdk.service.iam import CurrentUserAPI
+        from databricks.sdk.service.workspace import ImportFormat
+
+        api = object.__new__(ApiClient)
+        api._cfg = SimpleNamespace(host=SHARED, workspace_id=WSID, _custom_headers=dict(SELECTOR))
+        api._api_client = Mock()
+        api._api_client.do.return_value = {}
+        CurrentUserAPI(api).me()
+        workspace = WorkspaceExt(api)
+        workspace.mkdirs("/Users/example/.ug-cloud")
+        workspace.upload("/Users/example/.ug-cloud/session.json", b"{}", format=ImportFormat.RAW)
+        assert len(api._api_client.do.call_args_list) == 3
+        for call in api._api_client.do.call_args_list:
+            assert {key: call.kwargs["headers"].get(key) for key in SELECTOR} == SELECTOR
+
+    @pytest.mark.parametrize("harness", ["claude", "codex"])
+    def test_demo_preflight_probe_carries_selected_workspace(self, monkeypatch, harness):
+        from ucode.smart_routing.demo.preflight import WorkspaceGateway
+
+        monkeypatch.setattr(workspace_mod, "_pinned", False)
+        monkeypatch.setattr(
+            db_mod, "fetch_databricks_token_without_reauth", lambda *args: "synthetic"
+        )
+        requests = []
+
+        def open_request(request, **kwargs):
+            requests.append(request)
+            return _Response(
+                b'{"usage":{"input_tokens":1,"output_tokens":1}}', request.full_url, WSID
+            )
+
+        monkeypatch.setattr(db_mod, "_http_open", open_request)
+        client = WorkspaceGateway({"workspace": SHARED, "workspace_id": WSID})
+        try:
+            assert client.probe(harness, "system.ai.example") is None
+            assert len(requests) == 1
+            sent = {key.lower(): value for key, value in requests[0].header_items()}
+            assert sent["x-databricks-org-id"] == WSID
+            assert sent["x-databricks-workspace-id"] == WSID
+            assert sent["authorization"] == "Bearer synthetic"
+        finally:
+            activate(None, None)
 
     def test_managed_claude_helper_pins_stdin_workspace_selection(self, monkeypatch, tmp_path):
         from ucode import managed_claude_relay

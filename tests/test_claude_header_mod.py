@@ -79,11 +79,8 @@ def test_configure_installs_and_enables_mod_then_stays_put(tmp_path, monkeypatch
         "ug-smart-router-recipe@ucode-managed": True,
     }
     # The guard is the default `prependPlugins` list, which naming the mods there must keep.
-    assert doc["prependPlugins"] == [
-        "ug-headers@ucode-managed",
-        "ug-smart-router-recipe@ucode-managed",
-        "sec-default@builtin",
-    ]
+    assert doc["prependPlugins"] == ["ug-headers@ucode-managed", "sec-default@builtin"]
+    assert doc["appendPlugins"] == [claude.CLAUDE_ROUTER_MOD_ID]
     assert claude.header_mod_active()
     assert claude.header_mod_active(require_current=True)
 
@@ -135,19 +132,16 @@ def test_launch_leaves_a_stale_mod_alone_and_reads_it_as_inactive(tmp_path, monk
 
 
 def test_admin_prepend_list_is_kept_and_revert_restores_it(tmp_path, monkeypatch):
-    managed_path, _root, _writes = _managed_env(
-        tmp_path, monkeypatch, {"prependPlugins": ["acme-guard@acme"]}
-    )
+    original = {"prependPlugins": ["acme-guard@acme"], "appendPlugins": ["later@market"]}
+    managed_path, _root, _writes = _managed_env(tmp_path, monkeypatch, original)
 
     claude.write_tool_config({"workspace": WS, "codex_models": []}, "databricks-claude-sonnet-4")
-    assert json.loads(managed_path.read_text())["prependPlugins"] == [
-        "ug-headers@ucode-managed",
-        "ug-smart-router-recipe@ucode-managed",
-        "acme-guard@acme",
-    ]
+    doc = json.loads(managed_path.read_text())
+    assert doc["prependPlugins"] == ["ug-headers@ucode-managed", "acme-guard@acme"]
+    assert doc["appendPlugins"] == ["later@market", claude.CLAUDE_ROUTER_MOD_ID]
 
     claude.revert_managed_settings()
-    assert json.loads(managed_path.read_text()) == {"prependPlugins": ["acme-guard@acme"]}
+    assert json.loads(managed_path.read_text()) == original
 
 
 def test_mod_entries_never_count_as_conflicts():
@@ -156,6 +150,21 @@ def test_mod_entries_never_count_as_conflicts():
     assert (
         claude._managed_settings_conflicts(existing, desired, claude.CLAUDE_HEADER_MOD_PATHS) == []
     )
+
+
+def test_plain_launch_does_not_reorder_the_managed_file(tmp_path, monkeypatch):
+    managed_path, _root, writes = _managed_env(tmp_path, monkeypatch, {})
+    state = {"workspace": WS, "codex_models": []}
+    claude.write_tool_config(state, "databricks-claude-sonnet-4")
+    original = [claude.CLAUDE_ROUTER_MOD_ID, "admin@market"]
+    settings = json.loads(managed_path.read_text())
+    settings["appendPlugins"] = original
+    managed_path.write_text(json.dumps(settings))
+    writes.clear()
+    monkeypatch.setattr(claude, "_explicit_configure", False)
+    claude.write_tool_config(state, "databricks-claude-sonnet-4")
+    assert json.loads(managed_path.read_text())["appendPlugins"] == original
+    assert not writes
 
 
 def test_mod_files_are_on_the_sudo_allowlist():
@@ -225,8 +234,7 @@ def test_revert_keeps_the_guard_when_an_admin_extended_the_list(tmp_path, monkey
 
     claude.revert_managed_settings()
 
-    # A non-empty list without the guard would turn it off, so revert keeps it there; both of
-    # ug's mods left the list the same way.
+    # A non-empty list without the guard would turn it off, so revert keeps it there.
     assert json.loads(managed_path.read_text())["prependPlugins"] == [
         "sec-default@builtin",
         "acme-guard@acme",
@@ -264,7 +272,12 @@ def test_headless_configure_installs_and_enables_beside_an_existing_managed_file
         "ug-smart-router-recipe@ucode-managed": True,
     }
     # Only the mods' entries: a headless run still leaves the rest of ug's settings out.
-    assert set(doc) == {"extraKnownMarketplaces", "enabledPlugins", "prependPlugins"}
+    assert set(doc) == {
+        "extraKnownMarketplaces",
+        "enabledPlugins",
+        "prependPlugins",
+        "appendPlugins",
+    }
     assert claude.header_mod_active()
 
 

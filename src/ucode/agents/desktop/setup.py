@@ -42,6 +42,7 @@ from ucode.agents.desktop.claude import (
     configure_claude_desktop as write_claude_desktop_profile,
 )
 from ucode.agents.desktop.cowork import configure_code, configure_cowork, revert_code, revert_cowork
+from ucode.agents.desktop.cursor_ide import revert_cursor_ide
 from ucode.config_io import is_dry_run
 from ucode.constants import (
     MODEL_PROVIDER_SERVICE_HEADER,
@@ -396,7 +397,12 @@ def revert_desktop(state: dict | None = None) -> str:
         return "unchanged"
     from ucode.agents.desktop import codex_routing
 
-    results = [revert_claude_code_plugin(), revert_claude_cowork(), revert_claude_desktop_mdm()]
+    results = [
+        revert_claude_code_plugin(),
+        revert_claude_cowork(),
+        revert_claude_desktop_mdm(),
+        revert_cursor_ide(),
+    ]
     try:
         if codex_routing.remove(state, reverting=True):
             results.append("removed")

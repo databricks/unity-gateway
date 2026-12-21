@@ -2,8 +2,8 @@
 
 The hook ``orchestrator.sync_hooks`` registers runs this module's parent
 (``python -m ucode.smart_routing.orchestrator``) directly, so this module owns
-its token discipline and its router call; cli.py keeps its own token helpers for
-its subagent hooks and the two must stay aligned. Run with ``--refresh-token``
+its token discipline and its router call; CLI subagent hooks reuse its public
+token helper. Run with ``--refresh-token``
 it is the hook's refresh child: it prints one JSON line (``{"token": ...}`` or
 null) and nothing else, so an abandoned refresh dies with its process group.
 """
@@ -23,6 +23,8 @@ from ucode import custom_oauth, tls
 from ucode.constants import AGENT_CLAUDE
 from ucode.databricks import ensure_pat_bearer
 from ucode.os_compatibility import subprocess_cross_os
+from ucode.smart_routing.attachment_context import ROUTE_REQUEST_RESERVE_S
+from ucode.smart_routing.deadline import run_with_deadline
 from ucode.state import load_full_state
 from ucode.workspace import pin, workspace_id_args
 from ucode.workspace_key import workspace_key
@@ -35,12 +37,14 @@ from ucode.workspace_key import workspace_key
 TOKEN_REFRESH_SUBPROCESS_S = 15.0
 # The UserPromptSubmit hook's registered timeout, with the same 2 s emission margin.
 PROMPT_HOOK_TIMEOUT_S = 35.0
-# One selection cap for both agents: a prompt route never hands the router more than
-# the launch's own 20 s Claude-side selection budget, whatever the refresh left of the
-# hook's deadline — a slow routes:select blocks the turn for that long and no longer.
+# The selection cap for Codex prompt routes (Claude's shorter budget below applies on
+# top of it): a route never hands the router more than the launch's own 20 s selection
+# budget, whatever the refresh left of the hook's deadline.
 ROUTE_SELECTION_TIMEOUT_S = 20.0
-# The least time the routing request keeps when the attachment resolver runs first.
-MIN_ROUTE_REQUEST_S = 5.0
+# Claude prompt routing shares this budget across auth, attachments, and selection;
+# the PTY hook (cli.claude_router_hook_cmd) waits on the same value, and print mode
+# (v2._route_print_mode_prompt) measures its own fresh deadline from this constant.
+CLAUDE_PROMPT_ROUTE_BUDGET_S = 10.0
 # The grace a killed refresh child gets between terminate and kill.
 REFRESH_KILL_GRACE_S = 2.0
 # The hook process is registered with PROMPT_HOOK_TIMEOUT_S from its launch, and the
@@ -51,6 +55,40 @@ REFRESH_KILL_GRACE_S = 2.0
 # under the registered timeout.
 EMISSION_MARGIN_S = 2.0
 KILL_RESERVE_S = 2 * REFRESH_KILL_GRACE_S + 1.0
+
+
+def refresh_deadline(deadline: float) -> float:
+    """When a refresh under the routing ``deadline`` must end.
+
+    The full kill reserve stays even for a short budget: a refresh that cannot finish its
+    terminate-then-kill sequence before the hook exits is never started, so it cannot be
+    orphaned.
+    """
+    return deadline - KILL_RESERVE_S
+
+
+# The reply is written and the hook exits before the native cutoff, so the hook's own cutoff
+# is this much earlier.
+CUTOFF_EMISSION_MARGIN_S = 0.5
+
+
+def hook_budget_s(payload: dict, default_s: float) -> float:
+    """The routing budget a spawn hook may use, from the mod's remaining time and its cutoff."""
+    budget = default_s
+    remaining_ms = payload.get("_routing_timeout_ms")
+    if isinstance(remaining_ms, (int, float)) and not isinstance(remaining_ms, bool):
+        budget = min(budget, mod_spawn_budget_s(remaining_ms))
+    # The native caller's absolute cutoff: a pick that would land after it is never requested,
+    # however long interpreter startup took.
+    cutoff_ms = payload.get("_routing_cutoff_epoch_ms")
+    if isinstance(cutoff_ms, (int, float)) and not isinstance(cutoff_ms, bool):
+        budget = min(budget, max(0.0, cutoff_ms / 1000 - time.time() - CUTOFF_EMISSION_MARGIN_S))
+    return budget
+
+
+def mod_spawn_budget_s(remaining_ms: float) -> float:
+    """The spawn budget left once the mod's process limit keeps the hook's emission margin."""
+    return max(0.0, remaining_ms / 1000 - EMISSION_MARGIN_S)
 
 
 def _routing_deadline(started_at: float) -> float:
@@ -168,12 +206,19 @@ def _refresh_token_child(
     return token if isinstance(token, str) and token else None
 
 
-def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_before: float):
+def router_hook_token(
+    host: str,
+    profile: str | None,
+    use_pat: bool,
+    refresh_before: float | None = None,
+    *,
+    allow_short_refresh: bool = False,
+):
     """The routing call's token, or None when no token can be had in time.
 
     The launch-time OAUTH_TOKEN is never refreshed, so a long session must not
-    reuse it expired. A refresh that cannot even fit its first token subprocess
-    before ``refresh_before`` fails open to native instead of starting.
+    reuse it expired. By default a refresh starts only when its first token subprocess
+    fits; a short hook budget may instead start it with a hard child deadline.
     """
     if use_pat and not ensure_pat_bearer(profile):
         return None
@@ -183,8 +228,14 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_be
     oauth_token = os.environ.get("OAUTH_TOKEN", "").strip()
     if _oauth_token_is_fresh(oauth_token):
         return oauth_token
+    if refresh_before is None:
+        state = {**load_full_state().get("workspaces", {}).get(host, {}), "profile": profile}
+        try:
+            return custom_oauth.launch_token(state, host, force_refresh=bool(oauth_token))
+        except RuntimeError:
+            return None
     remaining = refresh_before - time.monotonic()
-    if remaining < TOKEN_REFRESH_SUBPROCESS_S:
+    if remaining <= 0 or (not allow_short_refresh and remaining < TOKEN_REFRESH_SUBPROCESS_S):
         # Not even the first token subprocess fits: the hook fails open to native.
         return None
     # Refresh through the same client the launch used, including CLI-backed custom OAuth.
@@ -196,17 +247,36 @@ def _router_hook_token(host: str, profile: str | None, use_pat: bool, refresh_be
 def prompt_route_decision(
     payload, agent, host, profile, use_pat, models, provider, started_at=None
 ):
-    """The router's pick for this prompt, or None when no pick can be made.
+    """Bound the Claude prompt route even if a dependency ignores its timeout."""
+    start = started_at if started_at is not None else time.monotonic()
+    deadline = _routing_deadline(start)
+    if agent != AGENT_CLAUDE:
+        return _prompt_route_decision(
+            payload, agent, host, profile, use_pat, models, provider, deadline
+        )
+    deadline = min(deadline, start + CLAUDE_PROMPT_ROUTE_BUDGET_S)
+    return run_with_deadline(
+        lambda: _prompt_route_decision(
+            payload, agent, host, profile, use_pat, models, provider, deadline
+        ),
+        deadline,
+        message="Claude prompt routing timed out at its deadline",
+    )
 
-    Authentication and routing share one absolute deadline, measured from the hook's
-    own start: the request gets only the budget the refresh left, and a deadline the
-    refresh already exhausted emits the turn's native outcome without a request at
-    all. The request itself never outlives ``ROUTE_SELECTION_TIMEOUT_S`` on either
-    agent.
-    """
+
+def _prompt_route_decision(payload, agent, host, profile, use_pat, models, provider, deadline):
+    """Resolve a decision before the supplied absolute deadline."""
     prompt = payload.get("prompt")
-    deadline = _routing_deadline(started_at if started_at is not None else time.monotonic())
-    token = _router_hook_token(host, profile, use_pat, deadline) if host else None
+    if agent == AGENT_CLAUDE:
+        token = (
+            router_hook_token(
+                host, profile, use_pat, refresh_deadline(deadline), allow_short_refresh=True
+            )
+            if host
+            else None
+        )
+    else:
+        token = router_hook_token(host, profile, use_pat, deadline) if host else None
     if not (host and token and isinstance(prompt, str) and prompt.strip()):
         return None
     remaining = deadline - time.monotonic()
@@ -226,7 +296,7 @@ def prompt_route_decision(
         prompt,
         payload.get("session_id"),
         agent=agent,
-        budget=remaining - MIN_ROUTE_REQUEST_S,
+        budget=remaining - ROUTE_REQUEST_RESERVE_S,
     )
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -243,7 +313,7 @@ def prompt_route_decision(
             attachment_context=attachments,
             timeout=min(ROUTE_SELECTION_TIMEOUT_S, remaining),
         )
-        return decision
+        return decision if time.monotonic() < deadline else None
     from ucode.smart_routing.codex_routing import request_routing_decision
 
     decision, _ = request_routing_decision(

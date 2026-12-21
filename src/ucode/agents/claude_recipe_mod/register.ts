@@ -4,13 +4,18 @@ import {
 } from './constants.ts';
 import { mergeExtraBody } from './extra-body.ts';
 import { isRoutingEnabled } from './routing-state.ts';
+import { boundedRouteRead, GATE_PROTECTED_WAIT_MS, PendingCaptures, PROTECTED_CONFLICT, RequestGate, RouteSettingsCache, type GateLease } from './request_gate.ts';
+import { captureMatcher, classifyRoute, isFamilyAlias, providerFromHeaders, supportsDispatch } from './route_classifier.ts';
+import { RecipeOwnership } from './recipe_ownership.ts';
 
 // Writes the launch's smart-router recipe into `CLAUDE_CODE_EXTRA_BODY`, which Claude's security
 // default reserves to policy-tier mods and denies to the user-tier session mod. ug installs it
-// beside ug-headers as the organization's mod and lists it with it in the managed prepend tier.
+// beside ug-headers as an organization mod in the managed append tier, after model rewrites.
 // A `/smart-router` toggle lands in the environment during its command, and this mod re-reads
 // the flags on every turn step, so the next request carries it whatever the order of the mods.
-// Only the recipe and `default_model` body fields are managed, and neither is ever removed.
+// Only the recipe and `default_model` are managed; capture-capable clients omit known legacy recipes unless isolation degrades.
+// A session that carries only the default-model marker never routed, so a caller's recipe
+// field stays; a route that cannot be read in time uses the unclassified body.
 // The mod also tags Claude's entrypoint for published configurations.
 
 // Preserve Claude's entrypoint for gateway interaction-mode parsing.
@@ -47,6 +52,9 @@ async function applyEntrypoint($: EngineInterface, interactive: boolean | undefi
     // Attribution is best-effort; never block the recipe or the turn.
   }
 }
+
+const DEGRADATION_NOTICE = 'Smart Router recipe isolation fell back to unclassified behavior after contention.';
+
 
 async function routingFlags($: EngineInterface): Promise<Record<string, unknown> | null> {
   // Claude's capability scanner requires literal environment-variable names.
@@ -85,11 +93,21 @@ async function childStateKey($: EngineInterface, agentId: string): Promise<strin
   return `cowork:${await $.session.id()}:${agentId}`;
 }
 
+function warnUnisolated($: EngineInterface, warning: {sent: boolean}): void { if (warning.sent) return; warning.sent = true; try { $.ui.log("recipe could not be isolated for this step; attribution may be the caller's"); $.ui.log(DEGRADATION_NOTICE); } catch {
+  // Logging must not interrupt delivery.
+} }
+
+type WriterOptions = {
+  legacy?: boolean; model?: string; enterRoute?: (body: string, model?: string, unchanged?: boolean) => Promise<GateLease | undefined>;
+  warning?: {sent: boolean}; attempt?: number; ownership?: RecipeOwnership;
+};
+
 async function apply(
   $: EngineInterface,
   flags?: Record<string, unknown> | null,
   recordDisabledRecipe = false,
-): Promise<void> {
+  options: WriterOptions = {},
+): Promise<string | null | undefined> {
   if (flags === undefined) flags = await routingFlags($);
   const rawDefaultModel = await $.env.get('UG_CLAUDE_DEFAULT_MODEL');
   const defaultModel = typeof rawDefaultModel === 'string' ? rawDefaultModel.trim() : '';
@@ -122,12 +140,69 @@ async function apply(
   }
   // An empty marker sets nothing, so a caller's `default_model` stays.
   const fields: Record<string, unknown> = {};
-  if (recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
+  if (options.legacy !== true && recipe !== undefined && body[RECIPE_FIELD] !== recipe) fields[RECIPE_FIELD] = recipe;
   if (defaultModel && body[DEFAULT_MODEL_FIELD] !== defaultModel) fields[DEFAULT_MODEL_FIELD] = defaultModel;
-  // Nothing added or removed leaves the caller's body byte-identical.
-  if (Object.keys(fields).length === 0) return;
-  const merged = mergeExtraBody(current, fields);
-  if (merged !== current) await $.env.set('CLAUDE_CODE_EXTRA_BODY', merged);
+  const ownedRecipe = !!options.ownership?.owns(current) && RECIPE_FIELD in body;
+  const removeRecipe = options.legacy === true && ownedRecipe;
+  if (removeRecipe) options.ownership!.restore(current, body);
+  const merged = Object.keys(fields).length || removeRecipe
+    ? mergeExtraBody(removeRecipe ? JSON.stringify(body) : current, fields) : current;
+  const release = await options.enterRoute?.(JSON.stringify([merged]), options.model, merged === current);
+  if (options.enterRoute && !release) return;
+  const latest = release ? await $.env.get('CLAUDE_CODE_EXTRA_BODY') : current;
+  if (latest !== current) {
+    release?.release();
+    if ((options.attempt ?? 0) < 3) return apply($, flags, recordDisabledRecipe, {...options, attempt: (options.attempt ?? 0) + 1});
+    try { const parsed = latest ? JSON.parse(latest) : {}; if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return; } catch { return; }
+    if (options.warning) warnUnisolated($, options.warning); return latest ?? null;
+  }
+  if (release?.degraded && options.legacy !== undefined) { // Fall back to main's unclassified body.
+    const result = await apply($, flags, recordDisabledRecipe, {ownership: options.ownership});
+    release.ready(); if (release.notice) try { $.ui.log(DEGRADATION_NOTICE); } catch {
+      // Logging must not interrupt delivery.
+    }
+    return result;
+  }
+  if (merged !== current) {
+    const write = () => $.env.set('CLAUDE_CODE_EXTRA_BODY', merged!);
+    if (options.ownership) await options.ownership.write(merged!, !removeRecipe && (RECIPE_FIELD in fields || ownedRecipe), write, current, body);
+    else await write();
+  }
+  release?.ready();
+  if (release?.notice) try { $.ui.log(DEGRADATION_NOTICE); } catch {
+    // Logging must not interrupt delivery.
+  }
+  return merged ?? null;
+}
+
+async function applyForRoute($: EngineInterface, {
+  flags, recordDisabledRecipe = false, model, enterRoute, legacyWire = false, readSettings, warning, ownership,
+}: {
+  flags?: Record<string, unknown> | null; recordDisabledRecipe?: boolean; model?: string;
+  enterRoute?: WriterOptions['enterRoute']; legacyWire?: boolean; warning?: {sent: boolean};
+  readSettings?: () => Promise<Readonly<Record<string, unknown>> | undefined>; ownership?: WriterOptions['ownership'];
+} = {}): Promise<string | null | undefined> {
+  if (flags === undefined) flags = await routingFlags($);
+  const alias = isFamilyAlias(model);
+  let selected = model, settings: Readonly<Record<string, unknown>> | undefined, provider: string | undefined, aliasTarget: string | undefined, unreadable = false;
+  if (!legacyWire && flags !== null) {
+    provider = providerFromHeaders(await $.env.get('ANTHROPIC_CUSTOM_HEADERS').catch(() => undefined));
+    if (!provider) {
+      [selected, settings] = await Promise.all([
+        model === undefined ? boundedRouteRead((ms, fire) => $.clock.after(ms, fire), () => $.session.model()) : Promise.resolve(model),
+        alias ? Promise.resolve({}) : readSettings ? readSettings() : boundedRouteRead((ms, fire) => $.clock.after(ms, fire), () => $.settings.read()),
+      ]);
+      if (settings && typeof settings === 'object' && !Array.isArray(settings) && isFamilyAlias(selected)) {
+        const family = selected.replace(/\[1m\]$/, '');
+        const familyDefaults: Record<string, () => Promise<string | undefined>> = {
+          opus: () => $.env.get('ANTHROPIC_DEFAULT_OPUS_MODEL'), sonnet: () => $.env.get('ANTHROPIC_DEFAULT_SONNET_MODEL'),
+          haiku: () => $.env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL'), fable: () => $.env.get('ANTHROPIC_DEFAULT_FABLE_MODEL')};
+        try { aliasTarget = await familyDefaults[family](); } catch { unreadable = true; }
+      }
+    }
+  }
+  const {legacy, targetModel} = classifyRoute({flags, model, selected, settings, provider, aliasTarget, unreadable, legacyWire});
+  return apply($, flags, recordDisabledRecipe, {legacy, model: targetModel, enterRoute: !legacyWire && (flags !== null || alias) ? enterRoute : undefined, warning, ownership});
 }
 
 export function register(on: On): void {
@@ -137,6 +212,25 @@ export function register(on: On): void {
   let coworkInitialized = false;
   let interactive: boolean | undefined;
   let runningVersion: string | undefined;
+  const warning = {sent: false};
+  const ownership = new RecipeOwnership();
+  const gate = new RequestGate();
+  const turnSettings = new RouteSettingsCache();
+  const pending = new PendingCaptures<{model: string; body: Record<string, unknown>}>();
+  on('http.fetch', async ($, e, next) => {
+    if (supportsDispatch(runningVersion) && next.origin.plugin === 'engine' &&
+        e.init?.method?.toUpperCase() === 'POST' && e.url.split('?', 1)[0]?.endsWith('/v1/messages')) {
+      const headers = e.init.headers as unknown as {get?: (name: string) => string | null} | Record<string, string> | [string, string][];
+      const get = (name: string) => typeof (headers as {get?: unknown})?.get === 'function'
+        ? (headers as {get: (name: string) => string | null}).get(name)
+        : (Array.isArray(headers) ? headers : Object.entries(headers ?? {})).find(([key]) => key.toLowerCase() === name)?.[1];
+      const agent = get('x-claude-code-agent-id'), kind = get('x-claude-code-request-class');
+      if (!agent || !pending.has(agent) || (kind && kind !== 'subagent') || typeof e.init.body !== 'string') return next(e);
+      const matches = captureMatcher(e.init.body);
+      if (matches) pending.releaseMatching(agent, matches);
+    }
+    return next(e);
+  });
   on('env.set', {name: 'SMART_ROUTER_NAME'}, async ($, e, next) => {
     const result = await next(e);
     // Cowork can load its module after session.start and after the policy's first turn.step.
@@ -144,8 +238,18 @@ export function register(on: On): void {
       const flags = await routingFlags($);
       if (flags) {
         if (currentMainTurn) mainTurns.set(currentMainTurn, flags);
-        await apply($, flags, true);
-        coworkInitialized = true;
+        let release = () => {};
+        const enterRoute = async (body: string, _model?: string, unchanged?: boolean) => {
+          const acquired = await gate.enter(body, {after: (ms, fire) => $.clock.after(ms, fire), wait: false, unchanged});
+          if (acquired) release = acquired.release;
+          return acquired;
+        };
+        try {
+          const legacyWire = !supportsDispatch(runningVersion);
+          coworkInitialized = (await applyForRoute($, {flags, recordDisabledRecipe: true, enterRoute: legacyWire ? undefined : enterRoute, legacyWire, warning, ownership})) !== undefined;
+        } finally {
+          release();
+        }
       }
     }
     return result;
@@ -162,6 +266,7 @@ export function register(on: On): void {
   });
 
   on('session.start', async ($, e, next) => {
+    warning.sent = false; turnSettings.clear(); ownership.clear();
     interactive = typeof e.isInteractive === 'boolean' ? e.isInteractive : undefined;
     try {
       runningVersion = (await $.session.version()).version;
@@ -169,38 +274,71 @@ export function register(on: On): void {
       runningVersion = undefined;
     }
     await applyEntrypoint($, interactive, runningVersion);
-    await apply($);
+    await applyForRoute($, {legacyWire: !supportsDispatch(runningVersion), ownership});
     return next(e);
   });
   // Claude rebuilds its client per request and a settings reload resets the variable, so add the
   // recipe again before each one.
   on('turn.step', async function* ($, e, next) {
-    await applyEntrypoint($, interactive, runningVersion);
-    if (!e.agentId) currentMainTurn = e.turnId;
-    if (await isCowork($)) {
-      coworkInitialized = true;
-      const states = e.agentId ? children : mainTurns;
-      const key = e.agentId ?? e.turnId;
-      let flags = states.get(key);
-      if (!flags && e.agentId) {
-        const saved = await $.store.get(await childStateKey($, e.agentId)).catch(() => undefined);
-        if (saved && typeof saved === 'object' && !Array.isArray(saved)) flags = saved as Record<string, unknown>;
+    const legacyWire = !supportsDispatch(runningVersion), deadline = new AbortController();
+    const deadlineTimer = legacyWire ? undefined : $.clock.after(Math.max(0, Math.min(GATE_PROTECTED_WAIT_MS, (next.budget?.remainingMs ?? Infinity) - 1000)), () => deadline.abort());
+    const readSettings = () => turnSettings.read(e.turnId, () => boundedRouteRead((ms, fire) => $.clock.after(ms, fire), () => $.settings.read()));
+    let release = () => {};
+    let expectedBody: string | null | undefined, targetModel = e.model;
+    const enterRoute = async (body: string, model?: string, unchanged?: boolean) => {
+      if (model) targetModel = model;
+      const acquired = await gate.enter(body, {after: (ms, fire) => $.clock.after(ms, fire), signal: next.signal, unchanged, deadline: deadline.signal});
+      if (acquired) release = acquired.release;
+      return acquired;
+    };
+    try {
+      await applyEntrypoint($, interactive, runningVersion);
+      const options = {model: e.model, enterRoute: legacyWire ? undefined : enterRoute, legacyWire, readSettings, warning, ownership};
+      if (!e.agentId) currentMainTurn = e.turnId;
+      if (await isCowork($)) {
+        coworkInitialized = true;
+        const states = e.agentId ? children : mainTurns;
+        const key = e.agentId ?? e.turnId;
+        let flags = states.get(key);
+        if (!flags && e.agentId) {
+          const saved = await $.store.get(await childStateKey($, e.agentId)).catch(() => undefined);
+          if (saved && typeof saved === 'object' && !Array.isArray(saved)) flags = saved as Record<string, unknown>;
+        }
+        if (!flags) {
+          flags = await routingFlags($) ?? undefined;
+          if (flags && e.agentId) await $.store.set(await childStateKey($, e.agentId), flags).catch(() => undefined);
+        }
+        if (flags) states.set(key, flags);
+        if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
+        expectedBody = await applyForRoute($, {...options, flags: flags ?? null, recordDisabledRecipe: true});
+      } else {
+        expectedBody = await applyForRoute($, options);
       }
-      if (!flags) {
-        flags = await routingFlags($) ?? undefined;
-        if (flags && e.agentId) await $.store.set(await childStateKey($, e.agentId), flags).catch(() => undefined);
+      if (e.agentId && supportsDispatch(runningVersion) && expectedBody !== undefined) {
+        const agent = e.agentId;
+        release = pending.hold(agent, {model: targetModel.replace(/\[1m\]$/, ''), body: JSON.parse(expectedBody || '{}')}, release);
       }
-      if (flags) states.set(key, flags);
-      if (!e.agentId && states.size > 128) states.delete(states.keys().next().value!);
-      await apply($, flags ?? null, true);
-    } else {
-      await apply($);
+      const stream = next(e);
+      // The request is built before the first chunk arrives; releasing there frees the other route.
+      const firstChunkReleases = {
+        [Symbol.asyncIterator]() { return this; },
+        next: async (value?: unknown) => { try { return await stream.next(value as never); } finally { release(); } },
+        return: async (value?: unknown) => { release(); return stream.return(value as never); },
+        throw: async (error?: unknown) => { release(); return stream.throw(error); },
+      };
+      return yield* firstChunkReleases;
+    } catch (error) {
+      if (error !== PROTECTED_CONFLICT) throw error;
+      warnUnisolated($, warning); return yield* next(e);
+    } finally {
+      deadlineTimer?.cancel(); release();
     }
-    return yield* next(e);
   });
   on('session.end', ($, e, next) => {
     mainTurns.clear();
     children.clear();
+    if (pending.clear()) try { $.ui.log('Some capture releases failed during session cleanup.'); } catch {}
+    turnSettings.clear(); warning.sent = false; ownership.clear();
     currentMainTurn = undefined;
     coworkInitialized = false;
     return next(e);

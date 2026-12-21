@@ -83,6 +83,154 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $form.Dispose()
         Remove-Item -LiteralPath $activationPath -Force
     }
+
+    . "$PSScriptRoot/folder-dialog-events.ps1"
+    $folderDialogName = 'Add folders to this session'
+    $observer = $null
+    $longObserver = $null
+    $eventForm = $null
+    $createdForm = $null
+    $eventEvidencePath = $null
+    $eventFailure = $null
+    try {
+        $observer = [CoworkFolderDialogEvents]::new($folderDialogName)
+        $eventForm = [Windows.Forms.Form]::new()
+        $createdForm = [Windows.Forms.Form]::new()
+        $eventEvidencePath = [IO.Path]::GetTempFileName()
+        $eventForm.Text = 'private-prompt-not-for-artifacts'
+        $eventForm.Show()
+        $createdForm.Text = $folderDialogName
+        $createdForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($observer.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Matching sentinel window was not recorded'
+        }
+        if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count) {
+            throw 'Unrelated window must not be recorded'
+        }
+        $eventForm.Hide()
+        $eventForm.Text = $folderDialogName
+        $eventForm.Show()
+        [Windows.Forms.Application]::DoEvents()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($observer.Snapshot())
+            $changedKinds = @($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+            $createdKinds = @($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+            if (0x8000 -in $createdKinds -and 0x8002 -in $changedKinds -and 0x800C -in $changedKinds -and
+                @($observed | Where-Object { $_.Visible }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds -or
+            @($observed | Where-Object { $_.Visible }).Count -eq 0) {
+            throw "Window events timed out: created=$($createdKinds -join ','); changed=$($changedKinds -join ',')"
+        }
+        try { throw 'controlled picker timeout' }
+        catch { $eventReport = @{ error = $_.Exception.Message } }
+        finally {
+            Set-CoworkFolderEventEvidence -Observer $observer -Report $eventReport
+            $eventReport | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $eventEvidencePath
+        }
+        $captured = Get-Content -LiteralPath $eventEvidencePath -Raw | ConvertFrom-Json
+        $changedKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+        $createdKinds = @($captured.folderEvents | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() } | ForEach-Object { $_.Event })
+        if ($captured.error -ne 'controlled picker timeout') { throw 'Failure evidence lost the original error' }
+        if ($captured.folderEvents.Count -eq 0) { throw 'Failure evidence has no native window events' }
+        if (@($captured.folderEvents | Where-Object { $_.Process -ne $PID }).Count) { throw 'Window event has the wrong process' }
+        if (0x8000 -notin $createdKinds -or 0x8002 -notin $changedKinds -or 0x800C -notin $changedKinds) {
+            throw 'Failure evidence lost a native event kind'
+        }
+        if ($captured.folderEvents[0].EventTick -isnot [long] -or $captured.folderEvents[0].ReceivedTick -isnot [long]) {
+            throw 'Window event is missing numeric clock ticks'
+        }
+        if (@($captured.folderEvents | Where-Object { $_.Visible }).Count -eq 0) { throw 'No captured window was visible' }
+        if ($captured.folderEventsOverflow -or $captured.folderEventStopError -or $captured.folderEventReadError -or
+            $captured.folderEventListenerError -or $captured.folderEventCallbackError) { throw 'Window event collection failed or overflowed' }
+        $allowedEvents = @('Event', 'EventTick', 'ReceivedTick', 'Window', 'Process', 'Visible')
+        if (@($captured.folderEvents | ForEach-Object { $_.PSObject.Properties.Name } | Where-Object { $_ -notin $allowedEvents }).Count -or
+            (Get-Content -LiteralPath $eventEvidencePath -Raw).Contains('private-prompt-not-for-artifacts')) {
+            throw 'Window events must contain only bounded metadata'
+        }
+        $missingObserverReport = @{ error = 'controlled picker timeout' }
+        Set-CoworkFolderEventEvidence -Observer $null -Report $missingObserverReport
+        if ($missingObserverReport.error -ne 'controlled picker timeout' -or
+            -not $missingObserverReport.folderEventStopError -or -not $missingObserverReport.folderEventReadError) {
+            throw 'Unavailable event capture must preserve the original error'
+        }
+        $longTitle = $folderDialogName + ('x' * 64)
+        $longObserver = [CoworkFolderDialogEvents]::new($longTitle)
+        $createdForm.Hide()
+        $createdForm.Text = $longTitle + '-private-prompt-not-for-artifacts'
+        $createdForm.Show()
+        $eventForm.Hide()
+        $eventForm.Text = $longTitle
+        $eventForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($longObserver.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (@($observed | Where-Object { $_.Window -eq $eventForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Long matching sentinel window was not recorded'
+        }
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) {
+            throw 'A longer title sharing the prefix must not match'
+        }
+        $createdForm.Hide()
+        $createdForm.Text = $longTitle
+        $createdForm.Show()
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            $observed = @($longObserver.Snapshot())
+            if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (@($observed | Where-Object { $_.Window -eq $createdForm.Handle.ToInt64() }).Count -eq 0) {
+            throw 'Long matching window title was not recorded'
+        }
+        for ($i = 0; $i -lt 40; $i++) {
+            $createdForm.Text = $longTitle + '-suffix'
+            $createdForm.Text = $longTitle
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 20
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            [Windows.Forms.Application]::DoEvents()
+            if ($longObserver.Overflow) { break }
+            Start-Sleep -Milliseconds 50
+        } until ([DateTime]::UtcNow -ge $deadline)
+        if (-not $longObserver.Overflow -or $longObserver.Snapshot().Count -ne 32) {
+            throw 'Window event collection must stop at 32 and report overflow'
+        }
+        $longObserver.Dispose()
+    } catch { $eventFailure = $_ }
+    finally {
+        foreach ($cleanup in @(
+            { if ($eventForm) { $eventForm.Dispose() } },
+            { if ($createdForm) { $createdForm.Dispose() } },
+            { if ($observer) { $observer.Dispose() } },
+            { if ($longObserver) { $longObserver.Dispose() } },
+            { if ($eventEvidencePath) { Remove-Item -LiteralPath $eventEvidencePath -Force } }
+        )) {
+            try { & $cleanup }
+            catch {
+                if (-not $eventFailure) { $eventFailure = $_ }
+                else { Write-Warning "Additional event test cleanup failure: $($_.Exception.GetType().Name)" -WarningAction Continue }
+            }
+        }
+    }
+    if ($eventFailure) { throw $eventFailure }
 }
 $launchEvidencePath = [IO.Path]::GetTempFileName()
 $launchProcess = $null

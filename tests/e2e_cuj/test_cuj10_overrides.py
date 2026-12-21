@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.errors import DatabricksError, PermissionDenied
 
-from tests.integration.utils.evidence import FileTask, assert_completed_task_model, fresh_id
+from tests.integration.utils.evidence import FileTask, assert_completed_task_model
 from ucode.published_agent_config import EXIT_FETCH
 
 from .base import BaseCujTest, bearer, make_workspace_client
@@ -34,6 +33,7 @@ from .helpers.evidence import (
     claude_file_task,
 )
 from .helpers.session import MANAGED_STATE_FILES, UserSession
+from .helpers.shared_ug import shared_ug_install
 from .helpers.workspace import Workspace, scrubbed_api_error
 
 CUJ_NAME = "CUJ 10 · Config overrides"
@@ -123,10 +123,6 @@ def _scim_identity(client: WorkspaceClient, client_id_env: str) -> PrincipalIden
     return PrincipalIdentity(client_id=client_id, numeric_id=numeric_id, user_name=user_name)
 
 
-def _agent_map(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return Workspace.agent_configs(config)
-
-
 def _model_list(agent_config: dict[str, Any]) -> list[str]:
     models = agent_config.get("models") or {}
     return list(models.get("model_services") or models.get("sources") or [])
@@ -163,7 +159,7 @@ def _validate_fixture(
     assert published.get("default_agent") == CodingAgent.CLAUDE_CODE, (
         "CUJ10 base config must set default_agent=CODING_AGENT_CLAUDE_CODE"
     )
-    base_agents = _agent_map(published)
+    base_agents = Workspace.agent_configs(published)
     assert CodingAgent.CLAUDE_CODE in base_agents, "CUJ10 base config must enable Claude Code"
     assert CodingAgent.CODEX in base_agents, (
         "CUJ10 base config must enable Codex (shared with MDM E2E base smoke turns)"
@@ -231,14 +227,14 @@ def _validate_fixture(
         "CUJ10 overrides must be ordered: SP2 < child-group < parent-group < other-group < phantom"
     )
 
-    sp2_claude = _agent_map(overrides[idx_sp2])[CodingAgent.CLAUDE_CODE]
+    sp2_claude = Workspace.agent_configs(overrides[idx_sp2])[CodingAgent.CLAUDE_CODE]
     sp2_opus_default = (sp2_claude.get("default_models") or {}).get("default_opus_model")
     assert sp2_opus_default, "SP2 override must add default_opus_model"
     sp2_headers = _lower_headers(sp2_claude.get("http_headers"))
     assert sp2_headers.get("x-ug-order") == "sp2", sp2_headers
     assert sp2_headers.get("x-ug-sp2") == "yes", sp2_headers
 
-    child_claude = _agent_map(overrides[idx_child])[CodingAgent.CLAUDE_CODE]
+    child_claude = Workspace.agent_configs(overrides[idx_child])[CodingAgent.CLAUDE_CODE]
     child_claude_models = _model_list(child_claude)
     assert child_claude_models and child_claude_models != base_claude_models, (
         "child-group override must replace Claude models with a list distinct from base"
@@ -252,7 +248,7 @@ def _validate_fixture(
     assert child_headers.get("x-ug-order") == "child", child_headers
     assert child_headers.get("x-ug-group") == "child", child_headers
 
-    parent_agents = _agent_map(overrides[idx_parent])
+    parent_agents = Workspace.agent_configs(overrides[idx_parent])
     assert CodingAgent.GITHUB_COPILOT in parent_agents, (
         "parent-group override must append CODING_AGENT_GITHUB_COPILOT"
     )
@@ -262,7 +258,7 @@ def _validate_fixture(
 
     other_override = overrides[idx_other]
     assert other_override.get("default_agent") == CodingAgent.CODEX
-    other_codex = _agent_map(other_override)[CodingAgent.CODEX]
+    other_codex = Workspace.agent_configs(other_override)[CodingAgent.CODEX]
     other_codex_default = (other_codex.get("default_models") or {}).get("default_model")
     assert other_codex_default and other_codex_default != base_codex_default
     assert _lower_headers(other_codex.get("http_headers")).get("x-ug-other") == "yes"
@@ -273,7 +269,7 @@ def _validate_fixture(
         "read-only",
     ]
 
-    phantom_claude = _agent_map(overrides[idx_phantom])[CodingAgent.CLAUDE_CODE]
+    phantom_claude = Workspace.agent_configs(overrides[idx_phantom])[CodingAgent.CLAUDE_CODE]
     assert _lower_headers(phantom_claude.get("http_headers")).get("x-ug-phantom") == "yes"
 
     return FixtureContract(
@@ -351,8 +347,23 @@ def _user_agent_tree_snapshot(session: UserSession) -> dict[str, str]:
     return snapshot
 
 
+def _existing_machine_targets() -> list[str]:
+    return [
+        str(path) for path in (*_MACHINE_STATE_PATHS, CLAUDE_MANAGED_PLUGINS_DIR) if path.exists()
+    ]
+
+
+def _assert_clean_host() -> None:
+    """Refuse to run when any machine-wide target already exists, leaving pre-existing files untouched."""
+    existing = _existing_machine_targets()
+    assert not existing, (
+        f"Existing machine-wide files {existing}; use a clean disposable runner. "
+        "Nothing was changed."
+    )
+
+
 def _clean_state(session: UserSession, *, strict: bool = True) -> None:
-    """Revert machine-wide and isolated user state between cases."""
+    """Revert machine-wide and isolated user state created by this suite."""
     sudo = session.which("sudo")
 
     # `session.run` asserts on timeout even with ok=False; guard each step so non-strict
@@ -388,7 +399,7 @@ def _clean_state(session: UserSession, *, strict: bool = True) -> None:
         if target.exists():
             _run_step(lambda path=target: shutil.rmtree(path))
     if strict:
-        remaining = [str(path) for path in _MACHINE_STATE_PATHS if path.exists()]
+        remaining = _existing_machine_targets()
         assert not remaining, f"Cleanup left machine-wide files: {remaining}"
 
 
@@ -434,7 +445,7 @@ def _assert_sp2_stacked_policy(policy: dict[str, Any], contract: FixtureContract
     config = policy["config"]
     assert "overrides" not in config, config
     assert config.get("default_agent") == CodingAgent.CLAUDE_CODE, config
-    agents = _agent_map(config)
+    agents = Workspace.agent_configs(config)
     assert set(agents) >= {
         CodingAgent.CLAUDE_CODE,
         CodingAgent.CODEX,
@@ -497,61 +508,9 @@ class TestCujOverrides(BaseCujTest):
     @classmethod
     def shared_ug(cls):
         """Install the checked-out ug outside /home so `ug configure --global` accepts it."""
-        sudo = shutil.which("sudo")
-        uv = shutil.which("uv")
-        assert sudo, "CUJ10 --global checks need sudo."
-        assert uv, "CUJ10 --global checks need uv on PATH."
-        repo_root = Path(__file__).resolve().parents[2]
-        root = Path("/opt") / f"ug-cuj10-{fresh_id()}"
-        subprocess.run(
-            [sudo, "-n", "install", "-d", "-m", "0755", "-o", str(os.getuid()), str(root)],
-            check=True,
-            timeout=30,
-        )
-        try:
-            keep = (
-                "PATH",
-                "HOME",
-                "LANG",
-                "LC_ALL",
-                "UV_INDEX_URL",
-                "UV_HTTP_TIMEOUT",
-                "UV_HTTP_RETRIES",
-                "UV_CACHE_DIR",
-                "SSL_CERT_FILE",
-                "SSL_CERT_DIR",
-                "REQUESTS_CA_BUNDLE",
-                "HTTPS_PROXY",
-                "HTTP_PROXY",
-                "NO_PROXY",
-            )
-            env = {key: os.environ[key] for key in keep if key in os.environ}
-            env.update(
-                {
-                    "UV_TOOL_DIR": str(root / "tools"),
-                    "UV_TOOL_BIN_DIR": str(root / "bin"),
-                    "UV_PYTHON_INSTALL_DIR": str(root / "python"),
-                }
-            )
-            subprocess.run(
-                [
-                    uv,
-                    "tool",
-                    "install",
-                    "--force",
-                    "--python-preference",
-                    "only-managed",
-                    str(repo_root),
-                ],
-                env=env,
-                check=True,
-                timeout=300,
-            )
-            binary = root / "bin" / "ug"
-            assert binary.is_file(), f"Missing shared ug binary at {binary}"
+        _assert_clean_host()
+        with shared_ug_install("cuj10") as (binary, _):
             yield binary
-        finally:
-            subprocess.run([sudo, "-n", "rm", "-rf", str(root)], check=False, timeout=60)
 
     @pytest.fixture(scope="class")
     @classmethod
@@ -564,16 +523,24 @@ class TestCujOverrides(BaseCujTest):
         _, workspace, _ = cuj
         admin_id = _scim_identity(workspace.client, ADMIN_CLIENT_ID_ENV)
         dev_id = _scim_identity(dev_client, DEV_CLIENT_ID_ENV)
-        return _validate_fixture(workspace.config(), admin_id, dev_id)
+        try:
+            published = workspace.config()
+        except DatabricksError as error:
+            raise scrubbed_api_error(error) from None
+        return _validate_fixture(published, admin_id, dev_id)
 
     @pytest.fixture(autouse=True)
     def clean_case_state(self, cuj, shared_ug):
         session, _, _ = cuj
+        _assert_clean_host()
+        for subdir in (".ucode", ".claude", ".codex"):
+            target = session.home / subdir
+            if target.exists():
+                shutil.rmtree(target)
         original_binary = session.binary
         original_path = session.env.get("PATH", "")
         session.binary = shared_ug
         session.env["PATH"] = os.pathsep.join([str(shared_ug.parent), original_path])
-        _clean_state(session, strict=True)
         try:
             yield
         finally:
@@ -642,7 +609,7 @@ class TestCujOverrides(BaseCujTest):
         policy = _read_workspace_policy()
         config = policy["config"]
         assert config["default_agent"] == CodingAgent.CLAUDE_CODE
-        agents = _agent_map(config)
+        agents = Workspace.agent_configs(config)
         assert set(agents) == {CodingAgent.CLAUDE_CODE, CodingAgent.CODEX}, agents.keys()
 
         claude_headers = _lower_headers(agents[CodingAgent.CLAUDE_CODE].get("http_headers"))
@@ -711,7 +678,7 @@ class TestCujOverrides(BaseCujTest):
         # Child group expands transitively to parent-group, excluding SP2's principal override.
         self._configure_global(session, workspace.client, "--group", CHILD_GROUP)
         child_policy = _read_workspace_policy()
-        child_agents = _agent_map(child_policy["config"])
+        child_agents = Workspace.agent_configs(child_policy["config"])
         assert CodingAgent.GITHUB_COPILOT in child_agents
         child_headers = _lower_headers(child_agents[CodingAgent.CLAUDE_CODE].get("http_headers"))
         assert child_headers["x-ug-order"] == "child", child_headers
@@ -725,7 +692,7 @@ class TestCujOverrides(BaseCujTest):
         # Non-admin SP2 may target its own direct and inherited groups, isolated to each group.
         _clean_state(session)
         self._configure_global(session, dev_client, "--group", CHILD_GROUP)
-        dev_child_agents = _agent_map(_read_workspace_policy()["config"])
+        dev_child_agents = Workspace.agent_configs(_read_workspace_policy()["config"])
         assert CodingAgent.GITHUB_COPILOT in dev_child_agents
         dev_child_headers = _lower_headers(
             dev_child_agents[CodingAgent.CLAUDE_CODE].get("http_headers")
@@ -736,7 +703,7 @@ class TestCujOverrides(BaseCujTest):
 
         _clean_state(session)
         self._configure_global(session, dev_client, "--group", PARENT_GROUP)
-        dev_parent_agents = _agent_map(_read_workspace_policy()["config"])
+        dev_parent_agents = Workspace.agent_configs(_read_workspace_policy()["config"])
         assert CodingAgent.GITHUB_COPILOT in dev_parent_agents
         dev_parent_headers = _lower_headers(
             dev_parent_agents[CodingAgent.CLAUDE_CODE].get("http_headers")
@@ -751,7 +718,7 @@ class TestCujOverrides(BaseCujTest):
         self._configure_global(session, workspace.client, "--group", OTHER_GROUP)
         other_policy = _read_workspace_policy()["config"]
         assert other_policy["default_agent"] == CodingAgent.CODEX, other_policy
-        other_codex = _agent_map(other_policy)[CodingAgent.CODEX]
+        other_codex = Workspace.agent_configs(other_policy)[CodingAgent.CODEX]
         assert _lower_headers(other_codex.get("http_headers")).get("x-ug-other") == "yes"
         assert (other_codex.get("default_models") or {}).get(
             "default_model"
@@ -771,7 +738,7 @@ class TestCujOverrides(BaseCujTest):
             f" {PARENT_GROUP}, {OTHER_GROUP} , {PARENT_GROUP} ",
         )
         multi_policy = _read_workspace_policy()["config"]
-        multi_agents = _agent_map(multi_policy)
+        multi_agents = Workspace.agent_configs(multi_policy)
         assert multi_policy["default_agent"] == CodingAgent.CODEX, multi_policy
         assert CodingAgent.GITHUB_COPILOT in multi_agents
         multi_claude_headers = _lower_headers(
@@ -787,7 +754,7 @@ class TestCujOverrides(BaseCujTest):
         session, workspace, _ = cuj
 
         self._configure_global(session, workspace.client, "--principal", PHANTOM_PRINCIPAL)
-        phantom_agents = _agent_map(_read_workspace_policy()["config"])
+        phantom_agents = Workspace.agent_configs(_read_workspace_policy()["config"])
         assert (
             _lower_headers(phantom_agents[CodingAgent.CLAUDE_CODE].get("http_headers")).get(
                 "x-ug-phantom"
@@ -802,7 +769,7 @@ class TestCujOverrides(BaseCujTest):
 
         _clean_state(session)
         self._configure_global(session, workspace.client, "--principal", UNMATCHED_PRINCIPAL)
-        unmatched_agents = _agent_map(_read_workspace_policy()["config"])
+        unmatched_agents = Workspace.agent_configs(_read_workspace_policy()["config"])
         assert set(unmatched_agents) == {CodingAgent.CLAUDE_CODE, CodingAgent.CODEX}
         unmatched_headers = _lower_headers(
             unmatched_agents[CodingAgent.CLAUDE_CODE].get("http_headers")
@@ -838,7 +805,7 @@ class TestCujOverrides(BaseCujTest):
         _assert_sp2_stacked_policy(_read_workspace_policy(), contract)
 
     def test_scope_and_mdm_flag_parity(self, cuj, dev_client, contract):
-        """--global --mdm, --global --mdm --dry-run, and UG_SKIP_OS_SETTINGS=1 self-resolve SP2; --user is refused on managed workspaces."""
+        """--global --mdm, --global --mdm --dry-run, --user, and UG_SKIP_OS_SETTINGS=1 all self-resolve SP2."""
         session, _, _ = cuj
 
         # --global --mdm --dry-run resolves SP2 without writing machine files or persisting mdm_os.
@@ -870,10 +837,11 @@ class TestCujOverrides(BaseCujTest):
         )
         assert "mdm" in mdm_headers.get("user-agent", ""), mdm_headers
 
-        # --user is refused on a managed-config workspace before writing machine or agent files.
+        # --user applies SP2's resolved overrides to user-level settings without writing /etc files
+        # or machine-wide-only Claude admin native settings.
         _clean_state(session)
         self._use_sp(session, dev_client)
-        user_result = session.run(
+        session.run(
             "configure",
             "--user",
             "--workspace",
@@ -881,13 +849,31 @@ class TestCujOverrides(BaseCujTest):
             "--skip-upgrade",
             "--disable-databricks-ai-tools",
             timeout=240,
-            ok=False,
         )
-        assert user_result.returncode == 1, (user_result.stdout, user_result.stderr)
         assert all(value is None for value in _machine_snapshot().values())
-        assert not (session.home / ".claude").exists()
-        assert not (session.home / ".codex").exists()
         _assert_no_overrides_persisted(session)
+        _assert_sp2_stacked_policy(_read_user_managed_cache(session), contract)
+        user_state = json.loads(
+            (session.home / ".ucode" / "state.json").read_text(encoding="utf-8")
+        )
+        assert user_state.get("config_scope") == "user", user_state
+        user_claude = json.loads(
+            (session.home / ".claude" / "ucode-settings.json").read_text(encoding="utf-8")
+        )
+        user_picker = [
+            option["model"].removesuffix("[1m]")
+            for option in (user_claude.get("modelPicker") or {}).get("options") or []
+        ]
+        assert user_picker == contract.child_claude_models, user_claude
+        user_env = user_claude.get("env") or {}
+        assert (user_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.base_claude_sonnet, user_env
+        assert (user_env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").removesuffix(
+            "[1m]"
+        ) == contract.sp2_opus_default, user_env
+        assert "cleanupPeriodDays" not in user_claude, user_claude
+        assert "UG_E2E_ADDED_KEY" not in user_env, user_env
 
         # Bare configure under UG_SKIP_OS_SETTINGS=1 self-resolves SP2 into user cache.
         _clean_state(session)

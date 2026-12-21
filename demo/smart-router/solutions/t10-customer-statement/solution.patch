@@ -1,0 +1,21 @@
+--- a/tinyledger/cli.py
++++ b/tinyledger/cli.py
+@@ -31,2 +31,5 @@
+
++    statement = commands.add_parser("statement")
++    statement.add_argument("customer_id")
++    statement.add_argument("--through",type=date.fromisoformat)
+     report = commands.add_parser("report", help="print a JSON report")
+@@ -92,2 +95,12 @@
+         with run_with_retry(lambda: _open_store(args.database), policy) as store:
++            if args.command == "statement":
++                from .reports import customer_statement
++                data = customer_statement(store,args.customer_id)
++                if args.through:
++                    rows = [r for r in data["invoices"] if r["issued_on"] <= args.through.isoformat()]
++                    data["invoices"] = rows
++                    data["paid_total"] = sum(r["net_total"] for r in rows if r["status"]=="paid")
++                    data["open_balance"] = sum(r["total"] for r in rows if r["status"]=="open")
++                print(json.dumps(data,sort_keys=True))
++                return 0
+             if args.command == "export":

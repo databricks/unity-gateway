@@ -399,7 +399,6 @@ async function readEnvironment($: EngineInterface): Promise<Environment> {
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: await $.env.get('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI'),
     ENABLE_SMART_ROUTING_EFFORT: await $.env.get('ENABLE_SMART_ROUTING_EFFORT'),
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: await $.env.get('ENABLE_SMART_ROUTER_PROMPT_ROUTE'),
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: await $.env.get('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT'),
     ROUTER_POLICIES_VERSION: await $.env.get('ROUTER_POLICIES_VERSION'),
   };
 }
@@ -489,7 +488,6 @@ async function writeEnvironment($: EngineInterface, env: Environment): Promise<v
   await $.env.set('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI', env.ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI);
   await $.env.set('ENABLE_SMART_ROUTING_EFFORT', env.ENABLE_SMART_ROUTING_EFFORT);
   await $.env.set('ENABLE_SMART_ROUTER_PROMPT_ROUTE', env.ENABLE_SMART_ROUTER_PROMPT_ROUTE);
-  await $.env.set('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT', env.ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT);
   await $.env.set('ROUTER_POLICIES_VERSION', env.ROUTER_POLICIES_VERSION);
   // `CLAUDE_CODE_EXTRA_BODY` is never written here: the guard denies that variable to the user
   // tier, and ug's managed recipe mod owns it at the policy tier instead.
@@ -579,9 +577,6 @@ async function applyRouting(
     ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI: enabled ? original('ENABLE_SUBAGENT_MODEL_IN_MAIN_TUI') : '0',
     ENABLE_SMART_ROUTING_EFFORT: enabled ? original('ENABLE_SMART_ROUTING_EFFORT') : '0',
     ENABLE_SMART_ROUTER_PROMPT_ROUTE: enabled ? original('ENABLE_SMART_ROUTER_PROMPT_ROUTE') : '0',
-    ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT: enabled
-      ? original('ENABLE_SMART_ROUTER_ATTACHMENT_CONTEXT')
-      : '0',
     // The preset-scoped policy version is preserved across toggles, never cleared.
     ROUTER_POLICIES_VERSION: original('ROUTER_POLICIES_VERSION'),
   };
@@ -1023,16 +1018,42 @@ export function register(on: On, options: PluginOptions): void {
       }
       let completed = false;
       let forwarded = false;
+      const stepTiming: { ended?: Promise<number | undefined>; at?: number } = {};
       async function* modelStep() {
         forwarded = true;
-        return yield* forward(request);
+        const started = await savingsNow($);
+        let finished = false;
+        try {
+          const result = yield* forward(request);
+          finished = true;
+          return result;
+        } finally {
+          const report = (ended?: number) => {
+            const durationMs = started !== undefined && ended !== undefined && ended >= started
+              ? ended - started : undefined;
+            if (finished && durationMs === undefined) return;
+            try {
+              $.ui.log(JSON.stringify({
+                event: 'smart_router_step_timing', turn_id: request.turnId,
+                agent_id: request.agentId ?? 'main', step_index: request.index,
+                duration_ms: finished ? durationMs : undefined,
+                outcome: finished ? 'completed' : 'incomplete',
+              }), { to: 'debug' });
+            } catch {}
+          };
+          if (finished) {
+            let timer: { cancel: () => void } | undefined;
+            const deadline = new Promise<undefined>(resolve => { timer = $.clock.after(REQUEST_CLOCK_TIMEOUT_MS, () => resolve(undefined)); });
+            stepTiming.ended = Promise.race([savingsNow($), deadline]).catch(() => undefined).finally(() => { try { timer?.cancel(); } catch {} });
+            void stepTiming.ended.then(ended => { stepTiming.at = ended; report(ended); });
+          } else report();
+        }
       }
       try {
         const result = yield* trackBackgroundStep($, backgroundWait, request, modelStep());
         completed = true;
         // A bounded inspection can end before any request reaches the provider.
         if (!forwarded) return result;
-        const requestCompleted = trackSavings ? await savingsNow($) : undefined;
         try {
           const usage = (result as any)?.usage;
           const served = str(request.model) ?? str(usage?.model);
@@ -1045,15 +1066,29 @@ export function register(on: On, options: PluginOptions): void {
                 markUsageIncomplete($, state);
               } else {
                 const entry = accumulate(state, agent ?? 'main', base, served, beforeUserSwitch, routed, usage);
-                state.requests.push({ entry, at: requestCompleted === undefined ? undefined : requestCompleted / 1000 });
+                const row: UsageRequest = { entry, at: stepTiming.at === undefined ? undefined : stepTiming.at / 1000 };
+                if (stepTiming.ended) {
+                  pendingRequestTimes.add(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 0) + 1);
+                }
+                state.requests.push(row);
                 if (state.requests.length > REQUEST_HISTORY_LIMIT) {
-                  // The pricer sorts every displayed history; this sort chooses eviction.
-                  // Async control reads can append responses out of completion order.
-                  state.requests.sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+                  // Keep pending rows until their timestamps identify their eviction order.
+                  const at = (item: UsageRequest) => item.at ?? (pendingRequestTimes.has(item) ? Infinity : -Infinity);
+                  state.requests.sort((a, b) => { const x = at(a), y = at(b); return x === y ? 0 : x < y ? -1 : 1; });
                   state.requests.splice(0, state.requests.length - REQUEST_HISTORY_LIMIT);
                   state.requestHistoryComplete = false;
                 }
                 state.dirty = true;
+                void stepTiming.ended?.then(ended => {
+                  pendingRequestTimes.delete(row);
+                  pendingSessionClocks.set(state, (pendingSessionClocks.get(state) ?? 1) - 1);
+                  if (ended !== undefined && state.requests.includes(row)) {
+                    row.at = ended / 1000;
+                    state.dirty = true;
+                  }
+                  if (state.turnCompleted || state !== sessionUsage || !savingsSessionActive) void flush($);
+                });
               }
             }
           }
@@ -1729,6 +1764,7 @@ const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 200;
 const PRICER_TIMEOUT_MS = 20_000;
 const USAGE_SAVE_TIMEOUT_MS = 5_000;
+const REQUEST_CLOCK_TIMEOUT_MS = 5_000;
 const TOKEN_KEYS = [
   'input_tokens',
   'output_tokens',
@@ -1824,6 +1860,8 @@ type SessionUsage = {
 };
 let sessionUsage: SessionUsage | null = null;
 const endedUsage = new Map<string, SessionUsage>();
+const pendingRequestTimes = new WeakSet<UsageRequest>();
+const pendingSessionClocks = new WeakMap<SessionUsage, number>();
 let sessionEpoch = 0;
 let endedSessionId: string | null = null;
 let resumePending = false;
@@ -2306,7 +2344,8 @@ function flush($: EngineInterface): Promise<void> {
           continue;
         }
         if (state.dirty) await writeUsage($, state);
-        if (!state.dirty && state.pendingSteps === 0 && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
+        if (!state.dirty && state.pendingSteps === 0 && !pendingSessionClocks.get(state)
+          && endedUsage.get(state.sessionId) === state) endedUsage.delete(state.sessionId);
       }
     } while (rerun);
   })();

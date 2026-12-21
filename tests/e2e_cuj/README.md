@@ -388,10 +388,47 @@ five ordered overrides (`SP2`, `ug-e2e-child-group`, `ug-e2e-parent-group`, `ug-
 RFC 7396 `managed_settings` merge and `null` key deletion, atomic model replacement, agent append,
 transitive group expansion, alias normalization, Codex native config, phantom/unmatched principals,
 fail-closed `PERMISSION_DENIED` (exit 4) for non-admin foreign targets, `--global --mdm` /
-`--dry-run` / `UG_SKIP_OS_SETTINGS=1` self-resolve, managed-workspace `--user` refusal, and live
+`--dry-run` / `--user` / `UG_SKIP_OS_SETTINGS=1` self-resolve, and live
 Claude/Codex wire inference through `TuiRequestRecorder`.
 
 ```bash
 uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
   --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj10_overrides.py -v
+```
+
+## CUJ 11 · Opt-in agent config
+
+`test_cuj11_opt_in_config.py` uses `https://dbc-0d98eafc-5fdb.cloud.databricks.com`, workspace
+`7474658877284504`, whose only `CodingAgentConfig` sets
+`opt_in_only: true` and enables Claude Code (`system.ai.claude-haiku-4-5` default, plus
+`system.ai.claude-sonnet-4-6`) and Codex (`system.ai.gpt-5-6-sol` default, plus
+`system.ai.gpt-6-luna`). The CUJ service principal needs workspace access and `CAN_QUERY` on
+those models. Without `--force-agent-config`, `ug configure --user` and launches ignore the
+config and write no machine-wide files. With the flag (or `UG_FORCE_AGENT_CONFIG=1`), a
+launch applies it to that run only, and dropping the flag rolls back. An admin
+`ug configure --global --force-agent-config` installs the machine-wide files, after which
+unforced launches use the installed config.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj11_opt_in_config.py -v
+```
+
+## CUJ 12 · MDM provisioning
+
+`test_cuj12_mdm_provisioning.py` uses `https://dbc-d53cee05-369b.cloud.databricks.com`, workspace
+`7474653828925225`. It runs `scripts/mdm/linux-provision.sh` as root on the runner,
+installing ug from the commit under test (`UG_REF`), then creates a non-admin OS user and checks,
+as that user without sudo, the login-shell aliases, `ug status`, and headless Claude Code and Codex
+inference on the published default models. Each headless launch verifies that the machine-wide files
+stay unchanged. Codex runs from a developer-owned directory so its project scan stays within readable
+paths.
+Its dedicated workspace publishes one `CodingAgentConfig` enabling Claude Code and Codex with no
+overrides. It uses `MDM_E2E_PROVISION_CLIENT_ID` / `MDM_E2E_PROVISION_CLIENT_SECRET` to provision
+and `MDM_E2E_CALLER_CLIENT_ID` / `MDM_E2E_CALLER_CLIENT_SECRET` (non-admin with only consumer access, `CAN_QUERY` on the
+default models) as the developer. It needs a disposable Linux runner with passwordless sudo.
+
+```bash
+uv run --with pexpect==4.9.0 --with pyte==0.8.2 pytest \
+  --confcutdir=tests/e2e_cuj tests/e2e_cuj/test_cuj12_mdm_provisioning.py -v
 ```

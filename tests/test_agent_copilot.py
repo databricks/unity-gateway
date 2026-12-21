@@ -1685,7 +1685,9 @@ class TestTokenProvider:
     def test_uses_custom_oauth_when_configured(self, monkeypatch):
         calls = []
 
-        def get_custom(workspace, client_id, redirect_url, *, scopes, profile, force_refresh):
+        def get_custom(
+            workspace, client_id, redirect_url, *, scopes, profile, force_refresh, **kwargs
+        ):
             calls.append((workspace, client_id, redirect_url, scopes, profile, force_refresh))
             return "custom-token"
 
@@ -2285,9 +2287,10 @@ SEAT_SERVICE = {"provider_type": "github_copilot", "targets": ["gpt-5.5"], "rela
 
 
 @contextlib.contextmanager
-def _seat_relay(monkeypatch, workspace: str = STATE["workspace"]):
+def _seat_relay(monkeypatch, workspace: str = STATE["workspace"], copilot_host=None):
     """ug's seat relay served by the real background-service router on a free port, as `ug configure`
-    sets it up, minting the fake Databricks token ``dbx-token``."""
+    sets it up, minting the fake Databricks token ``dbx-token``. Without ``copilot_host`` the relay
+    asks GitHub for the caller's Copilot API host."""
     import socket
     from dataclasses import asdict
 
@@ -2309,6 +2312,7 @@ def _seat_relay(monkeypatch, workspace: str = STATE["workspace"]):
             chosen,
             headers=copilot.proxy_headers({"workspace": workspace}, user_agent=False),
             request_headers_adder=copilot.seat_runtime_headers(),
+            copilot_host=copilot_host,
         )
         return server
 
@@ -2673,11 +2677,6 @@ class TestSeatRelayJourney:
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "no_proxy"):
             monkeypatch.delenv(key, raising=False)
         _stub_provider_service(monkeypatch, SEAT_SERVICE)
-        from ucode import copilot_relay
-
-        monkeypatch.setattr(
-            copilot_relay, "cached_copilot_api_host", lambda *_a: "api.business.githubcopilot.com"
-        )
         gateway = _Upstream()
         proxy = _Upstream()
         seen: dict = {}
@@ -2710,7 +2709,14 @@ class TestSeatRelayJourney:
         state = dict(STATE, workspace=gateway.base_url)
         state[copilot.LAUNCH_PROVIDER_SERVICE_KEY] = SEAT_MPS
         try:
-            with _seat_relay(monkeypatch, gateway.base_url), pytest.raises(SystemExit) as exit_info:
+            with (
+                _seat_relay(
+                    monkeypatch,
+                    gateway.base_url,
+                    copilot_host=lambda _authorization: "api.business.githubcopilot.com",
+                ),
+                pytest.raises(SystemExit) as exit_info,
+            ):
                 copilot.launch(state, [], options=copilot.LaunchOptions())
         finally:
             gateway.close()

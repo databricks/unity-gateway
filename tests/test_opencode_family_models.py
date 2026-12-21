@@ -178,10 +178,23 @@ class TestDefaultModel:
 
         assert opencode.default_model(state) == expected
 
-    @pytest.mark.parametrize("key", ["opencode_default_model", "kilo_default_model"])
-    def test_kilo_ignores_a_default_in_state(self, key):
-        assert kilo.default_model({key: "admin-pick", "opencode_models": MODELS}) == "claude-sonnet"
-        assert kilo.default_model({key: "admin-pick"}) is None
+    def test_kilo_takes_the_managed_default_from_state(self):
+        # The admin's default_model reaches Kilo as kilo_default_model; ignoring it started Kilo on
+        # the first anthropic model instead.
+        state = {"kilo_default_model": "admin-pick", "opencode_models": MODELS}
+
+        assert kilo.default_model(state) == "admin-pick"
+        assert kilo.default_model({"kilo_default_model": "admin-pick"}) == "admin-pick"
+
+    def test_kilo_falls_back_when_the_managed_default_is_not_a_string(self):
+        state = {"kilo_default_model": 5, "opencode_models": MODELS}
+
+        assert kilo.default_model(state) == "claude-sonnet"
+
+    def test_kilo_ignores_opencode_default_in_state(self):
+        state = {"opencode_default_model": "admin-pick", "opencode_models": MODELS}
+
+        assert kilo.default_model(state) == "claude-sonnet"
 
     @pytest.mark.parametrize(("module", "display"), AGENTS)
     def test_launch_without_any_model_names_the_agent(self, module, display):

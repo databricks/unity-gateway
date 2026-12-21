@@ -117,6 +117,19 @@ for (const [name, settings, interactive] of [
   });
 }
 
+test('interactive child completion forwards its native notification without an inspection or wait override', async ($, on) => {
+  const { env, state, clock } = setup(on);
+  await start($, true);
+  state.agents[0].status = 'completed';
+  await $.turn.complete({ answer: 'child result', agentId: 'slow', isAborted: false });
+  const notification = '<task-notification><task-id>slow</task-id><tool-use-id>spawn</tool-use-id>child result</task-notification>';
+  const forwarded = await $.prompt.submit({ text: notification });
+  expect(forwarded).toEqual({ text: notification });
+  await clock.advance(3 * 60 * 60 * 1000);
+  expect(state.prompts).toEqual([notification]);
+  expect(env[CEILING]).toBeUndefined();
+});
+
 for (const lookup of ['environment', 'version'] as const) {
   test(`a failed ${lookup} lookup preserves normal startup`, async ($, on) => {
     const { env, state, clock } = setup(on);

@@ -122,3 +122,45 @@ def test_cuj_catalog_uses_sdk_queries_and_pagination(client, monkeypatch, agent)
     expected = {CLAUDE: "system.ai.claude-sonnet-4-6", CODEX: "system.ai.gpt-5-6-sol"}
     assert workspace.model_ids(agent) == {expected[agent]}
     assert len(calls) == (3 if agent == CLAUDE else 2)
+
+
+@pytest.mark.parametrize(
+    ("sentinel_name", "is_dir"),
+    [
+        ("codex-config.toml", False),
+        ("ug-model-catalog.json", False),
+        ("copilot-managed-settings.json", False),
+        ("ucode-plugins", True),
+    ],
+)
+def test_cuj10_clean_host_guard_refuses_preexisting_targets_unchanged(
+    tmp_path, monkeypatch, sentinel_name, is_dir
+):
+    from tests.e2e_cuj import test_cuj10_overrides as cuj10
+
+    assert {
+        cuj10.AGENTS_STATE_PATH,
+        cuj10.CODEX_CONFIG_PATH,
+        cuj10.CODEX_CATALOG_PATH,
+        cuj10.COPILOT_MANAGED_SETTINGS_PATH,
+    }.issubset(set(cuj10._MACHINE_STATE_PATHS))
+
+    sentinel = tmp_path / sentinel_name
+    if is_dir:
+        sentinel.mkdir()
+        marker = sentinel / "keep.txt"
+        marker.write_text("admin-owned", encoding="utf-8")
+        monkeypatch.setattr(cuj10, "_MACHINE_STATE_PATHS", ())
+        monkeypatch.setattr(cuj10, "CLAUDE_MANAGED_PLUGINS_DIR", sentinel)
+    else:
+        sentinel.write_text("admin-owned", encoding="utf-8")
+        monkeypatch.setattr(cuj10, "_MACHINE_STATE_PATHS", (sentinel,))
+        monkeypatch.setattr(cuj10, "CLAUDE_MANAGED_PLUGINS_DIR", tmp_path / "absent-plugins")
+
+    with pytest.raises(AssertionError, match="Nothing was changed"):
+        cuj10._assert_clean_host()
+
+    if is_dir:
+        assert (sentinel / "keep.txt").read_text(encoding="utf-8") == "admin-owned"
+    else:
+        assert sentinel.read_text(encoding="utf-8") == "admin-owned"
