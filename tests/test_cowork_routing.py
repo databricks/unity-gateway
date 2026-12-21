@@ -1184,9 +1184,8 @@ def test_spawn_validation_timeout_is_not_retried(
     stalls["validations"] = [0.05, 0.05]
     config = _real_transport_config(configured, monkeypatch, url)
     # The spawn validates with the budget it has left, so a shortened budget stands in here.
-    # The validation outlives that budget, so the spawn reports the timeout and makes no
-    # second validation request.
-    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.2)
+    # Keep the spawn budget strictly below the validation deadline even on coarse clocks.
+    monkeypatch.setattr(cowork_routing, "ROUTE_TIMEOUT_SECONDS", 0.1)
     existing_threads = set(threading.enumerate())
     output = cowork_routing.hook_output(spawn(), config)
     assert "timed out" in output["systemMessage"]
@@ -1864,6 +1863,8 @@ def test_managed_routing_defaults_and_explicit_workspace_controls(cowork_cli):
         assert not cowork.configure_cowork(saved, [])
 
     publish(True)
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert "Cowork: on (managed default)" in status.output
     assert cowork.configure_cowork(saved, [])
     config = json.loads((root / cowork_routing.CONFIG_FILENAME).read_text())
     assert config["models"] == [HAIKU, SONNET]
@@ -2285,3 +2286,69 @@ def test_configure_surfaces_the_resolver_refusal_once_after_the_plugin_installs(
     (tmp_path / "shell" / "resolver.py").chmod(0o666)
     assert attachment_context.check_resolver_trust_once(AGENT_CLAUDE) is False
     assert "chmod go-w" in capsys.readouterr().err
+
+
+def test_unified_smart_router_controls_cowork(cowork_cli):
+    runner, root, _ = cowork_cli
+    enabled = runner.invoke(cli.app, ["smart-router", "enable", "--agents", "cowork"])
+    assert enabled.exit_code == 0, enabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    status = runner.invoke(cli.app, ["smart-router", "status"])
+    assert status.exit_code == 0, status.output
+    assert "Claude Desktop Cowork: on" in status.output
+    assert "Codex CLI: not yet supported" in status.output
+    disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
+    assert disabled.exit_code == 0, disabled.output
+    assert "Not yet supported" in disabled.output and "codex" in disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+    assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_rejects_unsupported_or_invalid_selections(cowork_cli):
+    from rich.text import Text
+
+    runner, root, _ = cowork_cli
+    for args, reason in (
+        (["--agents", "cowork,codex"], "codex"),
+        (["--agents", "cowork,unknown"], "unknown"),
+        (["--agents", "cowork", "--all"], "--all"),
+        (["--agents", ""], "target"),
+        (["--agents", "cowork,"], "target"),
+    ):
+        result = runner.invoke(cli.app, ["smart-router", "enable", *args])
+        assert result.exit_code == 2 and reason in Text.from_ansi(result.output).plain.lower(), (
+            result.output
+        )
+        assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+        assert not (root / cowork_routing.CONFIG_FILENAME).exists()
+
+
+def test_unified_smart_router_interactive_applies_only_changes(cowork_cli, monkeypatch):
+    from ucode.smart_routing import controls
+
+    runner, root, _ = cowork_cli
+    monkeypatch.setattr(controls, "has_terminal", lambda: True)
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: ["cowork"])
+    enabled = runner.invoke(cli.app, ["smart-router"])
+    assert enabled.exit_code == 0, enabled.output
+    assert (root / cowork_routing.CONFIG_FILENAME).is_file()
+    with monkeypatch.context() as unchanged:
+        unchanged.setattr(
+            cowork, "configure_cowork", lambda *a, **kw: pytest.fail("unexpected refresh")
+        )
+        assert runner.invoke(cli.app, ["smart-router"]).exit_code == 0
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: None)
+    cancelled = runner.invoke(cli.app, ["smart-router"])
+    assert cancelled.exit_code == 0, cancelled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is True
+    monkeypatch.setattr("ucode.ui.prompt_for_multi_selection", lambda *args, **kwargs: [])
+    disabled = runner.invoke(cli.app, ["smart-router"])
+    assert disabled.exit_code == 0, disabled.output
+    assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
+
+
+def test_smart_router_noninteractive_help():
+    result = CliRunner().invoke(cli.app, ["smart-router"])
+    assert result.exit_code == 0, result.output
+    assert "demo" in result.output and "status" in result.output

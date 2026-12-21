@@ -1,0 +1,112 @@
+"""Persistent Smart Router controls for supported native integrations."""
+
+from __future__ import annotations
+
+import sys
+
+import typer
+
+TARGETS = {
+    "claude": "Claude Code CLI",
+    "codex": "Codex CLI",
+    "cowork": "Claude Desktop Cowork",
+    "claude-desktop": "Claude Desktop Code",
+    "codex-desktop": "Codex Desktop",
+}
+SUPPORTED = frozenset({"cowork"})
+
+
+def _cowork_source() -> str:
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state
+
+    state = load_state()
+    if isinstance(state.get(cowork_routing.ENABLED_STATE_KEY), bool):
+        return "preference"
+    return "managed default" if cowork_routing.is_enabled(state) else "default"
+
+
+def _enabled() -> set[str]:
+    from ucode.agents.desktop import cowork_routing
+    from ucode.state import load_state
+
+    return {"cowork"} if cowork_routing.is_enabled(load_state()) else set()
+
+
+def has_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
+    if not has_terminal():
+        raise typer.BadParameter("Use --all or --agents in a non-interactive terminal.")
+    from ucode.ui import prompt_for_multi_selection
+
+    if selected and "cowork" in selected and _cowork_source() == "managed default":
+        typer.echo("Cowork follows the managed default. Unchecking it saves an override.")
+    return prompt_for_multi_selection(
+        prompt,
+        [(name, TARGETS[name]) for name in TARGETS if name in SUPPORTED],
+        preselected=selected,
+    )
+
+
+def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
+    # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
+    from ucode.agents.desktop.cowork_routing import configure_preference
+    from ucode.state import load_state
+
+    if "cowork" in names:
+        configure_preference(load_state(), "on" if enabled else "off")
+
+
+def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
+    if agents is not None and all_agents:
+        raise typer.BadParameter("Choose --all or --agents.")
+    if all_agents:
+        names = [name for name in TARGETS if name in SUPPORTED]
+        unavailable = [name for name in TARGETS if name not in SUPPORTED]
+        typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
+    elif agents is not None:
+        requested = [name.strip().lower() for name in agents.split(",")]
+        if not all(requested):
+            raise typer.BadParameter("Provide a target name between commas.")
+        names = list(dict.fromkeys(requested))
+        unknown = [name for name in names if name not in TARGETS]
+        if unknown:
+            raise typer.BadParameter(f"Unknown agents: {', '.join(unknown)}.")
+        unavailable = [name for name in names if name not in SUPPORTED]
+        if unavailable:
+            raise typer.BadParameter(
+                f"Direct-launch Smart Router is not available for: {', '.join(unavailable)}."
+            )
+    else:
+        names = _select(f"Select agents to {'enable' if enabled else 'disable'}:")
+        if names is None:
+            return
+    _apply(ctx, names, enabled)
+
+
+def interactive(ctx: typer.Context) -> None:
+    current = _enabled()
+    selected = _select("Select agents where Smart Router should be enabled:", selected=current)
+    if selected is None:
+        return
+    chosen = set(selected)
+    _apply(ctx, sorted(current - chosen), False)
+    _apply(ctx, sorted(chosen - current), True)
+
+
+def status() -> None:
+    current = _enabled()
+    for name, label in TARGETS.items():
+        value = (
+            "not yet supported"
+            if name not in SUPPORTED
+            else "on (preference)"
+            if name in current
+            else "off (preference)"
+        )
+        if name == "cowork":
+            value = value.replace("preference", _cowork_source())
+        typer.echo(f"{label}: {value}")

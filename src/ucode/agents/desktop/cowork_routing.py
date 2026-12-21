@@ -58,6 +58,38 @@ HOOK_TIMEOUT_SECONDS = 60
 MAX_VALIDATION_SESSIONS = 128
 
 
+def configure_preference(state: dict, action: str) -> None:
+    """Synchronize Cowork routing settings and the user's generated plugin."""
+    import typer
+
+    from ucode.agents.desktop import cowork
+    from ucode.mcp import managed_mcp_servers
+    from ucode.state import save_state
+    from ucode.ui import print_err, print_success
+
+    if not state.get("workspace") or not state.get("profile"):
+        print_err("Run ug configure --agents claude with an explicit profile first.")
+        raise typer.Exit(1)
+    state[ENABLED_STATE_KEY] = action == "on"
+    if action == "off":
+        with session_controls_lock():
+            save_state(state)  # Existing sessions stop routing before the plugin refreshes.
+            clear_session_cache(state["workspace"], state.get("workspace_id"))
+    try:
+        servers = [
+            *(state.get("mcp_servers") or []),
+            *managed_mcp_servers(state, {"claude"}),
+        ]
+        if not cowork.configure_cowork(state, servers, require_routing=action == "on"):
+            raise RuntimeError("Open Claude Desktop Cowork once, then retry this command.")
+        if action == "on":
+            save_state(state)
+    except RuntimeError as exc:
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_success(f"Cowork Smart Routing is {action}. Quit and reopen Claude Desktop.")
+
+
 def is_enabled(state: dict) -> bool:
     override = state.get(ENABLED_STATE_KEY)
     if isinstance(override, bool):
