@@ -1583,6 +1583,7 @@ emits one warning and a failed Desktop summary, and preserves profile and select
 files. Retry restores the previous selection without workspace state and returns 0;
 a repeated revert also returns 0. This does not establish native Desktop coverage.
 
+The component fixture keeps both Desktop profiles and Cowork account discovery in its temporary directory.
 `../test_cowork_plugin.py` covers Cowork-root discovery, generated plugin contents,
 scoped Claude plugin commands, install/update selection, PAT/custom-OAuth behavior, and
 owned-file cleanup. It checks bounded skill descriptions and full connector lists for both
