@@ -1,9 +1,9 @@
 # Test suites and user journeys
 
 `test_native_claude_smart_router.py` checks direct Claude's generic-spawn routing
-hook, workspace/provider and model-policy gates, opt-out and permission preservation,
-local file ownership, and cleanup using synthetic routing decisions. It does not verify
-Claude's native application of the rewritten agent.
+hook, workspace/provider and model-policy gates, opt-out, permission preservation,
+family-model selection and cleanup using synthetic routing decisions. It does not verify
+Claude's native application of the rewritten model.
 
 Unified Smart Router control component tests in `test_cowork_routing.py` cover the
 Cowork preference and plugin lifecycle, explicit and all-target selections, unsupported
