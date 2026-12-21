@@ -98,15 +98,13 @@ CODEX_HOSTED_MODELS = {
     "deepseek-v4-1-flash": HostedModelProfile(
         ("low", "high", "xhigh", "max"), "max", ("text", "image")
     ),
-    "gemini-3-5-flash": HostedModelProfile(("low", "high"), "low", ("text",), 200_000),
-    "gemini-4-argon": HostedModelProfile(
-        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+    "gemini-3-5-flash": HostedModelProfile(
+        ("minimal", "low", "medium", "high"), "low", ("text", "image")
     ),
-    "gemini-4-carbon": HostedModelProfile(
-        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
-    ),
+    "gemini-4-argon": HostedModelProfile(("low", "medium", "high"), "medium", ("text", "image")),
+    "gemini-4-carbon": HostedModelProfile(("low", "medium", "high"), "medium", ("text", "image")),
     "gemini-4-hydrogen": HostedModelProfile(
-        ("low", "medium", "high", "xhigh"), "medium", ("text", "image")
+        ("low", "medium", "high", "xhigh"), "high", ("text", "image")
     ),
     "gemini-4-neon": HostedModelProfile(
         ("low", "medium", "high", "xhigh"), "medium", ("text", "image")

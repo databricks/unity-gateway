@@ -400,6 +400,7 @@ def test_malformed_catalog_entry_falls_through_to_the_next_catalog(tmp_path, mon
     [
         ("system.ai.glm-5-2", "max"),
         ("system.ai.kimi-k3", "max"),
+        ("system.ai.gemini-4-argon", "high"),
         ("system.ai.gemini-4-neon", "xhigh"),
         ("system.ai.databricks-gemini-4-neon-fast", "xhigh"),
         ("system.ai.gemini-3-5-flash", "high"),

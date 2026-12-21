@@ -864,36 +864,33 @@ def test_known_hosted_capabilities(bundled, name, modalities, efforts):
     assert model["default_reasoning_level"] == efforts[-1]
 
 
+_GEMINI_4_BASE = ["low", "medium", "high"]
+_GEMINI_4_DEEP = [*_GEMINI_4_BASE, "xhigh"]
+
+
 @pytest.mark.parametrize(
-    "name,modalities,efforts,default,window",
+    "name,efforts,default,window",
     [
         *[
-            (
-                f"{prefix}gemini-4-{model}",
-                ["text", "image"],
-                ["low", "medium", "high", "xhigh"],
-                "medium",
-                1048576,
+            (f"{prefix}gemini-4-{model}", efforts, default, 1048576)
+            for model, efforts, default in (
+                ("argon", _GEMINI_4_BASE, "medium"),
+                ("carbon", _GEMINI_4_BASE, "medium"),
+                ("hydrogen", _GEMINI_4_DEEP, "high"),
+                ("neon", _GEMINI_4_DEEP, "medium"),
             )
-            for model in ("argon", "carbon", "hydrogen", "neon")
             for prefix in ("", "system.ai.", "system.ai.databricks-")
         ],
-        (
-            "system.ai.databricks-gemini-4-neon-fast",
-            ["text", "image"],
-            ["low", "medium", "high", "xhigh"],
-            "medium",
-            1048576,
-        ),
+        ("system.ai.databricks-gemini-4-neon-fast", _GEMINI_4_DEEP, "medium", 1048576),
         *[
-            (f"{prefix}gemini-3-5-flash", ["text"], ["low", "high"], "low", 200_000)
+            (f"{prefix}gemini-3-5-flash", ["minimal", "low", "medium", "high"], "low", 1048576)
             for prefix in ("", "system.ai.", "system.ai.databricks-")
         ],
     ],
 )
-def test_gemini_hosted_profiles(bundled, name, modalities, efforts, default, window):
+def test_gemini_hosted_profiles(bundled, name, efforts, default, window):
     model = catalog.build_codex_catalog(bundled, [name])["models"][0]
-    assert model["input_modalities"] == modalities
+    assert model["input_modalities"] == ["text", "image"]
     assert [level["effort"] for level in model["supported_reasoning_levels"]] == efforts
     assert model["context_window"] == model["max_context_window"] == window
     assert model["default_reasoning_level"] == default
