@@ -2362,19 +2362,30 @@ class TestCodexLaunch:
     def test_relay_lookups_run_in_parallel_and_report_in_candidate_order(self, monkeypatch, capsys):
         models = ["cat.s.zeta", "cat.s.omega", "cat.s.seat", "cat.s.a"]
         barrier = threading.Barrier(len(models), timeout=5)
+        seen_traces: list[object] = []
+
+        def on_lookup(_name):
+            seen_traces.append(databricks._HTTP_TRACE.get())
+            barrier.wait()
+
         serve_relay_lookups(
             monkeypatch,
             {"cat.s.zeta": "openai", "cat.s.seat": "openai"},
             failing=frozenset({"cat.s.omega", "cat.s.a"}),
-            on_lookup=lambda _name: barrier.wait(),
+            on_lookup=on_lookup,
         )
         monkeypatch.setattr(codex, "_launch_token", lambda *_a, **_k: "tok")
         state = {"workspace": WS}
-
-        relayed = codex.relay_model_services(state, models, configuring=False)
+        trace: list[dict] = []
+        token = databricks._HTTP_TRACE.set(trace)
+        try:
+            relayed = codex.relay_model_services(state, models, configuring=False)
+        finally:
+            databricks._HTTP_TRACE.reset(token)
 
         assert relayed == ["cat.s.zeta", "cat.s.seat"]
         assert list(state["codex_relay_detection"]) == relayed
+        assert seen_traces == [trace] * len(models)
         assert "Couldn't check whether cat.s.omega, cat.s.a" in capsys.readouterr().out
 
     def test_launch_looks_up_only_models_without_a_saved_result(self, monkeypatch):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import functools
 import json
@@ -2043,7 +2044,10 @@ def _detect_relay_backed_services(
         else:
             pool = ThreadPoolExecutor(max_workers=min(8, len(pending)))
             try:
-                results = list(pool.map(lookup, pending))
+                futures = [
+                    pool.submit(contextvars.copy_context().run, lookup, name) for name in pending
+                ]
+                results = [future.result() for future in futures]
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
         unknown = []

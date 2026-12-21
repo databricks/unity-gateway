@@ -940,17 +940,28 @@ class TestStaticModelsNeedSubscriptionRelay:
             "main.default.a",
         ]
         barrier = threading.Barrier(len(models), timeout=5)
+        seen_traces: list[object] = []
+
+        def on_lookup(_name):
+            seen_traces.append(db_mod._HTTP_TRACE.get())
+            barrier.wait()
+
         self._serve(
             monkeypatch,
             failing=frozenset({"main.default.omega", "main.default.a"}),
-            on_lookup=lambda _name: barrier.wait(),
+            on_lookup=on_lookup,
         )
         state = {"workspace": WS}
-
-        relay_backed = claude._detect_relay_backed_services(state, models)
+        trace: list[dict] = []
+        token = db_mod._HTTP_TRACE.set(trace)
+        try:
+            relay_backed = claude._detect_relay_backed_services(state, models)
+        finally:
+            db_mod._HTTP_TRACE.reset(token)
 
         assert relay_backed == ["main.default.zeta", "main.default.relayed"]
         assert list(state[claude.CLAUDE_RELAY_DETECTION_KEY]) == relay_backed
+        assert seen_traces == [trace] * len(models)
         assert (
             "Couldn't check whether main.default.omega, main.default.a" in capsys.readouterr().out
         )

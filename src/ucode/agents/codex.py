@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import hashlib
 import json
@@ -2844,7 +2845,11 @@ def relay_model_services(state: dict, models: list[str], *, configuring: bool) -
             else:
                 pool = ThreadPoolExecutor(max_workers=min(8, len(pending)))
                 try:
-                    results = list(pool.map(lookup, pending))
+                    futures = [
+                        pool.submit(contextvars.copy_context().run, lookup, name)
+                        for name in pending
+                    ]
+                    results = [future.result() for future in futures]
                 finally:
                     pool.shutdown(wait=False, cancel_futures=True)
             for name, result in zip(pending, results, strict=True):
