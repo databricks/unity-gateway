@@ -1,0 +1,386 @@
+"""Route native Codex Desktop spawns through the Codex CLI's model selector."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import time
+import tomllib
+from datetime import datetime
+from pathlib import Path
+
+from ucode import config_io, databricks, managed_config, managed_files, tls, workspace
+from ucode.agents import codex
+from ucode.agents.codex_catalog import enable_desktop_collaboration
+from ucode.codex_config import ModelVisibility, catalog_slugs
+from ucode.constants import MODEL_PROVIDER_SERVICE_HEADER, MODEL_SERVICE_PARENT_SCHEMA_HEADER
+from ucode.custom_oauth import state_cli_profile
+from ucode.managed_resolve import (
+    managed_provider_service,
+    managed_smart_routing_enabled,
+    managed_static_models,
+    managed_unity_catalog_location,
+    native_config_section,
+    reject_disabled_agent,
+)
+from ucode.os_compatibility.file_lock_cross_os import acquire_exclusive_file_lock, release_file_lock
+from ucode.smart_routing import codex_admin, codex_hooks, codex_routing, routing
+from ucode.smart_routing.session_env import SESSION_ENV_VAR
+from ucode.state import load_config_scope, load_full_state, load_state, save_state
+
+ENABLED_STATE_KEY = "codex_desktop_smart_routing_enabled"
+_MODULE = "ucode.agents.desktop.codex_routing"
+_MAX_INPUT = 1_048_576
+
+
+def _home() -> Path:
+    return (
+        Path(os.environ.get("CODEX_HOME") or codex.CODEX_CONFIG_PATH.parent).expanduser().resolve()
+    )
+
+
+def _user_group(workspace_id: str | None) -> dict:
+    argv = [os.path.abspath(sys.executable), "-I", "-m", _MODULE]
+    if workspace_id:
+        argv.extend(["--workspace-id", workspace.validate_workspace_id(workspace_id)])
+    return codex_hooks.spawn_hook_group(argv)
+
+
+def _owned_group(group: dict) -> bool:
+    try:
+        command = group["hooks"][0]["command"]
+        _, marker, value = command.rpartition(" --workspace-id ")
+        return group == _user_group(value if marker else None)
+    except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+def _read_hooks(path: Path) -> bytes | None:
+    if path.is_symlink():
+        raise RuntimeError(f"Cannot update linked Codex hooks at {path}.")
+    return path.read_bytes() if path.exists() else None
+
+
+def _sync_user_hook(group: dict | None) -> bool:
+    path = _home() / "hooks.json"
+    if group is None and not path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".ug.lock").open("a+") as lock:
+        acquire_exclusive_file_lock(lock, timeout=5)
+        try:
+            before = _read_hooks(path)
+            doc = json.loads(before) if before is not None else {}
+            hooks = doc.get("hooks", {}) if isinstance(doc, dict) else None
+            if not isinstance(hooks, dict) or not isinstance(hooks.get("PreToolUse", []), list):
+                raise RuntimeError(f"Cannot safely update malformed hooks at {path}.")
+            groups = hooks.get("PreToolUse", [])
+            kept = [item for item in groups if not _owned_group(item)]
+            if group is not None:
+                if _MODULE in json.dumps(kept):
+                    raise RuntimeError(f"Review the modified Desktop routing hook at {path}.")
+                if group in groups and len(groups) == len(kept) + 1:
+                    return False
+                kept.append(group)
+            if groups == kept:
+                return False
+            if kept:
+                doc.setdefault("hooks", {})["PreToolUse"] = kept
+            else:
+                hooks.pop("PreToolUse", None)
+                if not hooks:
+                    doc.pop("hooks", None)
+            if _read_hooks(path) != before:
+                raise RuntimeError("Codex hooks changed during setup. Retry configure.")
+            config_io.atomic_write_json(path, doc)
+            return True
+        finally:
+            release_file_lock(lock)
+
+
+def remove_user_hook() -> bool:
+    if config_io.is_dry_run() or managed_files.machine_wide_only():
+        return False
+    return _sync_user_hook(None)
+
+
+def _desktop_state() -> dict:
+    state = load_state()
+    installed = managed_config.managed_state_workspace()
+    if installed and workspace.state_workspace_key(state) != installed:
+        # MDM installs the policy before the employee has any per-user UG state.
+        host, workspace_id = workspace.split_workspace_key(installed)
+        saved = load_full_state().get("workspaces", {}).get(installed, {})
+        return {**saved, "workspace": host, "workspace_id": workspace_id}
+    return state
+
+
+def enabled(state: dict, policy: dict | None) -> bool:
+    return managed_smart_routing_enabled(policy, "codex") or state.get(ENABLED_STATE_KEY) is True
+
+
+def _native_config() -> tuple[dict, bool]:
+    settings: dict = {}
+    managed = False
+    # Desktop has no -c or ucode.config.toml launch overlay.
+    paths = (
+        codex.codex_system_config_path(),
+        _home() / "config.toml",
+        codex.codex_managed_config_path(),
+        codex_admin.policy_path(),
+    )
+    for path in dict.fromkeys(paths):
+        if path is None or not path.exists():
+            continue
+        layer = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        if path == codex_admin.policy_path():
+            managed = codex_admin.MODULE in str(layer.get("hooks", {}))
+        if reference := layer.get("model_catalog_json"):
+            layer["model_catalog_json"] = str(path.parent / Path(reference).expanduser())
+        config_io.deep_merge_dict(settings, layer)
+    return settings, managed
+
+
+def _validate_provider(settings: dict, state: dict) -> None:
+    provider = settings.get("model_providers", {}).get("Databricks", {})
+    headers = {k.casefold(): v for k, v in provider.get("http_headers", {}).items()}
+    dynamic = provider.get("env_http_headers", {})
+    selectors = {
+        k.casefold(): headers.get(k.casefold())
+        for k in workspace.SELECTOR_HEADER_NAMES
+        if k.casefold() in headers
+    }
+    expected = workspace.selector_headers(state.get("workspace_id"))
+    if (
+        settings.get("profile")
+        or settings.get("model_provider") != "Databricks"
+        or provider.get("requires_openai_auth")
+        or provider.get("base_url") != databricks.build_tool_base_url("codex", state["workspace"])
+        or selectors != {k.casefold(): v for k, v in expected.items()}
+        or MODEL_PROVIDER_SERVICE_HEADER.casefold() in headers
+        or MODEL_SERVICE_PARENT_SCHEMA_HEADER.casefold() in headers
+        or (
+            dynamic
+            and (
+                dynamic != codex._LAUNCH_ROUTING_HEADER_ENV_VARS
+                or any(os.environ.get(name) for name in dynamic.values())
+            )
+        )
+    ):
+        raise RuntimeError(
+            "Run ug configure --agents codex for the Desktop gateway workspace first."
+        )
+
+
+def _models(settings: dict, state: dict, policy: dict) -> list[str]:
+    configured = managed_static_models(policy, "codex") or state.get("codex_static_models")
+    reference = settings.get("model_catalog_json")
+    if not reference:
+        if configured:
+            raise RuntimeError("Reconfigure Codex to install the workspace model catalog.")
+        return codex_hooks.routing_models(state)
+    catalog = json.loads(Path(reference).read_bytes())
+    visible = catalog_slugs(catalog, required_visibility=ModelVisibility.LIST)
+    native = set(visible + catalog_slugs(catalog, required_visibility=ModelVisibility.HIDE))
+    return [
+        name
+        for name in configured or codex_hooks.routing_models(state)
+        if name in visible and codex_routing.codex_model_id(name) in native
+    ]
+
+
+def _configuration(state: dict, policy: dict) -> tuple[dict, list[str], bool]:
+    if not state.get("workspace"):
+        raise RuntimeError("Run ug configure --agents codex first.")
+    reject_disabled_agent(policy, "codex")
+    if managed_provider_service(policy, "codex") or managed_unity_catalog_location(policy, "codex"):
+        raise RuntimeError("Desktop routing requires the direct gateway provider.")
+    settings, managed = _native_config()
+    entry = (policy.get("enabled_agents") or {}).get("codex", {})
+    requirements = native_config_section(entry, "codex", "requirements") or {}
+    if any(doc.get("features", {}).get("hooks") is False for doc in (settings, requirements)):
+        raise RuntimeError("Codex hooks are disabled.")
+    if not managed and any(doc.get("allow_managed_hooks_only") for doc in (settings, requirements)):
+        raise RuntimeError("Codex requires administrator-managed hooks.")
+    _validate_provider(settings, state)
+    models = _models(settings, state, policy)
+    if not models and settings.get("model_catalog_json"):
+        raise RuntimeError("No eligible Desktop routing models. Run ug configure --agents codex.")
+    return settings, models, managed
+
+
+def configure(*, opt_in: bool = False) -> None:
+    if config_io.is_dry_run() or managed_files.machine_wide_only():
+        return
+    state = _desktop_state()
+    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+    if not opt_in and not enabled(state, policy):
+        remove_user_hook()
+        return
+    try:
+        settings, _, managed = _configuration(state, policy)
+    except (AttributeError, TypeError, KeyError) as exc:
+        raise RuntimeError(
+            "Invalid Codex Desktop configuration. Check the provider and catalog."
+        ) from exc
+    if managed:
+        if not codex_admin.available():
+            raise RuntimeError("Cannot verify managed Codex routing hooks.")
+        remove_user_hook()
+    else:
+        from ucode.agents.desktop import codex_hook_approval
+
+        group = _user_group(state.get("workspace_id"))
+        _sync_user_hook(group)
+        command = group["hooks"][0]["command_windows" if sys.platform == "win32" else "command"]
+        codex_hook_approval.approve(_home() / "hooks.json", group["matcher"], command)
+    if opt_in and not enabled(state, policy):
+        reference = settings.get("model_catalog_json")
+        if (
+            reference
+            and Path(reference) in (codex.CODEX_MODEL_CATALOG_PATH, codex._managed_catalog_path())
+            and _home() == codex.CODEX_CONFIG_PATH.parent.resolve()
+        ):
+            catalog = json.loads(Path(reference).read_bytes())
+            if enable_desktop_collaboration(catalog):
+                # Personal opt-in can override the machine default only in this user's catalog.
+                codex.sync_app_model_catalog(catalog)
+        save_state({**state, ENABLED_STATE_KEY: True})
+
+
+def _desktop_spawn(payload: dict) -> bool:
+    tool_input = payload.get("tool_input")
+    if (
+        payload.get("hook_event_name") != "PreToolUse"
+        or not codex_routing.is_spawn_agent_tool(payload.get("tool_name"))
+        or not isinstance(tool_input, dict)
+        or routing.explicit_spawn_model(tool_input.get("model"))
+        or not isinstance(tool_input.get("message"), str)
+        or not routing.spawn_assignment(tool_input)
+        or not payload.get("session_id")
+    ):
+        return False
+    home = _home()
+    path = Path(payload["transcript_path"]).resolve()
+    if not path.is_relative_to((home / "sessions").resolve()):
+        return False
+    with path.open("rb") as stream:
+        record = json.loads(stream.readline(_MAX_INPUT))
+    meta = record["payload"]
+    if (
+        record.get("type") != "session_meta"
+        or meta.get("id") != payload["session_id"]
+        or meta.get("originator") not in ("Codex Desktop", "codex_work_desktop")
+        or meta.get("model_provider") != "Databricks"
+    ):
+        return False
+    # A running Desktop app may still be connected to the previous workspace.
+    started = datetime.fromisoformat(meta["timestamp"])
+    if started.tzinfo is None or any(
+        path and path.exists() and path.stat().st_mtime > started.timestamp()
+        for path in (
+            codex_admin.policy_path(),
+            codex.codex_managed_config_path(),
+            home / "hooks.json",
+        )
+    ):
+        return False
+    cwd = Path(payload["cwd"])
+    return cwd.is_absolute() and not any(
+        (parent / ".codex" / "config.toml").exists()
+        for parent in (cwd.resolve(), *cwd.resolve().parents)
+        if parent / ".codex" != home
+    )
+
+
+def _discover_models(host: str, token: str) -> list[str]:
+    _, models, _, oss, _ = databricks.discover_model_services(host, token)
+    if not models:
+        models, _ = databricks.discover_codex_models(host, token)
+    return codex_hooks.routing_models({"codex_models": models, "oss_models": oss})
+
+
+def _route(
+    payload: dict, managed_cli: Path | None, workspace_id: str | None, deadline: float
+) -> dict | None:
+    if not _desktop_spawn(payload):
+        return None
+    managed_files.set_config_scope(load_config_scope())
+    state = _desktop_state()
+    if managed_cli is None and workspace_id != state.get("workspace_id"):
+        return None
+    policy = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+    if not enabled(state, policy):
+        return None
+    settings, models, managed = _configuration(state, policy)
+    if managed != (managed_cli is not None):
+        return None
+    v2 = settings.get("features", {}).get("multi_agent_v2")
+    namespace = (
+        v2.get("tool_namespace", "collaboration") if isinstance(v2, dict) else "collaboration"
+    )
+    if payload["tool_name"] not in (
+        "spawn_agent",
+        "multi_agent_v1.spawn_agent",
+        f"{namespace}spawn_agent",
+    ):
+        return None
+    from ucode.cli import _router_hook_token
+
+    if managed_cli is not None:
+        codex_admin.pin_cli(managed_cli)
+    host = state["workspace"]
+    if workspace_id := state.get("workspace_id"):
+        workspace.pin(host, workspace_id)
+    token = routing.run_within(
+        deadline,
+        lambda: _router_hook_token(
+            host, state_cli_profile(state), bool(state.get("use_pat")), deadline
+        ),
+    )
+    if not token:
+        return None
+    # Fresh MDM users may have neither a published list nor a local discovery cache.
+    candidates = models or routing.run_within(deadline, lambda: _discover_models(host, token))
+    if not candidates:
+        return None
+    result = codex_routing.route_pre_tool_use(
+        payload,
+        workspace=host,
+        token=token,
+        available_models=candidates,
+        show_notice=False,
+        deadline=deadline,
+    )
+    if not result or time.monotonic() >= deadline or state != _desktop_state():
+        return None
+    current = managed_config.load_managed_state(workspace.state_workspace_key(state)) or {}
+    if current != policy or _configuration(state, current) != (settings, models, managed):
+        return None
+    return result
+
+
+def main(*, managed_cli: Path | None = None, workspace_id: str | None = None) -> None:
+    if os.environ.get(SESSION_ENV_VAR) or os.environ.get(codex_admin.LAUNCH_ENV):
+        return
+    try:
+        deadline = time.monotonic() + routing.SPAWN_ROUTE_BUDGET_S
+        tls.apply()
+        data = sys.stdin.buffer.read(_MAX_INPUT + 1)
+        if len(data) > _MAX_INPUT:
+            return
+        payload = json.loads(data)
+        output = _route(payload, managed_cli, workspace_id, deadline)
+        if output is not None:
+            print(json.dumps(output))
+    except Exception as exc:  # noqa: BLE001 -- Native delegation must survive a failed hook.
+        logging.getLogger(__name__).debug("Desktop routing unavailable (%s)", type(exc).__name__)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace-id", help=argparse.SUPPRESS)
+    main(workspace_id=parser.parse_args().workspace_id)

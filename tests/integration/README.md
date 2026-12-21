@@ -1,5 +1,10 @@
 # Integration tests
 
+Codex Desktop smart routing has [component coverage](../README.md). The Desktop
+inference jobs do not verify routing. Live verification requires a new chat after
+configure, a completed subagent task with a matching router decision, and a
+second task whose explicit model stays unchanged.
+
 The Smart Router debug preview has [native component coverage](../README.md).
 No automated live integration test covers this preview. Native live acceptance
 must verify answers and follow-ups, cancellation before capture and during inference,

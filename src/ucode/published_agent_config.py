@@ -35,7 +35,7 @@ from ucode import managed_files, ownership
 from ucode.agents import claude as claude_agent
 from ucode.agents import codex as codex_agent
 from ucode.agents import opencode_family
-from ucode.agents.codex_catalog import prepare_codex_catalog
+from ucode.agents.codex_catalog import enable_desktop_collaboration, prepare_codex_catalog
 from ucode.codex_config import skip_codex_catalog_build
 from ucode.config_io import is_dry_run
 from ucode.databricks import (
@@ -1306,6 +1306,8 @@ def plan_agents(
                 else:
                     # The catalog before the config.toml that names it, so Codex never reads a
                     # reference to a missing file.
+                    if managed_smart_routing_enabled(manifest, "codex"):
+                        enable_desktop_collaboration(catalog)
                     plan.files[machine_catalog] = json.dumps(catalog, indent=2) + "\n"
             requirements, settings = build_codex(
                 manifest, workspace, codex_mcp, catalog_path=catalog_path, published_hooks=True

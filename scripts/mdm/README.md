@@ -102,8 +102,11 @@ and protected from ordinary-user writes. The CLI must be a native binary in the 
 fails if the runtime is unsafe. Published administrator hooks and hook restrictions remain in
 force. On a workspace-routed launch, if policy disables hooks or UG cannot validate them, UG
 warns and starts Codex with smart routing off for that session. Reconfigure rebuilds this file from
-the current published configuration, and `--preserve-sessions` defers changes to it. Managed hooks
-apply only to routed `ug codex` sessions; other Codex launches do not activate UG routing.
+the current published configuration, and `--preserve-sessions` defers changes to it.
+
+The managed spawn hook also routes eligible Codex Desktop subagents on the configured gateway. No employee setup or
+per-user hook approval is needed. Restart Desktop and open a new chat after the policy changes.
+Bare Codex CLI sessions keep their normal behavior.
 
 ## 5. Verify as a developer
 

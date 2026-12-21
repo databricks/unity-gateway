@@ -412,6 +412,14 @@ def _owns_hook(pid: int) -> bool:
     return False
 
 
+def pin_cli(cli: Path) -> None:
+    from ucode import databricks
+
+    databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
+        (str(cli), databricks._read_databricks_cli_version(str(cli)))
+    ]
+
+
 def main() -> None:
     started_at = time.monotonic()
     if len(sys.argv) != 3 or sys.argv[1] not in {"wait-agent", *(op for op, _ in _EVENTS.values())}:
@@ -420,11 +428,14 @@ def main() -> None:
 
     operation = sys.argv[1]
     raw = os.environ.get(LAUNCH_ENV, "")
-    if not raw or len(raw.encode("utf-8")) > 16_384:
+    desktop_spawn = (
+        operation == "route-subagent" and not raw and not os.environ.get(SESSION_ENV_VAR)
+    )
+    if not desktop_spawn and (not raw or len(raw.encode("utf-8")) > 16_384):
         return
     try:
-        launch = _validate_launch(json.loads(raw))
-        if not _owns_hook(launch["pid"]):
+        launch = None if desktop_spawn else _validate_launch(json.loads(raw))
+        if launch is not None and not _owns_hook(launch["pid"]):
             return
         cli = Path(sys.argv[2])
         _protected_cli(cli)
@@ -438,6 +449,11 @@ def main() -> None:
         from ucode.cli import codex_router_hook_cmd
 
         codex_router_hook_cmd(operation)
+        return
+    if launch is None:
+        from ucode.agents.desktop import codex_routing
+
+        codex_routing.main(managed_cli=cli)
         return
     controls = os.environ.get(SESSION_ENV_VAR)
     if not controls:
@@ -460,13 +476,11 @@ def main() -> None:
             return
     except (OSError, ValueError):
         return
-    from ucode import databricks, tls
+    from ucode import tls
     from ucode.smart_routing import orchestrator
     from ucode.workspace import pin, split_workspace_key
 
-    databricks._DISCOVERED_DATABRICKS_CLIS_ORDERED = [
-        (str(cli), databricks._read_databricks_cli_version(str(cli)))
-    ]
+    pin_cli(cli)
     tls.apply()
     host, workspace_id = split_workspace_key(launch["host"])
     if workspace_id:

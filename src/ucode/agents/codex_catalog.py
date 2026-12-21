@@ -80,6 +80,20 @@ _HOSTED_DEFAULTS = {
 }
 
 
+def enable_desktop_collaboration(catalog: dict) -> bool:
+    # Desktop has no CLI launch overlay to expose plaintext v2 spawns in code mode.
+    changed = False
+    for model in catalog["models"]:
+        if (
+            model.get("multi_agent_version") == "v2"
+            and model.get("tool_mode") == "code_mode_only"
+            and model.get("multi_agent_tools_in_code_mode") is not True
+        ):
+            model["multi_agent_tools_in_code_mode"] = True
+            changed = True
+    return changed
+
+
 def _model_key(slug: str) -> str:
     if "/" in slug:
         bare = bare_model_name(slug)

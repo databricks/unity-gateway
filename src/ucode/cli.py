@@ -775,6 +775,7 @@ def configure_shared_state(
             "mcp_servers",
             "mcp_clients",
             "cowork_smart_routing_enabled",
+            "codex_desktop_smart_routing_enabled",
             CLAUDE_SERVER_SIDE_WEB_SEARCH_STATE_KEY,
             MANAGED_MODEL_SOURCE_EXPANSIONS_STATE_KEY,
         ):
@@ -3628,6 +3629,26 @@ def copilot_seat_runtime_cmd(
             state, provider, vscode_agent.resolve_runtime(runtime, code), list(ctx.args)
         )
     raise typer.Exit(returncode)
+
+
+@app.command("chatgpt-desktop-smart-routing")
+def chatgpt_desktop_smart_routing_cmd(ctx: typer.Context, action: str) -> None:
+    """Enable Smart Routing for Codex Desktop in the configured workspace."""
+    from ucode.agents.desktop import codex_routing
+
+    if action != "on":
+        print_err("Use ug chatgpt-desktop-smart-routing on.")
+        raise typer.Exit(2)
+    if ctx.find_root().params.get("dry_run") or is_dry_run() or machine_wide_only():
+        print_note("Codex Desktop routing unchanged.")
+        return
+    try:
+        codex_routing.configure(opt_in=True)
+    except (OSError, RuntimeError, ValueError) as exc:
+        metrics.failure(metrics.COMMAND_OPERATION, exc)
+        print_err(str(exc))
+        raise typer.Exit(1) from None
+    print_success("Codex Desktop Smart Routing is on. Restart Desktop and start a new chat.")
 
 
 @app.command("cowork-smart-routing")

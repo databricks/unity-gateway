@@ -407,6 +407,17 @@ class TestHelperArgv:
         del state["_codex_launch_provider"]
         assert "--provider" not in _routing_hook_argv(state, "route-subagent")
 
+    def test_desktop_hook_preserves_workspace_selection(self, selected):
+        from shlex import split
+
+        from ucode.agents.desktop import codex_routing as desktop
+
+        group = desktop._user_group(WSID)
+        argv = split(group["hooks"][0]["command"])
+        assert argv[argv.index("--workspace-id") + 1] == WSID
+        assert desktop._owned_group(group)
+        assert "--workspace-id" not in desktop._user_group(None)["hooks"][0]["command"]
+
     def test_orchestrator_prompt_route_hook_preserves_selection(self, selected):
         from shlex import split as shlex_split
 
