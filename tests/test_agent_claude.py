@@ -1073,9 +1073,7 @@ class TestRelayBlockingManagedSettings:
         assert not claude.static_models_need_subscription_relay(state)
         assert claude.CLAUDE_RELAY_DETECTION_KEY not in state
 
-    def test_published_managed_configure_note_points_to_global_configure(
-        self, monkeypatch, tmp_path, capsys
-    ):
+    def test_published_managed_configure_note_points_to_admin(self, monkeypatch, tmp_path, capsys):
         path = tmp_path / "managed-settings.json"
         path.write_text(json.dumps({"apiKeyHelper": "ug auth-token"}), encoding="utf-8")
         monkeypatch.setattr(claude, "_managed_settings_path", lambda: path)
@@ -1087,9 +1085,10 @@ class TestRelayBlockingManagedSettings:
         state = {"workspace": WS, "claude_static_models": ["main.default.relayed"]}
 
         assert not claude.static_models_need_subscription_relay(state, configuring=True)
-        out = capsys.readouterr().out
-        assert "ug configure --global" in out
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Ask your administrator" in out
         assert "ug revert" not in out
+        assert "ug configure --global" not in out
 
     def test_published_managed_fixed_relay_still_checks_models(self, monkeypatch, tmp_path):
         path = tmp_path / "managed-settings.json"

@@ -2907,7 +2907,7 @@ def use_model_service_relay(
             try:
                 blocker = _prepare_managed_relay(path, state)
             except RuntimeError as exc:
-                print_note(f"Using Databricks authentication for this model list: {exc}")
+                databricks._debug("codex relay", f"skipping static-list relay lookup: {exc}")
                 return workspace_auth
             if blocker:
                 policy, conflicts = blocker

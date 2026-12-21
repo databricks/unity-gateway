@@ -2005,8 +2005,7 @@ def static_models_need_subscription_relay(state: dict, *, configuring: bool = Fa
         conflicts = _relay_blocking_managed_settings(state)
         if conflicts:
             remediation = (
-                "Ask your administrator or run `ug configure --global` to update machine-wide "
-                "settings."
+                "Ask your administrator to update the workspace agent configuration."
                 if published_agent_config_used()
                 else "If ug created them, run `ug revert`, then `ug configure`."
             )
