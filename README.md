@@ -1342,8 +1342,11 @@ ug smart-router status
 
 Run `ug smart-router` to choose the enabled integrations interactively, or omit
 `--agents` from `enable` or `disable` to select integrations for that action.
-These controls currently support Cowork. The status command lists the other
-agent integrations as not yet supported for direct launches. Cowork requires UG
+These controls support Claude Code CLI and Cowork. Direct Claude routes fresh
+general-purpose subagents when the session uses the configured workspace. Explicit
+models, specialized agents, resumed agents and UG-routed sessions retain their
+existing behavior. The status command lists other agent integrations as not yet
+supported for direct launches. Cowork requires UG
 and a configured Claude Desktop profile, and Desktop must be restarted after a
 change. `ug cowork-smart-routing on|off|status` remains available.
 

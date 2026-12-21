@@ -2265,7 +2265,7 @@ def test_unified_smart_router_controls_cowork(cowork_cli):
     assert "Codex CLI: not yet supported" in status.output
     disabled = runner.invoke(cli.app, ["smart-router", "disable", "--all"])
     assert disabled.exit_code == 0, disabled.output
-    assert "claude" in disabled.output and "codex" in disabled.output
+    assert "codex" in disabled.output
     assert state.load_state()[cowork_routing.ENABLED_STATE_KEY] is False
     assert not (root / cowork_routing.CONFIG_FILENAME).exists()
 

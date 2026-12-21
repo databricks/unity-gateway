@@ -13,14 +13,19 @@ TARGETS = {
     "claude-desktop": "Claude Desktop Code",
     "codex-desktop": "Codex Desktop",
 }
-SUPPORTED = frozenset({"cowork"})
+SUPPORTED = frozenset({"claude", "cowork"})
 
 
 def _enabled() -> set[str]:
     from ucode.agents.desktop import cowork_routing
+    from ucode.smart_routing.native_claude import ENABLED_KEY
     from ucode.state import load_state
 
-    return {"cowork"} if cowork_routing.is_enabled(load_state()) else set()
+    state = load_state()
+    result = {"cowork"} if cowork_routing.is_enabled(state) else set()
+    if state.get(ENABLED_KEY) is True:
+        result.add("claude")
+    return result
 
 
 def _select(prompt: str, *, selected: set[str] | None = None) -> list[str] | None:
@@ -39,8 +44,27 @@ def _apply(ctx: typer.Context, names: list[str], enabled: bool) -> None:
     # Reuse the Cowork command's workspace-scoped state and plugin lifecycle.
     from ucode.cli import cowork_smart_routing_cmd
 
+    failed = False
+    if "claude" in names:
+        from ucode.smart_routing import native_claude
+
+        try:
+            native_claude.set_enabled(enabled)
+        except (OSError, RuntimeError, ValueError) as exc:
+            typer.echo(f"Claude Code: {exc}", err=True)
+            failed = True
+        else:
+            typer.echo(
+                f"Claude Code Smart Router preference is {'on' if enabled else 'off'}. Restart Claude."
+            )
     if "cowork" in names:
-        cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
+        try:
+            cowork_smart_routing_cmd(ctx, "on" if enabled else "off")
+        except typer.Exit as exc:
+            if exc.exit_code:
+                failed = True
+    if failed:
+        raise typer.Exit(1)
 
 
 def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents: bool) -> None:
@@ -48,6 +72,9 @@ def change(ctx: typer.Context, *, enabled: bool, agents: str | None, all_agents:
         raise typer.BadParameter("Choose --all or --agents.")
     if all_agents:
         names = [name for name in TARGETS if name in SUPPORTED]
+        if not enabled:
+            current = _enabled()
+            names = [name for name in names if name in current]
         unavailable = [name for name in TARGETS if name not in SUPPORTED]
         typer.echo(f"Not yet supported for direct launches: {', '.join(unavailable)}.")
     elif agents is not None:
