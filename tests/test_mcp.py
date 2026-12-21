@@ -219,6 +219,46 @@ class TestConfigOnlyMcpClients:
 
         assert path.read_text() == invalid
 
+    @pytest.mark.parametrize("action", ["add", "remove"])
+    def test_gemini_settings_directory_without_cli_reports_error(
+        self, tmp_path, monkeypatch, action
+    ):
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        monkeypatch.setattr(
+            mcp.subprocess_cross_os, "run", lambda *args, **kwargs: pytest.fail("CLI ran")
+        )
+        path = tmp_path / "settings.json"
+        path.mkdir()
+        monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
+
+        with pytest.raises(RuntimeError, match=rf"{re.escape(str(path))} is invalid"):
+            if action == "add":
+                mcp.configure_client_mcp_server("gemini", "github", GH_URL, WS, "p")
+            else:
+                mcp.remove_client_mcp_server("gemini", "github")
+
+        assert path.is_dir() and not list(path.iterdir())
+
+    def test_gemini_batched_writes_without_cli_refuse_invalid_settings(self, tmp_path, monkeypatch):
+        # The managed batch path writes Gemini through write_user_mcp_servers directly, so it
+        # fails like Claude's and Codex's: the add raises, a fail-closed removal reports it.
+        monkeypatch.setattr(mcp.shutil, "which", lambda binary: None)
+        monkeypatch.setattr(mcp, "_oauth_http_client", lambda *args, **kwargs: None)
+        path = tmp_path / "settings.json"
+        path.write_text("{")
+        monkeypatch.setattr(mcp.gemini, "GEMINI_SETTINGS_PATH", path)
+        server = {"name": "github", "url": GH_URL, "clients": ["gemini"]}
+
+        with pytest.raises(RuntimeError, match=rf"{re.escape(str(path))} is invalid"):
+            mcp.apply_mcp_server_changes(
+                [], [server], ["gemini"], WS, "p", batch_agents=frozenset({"gemini"})
+            )
+        with pytest.raises(RuntimeError, match=rf"Gemini CLI: .*{re.escape(str(path))} is invalid"):
+            mcp._batch_remove_stale_servers({"gemini": {"github"}}, fail_closed=True)
+
+        assert path.read_text() == "{"
+
     def test_config_only_genie_reports_its_own_servers(self, tmp_path, monkeypatch):
         # Genie's config is TOML like Codex's, so without its CLI the status must read Genie's
         # own file — not fall through to Codex's.
