@@ -29,6 +29,7 @@ from ucode.smart_routing import hooks
 from ucode.state import get_model_location, get_provider_service, load_state, save_state
 from ucode.workspace import pin, selector_headers, state_workspace_key, workspace_id_args
 
+MINIMUM_DIRECT_VERSION = (2, 1, 325)
 ENABLED_KEY = "claude_native_smart_routing_enabled"
 MODELS_KEY = "claude_native_smart_routing_models"
 HOOK_COMMAND = "claude-native-router-hook"
@@ -359,6 +360,38 @@ def _workspace_matches(state: dict, environment: dict[str, str]) -> bool:
     return {name: headers[name] for name in selector_names if name in headers} == expected
 
 
+def supports_direct_routing(payload: dict) -> bool:
+    """Use the running client, which may differ from a CLI on PATH (e.g. Desktop).
+
+    Claude 2.1.290 can silently run a rewritten spawn on the parent model.
+    Only use a version recorded by this session, and bound transcript I/O.
+    """
+    from ucode.smart_routing.claude_routing import TRANSCRIPT_TAIL_BYTES
+
+    session, path = payload.get("session_id"), payload.get("transcript_path")
+    if not isinstance(session, str) or not session or not isinstance(path, str):
+        return False
+    try:
+        with open(path, "rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end - TRANSCRIPT_TAIL_BYTES))
+            tail = stream.read(TRANSCRIPT_TAIL_BYTES)
+    except (OSError, ValueError):
+        return False
+    for line in reversed(tail.splitlines()):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("sessionId") != session:
+            continue
+        version = entry.get("version")
+        if isinstance(version, str):
+            parsed = claude._parse_version(version)
+            return parsed is not None and parsed >= MINIMUM_DIRECT_VERSION
+    return False
+
+
 def route(
     payload: object,
     environment: dict[str, str] | None = None,
@@ -370,6 +403,7 @@ def route(
     env = dict(os.environ if environment is None else environment)
     if (
         env.get("UCODE_SESSION_ENV_FILE")
+        or env.get("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "").lower() in {"1", "true", "yes", "on"}
         or all(env.get(key) == "0" for key in SMART_ROUTING_ENV_KEYS)
         or not isinstance(payload, dict)
     ):
@@ -388,7 +422,7 @@ def route(
         return None
     if state.get(ENABLED_KEY) is not True or not _workspace_matches(state, env):
         return None
-    if _session_disabled(state, payload):
+    if _session_disabled(state, payload) or not supports_direct_routing(payload):
         return None
     models = _allowed_models(_models(state))
     if not models or any(not _agent_path(model).is_file() for model in models):

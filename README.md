@@ -1342,7 +1342,10 @@ ug smart-router status
 
 Run `ug smart-router` to choose the enabled integrations interactively, or omit
 `--agents` from `enable` or `disable` to select integrations for that action.
-These controls support Claude Code CLI and Cowork. Direct Claude routes fresh
+These controls support Claude Code CLI and Cowork. Direct routing requires Claude
+Code 2.1.325 or later. If the session transcript cannot confirm a compatible
+version or Claude forces a subagent model, UG leaves the spawn unchanged.
+Direct Claude routes fresh
 general-purpose subagents from the allowed gateway catalog captured at enable time.
 Re-enable after the catalog changes. Plain `claude` must already use the same
 gateway and workspace. UG installs the Smart Router skill, a user hook and
