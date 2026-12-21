@@ -7740,7 +7740,7 @@ def _configure_global_from_agent_config(
             # Install missing enabled agents as the merge does, before the build checks versions.
             for tool_name in selected:
                 # Copilot's managed run writes only its policy file; each developer runs Copilot.
-                if tool_name in enabled and tool_name != "copilot":
+                if tool_name in enabled and tool_name != AGENT_COPILOT:
                     try:
                         install_tool_binary(tool_name, strict=False)
                     except RuntimeError as exc:

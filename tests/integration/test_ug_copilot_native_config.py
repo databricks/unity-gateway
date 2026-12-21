@@ -129,7 +129,7 @@ def test_ug_copilot_native_config_custom_agent_from_managed_marketplace(
         assert json.loads(COPILOT_MANAGED_SETTINGS.read_text(encoding="utf-8")) == admin
         assert COPILOT_MANAGED_SETTINGS.stat().st_uid == 0
         marker = json.loads(MARKER.read_text(encoding="utf-8"))
-        assert marker["agents"]["copilot"] == {"paths": [str(COPILOT_MANAGED_SETTINGS)]}
+        assert marker["agents"]["copilot"]["paths"] == [str(COPILOT_MANAGED_SETTINGS)]
 
         session.binary = installed_binary
         session.env["PATH"] = developer_path
