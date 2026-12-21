@@ -1933,8 +1933,10 @@ including blank/non-string names, whitespace normalization, and an entirely inva
 and startup handoff/finish, non-interactive input, terminal sudo with and without a password,
 and unmarked nonterminal, root, and dry-run sudo paths. `test_interactive_picker.py` drives the
 real Questionary checkbox with space/Enter input and checks startup/configuration wait labels,
-nonterminal input, and unmarked construction/skipped questions. These component checks do not
-verify live telemetry uploads.
+nonterminal input, and unmarked construction/skipped questions. `test_metrics_commands.py` checks
+that `finish()` records one `ug_configure_duration_ms` for `configure` (none for other commands)
+with login/wait labels, and that a failing `ug configure` run through the entry point still
+records it. These component checks do not verify live telemetry uploads.
 
 `test_agent_claude.py`, `test_agent_codex.py`, and `test_managed_files.py` cover headless repair of
 conflicting managed settings, compatible/absent no-ops, policy and backup preservation, denied

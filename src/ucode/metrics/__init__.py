@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 UG_STARTUP_DURATION_MS = "ug_startup_duration_ms"
+UG_CONFIGURE_DURATION_MS = "ug_configure_duration_ms"
 CLI_IMPORT_DURATION_MS = "cli_import_duration_ms"
 DEPENDENCY_SETUP_DURATION_MS = "dependency_setup_duration_ms"
 DEPENDENCY_INSTALL_OPERATION = "dependency_install"
@@ -72,6 +73,7 @@ EXPORT_INTERVAL_SECONDS = 60
 DURATION_METRICS = frozenset(
     {
         UG_STARTUP_DURATION_MS,
+        UG_CONFIGURE_DURATION_MS,
         CLI_IMPORT_DURATION_MS,
         DEPENDENCY_SETUP_DURATION_MS,
         DEPENDENCY_INSTALL_DURATION_MS,
@@ -134,6 +136,7 @@ INT_LABELS = frozenset({"http_status_code", "attempt", "process_exit_code"})
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.+\-]{1,128}\Z")
 _scope: ContextVar[dict[str, Any] | None] = ContextVar("ug_metric_scope", default=None)
 _runtime: Recorder | None = None
+_CONFIGURE_COMMAND = "configure"
 _AGENT_SESSION_COMMANDS = frozenset(
     {
         "auth-token",
@@ -638,7 +641,9 @@ def mark_login() -> None:
 
 @_best_effort
 def mark_interactive_wait() -> None:
-    if _runtime is not None and _runtime.startup:
+    if _runtime is not None and (
+        _runtime.startup or _runtime.common.get("command") == _CONFIGURE_COMMAND
+    ):
         _runtime.startup_labels["interactive_wait"] = True
     current = _scope.get()
     while current is not None:
@@ -699,6 +704,16 @@ def finish() -> None:
                 (time.perf_counter() - runtime.started) * 1000,
                 None,
                 runtime.startup_labels,
+            )
+        elif runtime.common.get("command") == _CONFIGURE_COMMAND:
+            runtime.record(
+                UG_CONFIGURE_DURATION_MS,
+                (time.perf_counter() - runtime.started) * 1000,
+                None,
+                {
+                    key: runtime.startup_labels[key]
+                    for key in ("interactive_login", "interactive_wait")
+                },
             )
     # Closing the nonblocking pipe lets the already-running helper flush after CLI exit.
     with suppress(Exception):
